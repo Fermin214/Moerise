@@ -226,7 +226,8 @@ try {
     await page.screenshot({ path: resolve(root, 'review-desktop.png'), fullPage: true });
     const imagePosition = planNames(batch).indexOf(image.name);
     await page.getByRole('button', { name: `第 ${imagePosition + 1} / 6 条`, exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.discovery-note img')?.naturalWidth > 0);
+    await card().locator('img').scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => document.querySelector('.discovery-note:not([hidden]) img')?.naturalWidth > 0);
     const imageURL = await card().locator('img').getAttribute('src');
     assert.match(imageURL, /^\/api\/app\/v1\/notes\/.+\/attachments\/.+\/content$/);
     await request(url, imageURL, {}, 401);
@@ -234,7 +235,7 @@ try {
     assert.equal(await page.getByRole('button', { name: `第 ${imagePosition + 1} / 6 条`, exact: true }).getAttribute('aria-pressed'), 'true');
     const reads = evidence.browserRequests.filter(req => req.path.endsWith('/reviews/daily')).length;
     await page.getByRole('button', { name: '第 6 / 6 条', exact: true }).click();
-    await page.getByRole('button', { name: '再看一遍', exact: true }).click();
+    await page.getByRole('button', { name: '下一条', exact: true }).click();
     assert.equal(evidence.browserRequests.filter(req => req.path.endsWith('/reviews/daily')).length, reads);
     assert.equal(await page.getByRole('button', { name: /完成|略过|换一组/ }).count(), 0);
   });
@@ -248,7 +249,7 @@ try {
       planNames(batch));
     await wait('重启后语义就绪', async () => (await api('GET', '/models')).index_status === 'ready');
   });
-  await check('详情指定起点、next 排除已走路径及详情返回', async () => {
+  await check('指定起点、next 排除已走路径及静默回头路', async () => {
     const walkNexts = [];
     page.on('response', res => {
       if (new URL(res.url()).pathname !== '/api/app/v1/walks/next' || res.status() !== 200) return;
@@ -269,14 +270,6 @@ try {
     await page.goto(`${url}/notes/${noteID(specified)}`);
     await page.locator('article.note').getByRole('button', { name: '从这条漫步', exact: true }).click();
     await page.locator(`.discovery-note[data-name="${specified.name}"]:visible`).waitFor();
-    const started = evidence.browserRequests.filter(req => req.path.endsWith('/walks/start')).length;
-    await card().getByRole('button', { name: '打开笔记', exact: true }).click();
-    await page.locator(`article.note[data-name="${specified.name}"]`).waitFor();
-    await page.waitForFunction(() => document.querySelector('article.note img')?.naturalWidth > 0);
-    assert.equal(new URL(page.url()).searchParams.get('from'), '/walk');
-    await page.getByRole('button', { name: '‹ 返回漫步', exact: true }).click();
-    await page.locator(`.discovery-note[data-name="${specified.name}"]:visible`).waitFor();
-    assert.equal(evidence.browserRequests.filter(req => req.path.endsWith('/walks/start')).length, started);
     const seen = [specified.name];
     for (let index = 1; index < 5; index++) {
       const prior = [...seen];
@@ -294,12 +287,15 @@ try {
     assert.equal(result.exhausted, true); assert.deepEqual(result.path, seen);
     await page.getByText('能走的路都走完了。', { exact: true }).waitFor();
     await page.locator(`.discovery-note[data-name="${seen.at(-1)}"]:visible`).waitFor();
+    await page.keyboard.press('ArrowLeft');
+    await page.locator(`.discovery-note[data-name="${seen.at(-2)}"]:visible`).waitFor();
+    await page.keyboard.press('ArrowRight');
+    await page.locator(`.discovery-note[data-name="${seen.at(-1)}"]:visible`).waitFor();
     await page.screenshot({ path: resolve(root, 'walk-desktop.png'), fullPage: true });
   });
   await check('随机起点、窄屏与退出后凭据失效', async () => {
-    await page.getByRole('button', { name: '停止', exact: true }).click();
     const response = page.waitForResponse(response => response.url().endsWith('/api/app/v1/walks/start'));
-    await page.getByRole('button', { name: '随机开始', exact: true }).click();
+    await page.getByRole('button', { name: '换一条路', exact: true }).click();
     const result = await (await response).json();
     assert.equal(result.exhausted, false); assert.deepEqual(result.path, [result.item.note.name]);
     await card().waitFor();
@@ -321,7 +317,7 @@ try {
     await page.screenshot({ path: resolve(root, 'review-mobile.png'), fullPage: true });
     await page.goto(`${url}/walk`);
     await page.getByRole('status').filter({ hasText: '请在设置中启用 Embedding' }).waitFor();
-    assert.ok(await page.getByRole('button', { name: '随机开始', exact: true }).isDisabled());
+    assert.equal(await page.getByRole('button', { name: '换一条路', exact: true }).count(), 0);
     for (const path of ['/reviews/daily', '/notes', '/walks/start']) {
       await request(coreURL, `/api/ext/v1${path}`, { method: 'POST',
         headers: { Authorization: `Bearer ${machineKey}` }, body: {} }, 403);

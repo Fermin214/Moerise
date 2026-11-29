@@ -96,6 +96,7 @@ function row(parent, label, control, hint = '') {
   title.append(caption);
   if (hint) title.append(el('span', 'sub', hint));
   wrapper.append(title, control); parent.append(wrapper);
+  if (control.tagName === 'SELECT') wrapper.classList.add('settings-choice');
   return wrapper;
 }
 
@@ -130,7 +131,7 @@ function checksCandidate(snapshot, body, target) {
 
 export function createSettingsPage({ sessionRequest, handleFailure, onSaved = () => {}, onDirtyChange = () => {},
   confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null }) {
-  let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account;
+  let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
   let currentTab = 'general', queue = Promise.resolve(), pending = 0, conflict = false, reloading = null, disposed = false;
   let refreshView = () => {};
   let tabs = new Map(), panels = new Map(), summaries = new Map();
@@ -245,26 +246,70 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       tab.tabIndex = key === id ? 0 : -1;
       panels.get(key).hidden = key !== id;
     }
-    moveTabSlider();
     const tab = tabs.get(id);
     if (focus) tab.focus({ preventScroll: true });
     tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     stopPoll(); refresh();
   }
 
-  function moveTabSlider() {
-    const tab = tabs.get(currentTab);
-    const slider = form?.querySelector('.settings-tab-slider');
-    if (tab && slider) slider.style.transform = `translateX(${tab.offsetLeft}px) scaleX(${tab.offsetWidth / 100})`;
-  }
-
   function summary(parent, title, text, edit) {
-    const actions = el('div', 'settings-inline-actions');
     const info = el('span', 'sub');
-    actions.append(info, button(l("编辑"), 'secondary', edit));
-    row(parent, title, actions);
+    const entry = button('', 'row settings-row settings-entry', edit);
+    const value = el('span', 'settings-value');
+    value.append(info);
+    entry.append(el('span', '', title), value);
+    parent.append(entry);
     summaries.set(info, text);
     return info;
+  }
+
+  function chooseTimezone(trigger) {
+    if (timezonePicker || conflict) return;
+    const title = l("时区");
+    const zones = [...new Set([snapshot.settings.timezone, 'UTC', 'Asia/Shanghai', Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(Intl.supportedValuesOf?.('timeZone') || [])])].filter(Boolean).sort();
+    const modal = timezonePicker = createModal({ parent: root, className: 'card settings-edit', label: title,
+      onClose: () => { timezonePicker = null; } });
+    const picker = el('form', 'settings-timezone-form'), search = el('input'), choices = el('ul', 'settings-timezone-choices');
+    const error = el('p', 'error sub', l("请填写有效的 IANA 时区，例如 Asia/Hong_Kong。"));
+    error.id = 'settings-timezone-error'; error.hidden = true; error.setAttribute('role', 'alert');
+    search.type = 'search'; search.autofocus = true; search.autocomplete = 'off'; search.spellcheck = false;
+    setAttr(search, 'aria-label', l("搜索或输入时区")); setAttr(search, 'placeholder', l("搜索或输入时区"));
+    async function choose(zone) {
+      if (!zone || timezonePicker !== modal) return;
+      try {
+        new Intl.DateTimeFormat('en', { timeZone: zone });
+      } catch {
+        error.hidden = false;
+        search.setAttribute('aria-invalid', 'true');
+        search.setAttribute('aria-describedby', error.id);
+        search.focus();
+        return;
+      }
+      modal.close();
+      trigger.disabled = true;
+      try { await commit({ draft: { timezone: zone } }); }
+      finally { trigger.disabled = conflict; }
+    }
+    function showChoices() {
+      const value = search.value.trim(), lowered = value.toLowerCase();
+      const matches = zones.filter(zone => zone.toLowerCase().includes(lowered));
+      if (value && !matches.includes(value)) matches.unshift(value);
+      choices.replaceChildren(...matches.map(zone => {
+        const item = el('li');
+        item.append(button(zone, 'row settings-row settings-entry', () => choose(zone)));
+        return item;
+      }));
+    }
+    search.addEventListener('input', () => {
+      error.hidden = true;
+      search.removeAttribute('aria-invalid'); search.removeAttribute('aria-describedby');
+      showChoices();
+    });
+    picker.addEventListener('submit', event => { event.preventDefault(); choose(search.value.trim()); });
+    picker.append(search, error, choices, button(l("关闭"), 'secondary', () => modal.close()));
+    modal.dialog.append(el('h2', '', title), picker);
+    showChoices(); modal.show();
   }
 
   function editDialog(title, populate, { target, deferred } = {}) {
@@ -437,24 +482,6 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     save.disabled = conflict;
     changed();
     modal.show();
-  }
-
-  function editTimezone() {
-    editDialog(l("时区"), ({ container, field }) => {
-      const input = field('timezone', l("时区"), { hint: l("使用 IANA 名称，例如 Asia/Hong_Kong。") });
-      const list = el('datalist'); list.id = 'settings-timezones'; input.setAttribute('list', list.id);
-      const system = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      for (const zone of new Set([system, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') || [])])) {
-        const option = el('option'); option.value = zone; list.append(option);
-      }
-      container.append(list, button(l("采用设备时区"), 'secondary', () => {
-        input.value = system; input.dispatchEvent(new Event('input', { bubbles: true }));
-      }));
-      return { read: () => {
-        try { new Intl.DateTimeFormat('en', { timeZone: input.value.trim() }); }
-        catch { throw invalid(l("请填写有效的 IANA 时区，例如 Asia/Hong_Kong。")); }
-      } };
-    }, { deferred: true });
   }
 
   function editEmbedding() {
@@ -683,8 +710,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     unbindPrivacy?.();
     tabs = new Map(); panels = new Map(); summaries = new Map();
     form = el('div', 'settings-form'); setAttr(form, 'aria-label', l("产品设置"));
-    const tablist = el('div', 'settings-tabs'), slider = el('span', 'settings-tab-slider');
-    slider.setAttribute('aria-hidden', 'true'); tablist.append(slider);
+    const tablist = el('div', 'settings-tabs');
     tablist.setAttribute('role', 'tablist'); setAttr(tablist, 'aria-label', l("设置模块"));
     tablist.addEventListener('keydown', event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -709,15 +735,16 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const general = section('general', l("通用"));
     const language = select([['auto', l("跟随浏览器")], ['zh-CN', '简体中文'], ['en', 'English']]);
     language.id = 'settings-language'; language.dataset.language = ''; language.value = languagePreference();
-    language.addEventListener('change', () => { setLanguage(language.value, { persist: true }); moveTabSlider(); });
+    language.addEventListener('change', () => setLanguage(language.value, { persist: true }));
     row(general, l("语言"), language);
     const theme = select([['auto', l("跟随系统")], ['light', l("浅色")], ['dark', l("深色")]]);
     theme.id = 'settings-theme'; theme.value = themePreference();
     theme.addEventListener('change', () => setTheme(theme.value, { persist: true }));
     row(general, l("外观"), theme);
-    summary(general, l("时区"), () => snapshot.settings.timezone, editTimezone);
+    const timezone = summary(general, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
+    const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
     const syncActions = el('div', 'settings-inline-actions'), synced = el('span', 'sub');
-    const syncButton = button(l("同步"), 'secondary', async () => {
+    const syncButton = button(l("立即同步"), 'secondary settings-sync', async () => {
       const page = lifecycle;
       syncButton.disabled = true;
       try { await sync(); } finally {
@@ -779,6 +806,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
 
     refreshView = () => {
       const value = snapshot.settings, kind = value.channel.kind;
+      timezoneEntry.disabled = conflict;
       stargazing.checked = value.stargazing.enabled;
       rebuildRow.hidden = !(value.stargazing.enabled && value.embedding.enabled);
       enabled.checked = value.notifications.enabled; enabled.disabled = kind === 'none';
@@ -858,12 +886,11 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       root = el('div', 'settings-page'); root.id = 'settings-page';
       root.append(el('p', 'sub', l("正在加载设置…"))); container.append(root);
       document.addEventListener('visibilitychange', () => document.hidden ? stopPoll() : refresh(), { signal: lifecycle.signal });
-      window.addEventListener('resize', moveTabSlider, { signal: lifecycle.signal });
       if (pending) await queue;
       if (!owner.signal.aborted) return reloadSettings();
     },
     destroy() {
-      lifecycle?.abort(); reloading = null; stopPoll(); editor?.modal.destroy(); unbindPrivacy?.();
+      lifecycle?.abort(); reloading = null; stopPoll(); editor?.modal.destroy(); timezonePicker?.destroy(); unbindPrivacy?.();
       root?.remove(); root = form = pageError = reload = history = indexText = indexProgress = unbindPrivacy = account = null;
       tabs.clear(); panels.clear(); summaries.clear();
       refreshView = () => {};

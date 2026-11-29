@@ -224,19 +224,21 @@ private fun FoldableNoteBody(
         body()
         return
     }
+    val lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
     SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
         val content = subcompose(FoldSlot.Body) {
             Layout(content = { Box { body() } }, modifier = Modifier.clipToBounds()) { measurables, available ->
                 val note = measurables.single().measure(available.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                val long = note.height > 400.dp.roundToPx()
-                val height = if (long && !expanded) 280.dp.roundToPx() else note.height
+                val long = note.height > (lineHeight * 17).roundToPx()
+                val height = if (long && !expanded) (lineHeight * 11).roundToPx() else note.height
                 layout(note.width, height, if (long) mapOf(LongBody to 0) else emptyMap()) { note.placeRelative(0, 0) }
             }
         }.single().measure(constraints.copy(minHeight = 0))
         val long = content[LongBody] == 0
         val shade = if (long && !expanded) subcompose(FoldSlot.Shade) {
-            Box(Modifier.fillMaxWidth().height(36.dp).background(Brush.verticalGradient(
-                listOf(Color.Transparent, MoeriseColors.ScrollPaper))))
+            val paper = MoeriseColors.ScrollPaper
+            Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) { (lineHeight * 3).toDp() })
+                .background(Brush.verticalGradient(0f to Color.Transparent, .38f to paper.copy(alpha = .58f), .68f to paper, 1f to paper)))
         }.single().measure(constraints.copy(minHeight = 0)) else null
         val toggle = if (long) subcompose(FoldSlot.Toggle) {
             val interactions = remember { MutableInteractionSource() }

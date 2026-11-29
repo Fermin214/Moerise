@@ -176,7 +176,16 @@ async function login(page, url, path = '/settings') {
 const tabs = page => page.getByRole('tablist');
 const tab = (page, id) => page.locator(`#settings-tab-${id}`).click();
 const settingsField = (page, path) => page.locator(`[name="${path}"]`);
-const edit = (page, title) => page.locator('.settings-row').filter({ hasText: title }).getByRole('button', { name: /^(编辑|Edit)$/ }).click();
+const timezoneRow = page => page.locator('#settings-timezone');
+async function chooseTimezone(page, zone, key = false) {
+  await timezoneRow(page).click();
+  const picker = page.getByRole('dialog', { name: '时区' });
+  const search = picker.getByRole('searchbox');
+  await search.fill(zone);
+  if (key) await search.press('Enter');
+  else await picker.getByRole('button', { name: zone, exact: true }).click();
+}
+const edit = (page, title) => page.locator('button.settings-entry').filter({ hasText: title }).click();
 const dialog = page => page.locator('dialog.settings-edit[open]');
 const save = page => dialog(page).locator('button.save').click();
 const operation = (page, label) => dialog(page).getByRole('combobox', { name: `${label}操作`, exact: true });
@@ -261,7 +270,7 @@ test('settings request failure leaves the account and logout usable', async t =>
   assert.equal(state.sessions.size, 0);
 });
 
-test('settings card tools and dialog dismissal share the secondary button colors', async t => {
+test('settings uses frameless book rows and keeps secondary dialog controls', async t => {
   const { page, state, url } = await fixture(t);
   state.value.settings.embedding.enabled = true;
   state.index = 'ready';
@@ -273,14 +282,16 @@ test('settings card tools and dialog dismissal share the secondary button colors
       return [backgroundColor, color, borderTopColor, borderTopWidth, borderRadius];
     }), ['rgb(252, 251, 248)', 'rgb(31, 30, 28)', 'rgb(228, 225, 216)', '1px', '10px']);
   }
-  await assertSecondary(page.locator('#settings-account #logout'));
-  await assertSecondary(page.locator('#settings-page').getByRole('button', { name: '同步', exact: true }));
-  const editTimezone = page.locator('.settings-row').filter({ hasText: '时区' }).getByRole('button', { name: '编辑' });
-  await assertSecondary(editTimezone);
-  await editTimezone.click();
+  const timezone = timezoneRow(page);
+  await timezone.waitFor();
+  for (const control of [timezone, page.locator('#settings-account #logout'), page.getByRole('button', { name: '立即同步' })]) {
+    assert.equal(await control.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
+  }
+  assert.equal(await page.locator('#settings-panel-general').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
+  await tab(page, 'search');
+  await edit(page, '向量模型');
   await assertSecondary(dialog(page).getByRole('button', { name: '关闭' }));
   await dialog(page).getByRole('button', { name: '关闭' }).click();
-  await tab(page, 'search');
   await assertSecondary(page.locator('#settings-rebuild-map'));
 });
 
@@ -299,7 +310,7 @@ test('appearance changes immediately, persists locally and follows the system wh
     return [root.colorScheme, root.backgroundColor, color('.settings-card'), color('.settings-tabs'),
       root.getPropertyValue('--sheet-surface').trim(), getComputedStyle(document.getElementById('view-title')).fontWeight];
   });
-  assert.deepEqual(palette, ['dark', 'rgb(22, 22, 20)', 'rgb(31, 30, 27)', 'rgb(27, 26, 23)', '#262521', '500']);
+  assert.deepEqual(palette, ['dark', 'rgb(22, 22, 20)', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)', '#262521', '500']);
   assert.equal(await page.evaluate(() => localStorage.getItem('moerise-theme')), 'dark');
   await page.reload();
   await select.waitFor();
@@ -362,9 +373,9 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
   const { page, state, url } = await fixture(t);
   await login(page, url);
   state.csrf = true;
-  await edit(page, '时区');
-  await settingsField(page, 'timezone').fill('UTC');
-  await save(page); await confirmation(page, '已保存，次日生效。');
+  await chooseTimezone(page, 'UTC');
+  await confirmation(page, '设置已保存。');
+  assert.equal(await dialog(page).count(), 0);
   await tab(page, 'review');
   assert.equal(await settingsField(page, 'notifications.enabled').isDisabled(), true);
   await edit(page, '每日回顾');
@@ -601,12 +612,12 @@ test('settings reload is single-flight and an older response cannot replace the 
   const { page, state, url } = await fixture(t);
   await login(page, url);
   const original = structuredClone(state.value);
-  await edit(page, '时区'); await settingsField(page, 'timezone').fill('Asia/Tokyo');
-  await save(page); await dialog(page).waitFor({ state: 'hidden' });
-  await edit(page, '时区'); await settingsField(page, 'timezone').fill('UTC');
+  const timezone = timezoneRow(page);
+  await chooseTimezone(page, 'Asia/Tokyo'); await confirmation(page, '设置已保存。');
   state.fail = 'SETTINGS_CONFLICT';
-  await save(page); await dialog(page).getByRole('alert').waitFor();
-  const reload = dialog(page).getByRole('button', { name: '重新加载设置' });
+  await chooseTimezone(page, 'UTC');
+  const reload = page.locator('#settings-page').getByRole('button', { name: '重新加载设置' });
+  await reload.waitFor();
   let release;
   state.nextSettingsRead = original;
   state.hold = new Promise(resolve => { release = resolve; });
@@ -616,13 +627,37 @@ test('settings reload is single-flight and an older response cannot replace the 
   await request;
   const response = page.waitForResponse(response => response.request().method() === 'GET' && response.url().endsWith('/settings'));
   release(); state.hold = null; await response;
-  await dialog(page).getByRole('button', { name: '重新加载设置', exact: true }).and(page.locator(':enabled')).waitFor();
-  assert.equal(await dialog(page).locator('button.save').isDisabled(), true);
+  await reload.and(page.locator(':enabled')).waitFor();
   assert.equal(state.gets, before + 1);
-  assert.equal(await settingsField(page, 'timezone').inputValue(), 'UTC');
-  await reload.click(); await dialog(page).locator('button.save:enabled').waitFor();
-  await save(page); await dialog(page).waitFor({ state: 'hidden' });
+  await timezone.getByText('Asia/Tokyo').waitFor();
+  await reload.click(); await reload.waitFor({ state: 'hidden' });
+  await chooseTimezone(page, 'UTC'); await confirmation(page, '设置已保存。');
   assert.equal(state.patches.at(-1).version, 2);
+});
+
+test('time zone search rejects Local before writing, permits IANA aliases, and keeps Core validation', async t => {
+  const { page, state, url } = await fixture(t);
+  state.value.settings.timezone = 'Etc/GMT+5';
+  await login(page, url);
+  await timezoneRow(page).getByText('Etc/GMT+5').waitFor();
+  await chooseTimezone(page, 'UTC');
+  await timezoneRow(page).getByText('UTC', { exact: true }).waitFor();
+  await chooseTimezone(page, 'Local', true);
+  const picker = page.getByRole('dialog', { name: '时区' });
+  await picker.getByRole('alert').filter({ hasText: '请填写有效的 IANA 时区' }).waitFor();
+  assert.deepEqual(state.patches.map(patch => patch.settings.timezone), ['UTC']);
+  assert.equal(state.value.settings.timezone, 'UTC');
+  const search = picker.getByRole('searchbox');
+  assert.equal(await search.getAttribute('aria-invalid'), 'true');
+  await search.fill('Etc/GMT+5');
+  assert.equal(await search.getAttribute('aria-invalid'), null);
+  await search.press('Enter');
+  await timezoneRow(page).getByText('Etc/GMT+5').waitFor();
+  state.fail = 'INVALID_ARGUMENT';
+  await chooseTimezone(page, 'Asia/Tokyo');
+  await page.locator('#settings-page').getByRole('alert').waitFor();
+  assert.equal(state.value.settings.timezone, 'Etc/GMT+5');
+  assert.deepEqual(state.patches.map(patch => patch.settings.timezone), ['UTC', 'Etc/GMT+5', 'Asia/Tokyo']);
 });
 
 test('manual refresh waits for a successful notes read and safely handles navigation and expiry', async t => {
@@ -634,7 +669,7 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   await page.locator('#list-error').waitFor();
   assert.equal(await page.locator('#sync-status').getAttribute('data-sync'), 'failure');
   await page.locator('#account-settings').click();
-  const sync = page.locator('#settings-panel-general').getByRole('button', { name: '同步' });
+  const sync = page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' });
   state.notesFail = null;
   let release;
   state.holdNotes = new Promise(resolve => { release = resolve; });
@@ -735,7 +770,7 @@ test('refreshing from settings updates the filtered timeline snapshot for offlin
   await card.getByText('Old archived content').waitFor();
   await page.locator('#account-settings').click();
   state.notes = [{ ...note, content: 'Refreshed archived content', source_hash: 'next-hash' }];
-  await page.locator('#settings-panel-general').getByRole('button', { name: '同步' }).click();
+  await page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' }).click();
   await confirmation(page, '已从 Core 刷新笔记。');
   assert.equal(state.notesReads.at(-1).tag, 'work');
   assert.equal(state.notesReads.at(-1).state, 'ARCHIVED');

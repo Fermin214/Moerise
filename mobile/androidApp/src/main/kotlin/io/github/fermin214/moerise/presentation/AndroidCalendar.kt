@@ -29,9 +29,10 @@ fun displayNoteDate(instant: String, timezone: String, english: Boolean): String
 
 fun displayNoteDay(instant: String, timezone: String, english: Boolean): String = runCatching {
     val date = Instant.parse(instant).atZone(ZoneId.of(timezone)).toLocalDate()
-    if (english) date.toString() else "${date.year}年${date.monthValue}月${date.dayOfMonth}日"
+    if (english) date.format(readingDateFormat) else "${date.year}年${date.monthValue}月${date.dayOfMonth}日"
 }.getOrDefault("")
 
+private val readingDateFormat = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.US)
 private val timelineClockFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 private val timelineMonthFormat = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 
@@ -82,7 +83,3 @@ internal fun rememberServiceDay(timezone: String): String {
     }
     return serviceDay
 }
-
-internal fun elapsedNoteDays(instant: String, nowMillis: Long): Long? = runCatching {
-    ((nowMillis - Instant.parse(instant).toEpochMilli()) / 86_400_000).coerceAtLeast(0)
-}.getOrNull()

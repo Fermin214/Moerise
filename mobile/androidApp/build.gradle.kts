@@ -93,6 +93,7 @@ dependencies {
     testImplementation(libs.androidx.test.runner)
     testImplementation(libs.androidx.compose.test)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.core)
     implementation(libs.androidx.viewmodel)
     implementation(libs.room.runtime)

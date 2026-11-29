@@ -17,6 +17,7 @@
   outline-offset:2px;
 }
 .composer textarea:focus-visible { outline:0; }
+#composer:has(textarea:focus-visible) { outline:0; border-bottom-color:var(--focus); }
 .skip-link {
   position:fixed; top:12px; left:16px; z-index:50; padding:8px 16px;
   border-radius:8px; background:var(--surface); color:var(--focus); transform:translateY(-200%);

@@ -5,16 +5,18 @@ import android.app.Application
 import android.os.Process
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.tracing.Trace
 import androidx.core.view.doOnPreDraw
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import io.github.fermin214.moerise.presentation.*
 
 class AppModel(application: Application) : AndroidViewModel(application) {
-    private val runtime = (application as MoeriseApplication).runtime
+    internal val runtime = (application as MoeriseApplication).runtime
     val session = runtime.session
     val mobile = runtime.mobile
 }
@@ -22,6 +24,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 class MainActivity : ComponentActivity() {
     private lateinit var model: AppModel
     private var homeReady = false
+    private var screenLaidOut = false
     private var foregroundTrace = false
     private var foregroundGeneration = 0
     private fun foregroundReady() {
@@ -31,14 +34,33 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
+        val deadline = SystemClock.elapsedRealtime() + 300L
+        val splash = installSplashScreen()
         Trace.beginAsyncSection("note_editor_ready", hashCode())
+        val dark = runCatching { AndroidUiThemeStore(this).read() }.getOrDefault(UiTheme.SYSTEM)
+            .resolveDark(this, resources.configuration)
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val transparent = android.graphics.Color.TRANSPARENT
+        val bars = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent)
+        enableEdgeToEdge(bars, bars)
+        window.applyMoeriseTheme(dark)
+        splash.setKeepOnScreenCondition { !screenLaidOut && SystemClock.elapsedRealtime() < deadline }
         model = ViewModelProvider(this)[AppModel::class.java]
-        window.applyMoeriseTheme(model.session.theme.value.resolveDark(this, resources.configuration,
-            useSystemSetting = model.session.themeError.value != null))
         setContent {
-            MoeriseApp(model.mobile) {
+            MoeriseApp(model.mobile, onFirstScreenReady = {
+                if (!screenLaidOut) {
+                    screenLaidOut = true
+                    window.decorView.doOnPreDraw {
+                        window.decorView.post {
+                            if (!isDestroyed) {
+                                reportFullyDrawn()
+                                model.runtime.firstScreenDrawn()
+                                foregroundReady()
+                            }
+                        }
+                    }
+                }
+            }) {
                 if (!homeReady) {
                     homeReady = true
                     val started = if (firstActivity) System.currentTimeMillis() -
@@ -46,7 +68,6 @@ class MainActivity : ComponentActivity() {
                     firstActivity = false
                     model.mobile.privacy.editorDisplayed(started)
                     Trace.endAsyncSection("note_editor_ready", hashCode())
-                    reportFullyDrawn()
                 }
                 foregroundReady()
             }

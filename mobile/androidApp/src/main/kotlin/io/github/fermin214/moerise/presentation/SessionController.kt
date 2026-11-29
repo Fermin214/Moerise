@@ -7,6 +7,7 @@ import io.github.fermin214.moerise.domain.IdentityChangedException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,15 +30,20 @@ class SessionController(
     private val clearProtectedDownloads: suspend () -> Unit = {},
     private val themeStore: UiThemeStore = MemoryUiThemeStore(),
     private val onThemeChange: (UiTheme) -> Unit = {},
+    private val languageStore: UiLanguageStore = MemoryUiLanguageStore(),
     private val onNetworkRequest: () -> Unit = {},
 ) : AutoCloseable {
     private val repository = ConnectionRepository(secrets)
     private val mutableState = MutableStateFlow(SessionUiState())
     val state = mutableState.asStateFlow()
-    private val mutableLanguage = MutableStateFlow(UiLanguage.SYSTEM)
-    val language = mutableLanguage.asStateFlow()
     private val mutablePreferencesError = MutableStateFlow<String?>(null)
     val preferencesError = mutablePreferencesError.asStateFlow()
+    private val initialLanguage = try { languageStore.read() } catch (error: Exception) {
+        mutablePreferencesError.value = "LOCAL_PREFERENCES_FAILED"
+        null
+    }
+    private val mutableLanguage = MutableStateFlow(initialLanguage ?: UiLanguage.SYSTEM)
+    val language = mutableLanguage.asStateFlow()
     private val mutableThemeError = MutableStateFlow<String?>(null)
     val themeError = mutableThemeError.asStateFlow()
     private val initialTheme = try { themeStore.read() } catch (error: Exception) {
@@ -53,21 +59,29 @@ class SessionController(
     @Volatile private var generation = 0L
     private var settingsRevision = 0L
     private var operation: Job? = null
+    private var preloadedHome: Pair<String, Pair<RestoredDraft?, LocalTimelinePage?>>? = null
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
     var core: CoreClient? = null
         private set
 
     init {
-        scope.launch {
+        operation = scope.launch { restore(preload = true) }
+        if (initialLanguage == null) scope.launch {
             try {
-                val saved = secrets.read("ui-language")?.let { value -> UiLanguage.entries.firstOrNull { it.name == value } } ?: UiLanguage.SYSTEM
-                if (languageRevision == 0L) mutableLanguage.value = saved
+                state.first { !it.loading }
+                if (languageRevision != 0L) return@launch
+                val value = withContext(Dispatchers.IO) { secrets.read("ui-language") }
+                val saved = UiLanguage.entries.firstOrNull { it.name == value } ?: UiLanguage.SYSTEM
+                languageLock.withLock {
+                    if (languageRevision != 0L) return@withLock
+                    withContext(Dispatchers.IO) { languageStore.write(saved) }
+                    if (languageRevision == 0L) mutableLanguage.value = saved
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (languageRevision == 0L) mutablePreferencesError.value = "LOCAL_PREFERENCES_FAILED"
             }
         }
-        operation = scope.launch { restore() }
     }
 
     fun language(value: UiLanguage) {
@@ -77,7 +91,7 @@ class SessionController(
             try {
                 languageLock.withLock {
                     if (revision != languageRevision) return@withLock
-                    secrets.write("ui-language", value.name)
+                    withContext(Dispatchers.IO) { languageStore.write(value) }
                     if (revision == languageRevision) mutablePreferencesError.value = null
                 }
             } catch (error: Exception) {
@@ -152,19 +166,20 @@ class SessionController(
         task?.await()?.getOrThrow()
     }
 
-    private suspend fun restore() {
+    private suspend fun restore(preload: Boolean = false) {
         val stamp = ++generation
+        preloadedHome = null
         val timeStamp = settingsRevision
         val previousCore = core
         core = null
         try {
             previousCore?.retire()
             currentCoroutineContext().ensureActive()
-            val profile = restoreSelection()
+            val profile = restoreSelection(preload)
             if (stamp != generation) return
+            val active = profile?.let { client(it.origin, stamp).also { client -> client.bindAccount(it.accountKey); core = client } }
             mutableState.value = SessionUiState(loading = false, profile = profile)
-            if (profile == null) return
-            val active = client(profile.origin, stamp).also { it.bindAccount(profile.accountKey); core = it }
+            if (profile == null || active == null) return
             refreshConnection(active, profile, stamp, timeStamp)
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
@@ -173,26 +188,44 @@ class SessionController(
         }
     }
 
-    private suspend fun restoreSelection(): ConnectionProfile? {
-        val profile = repository.selected() ?: return null
+    internal fun takePreloadedHome(account: String): Pair<RestoredDraft?, LocalTimelinePage?>? =
+        preloadedHome?.takeIf { it.first == account }?.second.also { preloadedHome = null }
+
+    private suspend fun restoreSelection(preload: Boolean = false): ConnectionProfile? = coroutineScope {
+        val profile = repository.selected() ?: return@coroutineScope null
+        val key = profile.accountKey
         try {
-            awaitInvalidation(profile.accountKey)
-            val notes = removalRepository?.invoke() ?: return profile
-            if (!notes.hasPendingLogout(profile.accountKey)) return profile
+            val downloads = async { awaitInvalidation(key) }
+            val notes = removalRepository?.invoke()
+            val draft = if (preload && notes != null) async(Dispatchers.IO) { readStartup { notes.restoreHomeUnlessLoggingOut(key) } } else null
+            val page = if (preload && notes != null) async(Dispatchers.IO) { readStartup { notes.firstLocalTimelinePage(key) } } else null
+            val pendingLogout = notes?.hasPendingLogout(key) == true
+            downloads.await()
+            if (!pendingLogout) {
+                if (preload) preloadedHome = key to (draft?.await() to page?.await())
+                return@coroutineScope profile
+            }
+            draft?.cancelAndJoin(); page?.cancelAndJoin()
             clearProtectedDownloads()
             SessionCookies(profile.origin, secrets).clear()
             repository.clear()
-            notes.completePendingLogout(profile.accountKey)
+            checkNotNull(notes).completePendingLogout(key)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             throw IllegalArgumentException("LOCAL_REMOVE_FAILED", error)
         }
-        return null
+        null
+    }
+
+    private suspend fun <T> readStartup(read: suspend () -> T): T? = try { read() } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        null
     }
 
     fun login(originText: String, username: String, password: String) {
         if (state.value.busy) return
         val stamp = ++generation
+        preloadedHome = null
         val previousCore = core
         core = null
         mutableState.update { it.copy(busy = true, error = null, connected = false) }

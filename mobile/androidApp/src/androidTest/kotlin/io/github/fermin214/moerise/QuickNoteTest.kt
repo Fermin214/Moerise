@@ -270,17 +270,13 @@ class QuickNoteTest {
         compose.closeWriting("quick_cancel")
         compose.navigate("review")
         compose.navigate("walk")
-        acceptanceStep("漫步：等待配置或开始按钮")
+        acceptanceStep("漫步：等待配置提示或首条笔记")
         compose.waitUntil(20_000) {
-            compose.hasTag("walk_settings") ||
-                compose.onAllNodes(hasTestTag("walk_start") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            compose.hasTag("walk_settings") || compose.hasTag("walk_new") || compose.hasTag("discovery_message")
         }
-        if (compose.hasTag("walk_settings")) {
-            compose.onNodeWithTag("walk_start").assertIsNotEnabled()
-        } else {
-            compose.clickTag("walk_start")
-            compose.waitForTag("walk_end")
-            compose.clickTag("walk_end")
+        if (compose.hasTag("walk_new")) {
+            compose.clickTag("walk_new")
+            compose.waitForTag("reading_page")
         }
         if (compose.model().mobile.session.state.value.profile?.stargazingEnabled == true) {
             compose.navigate("map")

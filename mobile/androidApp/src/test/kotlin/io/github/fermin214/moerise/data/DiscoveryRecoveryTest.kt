@@ -23,7 +23,7 @@ class DiscoveryRecoveryTest {
     private fun note(name: String) = """{"instance_id":"one","name":"memos/$name","content":"$name","state":"NORMAL","source_hash":"hash-$name"}"""
 
     @Test
-    fun offlineColdWalkReadsSixRoomPreviewsAndVisitsEveryLocalNoteOnce() = runBlocking<Unit> {
+    fun offlineColdWalkVisitsEachLocalNoteAndReplaysHistory() = runBlocking<Unit> {
         val folder = java.nio.file.Files.createTempDirectory("offline-walk-").toFile()
         val path = folder.resolve("data.sqlite3").absolutePath
         var db = testDatabase(path)
@@ -38,10 +38,8 @@ class DiscoveryRecoveryTest {
             repo = NoteRepository(db)
             val walk = WalkController({ null }, { key }, scope, repository = { repo }, online = { false })
             withContext(dispatcher) { walk.visible(true) }
-            withTimeout(10_000) { walk.state.first { it.floaters.size == 6 } }
-            assertTrue(walk.state.value.offline)
-            withContext(dispatcher) { walk.start(walk.state.value.floaters.first().name) }
             withTimeout(10_000) { walk.state.first { it.result?.path?.size == 1 } }
+            assertTrue(walk.state.value.offline)
             for (count in 2..8) {
                 withContext(dispatcher) { walk.next() }
                 withTimeout(10_000) { walk.state.first { it.result?.path?.size == count } }
@@ -50,8 +48,16 @@ class DiscoveryRecoveryTest {
             withTimeout(10_000) { walk.state.first { it.result?.exhausted == true } }
             assertEquals(8, walk.state.value.result!!.path.distinct().size)
             assertFalse("memos/foreign" in walk.state.value.result!!.path)
+            withContext(dispatcher) { walk.previous() }
+            assertEquals(6, walk.state.value.cursor)
+            withContext(dispatcher) { walk.next() }
+            assertEquals(7, walk.state.value.cursor)
+            assertTrue(walk.state.value.result!!.exhausted)
+            withContext(dispatcher) { walk.start() }
+            withTimeout(10_000) { walk.state.first { it.result?.path?.size == 1 } }
+            assertEquals(1, walk.state.value.history.size)
             withContext(dispatcher) { walk.clear() }
-            assertTrue(walk.state.value.floaters.isEmpty())
+            assertTrue(walk.state.value.history.isEmpty())
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin(); db.close(); dispatcher.close(); folder.deleteRecursively()
         }
@@ -76,7 +82,7 @@ class DiscoveryRecoveryTest {
             withTimeout(10_000) { session.state.first { !it.loading && it.profile != null } }
             assertFalse(session.state.value.connected)
             withContext(dispatcher) { mobile.page("walk") }
-            withTimeout(10_000) { mobile.walk.state.first { it.floaters.size == 6 } }
+            withTimeout(10_000) { mobile.walk.state.first { it.result?.path?.size == 1 } }
             withContext(dispatcher) { mobile.page("map"); mobile.stars.size(800.0, 600.0) }
             withTimeout(10_000) { mobile.stars.state.first { it.snapshot != null } }
             assertEquals(1, mobile.stars.state.value.snapshot!!.points.size)
@@ -185,14 +191,16 @@ class DiscoveryRecoveryTest {
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             val walk = WalkController({ core }, { key }, scope)
-            withContext(dispatcher) { walk.visible(true); walk.start("memos/a"); walk.start("memos/a") }
+            withContext(dispatcher) { walk.start("memos/a"); walk.visible(true) }
             withTimeout(10_000) { arrived.await() }
             assertEquals(1, calls.get())
             release.complete(Unit)
             withTimeout(10_000) { walk.state.first { !it.loading && it.result != null } }
             withContext(dispatcher) { walk.next() }
             withTimeout(10_000) { walk.state.first { !it.loading && it.result?.item?.note?.name == "memos/b" } }
-            assertEquals("memos/a", walk.state.value.previous?.name)
+            withContext(dispatcher) { walk.previous(); walk.next() }
+            assertEquals(2, calls.get())
+            assertEquals("memos/a", walk.state.value.history.first().item?.note?.name)
             assertEquals(listOf("memos/a"), requests[1].getValue("path").jsonArray.map { it.jsonPrimitive.content })
             withContext(dispatcher) { walk.next() }
             withTimeout(10_000) { walk.state.first { !it.loading && it.error == "INDEX_NOT_READY" } }
@@ -208,7 +216,7 @@ class DiscoveryRecoveryTest {
             assertNull(walk.state.value.retry)
             withContext(dispatcher) { walk.start() }
             withTimeout(10_000) { endArrived.await() }
-            withContext(dispatcher) { walk.end() }
+            withContext(dispatcher) { walk.clear() }
             endRelease.complete(Unit)
             withTimeout(10_000) { endEnded.await() }
             assertNull(walk.state.value.result)
@@ -255,7 +263,7 @@ class DiscoveryRecoveryTest {
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             val walk = WalkController({ core }, { key }, scope, enablePrefetch = true)
-            withContext(dispatcher) { walk.visible(true); walk.start("memos/a") }
+            withContext(dispatcher) { walk.start("memos/a"); walk.visible(true) }
             withTimeout(10_000) { walk.state.first { !it.loading && it.result?.item?.note?.name == "memos/a" } }
             withTimeout(10_000) { prefetchBStarted.await() }
             withContext(dispatcher) { walk.next() }
@@ -263,7 +271,7 @@ class DiscoveryRecoveryTest {
             withTimeout(10_000) { walk.state.first { !it.loading && it.result?.item?.note?.name == "memos/b" } }
             withTimeout(10_000) { prefetchCStarted.await() }
             assertEquals(3, calls.get())
-            withContext(dispatcher) { walk.end() }
+            withContext(dispatcher) { walk.clear() }
             prefetchCReleased.complete(Unit)
             delay(50)
             assertNull(walk.state.value.result)

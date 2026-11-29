@@ -14,7 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -33,7 +35,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
-import java.util.TimeZone
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -73,19 +74,13 @@ fun SettingsScreen(
     DisposableEffect(controller) { onDispose { controller.leave() } }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("settings_page")) {
-        WebToolbar(strings, onMenu = onMenu, onSearch = onSearch)
+        WebToolbar(strings, onMenu = onMenu, onSearch = onSearch, title = strings.text("设置", "Settings"))
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).imePadding()) {
             Column(
                 Modifier.align(Alignment.TopCenter).widthIn(max = 992.dp).fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    strings.text("设置", "Settings"),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MoeriseColors.Ink,
-                    modifier = Modifier.semantics { heading() },
-                )
                 WebTabs(
                     listOf(
                         strings.text("通用", "General"),
@@ -95,21 +90,7 @@ fun SettingsScreen(
                     ),
                     tab, { if (!state.busy) tab = it }, tagPrefix = "settings_tab", enabled = !state.busy,
                 )
-                if (tab == 0) SettingsSection(strings.text("笔记同步", "Note sync")) {
-                    val lastSync = sync.lastSyncAt?.let { displayServiceTime(java.time.Instant.ofEpochMilli(it).toString(),
-                        connection.profile?.timezone ?: "UTC") }
-                    SettingsRow(
-                        strings.text("上次同步", "Last sync"),
-                        hint = lastSync ?: strings.text("尚未同步", "No sync yet"),
-                        separator = false,
-                    ) {
-                        SettingsGhost(strings.text("同步", "Sync"),
-                            LocalWebSyncAction.current ?: mobile::synchronize,
-                            modifier = Modifier.testTag("settings_sync"))
-                    }
-                }
-                if (tab == 0) SettingsSection(strings.text("通用", "General")) {
-                    SettingsRow(strings.text("语言", "Language")) {
+                if (tab == 0) SettingsSection(strings.text("界面", "Interface")) {
                         SettingsSelect(
                             language.name,
                             listOf(
@@ -117,10 +98,9 @@ fun SettingsScreen(
                                 UiLanguage.CHINESE.name to "简体中文",
                                 UiLanguage.ENGLISH.name to "English",
                             ),
-                            strings.text("语言", "Language"), enabled = !state.busy, tag = "settings_language",
+                            strings.text("语言", "Language"), enabled = !state.busy, tag = "settings_language", bookRow = true,
                         ) { mobile.session.language(UiLanguage.valueOf(it)) }
-                    }
-                    SettingsRow(strings.text("外观", "Appearance"), separator = state.snapshot != null) {
+                    HorizontalDivider(color = MoeriseColors.Line)
                         SettingsSelect(
                             theme.name,
                             listOf(
@@ -128,15 +108,30 @@ fun SettingsScreen(
                                 UiTheme.LIGHT.name to strings.text("浅色", "Light"),
                                 UiTheme.DARK.name to strings.text("深色", "Dark"),
                             ),
-                            strings.text("外观", "Appearance"), enabled = true, tag = "settings_theme",
+                            strings.text("外观", "Appearance"), enabled = true, tag = "settings_theme", bookRow = true,
                         ) { mobile.session.theme(UiTheme.valueOf(it)) }
+                    if (state.snapshot != null) {
+                        HorizontalDivider(color = MoeriseColors.Line)
+                        SettingsTimezone(controller, state, strings)
                     }
-                    if (state.snapshot != null) SettingsSummary(strings.text("时区", "Timezone"),
-                        state.values["timezone"].orEmpty(), strings) { edit("timezone") }
                     if (preferencesError != null) SettingsMessage(strings.text(
                         "语言设置未能保存，请重新选择。", "Could not save the language setting. Select it again."), error = true)
                     if (themeError != null) SettingsMessage(strings.text(
                         "外观设置未能保存，请重新选择。", "Could not save the appearance setting. Select it again."), error = true)
+                }
+                if (tab == 0) SettingsSection(strings.text("笔记同步", "Note sync")) {
+                    val lastSync = sync.lastSyncAt?.let { displayServiceTime(java.time.Instant.ofEpochMilli(it).toString(),
+                        connection.profile?.timezone ?: "UTC") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(strings.text("上次同步", "Last sync"), style = MaterialTheme.typography.bodyMedium)
+                            SettingsHint(lastSync ?: strings.text("尚未同步", "No sync yet"))
+                        }
+                        val action = LocalWebSyncAction.current ?: mobile::synchronize
+                        TextButton(action, Modifier.testTag("settings_sync"), colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Ink)) {
+                            Text(strings.text("立即同步", "Sync now"))
+                        }
+                    }
                 }
                 when {
                     tab == 3 -> PrivacySettings(mobile.privacy, strings)
@@ -180,9 +175,13 @@ fun SettingsScreen(
                 }
                 if (tab == 0) connection.profile?.let { profile ->
                     SettingsSection(strings.text("账号", "Account")) {
-                        SettingsRow(profile.displayName.trim().ifBlank { profile.userName.removePrefix("users/") }, separator = false) {
-                            SettingsGhost(strings.text("退出登录", "Sign out"), mobile::askLogout,
-                                modifier = Modifier.testTag("account_logout"))
+                        Text(profile.displayName.trim().ifBlank { profile.userName.removePrefix("users/") },
+                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                        SettingsHint(profile.origin, Modifier.padding(bottom = 12.dp))
+                        HorizontalDivider(color = MoeriseColors.Line)
+                        TextButton(mobile::askLogout, Modifier.testTag("account_logout"),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger), contentPadding = PaddingValues(0.dp)) {
+                            Text(strings.text("退出登录", "Sign out"))
                         }
                     }
                 }
@@ -191,7 +190,6 @@ fun SettingsScreen(
     }
     editor?.let { target ->
         val title = when (target) {
-            "timezone" -> strings.text("时区", "Timezone")
             "review" -> strings.text("每日回顾", "Daily review")
             "times" -> strings.text("推送时段", "Delivery times")
             "embedding" -> strings.text("向量模型", "Embedding model")
@@ -208,7 +206,6 @@ fun SettingsScreen(
         AlertDialog(onDismissRequest = ::close, title = { Text(title) }, text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 when (target) {
-                    "timezone" -> SettingsTimezone(controller, state, strings)
                     "review" -> SettingsReviewFields(controller, state, strings)
                     "times" -> SettingsTimes(controller, state, strings)
                     "embedding" -> SettingsModel(controller, state, strings)
@@ -233,45 +230,45 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSummary(label: String, detail: String, strings: Strings, edit: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
-            if (detail.isNotBlank()) SettingsHint(detail)
-        }
-        SettingsGhost(strings.text("编辑", "Edit"), edit)
-    }
+private fun SettingsSummary(label: String, detail: String, edit: () -> Unit) {
+    SettingsBookRow(label, detail, edit)
     HorizontalDivider(color = MoeriseColors.Line)
 }
 
 @Composable
 private fun SettingsTimezone(controller: SettingsController, state: SettingsUiState, strings: Strings) {
-    val zones = remember { ZoneId.getAvailableZoneIds().sorted() }
-    val value = state.values["timezone"].orEmpty()
-    SettingsField(controller, state, "timezone", strings.text("时区", "Timezone"))
-    SettingsGhost(strings.text("采用设备时区", "Use device timezone"),
-        { controller.change("timezone", TimeZone.getDefault().id) }, enabled = !state.busy)
-    val suggestions = remember(value) { zones.asSequence().filter { value.isBlank() || it.contains(value, ignoreCase = true) }
-        .filter { it != value }.take(6).toList() }
-    for (zone in suggestions) SettingsGhost(zone, { controller.change("timezone", zone) }, enabled = !state.busy)
+    val zones = remember { (ZoneId.getAvailableZoneIds() + ZoneId.systemDefault().id + "UTC").sorted() }
+    val value = state.atomicValues["timezone"] ?: state.values["timezone"].orEmpty()
+    val title = strings.text("时区", "Timezone")
+    var choosing by remember { mutableStateOf(false) }
+    SettingsBookRow(title, value, { choosing = true }, Modifier.testTag("settings_timezone"), !state.busy && !state.conflict)
+    if (choosing) AlertDialog(onDismissRequest = { choosing = false }, title = { Text(title) }, text = {
+        LazyColumn(Modifier.heightIn(max = 360.dp), state = rememberLazyListState(zones.indexOf(value).coerceAtLeast(0))) {
+            items(zones, key = { it }) { zone ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
+                    choosing = false
+                    if (zone != value) controller.saveAtomic("timezone", zone)
+                }, verticalAlignment = Alignment.CenterVertically) { Text(zone, color = MoeriseColors.Ink) }
+            }
+        }
+    }, confirmButton = {}, dismissButton = { TextButton({ choosing = false }) { Text(strings.text("关闭", "Close")) } })
 }
 
 @Composable
 private fun SettingsReview(controller: SettingsController, state: SettingsUiState, strings: Strings, edit: (String) -> Unit) {
     SettingsSection(strings.text("每日回顾", "Daily review")) {
         SettingsSummary(strings.text("回顾规则", "Review rules"), strings.text("${state.values["review.count"]} 条",
-            "${state.values["review.count"]} notes"), strings) { edit("review") }
+            "${state.values["review.count"]} notes")) { edit("review") }
         val kind = (state.atomicValues["channel.kind"] ?: state.values["channel.kind"]).orEmpty()
         SettingsCheckbox(controller, state, "notifications.enabled", strings.text("开启回顾推送", "Enable review delivery"),
             enabled = kind != "none", atomic = true,
             hint = if (kind == "none") strings.text("请先选择定时推送渠道。", "Choose a scheduled delivery channel first.") else "")
         val haptic = rememberMoeriseHaptic()
-        SettingsRow(strings.text("定时回顾发往", "Send scheduled reviews to")) {
-            SettingsSelect(kind, channelChoices(strings), strings.text("定时回顾发往", "Send scheduled reviews to"),
-                enabled = !state.conflict, tag = "settings_channel_kind") {
-                haptic(); controller.saveAtomic("channel.kind", it)
-            }
+        SettingsSelect(kind, channelChoices(strings), strings.text("定时回顾发往", "Send scheduled reviews to"),
+            enabled = !state.conflict, tag = "settings_channel_kind", bookRow = true) {
+            haptic(); controller.saveAtomic("channel.kind", it)
         }
+        HorizontalDivider(color = MoeriseColors.Line)
         val target = when (kind) {
             "telegram" -> state.values["channel.destination"]
             "feishu-app" -> state.values["channel.user_open_id"]
@@ -279,7 +276,7 @@ private fun SettingsReview(controller: SettingsController, state: SettingsUiStat
         }?.takeIf { it.isNotBlank() } ?: state.snapshot.settingsObject("channel_status").settingsObject(kind).settingsText("peer")
         if (!target.isNullOrBlank()) SettingsHint(strings.text("接收会话：$target", "Receiving chat: $target"))
         else if (kind !in setOf("none", "feishu-webhook")) SettingsHint(strings.text("等待建立私聊", "Waiting for a private chat"))
-        SettingsSummary(strings.text("推送时段", "Delivery times"), state.times.joinToString(strings.text("、", ", ")), strings) { edit("times") }
+        SettingsSummary(strings.text("推送时段", "Delivery times"), state.times.joinToString(strings.text("、", ", "))) { edit("times") }
     }
 }
 
@@ -343,7 +340,7 @@ private fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () ->
     SettingsSection(strings.text("检索", "Search")) {
         SettingsSummary(strings.text("向量模型", "Embedding model"),
             if (state.values["embedding.enabled"] == "true") state.values["embedding.model"].orEmpty()
-            else strings.text("已关闭", "Disabled"), strings, edit)
+            else strings.text("已关闭", "Disabled"), edit)
         val models = state.models
         val building = models.settingsObject("vector_index").settingsObject("building")
         val indexState = models.settingsText("index_status")
@@ -482,7 +479,7 @@ private fun SettingsChannels(state: SettingsUiState, strings: Strings, edit: (St
             val detail = listOf(channelLabel(status.settingsText("state") ?: if (configured) "configured" else "disabled", strings),
                 channelLabel(status.settingsText("detail"), strings), status.settingsText("peer").orEmpty())
                 .filter { it.isNotBlank() }.joinToString(strings.text("、", ", "))
-            SettingsSummary(channelLabel(kind, strings), detail, strings) { edit(kind) }
+            SettingsSummary(channelLabel(kind, strings), detail) { edit(kind) }
         }
         val telegram = channels.settingsObject("telegram")
         val link = telegram.settingsText("link").orEmpty()
@@ -556,19 +553,23 @@ private fun SettingsHistory(controller: SettingsController, state: SettingsUiSta
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MoeriseColors.Surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MoeriseColors.CardBorder),
-    ) {
-        Column(Modifier.padding(start = 18.dp, top = 14.dp, end = 18.dp, bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             Text(
-                title, style = MaterialTheme.typography.titleMedium, color = MoeriseColors.Ink,
+                title, style = MaterialTheme.typography.labelMedium, color = MoeriseColors.InkColophon,
                 modifier = Modifier.padding(bottom = 4.dp).semantics { heading() },
             )
             content()
         }
+}
+
+@Composable
+private fun SettingsBookRow(label: String, value: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
+        Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Muted,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End)
+        WebIcon(WebIcon.ChevronRight, modifier = Modifier.size(14.dp), tint = MoeriseColors.Muted)
     }
 }
 
@@ -764,36 +765,44 @@ private fun SettingsSelect(
     enabled: Boolean,
     tag: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
+    bookRow: Boolean = false,
     onSelect: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(enabled) { if (!enabled) expanded = false }
     Box(modifier) {
-        Surface(
-            color = MoeriseColors.Surface,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder),
-            modifier = Modifier.fillMaxWidth().testTag(tag)
-                .onFocusChanged { focused = it.hasFocus }
-                .semantics { contentDescription = label }
-                .clickable(enabled = enabled, role = Role.Button) { expanded = true },
-        ) {
-            Row(
-                Modifier.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (bookRow) {
+            SettingsBookRow(
+                label, options.firstOrNull { it.first == value }?.second ?: value,
+                { expanded = true }, Modifier.testTag(tag), enabled,
+            )
+        } else {
+            Surface(
+                color = MoeriseColors.Surface,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder),
+                modifier = Modifier.fillMaxWidth().testTag(tag)
+                    .onFocusChanged { focused = it.hasFocus }
+                    .semantics { contentDescription = label }
+                    .clickable(enabled = enabled, role = Role.Button) { expanded = true },
             ) {
-                Text(
-                    options.firstOrNull { it.first == value }?.second ?: value,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
-                    modifier = Modifier.weight(1f),
-                )
-                WebIcon(
-                    WebIcon.ChevronRight, modifier = Modifier.size(16.dp).rotate(90f),
-                    tint = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
-                )
+                Row(
+                    Modifier.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        options.firstOrNull { it.first == value }?.second ?: value,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
+                        modifier = Modifier.weight(1f),
+                    )
+                    WebIcon(
+                        WebIcon.ChevronRight, modifier = Modifier.size(16.dp),
+                        tint = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
+                    )
+                }
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },

@@ -6,6 +6,7 @@ import org.robolectric.annotation.Config
 
 import io.github.fermin214.moerise.domain.*
 import io.github.fermin214.moerise.presentation.TimelineController
+import io.github.fermin214.moerise.presentation.firstLocalTimelinePage
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.nio.file.Files
@@ -44,15 +45,94 @@ class TimelineRecoveryTest {
             assertEquals(2, reads)
 
             canRead = false
-            timeline.hideAccountData()
+            timeline.reset(null)
             timeline.refreshProjection()
-            timeline.readCache()
+            timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
             timeline.more()
             assertTrue(timeline.state.value.notes.isEmpty())
             assertEquals(2, reads)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun firstLocalPageDistinguishesUnknownFromEmptyAndPagesThroughLegacyCacheOffline() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-timeline-startup-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val account = "https://notes.example\u0000one\u0000users/owner"
+        val timeline = TimelineController({ repo }, { null }, scope)
+        fun notes(count: Int) = List(count) { index -> Note("one", "memos/n$index", "$index", "NORMAL", "hash-$index") }
+        try {
+            timeline.reset(account)
+            timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
+            assertFalse(timeline.state.value.fresh)
+            assertTrue(timeline.state.value.notes.isEmpty())
+
+            val cached = notes(45)
+            repo.cache(account, NotePage(cached, "server-only-token"))
+            timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
+            assertEquals(cached.take(20), timeline.state.value.notes)
+            assertTrue(timeline.state.value.canPageOffline)
+            timeline.more()
+            assertEquals(cached.take(40), timeline.state.value.notes)
+            timeline.more()
+            assertEquals(cached, timeline.state.value.notes)
+            assertFalse(timeline.state.value.canPageOffline)
+            assertTrue(timeline.state.value.nextPageToken.isEmpty())
+
+            timeline.reset(account)
+            db.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+            timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
+            assertTrue(timeline.state.value.fresh)
+            assertTrue(timeline.state.value.notes.isEmpty())
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aSingleNoteWriteThatEmptiesTheLegacySnapshotDoesNotConfirmAnEmptyTimelineOnColdStart() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-timeline-write-startup-").toFile()
+        val path = folder.resolve("data.sqlite3").absolutePath
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val account = "https://notes.example\u0000one\u0000users/owner"
+        val note = Note("one", "memos/a", "A", "NORMAL", "hash")
+        suspend fun withRepository(test: suspend (NoteRepository) -> Unit) {
+            val db = testDatabase(path)
+            try { test(NoteRepository(db)) }
+            finally { db.close() }
+        }
+        try {
+            for (archive in listOf(true, false)) {
+                withRepository { repo ->
+                    repo.recordLocalNote(account, note)
+                    repo.cache(account, NotePage(listOf(note), "more-on-server"))
+                    if (archive) {
+                        val action = repo.prepareStateAction(account, note, "ARCHIVED")
+                        repo.settleStateAction(action, note.copy(state = "ARCHIVED", sourceHash = "archived"))
+                    } else {
+                        val action = repo.prepareDeletion(account, note.name, "{}")
+                        repo.finishAction(action, null, note.name)
+                    }
+                }
+                withRepository { repo ->
+                    assertEquals(NotePage(emptyList()), repo.snapshot(account))
+                    assertFalse(repo.isNotesSynced(account))
+                    val timeline = TimelineController({ repo }, { null }, scope)
+                    timeline.reset(account)
+                    timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
+                    assertTrue(timeline.state.value.notes.isEmpty())
+                    assertFalse(timeline.state.value.fresh)
+                }
+            }
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
             folder.deleteRecursively()
         }
     }

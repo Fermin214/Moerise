@@ -135,12 +135,16 @@ class SessionPreferencesTest {
                 arrived.complete(Unit); release.await()
                 return "CHINESE"
             }
-            override suspend fun write(key: String, value: String?) {
-                if (key == "ui-language" && failWrite.get()) throw java.io.IOException("storage unavailable")
-                if (key == "ui-language") saved = value
+            override suspend fun write(key: String, value: String?) = error("Legacy preferences are read only")
+        }
+        val store = object : io.github.fermin214.moerise.presentation.UiLanguageStore {
+            override fun read() = null
+            override fun write(language: UiLanguage) {
+                if (failWrite.get()) throw java.io.IOException("storage unavailable")
+                saved = language.name
             }
         }
-        val session = SessionController(secrets, false, scope)
+        val session = SessionController(secrets, false, scope, languageStore = store)
         try {
             withTimeout(10_000) { arrived.await() }
             withContext(dispatcher) { session.language(UiLanguage.ENGLISH) }

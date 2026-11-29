@@ -1,12 +1,10 @@
 package io.github.fermin214.moerise.presentation
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,8 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
@@ -46,6 +42,7 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -62,6 +59,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.fermin214.moerise.R
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.Note
 import kotlinx.coroutines.delay
@@ -75,7 +73,7 @@ import kotlinx.serialization.json.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
+fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, onHomeReady: () -> Unit = {}) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val leaveWriting: () -> Unit = {
@@ -98,6 +96,7 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
     val noteEditors by mobile.noteEditors.collectAsState()
     val composerOpen by mobile.composerOpen.collectAsState()
     val restoredEditors by mobile.restoredEditors.collectAsState()
+    val localScreen by mobile.localScreen.collectAsState()
     val home by mobile.timeline.state.collectAsState()
     val archive by mobile.archive.state.collectAsState()
     val homeNote by mobile.homeNote.state.collectAsState()
@@ -211,24 +210,29 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
     val writing = composerReady && (composerOpen || editingEntry != null)
     val capsuleVisible = page == "home" && composerReady
     val capsuleEnabled = capsuleVisible && !writing && !drawerVisible && conflictKey == null && logout == null
-    val bottomAction = updateTransition(snackbar.currentSnackbarData, label = "bottom action")
-    val capsuleInteractive = capsuleEnabled && bottomAction.currentState == null &&
-        bottomAction.targetState == null && !bottomAction.isRunning
-    val latestCapsuleInteractive by rememberUpdatedState(capsuleInteractive)
+    val canDraw = !connection.loading && (account == null || connection.needsLogin || localScreen == account)
+    val firstContent = canDraw && (account == null || connection.needsLogin || page == "connect" ||
+        page == "home" && !filtered && (entries.isNotEmpty() || home.fresh))
     var homeReported by remember(account) { mutableStateOf(false) }
-    LaunchedEffect(account, composerReady) {
-        if (composerReady) {
-            withFrameNanos { }; withFrameNanos { }
-            mobile.timelineFrameReady(account)
-        }
+    var initialListDrawn by remember(account) { mutableStateOf(false) }
+    var savedEcho by remember(account, page) { mutableIntStateOf(0) }
+    var echoVisible by remember(account, page) { mutableStateOf(false) }
+    var revealSaved by remember(account) { mutableStateOf<String?>(null) }
+    val latestUnfilteredHome by rememberUpdatedState(page == "home" && !filtered)
+    val saveHaptic = rememberMoeriseHaptic()
+    LaunchedEffect(account, page, savedEcho) {
+        if (savedEcho == 0) return@LaunchedEffect
+        echoVisible = true
+        delay(1000)
+        echoVisible = false
     }
-    LaunchedEffect(account, capsuleInteractive) {
-        if (account != null && capsuleInteractive && !homeReported) {
-            withFrameNanos { }; withFrameNanos { }
-            if (latestCapsuleInteractive && mobile.isHomeCapsuleAvailable(account)) {
-                homeReported = true
-                onHomeReady()
+    LaunchedEffect(newTimelineKey, entries, revealSaved) {
+        if (revealSaved != null && newTimelineKey == revealSaved && entries.any { it.key == revealSaved }) {
+            if (page == "home" && !filtered) {
+                withFrameNanos { }
+                if (reducedMotion) homeScroll.scrollToItem(0) else homeScroll.animateScrollToItem(0)
             }
+            revealSaved = null
         }
     }
     val openComposer: (() -> Unit)? = if (composerReady && page in setOf("archive", "review", "walk")) {
@@ -265,7 +269,7 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
         if (drawer.visible) drawer.close()
     }
     val tagFromReading: (String) -> Unit = { tag -> showFilter(SearchQuery(tags = setOf(tag)), "home") }
-    fun startWalk(note: Note) { navigate("walk"); mobile.walk.start(note.name) }
+    fun startWalk(note: Note) { mobile.walk.start(note.name); navigate("walk") }
     LaunchedEffect(homeNote.name) {
         if (homeNote.name != null) {
             page = "home"
@@ -346,20 +350,26 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
                 }
             ) {
                 Surface(Modifier.fillMaxSize().platformTestTags(), color = MoeriseColors.Paper) {
-                    Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().then(if (canDraw) Modifier.onGloballyPositioned {
+                        if (firstContent) onFirstScreenReady()
+                        if (account != null && composerReady && page == "home") {
+                            mobile.timelineFrameReady(account)
+                            if (firstContent && !initialListDrawn) initialListDrawn = true
+                        }
+                    } else Modifier)) {
                     when {
-                        connection.loading -> Box(Modifier.safeDrawingPadding().padding(24.dp)) { CircularProgressIndicator() }
-                        account == null || page == "connect" -> ConnectionScreen(session, strings) { page = "home" }
+                        !canDraw -> Unit
+                        account == null || connection.needsLogin || page == "connect" -> ConnectionScreen(session, strings) { page = "home" }
                         page == "settings" -> SettingsScreen(mobile, strings, onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen })
                         page in setOf("review", "walk") -> DiscoveryScreen(page, mobile, strings, onMenu = ::openDrawer,
                             onSearch = { searchOpen = !searchOpen }, onWalk = ::startWalk,
-                            onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading)
+                            onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading, composerEcho = echoVisible)
                         page == "map" -> StarMapScreen(mobile, strings, mapNotesScroll,
                             onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen }, onTag = tagFromReading)
                         else -> Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().testTag("home")) {
                             WebToolbar(strings, onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen },
                                 syncStatus = sync.status, onSync = { if (sync.status == SyncStatus.SIGN_IN) navigate("connect") else mobile.synchronize() },
-                                onCompose = openComposer)
+                                onCompose = openComposer, composerEcho = echoVisible)
                             PullToRefreshBox(isRefreshing = if (filtered) searchRefreshing else timeline.refreshing || manualSync,
                                 onRefresh = {
                                     if (filtered) { searchRefreshing = true; mobile.search.search() }
@@ -370,7 +380,7 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
                                 LazyColumn(Modifier.fillMaxHeight().widthIn(max = 800.dp).fillMaxWidth().testTag("${page}_timeline"),
                                     state = timelineScroll,
                                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp,
-                                        bottom = if (page == "home") 92.dp else 24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                        bottom = if (page == "home") 8.dp else 24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                     if (page == "archive") item { Text(strings.text("归档", "Archive"),
                                         style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("archive_page")) }
                                     if (query.tags.isNotEmpty() || query.date.isNotEmpty()) item { WebFilterBar(query, strings) { showFilter(it) } }
@@ -387,7 +397,7 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
                                         }
                                     }
                                     itemsIndexed(if (connection.needsLogin || clearing) emptyList() else entries, key = { _, entry -> entry.key }) { index, entry ->
-                                        Box(if (reducedMotion) Modifier else Modifier.animateItem(
+                                        Box(if (reducedMotion || !initialListDrawn) Modifier else Modifier.animateItem(
                                             fadeInSpec = MoeriseMotion.tactile(),
                                             placementSpec = null,
                                             fadeOutSpec = MoeriseMotion.tactile(),
@@ -465,7 +475,8 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
                                                     if (filtered) mobile.search.search(true) else timelineController.more()
                                                 }
                                             }
-                                            TextButton(onClick = { if (filtered) mobile.search.search(true) else timelineController.more() }, enabled = connection.connected) {
+                                            TextButton(onClick = { if (filtered) mobile.search.search(true) else timelineController.more() },
+                                                enabled = connection.connected || !filtered && timeline.canPageOffline) {
                                             Text(strings.text("加载更多", "Load more"))
                                             }
                                         } else if (entries.isEmpty() && (if (filtered) search.responseMode != null else timeline.fresh)) {
@@ -474,24 +485,24 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
                                     }
                                 }
                             }
+                            if (capsuleVisible) ComposerDock(composer.draft?.content.orEmpty(), echoVisible, strings,
+                                capsuleEnabled, mobile::openComposer, onPlaced = {
+                                    if (account != null && firstContent && capsuleEnabled && !homeReported && mobile.isHomeCapsuleAvailable(account)) {
+                                        homeReported = true
+                                        onHomeReady()
+                                    }
+                                })
                         }
                     }
-                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding().imePadding(),
-                        contentAlignment = Alignment.BottomCenter) {
-                        if (capsuleVisible && (bottomAction.currentState == null || bottomAction.targetState == null)) {
-                            Box(Modifier.fillMaxWidth().height(88.dp).testTag("compose_feather")
-                                .background(Brush.verticalGradient(0f to Color.Transparent, .65f to MoeriseColors.ScrollPaper)))
-                        }
-                        Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 560.dp).fillMaxWidth()) {
-                            bottomAction.AnimatedContent(transitionSpec = {
-                                if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                                else fadeIn(tween(120, delayMillis = 90)) togetherWith fadeOut(tween(90))
-                            }) { data ->
-                                when {
-                                    data != null -> MobileSnackbar(data)
-                                    capsuleVisible -> ComposerCapsule(composer.draft?.content.orEmpty(), strings, capsuleEnabled, mobile::openComposer)
-                                }
-                            }
+                    Box(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().imePadding()
+                        .padding(horizontal = 16.dp).padding(bottom = if (capsuleVisible) 60.dp else 12.dp)
+                        .widthIn(max = 560.dp).fillMaxWidth()) {
+                        val data = snackbar.currentSnackbarData
+                        AnimatedVisibility(data != null, enter = fadeIn(tween(if (reducedMotion) 80 else 120)),
+                            exit = fadeOut(tween(if (reducedMotion) 80 else 90))) {
+                            val last = remember { mutableStateOf(data) }
+                            SideEffect { if (data != null) last.value = data }
+                            (data ?: last.value)?.let { MobileSnackbar(it) }
                         }
                     }
                     }
@@ -518,7 +529,17 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
                     key(draft.id) {
                         NoteComposerSheet(state.copy(error = state.error ?: localError), active, mobile.filterReads, strings, pickAttachments, filterRevision,
                             editorId, onConflict = { conflictKey = editorId ?: draft.id },
-                            onSave = { if (editorId == null) mobile.saveComposer() else mobile.saveNote(editorId) },
+                            onSave = {
+                                if (editorId == null) {
+                                    val reveal = latestUnfilteredHome && homeScroll.firstVisibleItemIndex == 0
+                                    mobile.saveComposer { result ->
+                                        if (result == SaveOutcome.COMMITTED) {
+                                            saveHaptic()
+                                            if (reveal && latestUnfilteredHome) revealSaved = mobile.newTimelineKey.value else savedEcho++
+                                        }
+                                    }
+                                } else mobile.saveNote(editorId)
+                            },
                             onClose = { if (editorId == null) mobile.closeComposer() else mobile.finishEditing(editorId) })
                     }
                 }
@@ -538,15 +559,22 @@ fun MoeriseApp(mobile: MobileController, onHomeReady: () -> Unit = {}) {
 }
 
 @Composable
-private fun ComposerCapsule(draft: String, strings: Strings, enabled: Boolean, onClick: () -> Unit) {
+private fun ComposerDock(draft: String, saved: Boolean, strings: Strings, enabled: Boolean, onClick: () -> Unit, onPlaced: () -> Unit) {
     val preview = draft.lineSequence().firstOrNull { it.isNotBlank() }
-    Surface(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("compose_capsule"),
-        shape = RoundedCornerShape(24.dp), color = MoeriseColors.Surface, border = BorderStroke(1.dp, MoeriseColors.Line),
-        shadowElevation = 2.dp) {
-        Box(Modifier.padding(horizontal = 15.dp), contentAlignment = Alignment.CenterStart) {
-            Text(preview ?: strings.text("今天想到了什么……", "What came to mind today…"),
-                color = if (preview == null) MoeriseColors.InkColophon else MoeriseColors.Ink,
+    Column(Modifier.fillMaxWidth().background(MoeriseColors.ScrollPaper), horizontalAlignment = Alignment.CenterHorizontally) {
+        HorizontalDivider(color = MoeriseColors.Line)
+        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().height(51.dp).testTag("compose_capsule")
+            .then(if (enabled) Modifier.onGloballyPositioned { onPlaced() } else Modifier)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.animation.Crossfade(saved, Modifier.weight(1f), animationSpec = tween(80), label = "saved echo") { echo ->
+                Text(if (echo) strings.text("已记录", "Saved") else preview ?: strings.text("此刻……", "Right now…"),
+                    color = if (echo || preview == null) MoeriseColors.InkColophon else MoeriseColors.Ink,
+                    modifier = if (echo) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+            }
+            Box(Modifier.size(32.dp).background(MoeriseColors.Accent, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                WebIcon(WebIcon.Plus, null, Modifier.size(18.dp), tint = MoeriseColors.OnAccent)
+            }
         }
     }
 }
@@ -596,11 +624,13 @@ private fun NoteComposerSheet(state: EditorUiState, controller: EditorController
     val dismiss: () -> Unit = {
         if (!state.busy && !state.importing) onClose()
     }
+    val reducedMotion = LocalReducedMotion.current
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         val palette = MoeriseColors
         SideEffect {
             window?.setDimAmount(0f)
+            window?.setWindowAnimations(if (reducedMotion) 0 else R.style.Moerise_ComposerWindowAnimation)
             window?.applyMoeriseTheme(palette.dark, dialog = true)
         }
         val focus = LocalFocusManager.current
@@ -738,12 +768,12 @@ private fun SheetEditor(
                     WebIcon(WebIcon.Hash, strings.text("添加标签", "Add tag"), tint = MoeriseColors.Muted)
                 }
                 Spacer(Modifier.weight(1f))
-                WebSecondaryAction(strings.text("取消", "Cancel"), onClick = onCancel, enabled = !state.busy && !state.importing,
-                    modifier = Modifier.testTag(cancelTag))
+                TextButton(onClick = onCancel, enabled = !state.busy && !state.importing, modifier = Modifier.testTag(cancelTag),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Muted)) { Text(strings.text("取消", "Cancel")) }
                 Spacer(Modifier.width(8.dp))
                 if (draft.conflictJson != null) {
                     WebAction(strings.text("处理冲突", "Resolve conflict"), onClick = { leaveWriting(); onConflict() })
-                } else WebAction(strings.text("保存", "Save"), onClick = { haptic(); onSave() },
+                } else WebAction(strings.text("保存", "Save"), onClick = { if (editorId != null) haptic(); onSave() },
                     modifier = Modifier.testTag(saveTag), enabled = canSave)
             }
         }
@@ -767,7 +797,7 @@ private fun SheetEditor(
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
                             onCancel(); true
                         } else if (it.type == KeyEventType.KeyDown && it.key == Key.Enter &&
-                            (it.isCtrlPressed || it.isMetaPressed) && canSave) { haptic(); onSave(); true } else false
+                            (it.isCtrlPressed || it.isMetaPressed) && canSave) { if (editorId != null) haptic(); onSave(); true } else false
                     }.focusRequester(editorFocus).onFocusChanged { focused = it.isFocused }.semantics {
                         contentDescription = strings.text("写点什么", "Write a note")
                 },
@@ -777,7 +807,7 @@ private fun SheetEditor(
                 decorationBox = { input ->
                     Box(Modifier.testTag(if (draft.content.isEmpty()) "${editorTag}_empty" else "${editorTag}_filled")) {
                         if (draft.content.isEmpty()) Text(
-                            strings.text("今天想到了什么……", "What came to mind today…"),
+                            strings.text("此刻……", "Right now…"),
                             color = MoeriseColors.InkColophon, style = MaterialTheme.typography.bodyLarge,
                         )
                         input()

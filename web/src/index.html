@@ -115,7 +115,8 @@
           <p id="capability" class="sub" hidden></p>
           <form id="composer" class="card composer" aria-label="新建笔记" data-i18n-aria-label="新建笔记">
             <label class="sr" for="content" data-i18n="写点什么">写点什么</label>
-            <textarea id="content" name="content" rows="3" placeholder="今天想到了什么……" data-i18n-placeholder="今天想到了什么……"></textarea>
+            <textarea id="content" name="content" rows="3" placeholder="此刻……" data-i18n-placeholder="此刻……"></textarea>
+            <span id="composer-status" role="status"></span>
             <div id="draft-attachments" class="attachment-list"></div>
             <div class="bar"><div class="composer-tools"><button id="add-attachment" class="btn" type="button" aria-label="添加附件" data-i18n-aria-label="添加附件"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button><input id="attachment-input" class="sr" type="file" multiple tabindex="-1"></div><button id="save" class="save" type="submit" data-i18n="保存">保存<small>Ctrl ↵</small></button></div>
             <p id="save-error" class="error" role="alert" hidden></p>

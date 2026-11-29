@@ -177,6 +177,8 @@ class MobileController(
     val editing = mutableEditing.asStateFlow()
     private val editorRestoreFinished = MutableStateFlow<String?>(null)
     val restoredEditors = editorRestoreFinished.asStateFlow()
+    private val mutableLocalScreen = MutableStateFlow<String?>(null)
+    val localScreen = mutableLocalScreen.asStateFlow()
     private val editorFrameAccount = MutableStateFlow<String?>(null)
     private val mutableClearing = MutableStateFlow(false)
     val clearing = mutableClearing.asStateFlow()
@@ -242,10 +244,6 @@ class MobileController(
     }
 
     init {
-        scope.launch {
-            try { repository().resumeAttachmentRemovals() }
-            catch (error: Exception) { if (error is CancellationException) throw error }
-        }
         session.onRequestFailure = { started, error ->
             privacy.record("request_error", usageResult(error), started, if (inForeground) "user" else "background", error)
         }
@@ -258,15 +256,18 @@ class MobileController(
         }
         scope.launch {
             var previousAccount: String? = null
-            session.state.map { it.profile?.accountKey }.distinctUntilChanged().collectLatest { key ->
-                val switched = previousAccount != null && key != null && previousAccount != key
-                previousAccount = key
+            var cacheCleanup: Job? = null
+            session.state.map { it.profile?.accountKey to it.needsLogin }.distinctUntilChanged().collectLatest { (account, rejected) ->
+                val key = account.takeUnless { rejected }
+                val switched = previousAccount != null && account != null && previousAccount != account
+                previousAccount = account
                 mutableNewTimelineKey.value = null
                 leaveWriting()
                 filterSource.value = "NORMAL"
                 filterReads.clear(); sidebar.clear()
                 if (logoutState.value?.account != key) mutableLogout.value = null
                 editorRestoreFinished.value = null
+                mutableLocalScreen.value = null
                 editorFrameAccount.value = null
                 timeline.reset(key)
                 archive.reset(key)
@@ -278,9 +279,23 @@ class MobileController(
                 homeNote.clear()
                 noteActions.clear()
                 stateActions.clear()
+                if (rejected && account != null) cacheCleanup = scope.launch { repository().clearCache(account) }
                 closeEditors()
                 if (switched) clearDownloadsAfterSessionChange()
-                restoreEditors(key)
+                if (key == null) restoreEditors(null)
+                else if (accountVisible(key)) coroutineScope {
+                    cacheCleanup?.join()
+                    if (!accountVisible(key)) return@coroutineScope
+                    val (draft, page) = session.takePreloadedHome(key) ?: (null to null)
+                    val editorReady = async { restoreEditors(key, draft) }
+                    try { timeline.acceptStartup(key, page ?: withContext(Dispatchers.IO) { repository().firstLocalTimelinePage(key) }) }
+                    catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        timeline.startupFailure(key)
+                    }
+                    editorReady.await()
+                    if (accountVisible(key)) mutableLocalScreen.value = key
+                }
             }
         }
         scope.launch {
@@ -328,22 +343,14 @@ class MobileController(
             }
         }
         scope.launch {
-            editorFrameAccount.filterNotNull().collectLatest { key ->
-                if (key == session.state.value.profile?.accountKey && !clearing.value) runCatching { timeline.readCache() }
-            }
-        }
-        scope.launch {
             combine(
                 session.state.map { Triple(it.profile, it.connected, it.needsLogin) }.distinctUntilChanged(),
                 combine(editor.state, editorFrameAccount) { editor, frame ->
                     editor.accountKey.takeIf { editor.draft != null && it == frame }
                 }.distinctUntilChanged(),
             ) { connection, ready -> connection to ready }.collect { (connection, ready) ->
-                if (connection.third) { filterReads.clear(); sidebar.clear(); timeline.hideAccountData(); archive.hideAccountData(); search.clear(); review.clear(); walk.clear(); stars.clear(); settings.clear(); homeNote.clear(); noteActions.clear(); stateActions.clear() }
-                else if (!clearing.value) {
-                    timeline.revealAccountData(); archive.revealAccountData()
-                    if (connection.second && connection.first?.accountKey == ready && ready != null) refreshTimelines()
-                }
+                if (!connection.third && !clearing.value && connection.second && connection.first?.accountKey == ready && ready != null)
+                    refreshTimelines()
                 if (connection.first?.stargazingEnabled == false) stars.clear()
                 updateDiscovery()
             }
@@ -475,7 +482,7 @@ class MobileController(
         else if (homeNote.state.value.name == name) homeNote.checkDeletion()
     }
     fun timelineFrameReady(account: String) {
-        if (account == session.state.value.profile?.accountKey && editor.state.value.accountKey == account && !clearing.value)
+        if (accountVisible(account) && editor.state.value.accountKey == account)
             editorFrameAccount.value = account
     }
 
@@ -608,9 +615,10 @@ class MobileController(
         }.toString())
     }
 
-    private suspend fun restoreEditors(account: String?) = registryLock.withLock {
+    private suspend fun restoreEditors(account: String?, preloaded: RestoredDraft? = null) = registryLock.withLock {
         editorRestoreFinished.value = null
-        editor.open(account)
+        if (preloaded != null && account == session.state.value.profile?.accountKey) editor.adoptDraft(preloaded)
+        else editor.open(account)
         if (account == null || account != session.state.value.profile?.accountKey) return@withLock
         if (editor.state.value.let { it.accountKey == account && it.draft != null }) restoreEditing(account)
         if (account == session.state.value.profile?.accountKey) editorRestoreFinished.value = account

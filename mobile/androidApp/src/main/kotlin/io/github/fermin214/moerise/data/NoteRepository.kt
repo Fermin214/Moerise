@@ -95,6 +95,14 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     }
 
     suspend fun restore(key: String, note: Note? = null): RestoredDraft = transaction {
+        restoreDraft(key, note)
+    }
+
+    internal suspend fun restoreHomeUnlessLoggingOut(key: String): RestoredDraft? = transaction {
+        if (hasPendingLogout(key)) null else restoreDraft(key, null)
+    }
+
+    private suspend fun restoreDraft(key: String, note: Note?): RestoredDraft {
         recoverOnce(key)
         val slot = note?.name ?: "home"
         val existing = db.dao().draftForSlot(key, slot)
@@ -115,7 +123,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             }
         }
         db.dao().putDraft(draft)
-        RestoredDraft(draft, pending)
+        return RestoredDraft(draft, pending)
     }
 
     suspend fun persist(draft: DraftEntity) { db.dao().putDraft(draft) }

@@ -25,7 +25,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
@@ -466,7 +465,7 @@ class AndroidUiRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun walkRoomDirectoryOpensLongFirstNoteAtTopWithFixedActionsAndDateFooter() {
+    fun walkReadsLocalNotesAndUsesTheOneTimeImmersiveHint() {
         createHost()
         val folder = Files.createTempDirectory("moerise-walk-directory").toFile()
         val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
@@ -492,7 +491,7 @@ class AndroidUiRegressionTest {
         try {
             val mobile = MobileController(session, { repository }, scope)
             waitForMainCondition("the cached account is restored") { session.state.value.profile != null && !session.state.value.loading }
-            compose.runOnIdle { mobile.page("walk") }
+            compose.runOnIdle { mobile.walk.start("memos/missing"); mobile.page("walk") }
             compose.runOnUiThread {
                 host.get().setContent {
                     MoeriseTheme {
@@ -502,57 +501,86 @@ class AndroidUiRegressionTest {
                     }
                 }
             }
-            waitForMainCondition("Room supplies six priority-ranked candidates") { mobile.walk.state.value.floaters.size == 6 }
-            assertEquals(listOf("body-3", "body-2", "body-1", "long", "file-6", "file-5"),
-                mobile.walk.state.value.floaters.map { it.name.substringAfter('/') })
-            assertEquals(4, compose.onAllNodes(hasTestTagPrefix("walk_floater_")).fetchSemanticsNodes().size)
-            compose.onNodeWithTag("walk_end").assertDoesNotExist()
-            val start = compose.onNodeWithTag("walk_start")
-            val firstRow = compose.onNodeWithTag("walk_floater_memos/body-3")
-            val lastRow = compose.onNodeWithTag("walk_floater_memos/long")
-            firstRow.assert(hasContentDescription("Start from this note: Substantive body 3 snake_case"))
-            assertTrue(firstRow.getUnclippedBoundsInRoot().top >= start.getUnclippedBoundsInRoot().bottom + 20.dp)
-            assertEquals(firstRow.getUnclippedBoundsInRoot().left, lastRow.getUnclippedBoundsInRoot().left)
-            assertEquals(firstRow.getUnclippedBoundsInRoot().width, lastRow.getUnclippedBoundsInRoot().width)
-            lastRow.performScrollTo().performClick()
+            waitForMainCondition("an unavailable local seed is reported") { mobile.walk.state.value.seedUnavailable }
+            val newPath = compose.onNodeWithTag("walk_new")
+            newPath.assertIsDisplayed().performClick()
+            waitForMainCondition("a random local note opens") { mobile.walk.state.value.history.size == 1 }
+            compose.runOnIdle { mobile.walk.start(candidate.name) }
             waitForMainCondition("the selected long note opens") { mobile.walk.state.value.result?.item?.note?.name == candidate.name }
+            compose.onNodeWithTag("walk_start").assertDoesNotExist()
             val intro = compose.onNodeWithText("Long first note, paragraph 1")
             intro.assertIsDisplayed()
-            assertTrue(intro.getUnclippedBoundsInRoot().top < 155.dp)
-            val stop = compose.onNodeWithTag("walk_end")
-            val fixed = stop.getUnclippedBoundsInRoot()
-            assertButtonPalette(stop, LightMoerisePalette.Surface, LightMoerisePalette.Line)
-            val open = compose.onNodeWithTag("discovery_open")
-            open.performScrollTo().assertIsDisplayed().assertTextEquals("View on home")
-            assertTrue(open.getUnclippedBoundsInRoot().height >= 44.dp)
-            compose.onNodeWithText("2026-11-15").assertIsDisplayed()
-            compose.onNodeWithText("2026-11-15 10:00").assertDoesNotExist()
-            assertEquals(fixed, stop.getUnclippedBoundsInRoot())
+            val fixed = newPath.getUnclippedBoundsInRoot()
+            compose.onNodeWithTag("discovery_date").performScrollTo().assertIsDisplayed().assertTextEquals("Nov 15, 2026")
+            assertEquals(fixed, newPath.getUnclippedBoundsInRoot())
             compose.onNodeWithTag("walk_next").performClick()
-            waitForMainCondition("the next note retains the previous note as its trail") { mobile.walk.state.value.previous?.name == candidate.name }
-            compose.onNodeWithText("↑").assertIsDisplayed()
-            compose.onNodeWithText(walkSummaryBody(longBody, emptyList()).let(::limitWalkSummary)).assertIsDisplayed()
-            assertEquals(fixed, stop.getUnclippedBoundsInRoot())
-            stop.performClick().assertDoesNotExist()
-            runBlocking {
-                for (index in 1..20) repository.recordLocalNote(account, candidate.copy(
-                    name = "memos/tag-only-$index", content = "#日记", tags = listOf("日记"),
-                    createTime = "2026-11-17T00:00:00Z"))
-            }
-            compose.runOnIdle { mobile.walk.retryFloaters() }
-            waitForMainCondition("the latest twenty notes leave the offline directory empty") {
-                mobile.walk.state.value.floaters.isEmpty() && mobile.walk.state.value.hasLocalNotes
-            }
-            compose.onNodeWithText("Start from a note").assertDoesNotExist()
-            start.assertIsEnabled().performClick()
-            waitForMainCondition("offline random start still reads a local note") { mobile.walk.state.value.result?.path?.size == 1 }
-            compose.onNodeWithTag("walk_next").assertIsEnabled().performClick()
-            waitForMainCondition("offline continue still reads another local note") { mobile.walk.state.value.result?.path?.size == 2 }
+            waitForMainCondition("walk advances to step two") { mobile.walk.state.value.cursor == 1 }
+            val reading = compose.onNodeWithTag("reading_page")
+            reading.performTouchInput { click(Offset(center.x, 2f)) }
+            compose.onNodeWithTag("immersive_hint").assertIsDisplayed()
+            newPath.assertDoesNotExist()
+            reading.performTouchInput { click(Offset(2f, 2f)) }
+            waitForMainCondition("left edge replays step one") { mobile.walk.state.value.cursor == 0 }
+            compose.onNodeWithTag("immersive_date").assertTextEquals("Nov 15, 2026")
+            compose.onNodeWithTag("immersive_hint").assertDoesNotExist()
+            reading.performTouchInput { click(Offset(center.x, 2f)) }
+            newPath.assertIsDisplayed()
+            reading.performTouchInput { click(Offset(2f, 2f)) }
+            compose.onNodeWithTag("immersive_hint").assertDoesNotExist()
+            reading.performTouchInput { click(Offset(center.x, 2f)) }
+            newPath.performClick()
+            waitForMainCondition("a new walk resets history") { mobile.walk.state.value.history.size == 1 }
         } finally {
             compose.runOnUiThread { session.close(); job.cancel() }
             compose.waitForIdle()
             database.close()
             folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun archiveSaveEchoKeepsTheScrollAndComposerEntry() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-archive-save-").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val secrets = MemorySecrets()
+        val origin = "http://127.0.0.1:1"
+        val account = "$origin\u0000instance\u0000users/owner"
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
+            database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+            for (index in 1..14) repository.recordLocalNote(account, Note("instance", "memos/archive-$index", "Archived note $index",
+                "ARCHIVED", "hash", createTime = "2026-11-26T10:00:00Z"))
+        }
+        val session = SessionController(secrets, true, scope)
+        try {
+            val mobile = MobileController(session, { repository }, scope)
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            waitForMainCondition("the local account is ready") { mobile.localScreen.value == account }
+            compose.onNodeWithTag("open_menu").performClick()
+            compose.onNodeWithTag("nav_archive").performScrollTo().performClick()
+            waitForMainCondition("the archived notes are loaded") { mobile.archive.state.value.notes.size == 14 }
+            val timeline = compose.onNodeWithTag("archive_timeline")
+            val anchor = compose.onNodeWithTag("note_card_memos/archive-10")
+            timeline.performScrollToKey("memos/archive-10")
+            val offset = anchor.getUnclippedBoundsInRoot().top - timeline.getUnclippedBoundsInRoot().top
+            val entry = compose.onNodeWithTag("quick_compose")
+            entry.performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("quick_editor").fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithTag("quick_editor").performTextReplacement("Saved from archive")
+            compose.onNodeWithTag("quick_save").performClick()
+            waitForMainCondition("the archive composer closes after saving") { !mobile.composerOpen.value }
+            compose.onNodeWithTag("quick_compose_echo", useUnmergedTree = true).assertTextEquals("Saved").assertIsDisplayed()
+            assertEquals(offset, anchor.getUnclippedBoundsInRoot().top - timeline.getUnclippedBoundsInRoot().top)
+            entry.performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("quick_editor").fetchSemanticsNodes().size == 1 }
+        } finally {
+            compose.runOnUiThread { session.close(); job.cancel() }
+            compose.waitForIdle()
+            database.close(); folder.deleteRecursively()
         }
     }
 
@@ -588,7 +616,7 @@ class AndroidUiRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun onlineWalkFallbackAndReviewUseTheSameDirectoryAndActionStyles() {
+    fun onlineWalkFallsBackToLocalNotesAndReviewUsesTheFullServiceDate() {
         createHost()
         val folder = Files.createTempDirectory("moerise-online-directory").toFile()
         val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
@@ -599,14 +627,10 @@ class AndroidUiRegressionTest {
         val timezone = "Asia/Hong_Kong"
         val beforeMidnight = "2026-10-29T15:55:00Z"
         val afterMidnight = Instant.parse("2026-10-29T16:05:00Z")
-        assertEquals("2026-10-29", displayNoteDay(beforeMidnight, timezone, english = true))
-        assertEquals("2026-10-30", displayNoteDay(afterMidnight.toString(), timezone, english = true))
-        assertEquals(0L, elapsedNoteDays(beforeMidnight, afterMidnight.toEpochMilli()))
+        assertEquals("Oct 29, 2026", displayNoteDay(beforeMidnight, timezone, english = true))
+        assertEquals("Oct 30, 2026", displayNoteDay(afterMidnight.toString(), timezone, english = true))
         val recent = Note("instance", "memos/recent", "Review first paragraph", "NORMAL", "hash",
             createTime = Instant.ofEpochMilli(epochMillis() - 600_000).toString())
-        val files = (1..6).map { index -> recent.copy(name = "memos/file-$index", content = "",
-            attachments = listOf(CoreJson.parseToJsonElement("""{"filename":"file-$index.pdf"}""") as kotlinx.serialization.json.JsonObject)) }
-        val candidates = files + listOf(recent.copy(name = "memos/short", content = "短句\n#未知"), recent)
         val longReview = recent.copy(name = "memos/long-review", content = (1..32).joinToString("\n\n") { "Review paragraph $it" })
         val review = ReviewBatch("day", "2026-10-30", timezone, listOf(
             ReviewItem(recent.name, recent.sourceHash, recent.createTime, unavailable = false, note = recent),
@@ -614,17 +638,25 @@ class AndroidUiRegressionTest {
             ReviewItem(longReview.name, longReview.sourceHash, longReview.createTime, unavailable = false, note = longReview),
         ))
         val syncAvailable = java.util.concurrent.atomic.AtomicBoolean()
+        val modelsFail = java.util.concurrent.atomic.AtomicBoolean()
+        val advance = java.util.concurrent.atomic.AtomicBoolean()
         val syncedNotes = listOf(recent, recent.copy(name = "memos/synced", content = "Synced while the walk was open"))
+        val third = recent.copy(name = "memos/third", content = "Third walk note")
         val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
                     "/api/app/v1/capabilities" -> MockResponse().setBody("""{"login_methods":["password"],"notes":"ready"}""")
                     "/api/app/v1/session" -> MockResponse().setBody("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"$timezone","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
-                    "/api/app/v1/models" -> MockResponse().setBody("""{"embedding":{"enabled":true,"configured":true}}""")
-                    "/api/app/v1/notes" -> {
-                        if (request.requestUrl?.queryParameter("page_size") == "20" && request.requestUrl?.queryParameter("state") == "NORMAL")
-                            MockResponse().setBody(CoreJson.encodeToString(NotePage(candidates)))
-                        else MockResponse().setResponseCode(400)
+                    "/api/app/v1/models" -> if (modelsFail.get())
+                        MockResponse().setResponseCode(503).setBody("""{"error":{"code":"INDEX_NOT_READY"}}""")
+                    else MockResponse().setBody("""{"embedding":{"enabled":true,"configured":true}}""")
+                    "/api/app/v1/walks/start" -> MockResponse().setResponseCode(503).setBody("""{"error":{"code":"INDEX_NOT_READY"}}""")
+                    "/api/app/v1/walks/next" -> if (!advance.get())
+                        MockResponse().setResponseCode(503).setBody("""{"error":{"code":"INDEX_NOT_READY"}}""")
+                    else {
+                        val path = (CoreJson.parseToJsonElement(request.body.readUtf8()) as kotlinx.serialization.json.JsonObject)["path"]
+                        val visited = (path as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                        MockResponse().setBody(CoreJson.encodeToString(WalkResult("continue", WalkHit(third), visited + third.name, false, emptyList())))
                     }
                     "/api/app/v1/sync/notes" -> if (syncAvailable.get()) {
                         MockResponse().setBody(CoreJson.encodeToString(SyncNotesResponse(
@@ -650,42 +682,49 @@ class AndroidUiRegressionTest {
                     }
                 }
             }
-            waitForMainCondition("online candidates load after the empty Room query") { mobile.walk.state.value.floaters.size == 6 }
-            assertEquals(listOf("memos/recent", "memos/short") + files.take(4).map { it.name },
-                mobile.walk.state.value.floaters.map { it.name })
-            compose.onNodeWithTag("walk_floater_memos/short").assert(hasContentDescription("Start from this note: 短句 #未知"))
-            compose.onNodeWithTag("walk_floater_memos/file-1").assert(hasContentDescription("Start from this note: file-1.pdf"))
-            compose.onNodeWithTag("walk_end").assertDoesNotExist()
-            assertFalse(mobile.walk.state.value.hasLocalNotes)
+            waitForMainCondition("the automatic online request fails") { mobile.walk.state.value.error == "INDEX_NOT_READY" }
+            compose.onNodeWithTag("discovery_retry").assertIsDisplayed()
             val account = requireNotNull(session.state.value.profile).accountKey
             syncAvailable.set(true)
             val sync = compose.runOnUiThread { scope.async { repository.syncNotes(account, requireNotNull(session.core)) } }
             waitForMainCondition("the Room sync finishes") { sync.isCompleted }
             runBlocking { sync.await() }
-            assertFalse(mobile.walk.state.value.hasLocalNotes)
             compose.runOnIdle { session.connectionFailed(account) }
-            waitForMainCondition("an open walk refreshes the newly synced Room notes on disconnect") {
+            waitForMainCondition("an open walk starts from newly synced Room notes on disconnect") {
                 val walk = mobile.walk.state.value
-                walk.offline && walk.hasLocalNotes && walk.floaters.map { it.name }.toSet() == syncedNotes.map { it.name }.toSet()
+                walk.offline && walk.result?.path?.size == 1
             }
-            compose.onNodeWithTag("walk_start").assertIsEnabled().performClick()
-            waitForMainCondition("offline random start uses the synced notes") { mobile.walk.state.value.result?.path?.size == 1 }
             compose.onNodeWithTag("walk_next").assertIsEnabled().performClick()
             waitForMainCondition("offline continue uses the other synced note") {
                 mobile.walk.state.value.result?.path?.toSet() == syncedNotes.map { it.name }.toSet()
             }
+            modelsFail.set(true)
             val reconnect = compose.runOnUiThread { scope.async { session.checkConnection() } }
             waitForMainCondition("the Core session check finishes") { reconnect.isCompleted }
             assertTrue(runBlocking { reconnect.await() })
+            waitForMainCondition("configuration fails without replacing step two") { mobile.walk.state.value.configurationError == "INDEX_NOT_READY" }
+            val path = mobile.walk.state.value.result?.path
+            modelsFail.set(false)
+            compose.onNodeWithTag("discovery_retry").assertIsDisplayed().performClick()
+            waitForMainCondition("the configuration retry succeeds") { !mobile.walk.state.value.configurationLoading && mobile.walk.state.value.configurationError == null }
+            assertEquals(path, mobile.walk.state.value.result?.path)
+            val reading = compose.onNodeWithTag("reading_page")
+            reading.performTouchInput { click(Offset(center.x, 2f)) }
+            compose.onNodeWithTag("immersive_hint").assertIsDisplayed()
+            reading.performTouchInput { click(Offset(width - 2f, 2f)) }
+            waitForMainCondition("the next request fails") { mobile.walk.state.value.error == "INDEX_NOT_READY" }
+            compose.onNodeWithTag("immersive_hint").assertIsDisplayed()
+            assertEquals(1, mobile.walk.state.value.cursor)
+            advance.set(true)
+            reading.performTouchInput { click(Offset(width - 2f, 2f)) }
+            waitForMainCondition("a successful turn advances the cursor") { mobile.walk.state.value.cursor == 2 }
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("immersive_hint").fetchSemanticsNodes().isEmpty() }
             compose.runOnIdle { page.value = "review"; mobile.page("review") }
             waitForMainCondition("the review batch loads") { mobile.review.state.value.batch?.id == review.id }
             val paragraph = compose.onNodeWithText("Review first paragraph")
-            val date = compose.onNodeWithText("Today")
+            val date = compose.onNodeWithTag("discovery_date").assertTextEquals(displayNoteDay(recent.createTime, timezone, true))
             assertTrue(paragraph.getUnclippedBoundsInRoot().bottom < date.getUnclippedBoundsInRoot().top)
-            assertTrue(compose.onNodeWithTag("review_card").getUnclippedBoundsInRoot().bottom -
-                date.getUnclippedBoundsInRoot().bottom in 21.dp..23.dp)
             compose.onNodeWithTag("discovery_open").assertDoesNotExist()
-            assertButtonPalette(compose.onNodeWithTag("review_walk"), LightMoerisePalette.Surface, LightMoerisePalette.Line)
             compose.onNodeWithTag("review_item_1").performClick()
             compose.onNodeWithTag("discovery_open").assertDoesNotExist()
             compose.onNodeWithTag("review_item_2").performClick()
@@ -696,8 +735,8 @@ class AndroidUiRegressionTest {
             val reload = compose.onNodeWithTag("settings_reload")
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("settings_reload").fetchSemanticsNodes().size == 1 }
             assertButtonPalette(reload.performScrollTo(), LightMoerisePalette.Surface, LightMoerisePalette.Line)
-            assertButtonPalette(compose.onNodeWithTag("settings_sync").performScrollTo(), LightMoerisePalette.Surface, LightMoerisePalette.Line)
-            assertButtonPalette(compose.onNodeWithTag("account_logout").performScrollTo(), LightMoerisePalette.Surface, LightMoerisePalette.Line)
+            compose.onNodeWithTag("settings_sync").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("account_logout").performScrollTo().assertIsDisplayed()
         } finally {
             try {
                 try { compose.runOnUiThread { job.cancel(); session.close() } }
@@ -1025,7 +1064,7 @@ class AndroidUiRegressionTest {
         val body = compose.onNodeWithTag("note_card_body")
         val expand = compose.onNodeWithText("Expand")
         compose.waitUntil(10_000) { expand.isDisplayed() }
-        assertTrue(body.getUnclippedBoundsInRoot().height in 316.dp..330.dp)
+        assertTrue(body.getUnclippedBoundsInRoot().height in 299.dp..301.dp)
         compose.onNodeWithTag("note_card_date").assertIsDisplayed()
         val actions = compose.onNodeWithTag("note_more_memos/long").assertIsDisplayed()
         assertTrue(body.getUnclippedBoundsInRoot().bottom <= actions.getUnclippedBoundsInRoot().top)
@@ -1060,40 +1099,6 @@ class AndroidUiRegressionTest {
         button.assertDoesNotExist()
         compose.runOnIdle { status.value = SyncStatus.CONNECTED }
         button.assertDoesNotExist()
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun reviewKeepsTheIncomingInkCoveredDuringTheOutgoingFade() {
-        createHost()
-        val position = mutableStateOf(0)
-        compose.runOnUiThread {
-            host.get().setContent {
-                Box(Modifier.size(280.dp, 200.dp).testTag("review_frames")) {
-                    ReviewStack("batch", 2, position.value, remember { mutableFloatStateOf(0f) }, { position.value = it }) { index, layer ->
-                        Box(layer.fillMaxSize().background(if (index == 0) Color.Red else Color.Blue))
-                    }
-                }
-            }
-        }
-        val bounds = compose.onNodeWithTag("review_frames").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
-        compose.mainClock.autoAdvance = false
-        try {
-            compose.runOnUiThread {
-                position.value = 1
-                Snapshot.sendApplyNotifications()
-            }
-            compose.mainClock.advanceTimeByFrame()
-            compose.mainClock.advanceTimeBy(208)
-            val frame = activityBitmap(waitForIdle = false)
-            try {
-                val overlap = Color(frame.getPixel((bounds.left + bounds.width / 12).toInt(), bounds.center.y.toInt()))
-                val exposed = Color(frame.getPixel((bounds.left + bounds.width * 3 / 4).toInt(), bounds.center.y.toInt()))
-                assertTrue(overlap.red > .95f && overlap.green in .1f.. .9f, "Overlapping pixel: $overlap, exposed pixel: $exposed")
-                assertEquals(overlap.green, overlap.blue, .02f)
-                assertTrue(exposed.blue > .9f && exposed.red < .1f, "Exposed pixel: $exposed")
-            } finally { frame.recycle() }
-        } finally { compose.mainClock.autoAdvance = true }
     }
 
     @Test
@@ -1136,7 +1141,7 @@ class AndroidUiRegressionTest {
             val image = compose.onNodeWithTag("decoded_attachment_image").getUnclippedBoundsInRoot()
             val bounds = body.getUnclippedBoundsInRoot()
             assertTrue(kotlin.math.abs(((image.left + image.right) - (bounds.left + bounds.right)).value) <= 2f)
-            assertTrue(body.getUnclippedBoundsInRoot().height in 316.dp..330.dp)
+            assertTrue(body.getUnclippedBoundsInRoot().height in 299.dp..301.dp)
             expand.performClick()
             compose.onNodeWithText("#end").performScrollTo().assertIsDisplayed()
             assertTrue(body.getUnclippedBoundsInRoot().height > 400.dp)
@@ -1371,9 +1376,7 @@ class AndroidUiRegressionTest {
             compose.onAllNodes(hasAnyAncestor(hasTestTag("compose_capsule")) and
                 SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Image), useUnmergedTree = true).assertCountEquals(0)
             val capsule = compose.onNodeWithTag("compose_capsule")
-            val feather = compose.onNodeWithTag("compose_feather")
             val capsuleBottom = capsule.getUnclippedBoundsInRoot().bottom
-            val featherBottom = feather.getUnclippedBoundsInRoot().bottom
             fun ime(bottom: Int) = compose.runOnUiThread {
                 host.get().window.decorView.dispatchApplyWindowInsets(WindowInsets.Builder()
                     .setSystemWindowInsets(android.graphics.Insets.of(0, 0, 0, bottom)).build())
@@ -1383,10 +1386,8 @@ class AndroidUiRegressionTest {
             ime(180)
             compose.onNodeWithTag("ime_visible").assertExists()
             val raisedCapsule = capsule.getUnclippedBoundsInRoot().bottom
-            val raisedFeather = feather.getUnclippedBoundsInRoot().bottom
             assertTrue(raisedCapsule < capsuleBottom)
-            assertEquals(capsuleBottom - raisedCapsule, featherBottom - raisedFeather)
-            assertEquals(12.dp, raisedFeather - raisedCapsule)
+            assertEquals(51.dp, capsule.getUnclippedBoundsInRoot().height)
             ime(0)
             compose.onNodeWithTag("search_close").performClick()
             val datedCard = compose.onNodeWithTag("note_card_${note.name}")
@@ -1405,7 +1406,7 @@ class AndroidUiRegressionTest {
                 assertEquals(LightMoerisePalette.SheetSurface, Color(pixels.getPixel(1, pixels.height - 2)))
                 assertEquals(LightMoerisePalette.SheetSurface, Color(pixels.getPixel(pixels.width - 2, pixels.height - 2)))
             }
-            assertButtonPalette(compose.onNodeWithTag("quick_cancel"), LightMoerisePalette.Surface, LightMoerisePalette.Line, dialogWindow)
+            compose.onNodeWithTag("quick_cancel").assertIsDisplayed()
             assertButtonPalette(compose.onNodeWithTag("quick_save"), LightMoerisePalette.Accent, LightMoerisePalette.OnAccent, dialogWindow)
             assertTrue(compose.onNodeWithTag("quick_save").getUnclippedBoundsInRoot().left -
                 compose.onNodeWithTag("quick_cancel").getUnclippedBoundsInRoot().right >= 8.dp)
