@@ -635,20 +635,29 @@ test('settings reload is single-flight and an older response cannot replace the 
   assert.equal(state.patches.at(-1).version, 2);
 });
 
-test('time zone search can reselect a non-enumerated service zone and leaves validation to Core', async t => {
+test('time zone search rejects Local before writing, permits IANA aliases, and keeps Core validation', async t => {
   const { page, state, url } = await fixture(t);
   state.value.settings.timezone = 'Etc/GMT+5';
   await login(page, url);
   await timezoneRow(page).getByText('Etc/GMT+5').waitFor();
   await chooseTimezone(page, 'UTC');
   await timezoneRow(page).getByText('UTC', { exact: true }).waitFor();
-  await chooseTimezone(page, 'Etc/GMT+5', true);
+  await chooseTimezone(page, 'Local', true);
+  const picker = page.getByRole('dialog', { name: '时区' });
+  await picker.getByRole('alert').filter({ hasText: '请填写有效的 IANA 时区' }).waitFor();
+  assert.deepEqual(state.patches.map(patch => patch.settings.timezone), ['UTC']);
+  assert.equal(state.value.settings.timezone, 'UTC');
+  const search = picker.getByRole('searchbox');
+  assert.equal(await search.getAttribute('aria-invalid'), 'true');
+  await search.fill('Etc/GMT+5');
+  assert.equal(await search.getAttribute('aria-invalid'), null);
+  await search.press('Enter');
   await timezoneRow(page).getByText('Etc/GMT+5').waitFor();
   state.fail = 'INVALID_ARGUMENT';
-  await chooseTimezone(page, 'Invalid/Zone');
+  await chooseTimezone(page, 'Asia/Tokyo');
   await page.locator('#settings-page').getByRole('alert').waitFor();
   assert.equal(state.value.settings.timezone, 'Etc/GMT+5');
-  assert.deepEqual(state.patches.map(patch => patch.settings.timezone), ['UTC', 'Etc/GMT+5', 'Invalid/Zone']);
+  assert.deepEqual(state.patches.map(patch => patch.settings.timezone), ['UTC', 'Etc/GMT+5', 'Asia/Tokyo']);
 });
 
 test('manual refresh waits for a successful notes read and safely handles navigation and expiry', async t => {

@@ -251,26 +251,27 @@ test('touch walk replays in both directions without consuming vertical drags, ta
   const { page, login } = await fixture(t, { viewport: { width: 390, height: 780 }, hasTouch: true });
   await login('/walk');
   const reading = card(page), step = page.locator('.walk-step');
-  function swipe(deltaX, deltaY, select = false, startX = 170) {
-    return reading.evaluate((node, { deltaX, deltaY, select, startX }) => {
+  function swipe(deltaX, deltaY, select = false, startX = 170, nativeScroll = false) {
+    return reading.evaluate((node, { deltaX, deltaY, select, startX, nativeScroll }) => {
       const target = node.querySelector('.note-content p');
       if (select) {
         const selection = window.getSelection(), range = document.createRange();
         range.selectNodeContents(target); selection.removeAllRanges(); selection.addRange(range);
       }
-      function fire(type, x, y) {
+      function fire(type, x, y, cancelable = true) {
         const point = { clientX: x, clientY: y, identifier: 1 };
-        const event = new Event(type, { bubbles: true, cancelable: true });
+        const event = new Event(type, { bubbles: true, cancelable });
         Object.defineProperties(event, { touches: { value: type === 'touchend' ? [] : [point] }, changedTouches: { value: [point] } });
         target.dispatchEvent(event);
         return event.defaultPrevented;
       }
       fire('touchstart', startX, 120);
-      const intercepted = fire('touchmove', startX + deltaX, 120 + deltaY);
+      if (nativeScroll) fire('touchmove', startX, 128, false);
+      const intercepted = fire('touchmove', startX + deltaX, 120 + deltaY, !nativeScroll);
       fire('touchend', startX + deltaX, 120 + deltaY);
       if (select) window.getSelection().removeAllRanges();
       return intercepted;
-    }, { deltaX, deltaY, select, startX });
+    }, { deltaX, deltaY, select, startX, nativeScroll });
   }
   await step.filter({ hasText: '第 1 步' }).waitFor();
   assert.equal(await swipe(-130, 4), true);
@@ -278,6 +279,7 @@ test('touch walk replays in both directions without consuming vertical drags, ta
   assert.equal(await swipe(5, 120), false);
   assert.equal(await swipe(0, 0), false);
   assert.equal(await swipe(130, 4, true), false);
+  assert.equal(await swipe(130, 45, false, 170, true), false);
   assert.equal(await step.textContent(), '第 2 步');
   assert.equal(await swipe(130, 4, false, 16), true);
   await step.filter({ hasText: '第 1 步' }).waitFor();

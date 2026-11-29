@@ -97,6 +97,47 @@ class TimelineRecoveryTest {
     }
 
     @Test
+    fun aSingleNoteWriteThatEmptiesTheLegacySnapshotDoesNotConfirmAnEmptyTimelineOnColdStart() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-timeline-write-startup-").toFile()
+        val path = folder.resolve("data.sqlite3").absolutePath
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val account = "https://notes.example\u0000one\u0000users/owner"
+        val note = Note("one", "memos/a", "A", "NORMAL", "hash")
+        suspend fun withRepository(test: suspend (NoteRepository) -> Unit) {
+            val db = testDatabase(path)
+            try { test(NoteRepository(db)) }
+            finally { db.close() }
+        }
+        try {
+            for (archive in listOf(true, false)) {
+                withRepository { repo ->
+                    repo.recordLocalNote(account, note)
+                    repo.cache(account, NotePage(listOf(note), "more-on-server"))
+                    if (archive) {
+                        val action = repo.prepareStateAction(account, note, "ARCHIVED")
+                        repo.settleStateAction(action, note.copy(state = "ARCHIVED", sourceHash = "archived"))
+                    } else {
+                        val action = repo.prepareDeletion(account, note.name, "{}")
+                        repo.finishAction(action, null, note.name)
+                    }
+                }
+                withRepository { repo ->
+                    assertEquals(NotePage(emptyList()), repo.snapshot(account))
+                    assertFalse(repo.isNotesSynced(account))
+                    val timeline = TimelineController({ repo }, { null }, scope)
+                    timeline.reset(account)
+                    timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
+                    assertTrue(timeline.state.value.notes.isEmpty())
+                    assertFalse(timeline.state.value.fresh)
+                }
+            }
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun passiveRefreshKeepsCardsStableAndCancellationClearsUserRefresh() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-timeline-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)

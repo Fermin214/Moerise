@@ -271,10 +271,21 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const modal = timezonePicker = createModal({ parent: root, className: 'card settings-edit', label: title,
       onClose: () => { timezonePicker = null; } });
     const picker = el('form', 'settings-timezone-form'), search = el('input'), choices = el('ul', 'settings-timezone-choices');
+    const error = el('p', 'error sub', l("请填写有效的 IANA 时区，例如 Asia/Hong_Kong。"));
+    error.id = 'settings-timezone-error'; error.hidden = true; error.setAttribute('role', 'alert');
     search.type = 'search'; search.autofocus = true; search.autocomplete = 'off'; search.spellcheck = false;
     setAttr(search, 'aria-label', l("搜索或输入时区")); setAttr(search, 'placeholder', l("搜索或输入时区"));
     async function choose(zone) {
       if (!zone || timezonePicker !== modal) return;
+      try {
+        new Intl.DateTimeFormat('en', { timeZone: zone });
+      } catch {
+        error.hidden = false;
+        search.setAttribute('aria-invalid', 'true');
+        search.setAttribute('aria-describedby', error.id);
+        search.focus();
+        return;
+      }
       modal.close();
       trigger.disabled = true;
       try { await commit({ draft: { timezone: zone } }); }
@@ -290,9 +301,13 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         return item;
       }));
     }
-    search.addEventListener('input', showChoices);
+    search.addEventListener('input', () => {
+      error.hidden = true;
+      search.removeAttribute('aria-invalid'); search.removeAttribute('aria-describedby');
+      showChoices();
+    });
     picker.addEventListener('submit', event => { event.preventDefault(); choose(search.value.trim()); });
-    picker.append(search, choices, button(l("关闭"), 'secondary', () => modal.close()));
+    picker.append(search, error, choices, button(l("关闭"), 'secondary', () => modal.close()));
     modal.dialog.append(el('h2', '', title), picker);
     showChoices(); modal.show();
   }

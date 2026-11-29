@@ -39,7 +39,7 @@ internal suspend fun NoteRepository.firstLocalTimelinePage(account: String): Loc
     val cachedNotes = cached?.first?.notes ?: return LocalTimelinePage(notes, "", 0, confirmed = false)
     val tail = cachedNotes.drop(timelinePageSize)
     return LocalTimelinePage(cachedNotes.take(timelinePageSize), if (tail.isNotEmpty()) "cached" else "", cached.second,
-        confirmed = cached.first.nextPageToken.isBlank() || cachedNotes.isNotEmpty(), legacyTail = tail)
+        confirmed = cachedNotes.isNotEmpty(), legacyTail = tail)
 }
 
 class TimelineController(

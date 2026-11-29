@@ -21,14 +21,14 @@ function bindReadingSwipe(surface, { start, move, end }) {
   surface.addEventListener('touchmove', event => {
     if (!touchOrigin || event.touches.length !== 1) return;
     const touch = event.touches[0], deltaX = touch.clientX - touchOrigin.x, deltaY = touch.clientY - touchOrigin.y;
-    if (selectionActive() || !touchOrigin.offset && (event.timeStamp - touchOrigin.time >= 350 ||
+    if (!event.cancelable || selectionActive() || !touchOrigin.offset && (event.timeStamp - touchOrigin.time >= 350 ||
         Math.abs(deltaY) > 10 && Math.abs(deltaY) >= Math.abs(deltaX))) {
       end(0, false, touchOrigin.id); touchOrigin = null; return;
     }
     if (touchOrigin.offset || Math.abs(deltaX) >= 10 && Math.abs(deltaX) > Math.abs(deltaY)) {
       touchOrigin.offset = deltaX;
       move?.(touch);
-      if (event.cancelable) event.preventDefault();
+      event.preventDefault();
     }
   }, { passive: false });
   for (const type of ['touchend', 'touchcancel']) surface.addEventListener(type, event => {
