@@ -1,10 +1,8 @@
 package io.github.fermin214.moerise.presentation
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
@@ -147,8 +145,8 @@ private fun ConnectionField(
 ) {
     val focus = LocalFocusManager.current
     val textStyle = MaterialTheme.typography.bodyLarge
-    val shape = RoundedCornerShape(10.dp)
     var focused by remember { mutableStateOf(false) }
+    val underline = if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
         BasicTextField(
@@ -159,17 +157,18 @@ private fun ConnectionField(
             textStyle = textStyle.copy(color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f)),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).onFocusChanged { focused = it.isFocused }
-                .background(MoeriseColors.Surface, shape)
-                .border(1.dp, if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder, shape)
                 .testTag(tag).semantics { contentDescription = label },
             decorationBox = { innerTextField ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag(if (value.isEmpty()) "${tag}_empty" else "${tag}_filled")) {
-                        if (value.isEmpty() && placeholder != null) Text(placeholder, style = textStyle, color = MoeriseColors.InkColophon)
-                        innerTextField()
+                Column {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f).padding(vertical = 8.dp)
+                            .testTag(if (value.isEmpty()) "${tag}_empty" else "${tag}_filled")) {
+                            if (value.isEmpty() && placeholder != null) Text(placeholder, style = textStyle, color = MoeriseColors.InkColophon)
+                            innerTextField()
+                        }
+                        trailing?.invoke()
                     }
-                    trailing?.invoke()
+                    HorizontalDivider(color = underline, thickness = if (focused) 1.5.dp else 1.dp)
                 }
             },
         )

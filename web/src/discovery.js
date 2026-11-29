@@ -1,10 +1,43 @@
 import { l, setAttr } from './i18n.js';
 import { el, button } from './dom.js';
-import { noteID, listQuery } from './routes.js';
+import { noteID } from './routes.js';
 import { validNote } from './notes.js';
 import { errorMessage as errorText } from './errors.js';
 import { animateMotion, reducedMotion } from './motion.js';
-import { walkSummaryBody } from './markdown.js';
+import { usage, resultOf } from './privacy.js';
+
+const unavailableSeed = new Set(['SOURCE_NOT_FOUND', 'WALK_ARCHIVED', 'NO_SOURCE_VECTORS']);
+
+function bindReadingSwipe(surface, { start, move, end }) {
+  let touchOrigin = null;
+  const selectionActive = () => !!window.getSelection()?.toString();
+  surface.addEventListener('touchstart', event => {
+    if (touchOrigin) { end(0, false); touchOrigin = null; }
+    if (event.touches.length !== 1 || selectionActive() || event.target.closest('button,a,input,textarea,select,pre,img,[contenteditable]')) return;
+    const touch = event.touches[0];
+    touchOrigin = { id: touch.identifier, x: touch.clientX, y: touch.clientY, time: event.timeStamp, offset: 0 };
+    start?.(event.target, touch);
+  }, { passive: true });
+  surface.addEventListener('touchmove', event => {
+    if (!touchOrigin || event.touches.length !== 1) return;
+    const touch = event.touches[0], deltaX = touch.clientX - touchOrigin.x, deltaY = touch.clientY - touchOrigin.y;
+    if (selectionActive() || !touchOrigin.offset && (event.timeStamp - touchOrigin.time >= 350 ||
+        Math.abs(deltaY) > 10 && Math.abs(deltaY) >= Math.abs(deltaX))) {
+      end(0, false, touchOrigin.id); touchOrigin = null; return;
+    }
+    if (touchOrigin.offset || Math.abs(deltaX) >= 10 && Math.abs(deltaX) > Math.abs(deltaY)) {
+      touchOrigin.offset = deltaX;
+      move?.(touch);
+      if (event.cancelable) event.preventDefault();
+    }
+  }, { passive: false });
+  for (const type of ['touchend', 'touchcancel']) surface.addEventListener(type, event => {
+    const origin = touchOrigin;
+    if (!origin || ![...event.changedTouches].some(touch => touch.identifier === origin.id)) return;
+    touchOrigin = null;
+    end(origin.offset, type === 'touchend' && !selectionActive(), origin.id);
+  }, { passive: true });
+}
 
 function discoveryText(value) {
   const code = typeof value === 'string' ? value : value?.code;
@@ -25,29 +58,34 @@ function discoveryText(value) {
   }[code] || (typeof value === 'string' ? l("服务提示：{0}", { 0: value }) : errorText(value));
 }
 
-function walkSummary(note, body = walkSummaryBody(note.content, note.tags || [])) {
-  const chars = [...(body || note.attachments?.[0]?.filename || '')];
-  if (!chars.length) return l("笔记");
-  return chars.length > 64 ? `${chars.slice(0, 64).join('')}…` : chars.join('');
-}
-
-export function createDiscovery({ request, sessionRequest, getIdentity, localToday, formatDate, discoveryCard, startFromNote, expire }) {
-  let reviewView = null, walkView = null, walkConfiguration = null, walkFloaters = null;
+export function createDiscovery({ request, sessionRequest, getIdentity, localToday, discoveryCard, startFromNote, expire }) {
+  let reviewView = null, walkView = null;
   function createPage(kind, { key: pageKey, seedName }) {
     let alive = true, sequence = 0, controller = null, busy = false, failure = null, retry = null;
-    let modelHint = '', configured = walkConfiguration?.enabled === true, modelController = null;
-    let floaters = walkFloaters || [], floaterController, floaterFailure, preparedNext = null;
-    const narrow = matchMedia('(max-width:960px)');
+    let modelHint = '', configured = false, modelController = null, preparedNext = null, failedSeed = false;
     let cancelVisual = () => {};
-    function resizePreviews() { if (content.querySelector('.walk-start')) render(); }
     let positions, positionedBatch, moveReview;
-    let seedPending = kind === 'walk' && !!seedName && walkView?.key !== pageKey;
     const root = el('div', `stage discovery-page ${kind}-page`);
     root.id = 'discovery-page';
     const heading = el('header', 'discovery-heading');
     heading.append(el('h1', 'vt', kind === 'review' ? l("回顾") : l("漫步")));
     const content = el('div', 'discovery-content'), controls = el('div', 'discovery-controls');
     root.append(heading, content, controls);
+    function keydown(event) {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.defaultPrevented || event.altKey ||
+          event.ctrlKey || event.metaKey || event.shiftKey || window.getSelection()?.toString() ||
+          event.target.closest?.('input,textarea,select,[contenteditable],dialog,pre,[role="menu"]') ||
+          document.querySelector('dialog[open]')) return;
+      const delta = event.key === 'ArrowRight' ? 1 : -1;
+      if (kind === 'review') {
+        const count = reviewView?.batch.items.length || 0;
+        if (count < 2) return;
+        moveReview((reviewView.position + delta + count) % count, -delta,
+          controls.contains(document.activeElement) ? 'next' : null);
+      } else if (delta < 0) moveWalk(-1);
+      else nextWalk();
+      event.preventDefault();
+    }
     const active = ticket => alive && ticket === sequence;
     function discardNext() {
       preparedNext?.controller.abort(); preparedNext = null;
@@ -62,11 +100,11 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     }
     function updateBusy() {
       root.setAttribute('aria-busy', String(kind === 'review' ? busy && !reviewView :
-        busy || (!!modelController && !walkConfiguration)));
+        busy || !!modelController));
     }
     function render(keepWalkPosition = false) {
       if (!alive) return;
-      const scroll = keepWalkPosition ? window.scrollY : null;
+      const scroll = keepWalkPosition ? content.querySelector('.discovery-note')?.scrollTop : null;
       cancelVisual();
       content.replaceChildren();
       for (const child of [...controls.children]) {
@@ -76,11 +114,11 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       if (kind === 'review') renderReview();
       else renderWalk();
       controls.hidden = !controls.childElementCount;
-      if (failure) {
+      if (failure && failure.code !== 'EMBEDDING_DISABLED') {
         message(discoveryText(failure), true);
-        content.append(button(l("重试"), 'ghost discovery-retry', () => retry?.()));
+        if (retry) content.append(button(l("重试"), 'ghost discovery-retry', () => retry?.()));
       }
-      if (scroll !== null) window.scrollTo({ top: scroll, behavior: 'instant' });
+      if (scroll) content.querySelector('.discovery-note')?.scrollTo({ top: scroll, behavior: 'instant' });
     }
     function renderReview() {
       const batch = reviewView?.batch;
@@ -91,15 +129,12 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       if (!batch.items.length) { message(l("今天没有可回顾的旧笔记。")); return; }
       const selected = reviewView.position;
       const stack = el('div', 'review-stack');
-      for (let i = 0; i < Math.min(2, batch.items.length - selected - 1); i++) {
-        const peek = el('div', `peek peek-${i + 1}`); peek.setAttribute('aria-hidden', 'true'); stack.append(peek);
-      }
       batch.items.forEach((item, index) => {
         let card;
         if (item.unavailable) {
-          card = el('article', 'card big rv discovery-note');
+          card = el('article', 'discovery-note');
           card.append(el('p', 'sub', l("这条笔记已不存在或无法访问。")));
-        } else card = discoveryCard(item.note, true);
+        } else card = discoveryCard(item.note);
         card.hidden = index !== selected; card.dataset.reviewIndex = String(index); stack.append(card);
       });
       content.append(stack);
@@ -122,7 +157,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       if (!current.unavailable) {
         if (current.note.state === 'NORMAL') actions.append(button(l("从这条漫步"), 'secondary', () => startFromNote(current.note)));
       }
-      actions.append(button(selected + 1 < batch.items.length ? l("下一条") : l("再看一遍"), 'save', () => {
+      actions.append(button(l("下一条"), 'save', () => {
         move((selected + 1) % batch.items.length, -1, 'next');
       }));
       controls.append(actions);
@@ -214,19 +249,11 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       });
       stack.addEventListener('pointerup', event => { if (event.pointerType !== 'touch') settle(event.pointerId, true); });
       stack.addEventListener('pointercancel', event => { if (event.pointerType !== 'touch') settle(event.pointerId, false); });
-      stack.addEventListener('touchstart', event => {
-        if (event.touches.length !== 1) { if (drag) settle(drag.id, false); return; }
-        const touch = event.touches[0];
-        startDrag(event.target, touch.clientX, touch.clientY, touch.identifier);
-      }, { passive: true });
-      stack.addEventListener('touchmove', event => {
-        if (!drag || event.touches.length !== 1) return;
-        const touch = event.touches[0];
-        if (dragTo(touch.clientX, touch.clientY, touch.identifier) && event.cancelable) event.preventDefault();
-      }, { passive: false });
-      for (const type of ['touchend', 'touchcancel']) stack.addEventListener(type, event => {
-        for (const touch of event.changedTouches) settle(touch.identifier, type === 'touchend');
-      }, { passive: true });
+      bindReadingSwipe(stack, {
+        start: (target, touch) => startDrag(target, touch.clientX, touch.clientY, touch.identifier),
+        move: touch => dragTo(touch.clientX, touch.clientY, touch.identifier),
+        end: (_, released, id) => settle(id ?? drag?.id, released),
+      });
     }
     async function loadReview() {
       const started = performance.now();
@@ -260,97 +287,56 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         }
       }
     }
-    function stopWalk() {
-      cancel(); seedPending = false; walkView = { key: pageKey, result: null, previous: null };
-      failure = retry = null; render();
+    const currentWalk = () => walkView?.history[walkView.cursor];
+    function startWalk(name) {
+      cancel();
+      walkView = { key: pageKey, history: [], cursor: -1, exhausted: false, warnings: [] };
+      return walkRequest('/walks/start', name ? { name } : {});
+    }
+    function moveWalk(delta) {
+      const position = walkView?.cursor + delta;
+      if (position < 0 || !walkView?.history[position]) return;
+      cancel(); failure = retry = null;
+      walkView.cursor = position; render();
+      prepareNext();
+    }
+    function nextWalk() {
+      const result = currentWalk();
+      if (!result) return;
+      if (walkView.cursor < walkView.history.length - 1) moveWalk(1);
+      else if (!walkView.exhausted) return walkRequest('/walks/next', {
+        name: result.item.note.name, path: [...result.path],
+      });
     }
     function renderWalk() {
-      if (modelHint) {
-        message(modelHint);
+      if (modelHint || failure?.code === 'EMBEDDING_DISABLED') {
+        message(modelHint || discoveryText(failure));
         const settings = el('a', 'dlink', l("打开设置")); settings.href = '/settings'; settings.dataset.route = ''; content.append(settings);
+        return;
       }
-      const result = walkView?.result;
+      const result = currentWalk(), exhausted = walkView?.exhausted && walkView.cursor === walkView.history.length - 1;
       if (result?.item) {
-        const notes = el('div', 'walk-cards');
-        if (walkView.previous) {
-          const previous = el('div', 'walk-trail');
-          const arrow = el('span', 'sub', '↑'); arrow.setAttribute('aria-hidden', 'true');
-          previous.append(arrow, el('span', 'walk-trail-text', walkSummary(walkView.previous)));
-          notes.append(previous);
-        }
-        notes.append(discoveryCard(result.item.note)); content.append(notes);
-      } else if (!result?.exhausted) {
-        const start = el('div', 'walk-start');
-        const control = button(busy || (modelController && !walkConfiguration) ? l("翻找中…") : l("随机开始"), 'save', () => walkRequest('/walks/start', {}));
-        control.disabled = busy || !configured;
-        start.append(control);
-        if (floaters.length || floaterController) start.append(el('h2', '', l("从一条笔记开始")));
-        if (floaters.length) {
-          const list = el('div', 'walk-start-list');
-          for (const { note, body } of floaters.slice(0, narrow.matches ? 4 : 6)) {
-            const preview = walkSummary(note, body);
-            const floater = button('', 'walk-floater', () => walkRequest('/walks/start', { name: note.name }));
-            const date = el('time', '', formatDate(note.create_time));
-            date.dateTime = note.create_time;
-            floater.append(el('span', '', preview), date);
-            floater.dataset.name = note.name;
-            setAttr(floater, 'aria-label', l("从这条笔记开始：{0}", { 0: preview }));
-            floater.disabled = busy || !configured;
-            list.append(floater);
-          }
-          start.append(list);
-        } else if (floaterController) start.append(el('p', 'sub walk-start-loading', l("正在加载笔记…")));
-        content.append(start);
-        if (floaterFailure) {
-          message(errorText(floaterFailure), true);
-          content.append(button(l("重试加载笔记"), 'ghost discovery-retry', loadFloaters));
-        }
+        const notes = el('div', 'walk-cards'); notes.append(discoveryCard(result.item.note)); content.append(notes);
+        bindReadingSwipe(notes, { end: (distance, released) => {
+          if (!released || Math.abs(distance) < Math.min(96, notes.clientWidth / 4)) return;
+          if (distance > 0) moveWalk(-1); else nextWalk();
+        } });
+      } else if (busy || modelController) {
+        message(l("翻找中…"));
       }
-      for (const warning of walkView?.warnings || []) message(discoveryText(warning));
-      if (result?.exhausted) message(result.item ? l("能走的路都走完了。") : l("没有可漫步的笔记。"));
-      if (result || ((busy || failure) && retry !== loadWalk)) {
+      for (const warning of new Set([...(result?.warnings || []), ...(walkView?.warnings || [])])) message(discoveryText(warning));
+      if (exhausted) message(result ? l("能走的路都走完了。") : l("没有可漫步的笔记。"));
+      if (result || configured && (exhausted || failedSeed)) {
+        controls.append(el('span', 'walk-step', result ? l("第 {0} 步", { 0: walkView.cursor + 1 }) : ''));
         const actions = el('div', 'discovery-actions');
-        actions.append(button(l("停止"), 'pbtn', stopWalk));
-        if (result?.item && !result.exhausted) {
-          const next = button(busy ? l("翻找中…") : l("继续漫步"), 'save', () => walkRequest('/walks/next', {
-            name: result.item.note.name, path: [...result.path],
-          }));
-          next.disabled = busy || !configured; actions.append(next);
+        const start = button(l("换一条路"), 'secondary', () => startWalk());
+        start.disabled = !configured;
+        actions.append(start);
+        if (result) {
+          const next = button(l("继续漫步"), 'save', nextWalk);
+          next.disabled = busy || !configured || exhausted; actions.append(next);
         }
         controls.append(actions);
-      }
-    }
-    async function loadFloaters() {
-      floaterController?.abort();
-      const pending = new AbortController(); floaterController = pending; floaterFailure = null;
-      if (!walkView?.result) render();
-      try {
-        const page = await request(`/notes?${listQuery('/', { tags: [] })}`, { controller: pending });
-        if (!alive || floaterController !== pending) return;
-        if (!Array.isArray(page?.notes) || page.notes.some(note => !validNote(note) || note.state !== 'NORMAL')) {
-          throw Object.assign(new Error('Invalid notes'), { code: 'NOTE_LIST_INVALID' });
-        }
-        const tiers = [[], [], []];
-        let sliceStarted = performance.now();
-        for (const note of page.notes.slice(0, 20)) {
-          const body = walkSummaryBody(note.content, note.tags || []);
-          if (body || note.attachments?.length) tiers[[...body].length >= 12 ? 0 : body ? 1 : 2].push({ note, body });
-          if (performance.now() - sliceStarted >= 40) {
-            await (globalThis.scheduler?.yield ? scheduler.yield() : new Promise(resolve => setTimeout(resolve, 0)));
-            if (!alive || floaterController !== pending) return;
-            sliceStarted = performance.now();
-          }
-        }
-        walkFloaters = floaters = tiers.flat().slice(0, 6);
-      } catch (err) {
-        if (!alive || floaterController !== pending || err.name === 'AbortError') return;
-        if (err.status === 401) { expire(err); return; }
-        floaterFailure = err;
-      } finally {
-        if (alive && floaterController === pending) {
-          floaterController = null;
-          if (!walkView?.result) render();
-        }
       }
     }
     async function fetchWalk(path, body, pending) {
@@ -369,8 +355,9 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       return result;
     }
     function prepareNext() {
-      const source = walkView?.result;
-      if (!alive || busy || !configured || !source?.item || source.exhausted || preparedNext?.source === source) return;
+      const source = currentWalk();
+      if (!alive || busy || !configured || !source || walkView.exhausted ||
+          walkView.cursor !== walkView.history.length - 1 || preparedNext?.source === source) return;
       discardNext();
       const body = { name: source.item.note.name, path: [...source.path] };
       const pending = { source, key: JSON.stringify(body), controller: new AbortController(), outcome: null, loadedAt: 0 };
@@ -388,13 +375,14 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       cancelVisual();
       let entering = false;
       const started = performance.now();
-      let pending = path === '/walks/next' && preparedNext?.source === walkView?.result &&
+      const focusNext = controls.contains(document.activeElement) && document.activeElement.matches('.save');
+      let pending = path === '/walks/next' && preparedNext && preparedNext.source === currentWalk() &&
         preparedNext.key === JSON.stringify(body) ? preparedNext : null;
       if (pending?.outcome?.error || (pending?.loadedAt && Date.now() - pending.loadedAt >= 60_000)) pending = null;
       if (pending) preparedNext = null;
       else discardNext();
       const ticket = ++sequence;
-      controller = pending?.controller || new AbortController(); busy = true; failure = null;
+      controller = pending?.controller || new AbortController(); busy = true; failure = null; failedSeed = false;
       retry = () => walkRequest(path, body); walkView.warnings = [];
       if (!pending?.outcome?.result) render(true);
       try {
@@ -415,42 +403,36 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
               cancelVisual = () => leaving.cancel();
               if (!await leaving.finished.then(() => active(ticket), () => false)) return;
             }
-            walkView.previous = walkView.result?.item?.note || null; walkView.result = result;
+            walkView.history.push(result); walkView.cursor = walkView.history.length - 1;
             entering = true;
-          } else walkView.result = { ...result, item: walkView.result?.item };
+          }
+          walkView.exhausted = result.exhausted;
         }
       } catch (err) {
         usage('walk', resultOf(err), performance.now() - started);
         if (!active(ticket) || err.name === 'AbortError') return;
         if (err.status === 401) { expire(err); return; }
         failure = err;
+        if (path === '/walks/start' && body.name && unavailableSeed.has(err.code)) {
+          failedSeed = true; retry = null;
+        }
       } finally {
         if (active(ticket)) {
           controller = null; busy = false; render(!entering);
           if (entering) {
-            const reading = content.querySelector('.walk-cards');
-            const toolbar = document.querySelector('.mobile-header').getBoundingClientRect();
-            window.scrollTo({ top: window.scrollY + reading.getBoundingClientRect().top - toolbar.bottom, behavior: 'instant' });
-            const next = reading.querySelector('.discovery-note');
-            const animation = animateMotion(next, [{ transform: 'translateY(24px)', opacity: 0 }, { opacity: 1 }],
-              'tactile', { duration: 140, fill: 'backwards' });
+            const next = content.querySelector('.discovery-note');
+            const animation = animateMotion(next, [{ opacity: 0 }, { opacity: 1 }], 'tactile', { fill: 'backwards' });
             cancelVisual = () => animation.cancel();
           }
+          if (focusNext) controls.querySelector('.save:not(:disabled)')?.focus({ preventScroll: true });
           if (!failure) prepareNext();
         }
       }
     }
-    function startSeed() {
-      if (!seedPending || !configured || busy) return;
-      seedPending = false;
-      if (!noteID(seedName)) { failure = { code: 'SOURCE_NOT_FOUND' }; render(); return; }
-      return walkRequest('/walks/start', { name: seedName });
-    }
     async function loadWalk() {
-      const ticket = sequence, pending = new AbortController();
-      let redraw = !walkConfiguration;
+      const pending = new AbortController();
       modelController?.abort(); modelController = pending;
-      if (!walkConfiguration) { failure = null; retry = loadWalk; }
+      failure = null; retry = loadWalk; failedSeed = false;
       render();
       try {
         const models = await sessionRequest('/models', { controller: pending });
@@ -458,58 +440,56 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         if (typeof models?.embedding?.enabled !== 'boolean') {
           throw Object.assign(new Error('Invalid models response'), { code: 'WALK_RESPONSE_INVALID' });
         }
-        redraw ||= configured !== models.embedding.enabled;
-        walkConfiguration = { enabled: models.embedding.enabled };
         configured = models.embedding?.enabled === true;
         modelHint = configured ? '' : l("请在设置中启用 Embedding，再开始漫步。");
         if (!configured) discardNext();
-        else { startSeed(); prepareNext(); }
       } catch (err) {
         if (!alive || modelController !== pending || err.name === 'AbortError') return;
         if (err.status === 401) { expire(err); return; }
-        if (active(ticket)) { failure = err; retry = loadWalk; redraw = true; }
+        failure = err;
       } finally {
         if (alive && modelController === pending) {
           modelController = null;
-          if (redraw || !walkView?.result) render();
-          else updateBusy();
+          render();
         }
+      }
+      if (alive && configured && !failure) {
+        if (walkView?.key !== pageKey || (!currentWalk() && !walkView.exhausted)) {
+          if (seedName && !noteID(seedName)) {
+            failure = { code: 'SOURCE_NOT_FOUND' }; failedSeed = true; retry = null; render(); return;
+          }
+          await startWalk(seedName);
+        } else prepareNext();
       }
     }
     return {
       async mount(parent) {
         parent.append(root);
+        document.addEventListener('keydown', keydown);
         if (kind === 'review') await loadReview();
         else {
-          narrow.addEventListener('change', resizePreviews);
-          walkView ||= { key: null, result: null, previous: null };
-          if (seedPending) walkView = { key: pageKey, result: null, previous: null };
-          if (walkConfiguration) {
-            modelHint = configured ? '' : l("请在设置中启用 Embedding，再开始漫步。");
-            startSeed(); prepareNext();
-          }
-          await Promise.all([loadWalk(), loadFloaters()]);
+          if (walkView?.key !== pageKey) walkView = null;
+          await loadWalk();
         }
       },
       refresh() {
-        cancel(); floaterController?.abort(); floaters = [];
+        cancel();
         if (kind === 'review') loadReview();
         else {
-          walkView = { key: pageKey, result: null, previous: null };
+          walkView = null;
           failure = retry = null; render();
-          loadWalk(); loadFloaters();
+          loadWalk();
         }
       },
-      destroy() { alive = false; cancel(); narrow.removeEventListener('change', resizePreviews); modelController?.abort(); floaterController?.abort(); root.remove(); },
+      destroy() { alive = false; cancel(); document.removeEventListener('keydown', keydown); modelController?.abort(); root.remove(); },
     };
   }
   return {
     createPage,
-    clear() { reviewView = walkView = walkConfiguration = walkFloaters = null; },
+    clear() { reviewView = walkView = null; },
     invalidate({ settings = false } = {}) {
-      if (settings) walkView = walkFloaters = walkConfiguration = null;
-      else reviewView = walkView = walkFloaters = null;
+      walkView = null;
+      if (!settings) reviewView = null;
     },
   };
 }
-import { usage, resultOf } from './privacy.js';

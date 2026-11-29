@@ -223,13 +223,14 @@ class SettingsController(
     }
 
     fun saveAtomic(path: String, value: String) {
-        if (path !in setOf("channel.kind", "notifications.enabled", "stargazing.enabled") || !editable() || state.value.conflict) return
+        if (path !in setOf("timezone", "channel.kind", "notifications.enabled", "stargazing.enabled") || !editable() || state.value.conflict) return
         val stamp = ++atomicRevision
         atomicRevisions[path] = stamp
         mutable.update { it.copy(atomicValues = it.atomicValues + (path to value)) }
         val patch = buildJsonObject {
             put("settings", buildJsonObject {
-                put(path.substringBefore('.'), buildJsonObject { put(path.substringAfter('.'), SettingsForm.value(path, value)) })
+                if (path == "timezone") put(path, SettingsForm.value(path, value))
+                else put(path.substringBefore('.'), buildJsonObject { put(path.substringAfter('.'), SettingsForm.value(path, value)) })
             })
             put("secrets", buildJsonObject {})
         }
@@ -291,7 +292,7 @@ class SettingsController(
                     sessionSnapshot = saved
                     val savedValues = SettingsForm.values(saved)
                     val baseline = SettingsForm.values(snapshot)
-                    val nextDay = "timezone" in changes || "review" in changes || "times" in
+                    val nextDay = "review" in changes || "times" in
                         ((changes["notifications"] as? JsonObject) ?: emptyMap<String, JsonElement>())
                     val stopped = baseline["notifications.enabled"] == "true" && savedValues["notifications.enabled"] == "false" &&
                         (target in SettingsForm.channelSecrets || changes["channel"]?.jsonObject?.get("kind")?.jsonPrimitive?.content == "none")

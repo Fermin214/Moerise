@@ -13,6 +13,7 @@ import io.github.fermin214.moerise.data.NoteRepository
 import io.github.fermin214.moerise.data.androidDatabase
 import io.github.fermin214.moerise.domain.CoreException
 import io.github.fermin214.moerise.presentation.AndroidUiThemeStore
+import io.github.fermin214.moerise.presentation.AndroidUiLanguageStore
 import io.github.fermin214.moerise.presentation.MobileController
 import io.github.fermin214.moerise.presentation.SessionController
 import io.github.fermin214.moerise.presentation.SyncTrigger
@@ -21,6 +22,7 @@ import io.github.fermin214.moerise.presentation.applyApplicationNightMode
 import io.github.fermin214.moerise.presentation.clearAttachmentCache
 import io.github.fermin214.moerise.presentation.recoverGalleryExports
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -64,6 +67,7 @@ class AndroidRuntime(application: MoeriseApplication) {
         removalRepository = { repository.await() },
         clearProtectedDownloads = { clearAttachmentCache(application) },
         themeStore = AndroidUiThemeStore(application),
+        languageStore = AndroidUiLanguageStore(application),
         onThemeChange = { applyApplicationNightMode(application, it) },
     ) {
         val count = requests.incrementAndGet()
@@ -83,9 +87,18 @@ class AndroidRuntime(application: MoeriseApplication) {
         installPreferences = AndroidInstallPreferences(application),
     )
     private var inForeground = false
+    private val firstFrame = CompletableDeferred<Unit>()
+    private val attachmentCleanup = scope.launch {
+        withTimeoutOrNull(1500) { firstFrame.await() }
+        supervisorScope {
+            launch(Dispatchers.IO) { recoverGalleryExports(application) }
+            launch(Dispatchers.IO) { repository.await().resumeAttachmentRemovals() }
+        }
+    }
+
+    internal fun firstScreenDrawn() { firstFrame.complete(Unit) }
 
     init {
-        scope.launch(Dispatchers.IO) { recoverGalleryExports(application) }
         onClientFailure = { error -> mainHandler.post {
             mobile.privacy.record("client_error", "failure", source = if (inForeground) "user" else "background", error = error)
         } }
@@ -166,7 +179,13 @@ class AndroidRuntime(application: MoeriseApplication) {
         }
     }
 
-    internal suspend fun synchronizeInBackground(): Boolean = withTimeoutOrNull(120_000L) sync@{
+    internal suspend fun synchronizeInBackground(): Boolean = try {
+        syncPendingWrites()
+    } finally {
+        attachmentCleanup.join()
+    }
+
+    private suspend fun syncPendingWrites(): Boolean = withTimeoutOrNull(120_000L) sync@{
         val ready = withTimeoutOrNull(30_000L) {
             combine(session.state, mobile.editor.state, mobile.clearing) { connection, editor, clearing ->
                 val key = connection.profile?.accountKey

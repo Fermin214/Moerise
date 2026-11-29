@@ -165,6 +165,7 @@ export function createTimeline({ key, url, snapshots, request, sessionRequest, r
       }
       if (filtered || !pages) await load({ reset: true, targetPages: pages || 1 });
       else if (nextToken) observer.observe(element('page-end'));
+      return items.some(item => item.name === name);
     },
     destroy() {
       closed = true; active?.abort(); active = null;

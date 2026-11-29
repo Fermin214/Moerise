@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore.Images.Media
 import androidx.test.core.app.ApplicationProvider
+import io.github.fermin214.moerise.MoeriseApplication
 import io.github.fermin214.moerise.domain.CoreException
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.presentation.clearAttachmentCache
@@ -23,6 +24,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
 import java.io.File
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -46,6 +48,34 @@ class GalleryExportTest {
     }
     private val note = Note("instance", "memos/note", "", "NORMAL", "hash", attachments = listOf(item))
     private val bytes = byteArrayOf(6, 7, 8)
+
+    @Test
+    @Config(application = MoeriseApplication::class)
+    fun fastBackgroundSyncWithoutActivityWaitsForStartupGalleryCleanup() = runBlocking<Unit> {
+        val app = ApplicationProvider.getApplicationContext<MoeriseApplication>()
+        val photos = galleryProvider(app)
+        val preferences = app.getSharedPreferences("pending-gallery-exports", Context.MODE_PRIVATE)
+        val pending = photos.insert(Media.EXTERNAL_CONTENT_URI, photo("pending.png", 1))
+        assertTrue(preferences.edit().putString("pending", pending.toString()).commit())
+        val runtime = app.runtime
+        val main = shadowOf(Looper.getMainLooper())
+        try {
+            withTimeout(10_000) {
+                while (runtime.session.state.value.loading) { main.idle(); delay(10) }
+            }
+            val background = async(start = CoroutineStart.UNDISPATCHED) { runtime.synchronizeInBackground() }
+            assertFalse(background.isCompleted)
+            assertEquals(listOf("pending.png"), photos.names())
+            main.idleFor(Duration.ofMillis(1500))
+            withTimeout(10_000) {
+                while (!background.isCompleted) { main.idle(); delay(10) }
+            }
+            assertFalse(background.await())
+            assertTrue(photos.names().isEmpty())
+        } finally {
+            runtime.scope.cancel(); main.idle(); photos.closeFiles()
+        }
+    }
 
     @Test
     fun pendingRowsRecoverAcrossTheInsertAndPublishBoundaries() = runBlocking {

@@ -135,7 +135,7 @@ function foldBody(card, body, expandedNotes) {
   }
   foldReaders.set(body, height => {
     if (!height || card.skipped) return;
-    long = height > 380;
+    long = height > 17 * (parseFloat(getComputedStyle(body.querySelector('.note-content')).lineHeight) || 24);
     update();
   });
   card.addEventListener('contentvisibilityautostatechange', event => {
@@ -207,8 +207,8 @@ export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, h
   return card;
 }
 
-export function renderReadingCard(note, { review = false, className = 'card big discovery-note', formatTime, formatDate, openNote, onTag, bottomTags = false }) {
-  const card = el('article', `${className}${review ? ' rv' : ''}`);
+export function renderReadingCard(note, { className = 'discovery-note', formatTime, formatDate, openNote, onTag, bottomTags = false }) {
+  const card = el('article', className);
   card.dataset.name = note.name;
   const renderedTags = new Set();
   const body = noteBody(note, onTag, renderedTags), referenced = new Set([...body.querySelectorAll('img')].map(image => image.getAttribute('src')));
@@ -218,18 +218,11 @@ export function renderReadingCard(note, { review = false, className = 'card big 
   time.dateTime = note.create_time;
   card.append(body, renderAttachments(note, referenced));
   if (bottomTags) {
-    const footer = el('div', 'discovery-footer');
-    const days = Math.max(0, Math.floor((Date.now() - Date.parse(note.create_time)) / 86_400_000));
-    const date = review && Number.isFinite(days) ? el('span', '', days ? l("{0} 天前", { 0: days }) : l("今天")) : time;
-    footer.append(date);
-    if (review) {
-      const colophon = el('div', 'review-colophon');
-      colophon.append(tags, footer);
-      card.append(colophon);
-    } else {
-      footer.append(button(l("打开笔记"), 'dlink', () => openNote(note)));
-      card.append(tags, footer);
-    }
+    const colophon = el('footer', 'reading-colophon');
+    colophon.append(tags, time);
+    const piece = el('div', 'reading-piece');
+    piece.append(...card.childNodes, colophon);
+    card.append(piece);
   } else {
     const header = el('div', 'hd');
     const open = button('', 'btn s', () => openNote(note));

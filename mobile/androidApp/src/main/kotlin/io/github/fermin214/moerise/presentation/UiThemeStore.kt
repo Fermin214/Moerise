@@ -33,6 +33,27 @@ internal class AndroidUiThemeStore(context: Context) : UiThemeStore {
     }
 }
 
+interface UiLanguageStore {
+    fun read(): UiLanguage?
+    fun write(language: UiLanguage)
+}
+
+internal class MemoryUiLanguageStore : UiLanguageStore {
+    private var language: UiLanguage? = null
+    override fun read() = language
+    override fun write(language: UiLanguage) { this.language = language }
+}
+
+internal class AndroidUiLanguageStore(context: Context) : UiLanguageStore {
+    private val preferences = context.getSharedPreferences("ui-preferences", Context.MODE_PRIVATE)
+    override fun read() = preferences.getString("ui-language", null)?.let { value ->
+        UiLanguage.entries.firstOrNull { it.name == value }
+    }
+    override fun write(language: UiLanguage) {
+        check(preferences.edit().putString("ui-language", language.name).commit())
+    }
+}
+
 internal fun Configuration.isDarkMode() = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
 internal fun UiTheme.resolveDark(context: Context, configuration: Configuration, useSystemSetting: Boolean = false): Boolean {

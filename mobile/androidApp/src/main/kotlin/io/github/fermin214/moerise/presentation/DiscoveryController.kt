@@ -24,22 +24,6 @@ private val noteResource = Regex("^memos/[A-Za-z0-9_-]+$")
 private fun Note.belongsTo(account: String) = instanceId == account.split('\u0000')[1] &&
     noteResource.matches(name) && sourceHash.isNotBlank() && state in setOf("NORMAL", "ARCHIVED")
 
-data class WalkStartNote(val name: String, val createTime: String, val summary: String)
-
-internal fun walkSummaryPreview(note: Note, body: String = walkSummaryBody(note.content, note.tags)): String =
-    limitWalkSummary(body.ifBlank {
-        (note.attachments.firstOrNull()?.get("filename") as? JsonPrimitive)?.contentOrNull.orEmpty()
-    })
-
-private fun walkStartingNotes(notes: List<Note>): List<WalkStartNote> = notes.take(20)
-    .mapNotNull { note ->
-        val body = walkSummaryBody(note.content, note.tags)
-        walkStartPriority(body, note.attachments.isNotEmpty())?.let {
-            it to WalkStartNote(note.name, note.createTime, walkSummaryPreview(note, body))
-        }
-    }
-    .sortedBy { it.first }.take(6).map { it.second }
-
 class ReviewController(
     private val core: () -> CoreClient?, private val account: () -> String?, private val scope: CoroutineScope,
     private val privacy: PrivacyController? = null,
@@ -146,14 +130,16 @@ data class WalkRequest(val start: Boolean, val name: String = "", val path: List
     }.toString()
 }
 data class WalkState(
-    val result: WalkResult? = null, val previous: Note? = null, val loading: Boolean = false,
+    val result: WalkResult? = null, val history: List<WalkResult> = emptyList(), val cursor: Int = -1,
+    val loading: Boolean = false,
     val error: String? = null, val retry: WalkRequest? = null,
     val embeddingEnabled: Boolean? = null, val embeddingConfigured: Boolean? = null,
     val configurationLoading: Boolean = false, val configurationError: String? = null,
-    val offline: Boolean = false, val hasLocalNotes: Boolean = false,
-    val floaters: List<WalkStartNote> = emptyList(), val floatersLoading: Boolean = false, val floaterError: String? = null,
+    val offline: Boolean = false,
 ) {
     val initialConfigurationLoading: Boolean get() = configurationLoading && embeddingEnabled == null
+    val seedUnavailable: Boolean get() = retry?.let { it.start && it.name.isNotEmpty() } == true &&
+        error in setOf("SOURCE_NOT_FOUND", "WALK_ARCHIVED", "NO_SOURCE_VECTORS")
 }
 
 class WalkController(
@@ -172,54 +158,63 @@ class WalkController(
     private var prefetchJob: Job? = null
     private var prefetched: Pair<List<String>, WalkResult>? = null
     private var configurationJob: Job? = null
-    private var floaterJob: Job? = null
     private var configurationGeneration = 0L
-    private var floaterGeneration = 0L
     private var pendingStart: WalkRequest? = null
 
     fun visible(value: Boolean) {
         if (value == visible) return
         visible = value
         if (value) {
-            loadConfiguration()
-            loadFloaters()
+            mutable.update { it.copy(offline = !online()) }
+            if (online()) loadConfiguration() else enterPath()
         } else {
             ++generation; request?.cancel(); cancelPrefetch()
             ++configurationGeneration; configurationJob?.cancel()
-            ++floaterGeneration; floaterJob?.cancel()
-            mutable.update { it.copy(loading = false, configurationLoading = false, floatersLoading = false,
+            mutable.update { it.copy(loading = false, configurationLoading = false,
                 error = if (it.loading) "WALK_INTERRUPTED" else it.error) }
         }
     }
     fun clear() { visible(false); pendingStart = null; cancelPrefetch(); mutable.value = WalkState() }
-    fun end() {
-        ++generation; request?.cancel(); pendingStart = null; cancelPrefetch()
-        mutable.update { it.copy(result = null, previous = null, loading = false, error = null, retry = null) }
-    }
     fun start(name: String = "") {
-        val input = WalkRequest(start = true, name = name)
+        ++generation; request?.cancel()
         cancelPrefetch()
-        if (!online()) send(input)
-        else if (state.value.embeddingEnabled == null) { pendingStart = input; loadConfiguration() } else send(input)
+        pendingStart = WalkRequest(start = true, name = name)
+        mutable.update { it.copy(result = null, history = emptyList(), cursor = -1, loading = false, error = null, retry = null) }
+        if (visible) {
+            if (online() && state.value.embeddingEnabled == null) loadConfiguration()
+            else enterPath()
+        }
+    }
+    private fun enterPath() {
+        if (!visible || online() && state.value.embeddingEnabled != true) return
+        val input = pendingStart ?: WalkRequest(start = true, name = "").takeIf {
+            state.value.result == null && state.value.retry == null
+        }
+        if (input != null) {
+            pendingStart = null
+            send(input)
+        }
+    }
+    fun previous() { replay(state.value.cursor - 1) }
+
+    private fun replay(cursor: Int): Boolean {
+        val result = state.value.history.getOrNull(cursor) ?: return false
+        ++generation; request?.cancel(); cancelPrefetch()
+        mutable.update { it.copy(cursor = cursor, result = result, loading = false, error = null, retry = null) }
+        if (cursor == state.value.history.lastIndex) prefetch(result)
+        return true
     }
     fun next() {
+        val current = state.value
+        if (!visible || current.loading || (online() && current.embeddingEnabled != true)) return
+        if (replay(current.cursor + 1)) return
         val result = state.value.result ?: return
         if (result.exhausted || result.item == null) return
         val buffered = prefetched?.takeIf { it.first == result.path }?.second
         if (buffered != null) {
             prefetched = null
             if (buffered.item != null || buffered.exhausted) {
-                val displayed = if (buffered.item == null) buffered.copy(item = result.item) else buffered
-                mutable.update {
-                    it.copy(
-                        result = displayed,
-                        previous = if (buffered.item == null) it.previous else result.item.note,
-                        loading = false,
-                        error = null,
-                        retry = null,
-                    )
-                }
-                if (displayed.item != null && !displayed.exhausted) schedulePrefetch(displayed, account() ?: return, core() ?: return, generation)
+                prefetch(accept(buffered, start = false))
                 return
             }
         }
@@ -227,14 +222,27 @@ class WalkController(
     }
     fun retry() { cancelPrefetch(); state.value.retry?.let(::send) }
     fun retryConfiguration() = loadConfiguration()
-    fun retryFloaters() = loadFloaters()
     fun connectivityChanged() {
         val offline = !online()
         if (state.value.offline == offline) return
         mutable.update { it.copy(offline = offline) }
         cancelPrefetch()
         if (!visible) return
-        if (offline) loadFloaters() else loadConfiguration()
+        if (offline) {
+            ++configurationGeneration; configurationJob?.cancel()
+            mutable.update { it.copy(configurationLoading = false, configurationError = null) }
+            if (state.value.result == null) {
+                ++generation; request?.cancel()
+                val retry = state.value.retry
+                if (retry?.start == true) pendingStart = retry
+                mutable.update { it.copy(loading = false, error = null, retry = null) }
+                enterPath()
+            }
+        } else {
+            if (state.value.result?.let { it.exhausted && it.item == null } == true)
+                mutable.update { it.copy(result = null) }
+            loadConfiguration()
+        }
     }
 
     fun configurationChanged() {
@@ -264,7 +272,11 @@ class WalkController(
                 val configured = embedding["configured"]?.jsonPrimitive?.booleanOrNull
                 if (stamp != configurationGeneration || key != account() || active !== core()) return@launch
                 mutable.update { it.copy(embeddingEnabled = enabled, embeddingConfigured = configured, configurationLoading = false) }
-                if (enabled) pendingStart?.let { pendingStart = null; send(it) }
+                if (enabled) {
+                    enterPath()
+                    if (state.value.cursor == state.value.history.lastIndex && !state.value.loading)
+                        state.value.result?.let(::prefetch)
+                } else cancelPrefetch()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (stamp == configurationGeneration && key == account() && active === core())
@@ -273,40 +285,21 @@ class WalkController(
         }
     }
 
-    private fun loadFloaters() {
-        if (!visible) return
-        val key = account() ?: return
-        val stamp = ++floaterGeneration
-        floaterJob?.cancel()
-        mutable.update { it.copy(floatersLoading = true, floaterError = null, offline = !online()) }
-        floaterJob = scope.launch {
-            try {
-                val repo = repository?.invoke()
-                if (repo != null) {
-                    val notes = repo.localNotesPage(key, "NORMAL", 20, 0).first
-                    val local = withContext(Dispatchers.Default) { walkStartingNotes(notes) }
-                    if (stamp == floaterGeneration && key == account())
-                        mutable.update { it.copy(floaters = local, hasLocalNotes = notes.isNotEmpty()) }
-                    if (notes.isNotEmpty() || repo.isNotesSynced(key) || !online()) return@launch
-                }
-                if (!online()) return@launch
-                val active = core() ?: return@launch
-                val page = CoreJson.decodeFromString<io.github.fermin214.moerise.domain.NotePage>(
-                    active.api(HttpMethod.Get, "/notes?state=NORMAL&page_size=20"))
-                require(page.notes.all { it.belongsTo(key) && it.state == "NORMAL" } &&
-                    page.notes.map { it.name }.distinct().size == page.notes.size) { "NOTE_LIST_INVALID" }
-                val selected = withContext(Dispatchers.Default) { walkStartingNotes(page.notes) }
-                if (stamp == floaterGeneration && key == account() && active === core())
-                    mutable.update { it.copy(floaters = selected) }
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                if (stamp == floaterGeneration && key == account())
-                    mutable.update { it.copy(floaterError = errorCode(error)) }
-            } finally {
-                if (stamp == floaterGeneration && key == account())
-                    mutable.update { it.copy(floatersLoading = false) }
-            }
+    private fun accept(result: WalkResult, start: Boolean): WalkResult {
+        val current = state.value
+        val displayed = if (result.item == null && !start) result.copy(item = current.result?.item) else result
+        val history = when {
+            result.item != null -> current.history + result
+            displayed.item != null -> current.history.dropLast(1) + displayed
+            else -> current.history
         }
+        mutable.value = current.copy(result = displayed, history = history, cursor = history.lastIndex,
+            loading = false, error = null, retry = null)
+        return displayed
+    }
+
+    private fun prefetch(result: WalkResult) {
+        schedulePrefetch(result, account() ?: return, core() ?: return)
     }
 
     private fun validateWalkResult(result: WalkResult, prior: List<String>, input: WalkRequest, key: String): WalkResult {
@@ -321,7 +314,7 @@ class WalkController(
         return result
     }
 
-    private fun schedulePrefetch(current: WalkResult, key: String, active: CoreClient, stamp: Long) {
+    private fun schedulePrefetch(current: WalkResult, key: String, active: CoreClient) {
         if (!online() || !enablePrefetch || current.exhausted || current.item == null || !visible) return
         val input = WalkRequest(false, current.item.note.name, current.path)
         val pStamp = ++prefetchGeneration
@@ -358,13 +351,14 @@ class WalkController(
                 if (!online()) {
                     val repo = repository?.invoke() ?: throw IllegalArgumentException("NOTE_NOT_FOUND")
                     val prior = if (input.start) emptyList() else input.path
-                    val note = if (input.start && input.name.isNotEmpty()) repo.localNote(key, input.name)?.takeIf { it.state == "NORMAL" }
-                        else repo.localWalkNote(key, prior)
+                    val note = if (input.start && input.name.isNotEmpty()) {
+                        val seed = requireNotNull(repo.localNote(key, input.name)) { "SOURCE_NOT_FOUND" }
+                        require(seed.state == "NORMAL") { "WALK_ARCHIVED" }
+                        seed
+                    } else repo.localWalkNote(key, prior)
                     if (stamp != generation || key != account()) return@launch
                     val result = WalkResult("random", note?.let(::WalkHit), prior + listOfNotNull(note?.name), note == null, emptyList())
-                    mutable.update { it.copy(result = if (note == null && !input.start) result.copy(item = it.result?.item) else result,
-                        previous = if (input.start) null else if (note == null) it.previous else it.result?.item?.note,
-                        loading = false, retry = null) }
+                    accept(result, input.start)
                     return@launch
                 }
                 val client = active ?: throw IllegalArgumentException("SESSION_REQUIRED")
@@ -376,14 +370,7 @@ class WalkController(
                         prefetched = null
                         if (stamp != generation || key != account() || active !== core()) return@launch
                         privacy?.record("walk", started = started)
-                        var currentResult: WalkResult? = null
-                        mutable.update { previous ->
-                            val displayed = if (buffered.item == null) buffered.copy(item = previous.result?.item) else buffered
-                            currentResult = displayed
-                            previous.copy(result = displayed, previous = if (buffered.item == null) previous.previous
-                                else previous.result?.item?.note, loading = false, retry = null)
-                        }
-                        currentResult?.let { schedulePrefetch(it, key, client, stamp) }
+                        prefetch(accept(buffered, start = false))
                         return@launch
                     }
                 }
@@ -400,14 +387,7 @@ class WalkController(
                         result = it.result?.copy(warnings = result.warnings), retry = input) }
                 } else {
                     privacy?.record("walk", started = started)
-                    var currentResult: WalkResult? = null
-                    mutable.update { previous ->
-                        val displayed = if (result.item == null && !input.start) result.copy(item = previous.result?.item) else result
-                        currentResult = displayed
-                        previous.copy(result = displayed, previous = if (result.item == null) previous.previous
-                            else if (input.start) null else previous.result?.item?.note, loading = false, retry = null)
-                    }
-                    currentResult?.let { schedulePrefetch(it, key, client, stamp) }
+                    prefetch(accept(result, input.start))
                 }
             } catch (error: Exception) {
                 if (key == account()) privacy?.record("walk", usageResult(error), started, error = error)

@@ -68,6 +68,7 @@ let sidebarFocusTimer = null, sidebarFocusRefresh = null;
 let epoch = 0, viewSequence = 0, sidebarTagSequence = 0, sidebarCalendarSequence = 0;
 let identity = null, authBusy = false, saving = false, readingFiles = false;
 let loginAutofillTimer;
+let savedEcho;
 let draftOwner = null;
 let timeline = null;
 let month = '', routeReturnKey = null;
@@ -104,8 +105,8 @@ function readCapabilities() {
   return capabilitiesRequest;
 }
 const searchInput = bindSearchInput($('q'), query => sidebarFilter({ query }));
-const discoveryCard = (note, review = false, className, bottomTags = true) => renderReadingCard(note, {
-  review, className, formatTime, formatDate, openNote, bottomTags,
+const discoveryCard = (note, className, bottomTags = true) => renderReadingCard(note, {
+  className, formatTime, formatDate, openNote, bottomTags,
   onTag: tag => navigate(timelineURL('/', { tags: [tag] })),
 });
 const pageDirty = () => settingsPage?.hasChanges();
@@ -161,6 +162,8 @@ function clearDrafts() {
 }
 function hidePrivate({ resume = false } = {}) {
   shell.reset();
+  clearTimeout(savedEcho);
+  $('composer-status').classList.remove('shown'); setText($('composer-status'), '');
   if (resume) {
     draftOwner ||= sessionOwner(identity);
     for (const [name, operation] of pendingWrites) {
@@ -270,7 +273,9 @@ function formatDate(value) {
       const { year, month, day } = Object.fromEntries(new Intl.DateTimeFormat('en-CA-u-ca-gregory-nu-latn', {
         timeZone: identity?.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
       }).formatToParts(new Date(value)).map(part => [part.type, part.value]));
-      return locale() === 'en' ? `${year}-${month}-${day}` : `${year}年${Number(month)}月${Number(day)}日`;
+      return locale() === 'en' ? new Intl.DateTimeFormat('en-US', {
+        timeZone: identity?.timezone, year: 'numeric', month: 'short', day: 'numeric',
+      }).format(new Date(value)) : `${year}年${Number(month)}月${Number(day)}日`;
     } catch { return ''; }
   };
 }
@@ -852,7 +857,7 @@ function startEdit(note) {
   form.dataset.name = note.name; setAttr(form, 'aria-label', l("编辑笔记"));
   const text = el('textarea'); text.value = note.content; text.rows = notePath.test(location.pathname) ? 5 : 3;
   setAttr(text, 'aria-label', l("编辑笔记内容"));
-  setAttr(text, 'placeholder', l("今天想到了什么……"));
+  setAttr(text, 'placeholder', l("此刻……"));
   const retained = el('div', 'attachment-list'), added = el('div', 'attachment-list');
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions'), input = el('input', 'sr');
   input.type = 'file'; input.multiple = true; input.tabIndex = -1;
@@ -1008,7 +1013,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
     const module = await routeModule(() => import('./discovery.js'), generation, sequence);
     if (!module) return;
     discovery ||= module.createDiscovery({ request, sessionRequest, getIdentity: () => identity,
-      localToday, formatDate, discoveryCard, startFromNote, expire });
+      localToday, discoveryCard, startFromNote, expire });
     discoveryPage = discovery.createPage(location.pathname === '/review' ? 'review' : 'walk', {
       key: router.key, seedName: new URLSearchParams(location.search).get('name'),
     });
@@ -1026,7 +1031,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
     const saved = history.state?.mapView?.owner === owner ? history.state.mapView :
       mapView?.owner === owner ? mapView : null;
     mapPage = module.createMapPage({
-      request: sessionRequest, handleFailure, validNote, renderNote: note => discoveryCard(note, false, 'card map-note', false),
+      request: sessionRequest, handleFailure, validNote, renderNote: note => discoveryCard(note, 'card map-note', false),
       initialView: saved, pushLayer: router.pushLayer,
       initialData: mapSnapshot,
       onData: value => {
@@ -1047,7 +1052,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
     window.scrollTo(0, 0);
     const account = settingsAccount = el('section', 'card settings-card settings-account');
     account.id = 'settings-account';
-    const signOut = button(l("退出登录"), 'secondary', logout); signOut.id = 'logout';
+    const signOut = button(l("退出登录"), 'secondary settings-sign-out', logout); signOut.id = 'logout';
     account.append(el('span', '', $('account-name').textContent), signOut);
     $('workspace').append(account);
     const module = await routeModule(() => import('./settings.js'), generation, sequence);
@@ -1153,6 +1158,13 @@ $('attachment-input').addEventListener('change', async () => {
     if (generation === epoch) handleFailure($('save-error'), err.code ? err : { code: 'ATTACHMENT_READ' });
   } finally { if (generation === epoch) { readingFiles = false; updateComposer(); } }
 });
+function echoSaved() {
+  const status = $('composer-status');
+  clearTimeout(savedEcho);
+  setText(status, l("已记录"));
+  status.classList.add('shown');
+  savedEcho = setTimeout(() => { status.classList.remove('shown'); setText(status, ''); }, 1000);
+}
 $('composer').addEventListener('submit', async event => {
   event.preventDefault();
   if (saving || readingFiles || !identity) return;
@@ -1168,7 +1180,11 @@ $('composer').addEventListener('submit', async event => {
     if (!validNote(note)) throw Object.assign(new Error('Invalid create response'), { code: 'NOTE_SAVE_UNCONFIRMED' });
     transfer('success'); usage('create', 'success'); usage('save_ack', 'success', performance.now() - started);
     draft.confirm(attempt); $('content').value = draft.content; dirtySnapshots();
-    timeline?.update(note.name, note, true);
+    const target = timeline;
+    const { query, date, tags } = filters(location.search);
+    target?.update(note.name, note, true).then(visible => {
+      if (!visible && (query || date || tags.length) && target === timeline && generation === epoch && !$('composer').hidden) echoSaved();
+    });
     sidebarChanged(null, note);
     if (returnFocus && [document.body, $('content'), $('save')].includes(document.activeElement) && !$('composer').hidden) $('content').focus({ preventScroll: true });
   } catch (err) {

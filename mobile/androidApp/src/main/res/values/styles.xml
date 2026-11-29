@@ -6,7 +6,17 @@
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:navigationBarColor">#F7F6F2</item>
         <item name="android:statusBarColor">#F7F6F2</item>
-        <item name="android:windowBackground">#F7F6F2</item>
+        <item name="android:windowBackground">@color/moerise_paper</item>
         <item name="android:colorAccent">#2F5D62</item>
+    </style>
+    <style name="Moerise.ComposerWindowAnimation" parent="android:style/Animation">
+        <item name="android:windowExitAnimation">@anim/composer_exit</item>
+    </style>
+    <style name="Theme.Moerise.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/moerise_paper</item>
+        <item name="windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="postSplashScreenTheme">@style/Theme.Moerise</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

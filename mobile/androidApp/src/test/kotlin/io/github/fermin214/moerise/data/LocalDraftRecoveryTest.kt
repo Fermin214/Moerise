@@ -46,6 +46,66 @@ class LocalDraftRecoveryTest {
     }
 
     @Test
+    fun rejectedColdRestoreKeepsDraftAndRestartsForSameAccountAfterLogin() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-cold-relogin-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val allow401 = CountDownLatch(1)
+        val readStarted = CompletableDeferred<Unit>()
+        val allowReads = CompletableDeferred<Unit>()
+        val cleanupStarted = CompletableDeferred<Unit>()
+        val allowCleanup = CompletableDeferred<Unit>()
+        val profileSaved = CompletableDeferred<Unit>()
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/api/app/v1/session" -> if (request.method == "POST") {
+                        profileSaved.complete(Unit)
+                        MockResponse().setBody(sessionIdentity)
+                    } else {
+                        check(allow401.await(10, TimeUnit.SECONDS))
+                        unauthorizedResponse()
+                    }
+                    "/api/app/v1/capabilities" -> MockResponse().setBody("""{"login_methods":["password"],"notes":"ready"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        val origin = server.url("/").toString().removeSuffix("/")
+        val account = "$origin\u0000instance\u0000users/owner"
+        val draft = repo.restore(account).draft.copy(content = "重登后保留草稿")
+        repo.persist(draft)
+        val note = Note("instance", "memos/one", "重登后保留笔记", "NORMAL", "hash")
+        repo.recordLocalNote(account, note)
+        db.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+        val session = SessionController(selectedConnection(origin), true, scope, clearProtectedDownloads = {
+            cleanupStarted.complete(Unit); allowCleanup.await()
+        })
+        try {
+            val mobile = MobileController(session, { readStarted.complete(Unit); allowReads.await(); repo }, scope, initialForeground = false)
+            withTimeout(10_000) { readStarted.await() }
+            allow401.countDown()
+            withTimeout(10_000) { cleanupStarted.await(); session.state.first { it.needsLogin } }
+            assertNull(mobile.localScreen.value)
+            assertTrue(mobile.timeline.state.value.notes.isEmpty())
+            session.login(origin, "owner", "test-password")
+            assertFalse(profileSaved.isCompleted)
+            allowReads.complete(Unit); allowCleanup.complete(Unit)
+            withTimeout(10_000) { mobile.localScreen.first { it == account } }
+            assertEquals(account, session.state.value.profile?.accountKey)
+            assertFalse(session.state.value.needsLogin)
+            assertEquals(draft.content, mobile.editor.state.value.draft?.content)
+            assertEquals(listOf(note), mobile.timeline.state.value.notes)
+        } finally {
+            allow401.countDown(); allowReads.complete(Unit); allowCleanup.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            session.close(); server.shutdown(); db.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun concurrentApiAndExternalAttachment401sAllowCleanupAndSessionRetry() = runBlocking<Unit> {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val attachmentStarted = CompletableDeferred<Unit>()

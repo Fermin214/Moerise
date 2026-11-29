@@ -20,7 +20,27 @@ data class TimelineUiState(
     val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
     val displayKeys: Map<String, String> = emptyMap(),
-)
+) {
+    val canPageOffline: Boolean get() = nextPageToken.startsWith("local:") || nextPageToken == "cached"
+}
+
+private const val timelinePageSize = 20
+
+internal data class LocalTimelinePage(val notes: List<Note>, val next: String, val snapshotAt: Long,
+    val confirmed: Boolean, val legacyTail: List<Note> = emptyList())
+
+internal suspend fun NoteRepository.firstLocalTimelinePage(account: String): LocalTimelinePage {
+    val synced = isNotesSynced(account)
+    val (notes, more) = localNotesPage(account, "NORMAL", timelinePageSize, 0)
+    if (synced) {
+        return LocalTimelinePage(notes, if (more) "local:${notes.size}" else "", epochMillis(), confirmed = true)
+    }
+    val cached = datedSnapshot(account)
+    val cachedNotes = cached?.first?.notes ?: return LocalTimelinePage(notes, "", 0, confirmed = false)
+    val tail = cachedNotes.drop(timelinePageSize)
+    return LocalTimelinePage(cachedNotes.take(timelinePageSize), if (tail.isNotEmpty()) "cached" else "", cached.second,
+        confirmed = cached.first.nextPageToken.isBlank() || cachedNotes.isNotEmpty(), legacyTail = tail)
+}
 
 class TimelineController(
     private val repository: suspend () -> NoteRepository,
@@ -36,46 +56,41 @@ class TimelineController(
     val state = mutable.asStateFlow()
     private var key: String? = null
     private var generation = 0L
-    private var accountGeneration = 0L
     private var request: Job? = null
     private var pageCount = 1
+    private var legacyTail = emptyList<Note>()
     private val cursors = mutableSetOf<String>()
     private val projectionRead = Mutex()
     private var deliveredProjection: Pair<String, Long>? = null
-    private var hidden = false
-
-    private fun canRead(account: String) = !hidden && key == account && visible(account)
+    private fun canRead(account: String) = key == account && visible(account)
 
     fun reset(accountKey: String?) {
         ++generation
-        ++accountGeneration
         request?.cancel()
         key = accountKey
-        hidden = false
         deliveredProjection = null
         pageCount = 1
+        legacyTail = emptyList()
         cursors.clear()
         mutable.value = TimelineUiState()
     }
 
     suspend fun stopForRemoval() {
-        ++generation; ++accountGeneration
+        ++generation
         request?.cancelAndJoin()
         key = null
+        legacyTail = emptyList()
         mutable.value = TimelineUiState()
     }
 
-    suspend fun readCache() {
-        val account = key?.takeIf(::canRead) ?: return
-        val stamp = accountGeneration
-        val repo = repository()
-        if (repo.isNotesSynced(account)) {
-            reloadLocal()
-            return
-        }
-        if (filter != "NORMAL") return
-        val cached = repo.datedSnapshot(account) ?: return
-        if (stamp == accountGeneration && canRead(account) && !state.value.fresh) mutable.update { it.copy(notes = cached.first.notes, snapshotAt = cached.second) }
+    internal fun acceptStartup(account: String, page: LocalTimelinePage) {
+        if (!canRead(account) || state.value.fresh) return
+        legacyTail = page.legacyTail
+        mutable.value = TimelineUiState(notes = page.notes, nextPageToken = page.next, fresh = page.confirmed, snapshotAt = page.snapshotAt)
+    }
+
+    internal fun startupFailure(account: String) {
+        if (canRead(account) && !state.value.fresh) mutable.update { it.copy(error = "LOCAL_READ_FAILED") }
     }
 
     suspend fun refreshProjection(legacyFallback: Boolean = true) {
@@ -102,7 +117,7 @@ class TimelineController(
         while (canRead(account) && stamp == generation) {
             val readProjection = account to repo.projection.value
             if (!force && deliveredProjection == readProjection) break
-            val (local, hasMore) = localPage(repo, account, filter, 20 * count)
+            val (local, hasMore) = localPage(repo, account, filter, timelinePageSize * count)
             if (!canRead(account) || stamp != generation) break
             pageCount = count
             applyNotes(local, if (hasMore) "local:${local.size}" else "", stamp)
@@ -114,6 +129,7 @@ class TimelineController(
 
     private fun applyNotes(loaded: List<Note>, next: String, expectedGen: Long) {
         if (expectedGen != generation) return
+        legacyTail = emptyList()
         val previous = state.value
         val byName = previous.notes.associateBy { it.name }
         val notes = loaded.map { note -> byName[note.name]?.takeIf { it == note } ?: note }
@@ -127,24 +143,23 @@ class TimelineController(
         )
     }
 
-    fun hideAccountData() {
-        val account = key ?: return
-        reset(account)
-        hidden = true
-        scope.launch { repository().clearCache(account) }
-    }
-
-    fun revealAccountData() { hidden = false }
-
     fun refresh(userInitiated: Boolean = false) = load(false, userInitiated)
     fun more() = load(true, false)
 
     private fun load(append: Boolean, userInitiated: Boolean) {
         val account = key?.takeIf(::canRead) ?: return
         val token = if (append) state.value.nextPageToken.takeIf { it.isNotBlank() } ?: return else ""
+        if (state.value.loading && (!userInitiated || !state.value.loadingMore)) return
+        if (token == "cached") {
+            val next = legacyTail.take(timelinePageSize)
+            legacyTail = legacyTail.drop(timelinePageSize)
+            pageCount++
+            mutable.update { it.copy(notes = (it.notes + next).distinctBy(Note::name),
+                nextPageToken = if (legacyTail.isEmpty()) "" else "cached", error = null) }
+            return
+        }
         val active = core()
         if (active == null && !(append && token.startsWith("local:"))) return
-        if (state.value.loading && (!userInitiated || !state.value.loadingMore)) return
         val stamp = ++generation
         request?.cancel()
         if (append && token.startsWith("local:")) {
@@ -208,6 +223,7 @@ class TimelineController(
                     repo.cache(account, NotePage(notes, next))
                 if (stamp == generation && canRead(account) && deliveredProjection == null) {
                     deliveredProjection = null
+                    legacyTail = emptyList()
                     pageCount = if (append) pageCount + 1 else loaded
                     cursors.clear(); cursors.addAll(seen)
                     mutable.value = previous.copy(notes = if (unchanged) previous.notes else notes, nextPageToken = next, fresh = true,
@@ -223,6 +239,7 @@ class TimelineController(
     }
 
     fun remove(name: String) {
+        legacyTail = legacyTail.filterNot { it.name == name }
         deliveredProjection = null
         ++generation
         request?.cancel()
@@ -232,6 +249,7 @@ class TimelineController(
 
     fun onSaved(accountKey: String, note: Note, displayKey: String? = null) {
         if (!canRead(accountKey) || accountKey.split('\u0000').getOrNull(1) != note.instanceId) return
+        legacyTail = legacyTail.filterNot { it.name == note.name }
         ++generation
         request?.cancel()
         mutable.update { it.copy(notes = orderedNotes((listOf(note) + it.notes.filter { old -> old.name != note.name }).filter { it.state == filter }),

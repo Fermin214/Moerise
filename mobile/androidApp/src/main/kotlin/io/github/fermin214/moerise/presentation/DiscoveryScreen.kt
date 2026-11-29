@@ -1,334 +1,301 @@
 package io.github.fermin214.moerise.presentation
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ScrollState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
-import io.github.fermin214.moerise.data.epochMillis
 import io.github.fermin214.moerise.domain.Note
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+private const val immersiveHint = "immersive-reading-hint-seen"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
-    onMenu: () -> Unit, onSearch: () -> Unit,
-    onWalk: (Note) -> Unit, onSettings: () -> Unit,
-    onCompose: (() -> Unit)? = null, onTag: ((String) -> Unit)? = null) {
+    onMenu: () -> Unit, onSearch: () -> Unit, onWalk: (Note) -> Unit, onSettings: () -> Unit,
+    onCompose: (() -> Unit)? = null, onTag: ((String) -> Unit)? = null, composerEcho: Boolean = false) {
     val review by mobile.review.state.collectAsState()
     val walk by mobile.walk.state.collectAsState()
     val connection by mobile.session.state.collectAsState()
     val isReview = page == "review"
-    val loading = if (isReview) review.loading else walk.loading
-    val error = if (isReview) review.error else walk.error
-    val timezone = connection.profile?.timezone ?: "UTC"
-    val reviewItem = review.batch?.items?.getOrNull(review.position)
-    val reviewDragOffset = remember(review.batch?.id) { mutableFloatStateOf(0f) }
+    val batch = review.batch
+    val count = batch?.items?.size ?: 0
+    val reviewItem = batch?.items?.getOrNull(review.position)
+    val note = if (isReview) reviewItem?.note?.takeUnless { reviewItem.unavailable } else walk.result?.item?.note
+    val timezone = if (isReview) batch?.timezone.orEmpty() else connection.profile?.timezone ?: "UTC"
+    val date = note?.let { displayNoteDay(it.createTime, timezone, strings.text("zh", "en") == "en") }.orEmpty()
+    val hasPage = if (isReview) reviewItem != null else note != null
+    val progress = if (isReview) "${review.position + 1} / $count"
+        else strings.text("第 ${walk.cursor + 1} 步", "Step ${walk.cursor + 1}")
+    val title = if (isReview) strings.text("回顾", "Review") else strings.text("漫步", "Walk")
+    val reduced = LocalReducedMotion.current
+    val duration = if (reduced) 80 else 180
+    val searchOpen = LocalWebSearchOpen.current
+    var immersive by remember(page, connection.profile?.accountKey) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("ui-preferences", android.content.Context.MODE_PRIVATE) }
+    var hintSeen by remember(preferences) { mutableStateOf(preferences.getBoolean(immersiveHint, false)) }
     val haptic = rememberMoeriseHaptic()
+    var turnDirection by remember(page) { mutableIntStateOf(1) }
+    val readingScope = rememberCoroutineScope()
+    var hintTurn by remember(page, connection.profile?.accountKey) { mutableStateOf<Job?>(null) }
+    fun finishHint() {
+        if (!hintSeen) {
+            hintSeen = true
+            preferences.edit().putBoolean(immersiveHint, true).apply()
+        }
+    }
     fun selectReview(index: Int) {
         if (index != review.position) { haptic(); mobile.review.select(index) }
     }
-    val pageScroll = rememberScrollState()
-
-    Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("${page}_page")) {
-        WebToolbar(strings, onMenu, onSearch, onCompose = onCompose)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val readingHeight = (maxHeight - 184.dp).coerceIn(360.dp, 480.dp)
-            Column(
-                Modifier.fillMaxSize().verticalScroll(pageScroll),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Column(
-                    Modifier.widthIn(max = 800.dp).fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Text(strings.text(if (isReview) "回顾" else "漫步", if (isReview) "Review" else "Walk"),
-                        style = MaterialTheme.typography.titleLarge)
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (isReview) {
-                            val batch = review.batch
-                            when {
-                                batch == null && loading -> DiscoveryMessage(strings.text("正在加载回顾…", "Loading review…"))
-                                batch?.items?.isEmpty() == true ->
-                                    DiscoveryMessage(strings.text("今天没有可回顾的旧笔记。", "No old notes to review today."))
-                                reviewItem != null -> Box(Modifier.fillMaxWidth().height(readingHeight).padding(bottom = 22.dp)) {
-                                    val remaining = batch!!.items.size - review.position - 1
-                                    for (depth in minOf(2, remaining) downTo 1) {
-                                        Surface(
-                                            Modifier.fillMaxSize().offset(y = (depth * 8).dp)
-                                                .scale(1f - depth * .04f).alpha(if (depth == 1) .8f else .5f),
-                                            shape = RoundedCornerShape(12.dp), color = MoeriseColors.Surface,
-                                            border = BorderStroke(1.dp, MoeriseColors.CardBorder),
-                                        ) {}
-                                    }
-                                    ReviewStack(batch.id, batch.items.size, review.position, reviewDragOffset, ::selectReview) { index, layer ->
-                                        val item = batch.items[index]
-                                        DiscoveryCard(layer.fillMaxSize(), rememberScrollState()) { minHeight ->
-                                            if (item.unavailable) DiscoveryMessage(strings.text(
-                                                "这条笔记已不存在或无法访问。", "This note was deleted or is no longer accessible."))
-                                            else item.note?.let { note ->
-                                                DiscoveryNoteContent(note, batch.timezone, mobile, strings, review = true,
-                                                    onTag = onTag, minHeight = minHeight)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            if (!walk.offline && walk.embeddingEnabled == false) {
-                                DiscoveryMessage(strings.text("请在设置中启用 Embedding，再开始漫步。", "Enable embeddings in Settings before starting a walk."))
-                                TextButton(onClick = onSettings, modifier = Modifier.testTag("walk_settings")) {
-                                    Text(strings.text("打开设置", "Open Settings"))
-                                }
-                            }
-                            walk.configurationError?.let {
-                                DiscoveryMessage(discoveryError(it, strings), error = true, modifier = Modifier.testTag("walk_configuration_error"))
-                                TextButton(onClick = mobile.walk::retryConfiguration,
-                                    enabled = connection.connected && !walk.configurationLoading,
-                                    modifier = Modifier.testTag("walk_configuration_retry")) { Text(strings.text("重试", "Retry")) }
-                            }
-                            val result = walk.result
-                            if (result?.item != null) {
-                                WalkCards(result.item.note, walk.previous, loading, pageScroll, timezone, mobile, strings, onTag)
-                            } else if (result?.exhausted != true) {
-                                WalkStart(walk, connection.connected, timezone, strings) { name -> mobile.walk.start(name) }
-                                walk.floaterError?.let {
-                                    DiscoveryMessage(discoveryError(it, strings), error = true, modifier = Modifier.testTag("walk_floaters_error"))
-                                    TextButton(onClick = mobile.walk::retryFloaters, enabled = connection.connected && !walk.floatersLoading,
-                                        modifier = Modifier.testTag("walk_floaters_retry")) { Text(strings.text("重试加载笔记", "Retry loading notes")) }
-                                }
-                            }
-                            result?.warnings?.forEach { DiscoveryMessage(discoveryError(it, strings)) }
-                            if (result?.exhausted == true) DiscoveryMessage(strings.text(
-                                if (result.item != null) "能走的路都走完了。" else "没有可漫步的笔记。",
-                                if (result.item != null) "You've reached the end of this walk." else "No notes available for a walk.",
-                            ))
-                        }
-                        error?.let {
-                            DiscoveryMessage(discoveryError(it, strings), error = true, modifier = Modifier.testTag("discovery_error"))
-                            if (isReview || walk.retry != null) TextButton(
-                                onClick = { if (isReview) mobile.review.refresh() else mobile.walk.retry() },
-                                enabled = connection.connected && !loading,
-                                modifier = Modifier.align(Alignment.CenterHorizontally).testTag("discovery_retry"),
-                            ) { Text(strings.text("重试", "Retry")) }
-                            if (it == "EMBEDDING_DISABLED" && walk.embeddingEnabled != false) TextButton(onClick = onSettings) {
-                                Text(strings.text("打开设置", "Open Settings"))
-                            }
-                        }
-                    }
-                    if (isReview) {
-                        val batch = review.batch
-                        if (batch != null && batch.items.isNotEmpty()) FlowRow(
-                            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FlowRow {
-                                repeat(batch.items.size) { index ->
-                                    val dotScale = animateFloatAsState(if (index == review.position) 1f else .4f,
-                                        if (LocalReducedMotion.current) snap() else MoeriseMotion.tactile(), label = "review position")
-                                    Box(
-                                        Modifier.size(25.dp, 24.dp).testTag("review_item_$index")
-                                            .semantics { contentDescription = strings.text(
-                                                "第 ${index + 1} / ${batch.items.size} 条", "Note ${index + 1} of ${batch.items.size}") }
-                                            .selectable(index == review.position, role = Role.RadioButton) { selectReview(index) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Box(Modifier.size(20.dp, 8.dp).graphicsLayer { scaleX = dotScale.value }
-                                            .background(if (index == review.position) MoeriseColors.Accent else MoeriseColors.FieldBorder, RoundedCornerShape(4.dp)))
-                                    }
-                                }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                reviewItem?.takeUnless { it.unavailable }?.note?.let { note ->
-                                    if (note.state == "NORMAL") WebSecondaryAction(strings.text("从这条漫步", "Walk from here"),
-                                        onClick = { onWalk(note) }, enabled = connection.connected, modifier = Modifier.testTag("review_walk"),
-                                    )
-                                }
-                                WebAction(
-                                    if (review.position + 1 < batch.items.size) strings.text("下一条", "Next note") else strings.text("再看一遍", "Start again"),
-                                    onClick = {
-                                        reviewDragOffset.floatValue = 0f
-                                        selectReview((review.position + 1) % batch.items.size)
-                                    }, modifier = Modifier.testTag("review_next"),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (!isReview && (walk.result != null || walk.retry != null || walk.loading)) {
-            Column(Modifier.fillMaxWidth().background(MoeriseColors.Paper), horizontalAlignment = Alignment.CenterHorizontally) {
-                HorizontalDivider(color = MoeriseColors.Line)
-                FlowRow(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WebSecondaryAction(strings.text("停止", "Stop"), mobile.walk::end, Modifier.testTag("walk_end"))
-                    if (walk.result?.item != null && walk.result?.exhausted == false) WebAction(
-                        if (loading) strings.text("翻找中…", "Looking…") else strings.text("继续漫步", "Continue walk"),
-                        onClick = mobile.walk::next,
-                        enabled = !loading && (walk.offline && walk.hasLocalNotes || connection.connected && walk.embeddingEnabled == true),
-                        modifier = Modifier.testTag("walk_next"),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WalkCards(note: Note, previous: Note?, loading: Boolean, pageScroll: ScrollState, timezone: String,
-    mobile: MobileController, strings: Strings, onTag: ((String) -> Unit)?) {
-    val reduced = LocalReducedMotion.current
-    var displayed by remember { mutableStateOf(note to previous) }
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { pageScroll.scrollTo(0) }
-    LaunchedEffect(note, reduced, loading) {
-        if (displayed.first.name == note.name) {
-            progress.snapTo(0f)
-            displayed = note to previous
+    fun turn(direction: Int): Boolean {
+        turnDirection = direction
+        if (isReview) {
+            if (count < 2) return false
+            selectReview((review.position + direction + count) % count)
+        } else if (direction < 0) {
+            if (walk.cursor <= 0) return false
+            haptic(); mobile.walk.previous()
         } else {
-            progress.animateTo(-1f, tween(if (reduced) 80 else 100))
-            pageScroll.scrollTo(0)
-            progress.snapTo(1f)
-            displayed = note to previous
-            progress.animateTo(0f, tween(if (reduced) 80 else 140))
+            if (walk.loading || walk.result?.exhausted != false || !walk.offline && walk.embeddingEnabled != true) return false
+            haptic(); mobile.walk.next()
+        }
+        return true
+    }
+    fun gesture(direction: Int) {
+        if (direction == 0) {
+            if (immersive) { hintTurn?.cancel(); finishHint() }
+            immersive = !immersive
+        } else {
+            val from = if (isReview) mobile.review.state.value.position else mobile.walk.state.value.cursor
+            val turned = turn(direction)
+            if (immersive && turned && !hintSeen) {
+                hintTurn?.cancel()
+                hintTurn = readingScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    if (isReview) mobile.review.state.first { it.position != from }
+                    else mobile.walk.state.first { it.cursor >= 0 && it.cursor != from }
+                    if (immersive) finishHint()
+                }
+            }
+            immersive = true
         }
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        displayed.second?.let { prior ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(1.dp).height(20.dp).background(MoeriseColors.Line))
-                Text("↑", style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
-                val summary = remember(prior.content, prior.tags, prior.attachments) { walkSummaryPreview(prior) }
-                Text(summary.ifBlank { strings.text("笔记", "Note") }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
+    LaunchedEffect(hasPage) {
+        if (!hasPage) { hintTurn?.cancel(); immersive = false }
+    }
+    PlatformBackHandler(immersive) { hintTurn?.cancel(); finishHint(); immersive = false }
+    val error = if (isReview) review.error else walk.configurationError ?: walk.error
+    val disabled = !isReview && (!walk.offline && walk.embeddingEnabled == false || error == "EMBEDDING_DISABLED")
+    val canStartWalk = !disabled && !isReview && (walk.offline || walk.embeddingEnabled == true)
+    val canReplaceSeed = canStartWalk && walk.seedUnavailable && !walk.loading
+    val retry = when {
+        disabled || error == null -> null
+        isReview -> mobile.review::refresh
+        walk.configurationError != null -> mobile.walk::retryConfiguration
+        walk.retry != null && !walk.seedUnavailable -> mobile.walk::retry
+        else -> null
+    }
+    val message = when {
+        disabled -> strings.text("请在设置中启用 Embedding，再开始漫步。", "Enable embeddings in Settings before starting a walk.")
+        error != null -> discoveryError(error, strings)
+        isReview && !hasPage && review.loading -> strings.text("正在加载回顾…", "Loading review…")
+        isReview && batch?.items?.isEmpty() == true -> strings.text("今天没有可回顾的旧笔记。", "No old notes to review today.")
+        !isReview && !hasPage && (walk.loading || walk.initialConfigurationLoading) -> strings.text("翻找中…", "Looking…")
+        !isReview && walk.result?.exhausted == true -> if (hasPage) strings.text("能走的路都走完了。", "You've reached the end of this walk.")
+            else strings.text("没有可漫步的笔记。", "No notes available for a walk.")
+        else -> null
+    }
+
+    Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("${page}_page"), horizontalAlignment = Alignment.CenterHorizontally) {
+        AnimatedVisibility(!immersive, enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration))) {
+            WebToolbar(strings, onMenu, onSearch, title = title, onCompose = onCompose, composerEcho = composerEcho)
+        }
+        if (hasPage) {
+            val key = if (isReview) "${batch?.id}:${review.position}" else note?.name.orEmpty()
+            ReadingPage(key, turnDirection, immersive, !searchOpen, Modifier.weight(1f), ::gesture) {
+                if (note == null) {
+                    DiscoveryMessage(strings.text("这条笔记已不存在或无法访问。", "This note was deleted or is no longer accessible."))
+                } else {
+                    val presentation = rememberNotePresentation(note.content, note.tags)
+                    MarkdownBody(presentation.body, note = note, core = mobile.session.core, tags = presentation.inlineTags,
+                        onTag = onTag, strings = strings)
+                    NoteAttachments(note, mobile.session.core, strings)
+                    AnimatedVisibility(!immersive, enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration))) {
+                        FlowRow(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.weight(1f)) { NoteTags(presentation.tags, plain = true, onTag = onTag) }
+                            Text(date, color = MoeriseColors.InkColophon, style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.align(Alignment.CenterVertically).testTag("discovery_date"))
+                        }
+                    }
+                }
+            }
+        } else Box(Modifier.weight(1f).fillMaxWidth())
+
+        AnimatedVisibility(!immersive && (hasPage || canReplaceSeed), enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration))) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                walk.result?.warnings?.takeUnless { isReview }?.distinct()?.forEach { DiscoveryMessage(discoveryError(it, strings)) }
+                if (hasPage && message != null) DiscoveryState(message, error != null && !disabled, disabled, strings, onSettings, retry)
+                HorizontalDivider(color = MoeriseColors.Line)
+                Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (isReview) {
+                        FlowRow(Modifier.weight(1f)) {
+                            repeat(count) { index ->
+                                val selected = index == review.position
+                                Box(Modifier.size(if (selected) 22.dp else 15.dp, 44.dp).testTag("review_item_$index")
+                                    .semantics { contentDescription = strings.text("第 ${index + 1} / $count 条", "Note ${index + 1} of $count") }
+                                    .selectable(selected, role = Role.RadioButton) { selectReview(index) }, contentAlignment = Alignment.Center) {
+                                    Box(Modifier.size(if (selected) 16.dp else 5.dp, 5.dp).background(
+                                        if (selected) MoeriseColors.Accent else MoeriseColors.FieldBorder.copy(alpha = .45f), RoundedCornerShape(4.dp)))
+                                }
+                            }
+                        }
+                        if (note?.state == "NORMAL") ReadingAction(strings.text("从这条漫步", "Walk from here"),
+                            { onWalk(note) }, Modifier.testTag("review_walk"))
+                        WebAction(strings.text("下一条", "Next note"), { turn(1) }, Modifier.testTag("review_next"), enabled = count > 1)
+                    } else {
+                        if (hasPage) Text(progress, Modifier.weight(1f), color = MoeriseColors.InkColophon, style = MaterialTheme.typography.labelSmall)
+                        else Spacer(Modifier.weight(1f))
+                        ReadingAction(strings.text("换一条路", "New path"), { mobile.walk.start() }, Modifier.testTag("walk_new"),
+                            enabled = canStartWalk)
+                        if (hasPage) WebAction(strings.text("继续漫步", "Continue walk"), { turn(1) }, Modifier.testTag("walk_next"),
+                            enabled = !walk.loading && walk.result?.exhausted == false && canStartWalk)
+                    }
+                }
             }
         }
-        key(displayed.first.name) {
-            Surface(Modifier.fillMaxWidth().graphicsLayer {
-                val displacement = progress.value
-                alpha = 1f - kotlin.math.abs(displacement)
-                if (!reduced) translationY = 24.dp.toPx() * displacement
-            }, shape = RoundedCornerShape(12.dp), color = MoeriseColors.Surface) {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-                    DiscoveryNoteContent(displayed.first, timezone, mobile, strings, onTag = onTag)
+        AnimatedVisibility(immersive && hasPage, enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration))) {
+            Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!hintSeen) Text(strings.text("轻点两侧或滑动翻页 · 点中央唤回菜单", "Tap the sides or swipe to turn · Tap the center for menus"),
+                    Modifier.testTag("immersive_hint"), color = MoeriseColors.InkColophon.copy(alpha = .75f), style = MaterialTheme.typography.labelSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(date, Modifier.testTag("immersive_date"), color = MoeriseColors.InkColophon.copy(alpha = .66f), style = MaterialTheme.typography.labelSmall)
+                    Text(progress, color = MoeriseColors.InkColophon.copy(alpha = .66f), style = MaterialTheme.typography.labelSmall)
                 }
+            }
+        }
+    }
+    if (!hasPage && message != null) Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+        DiscoveryState(message, error != null && !disabled, disabled, strings, onSettings, retry)
+    }
+}
+
+@Composable
+private fun ReadingPage(key: String, direction: Int, immersive: Boolean, gestures: Boolean, modifier: Modifier,
+    onGesture: (Int) -> Unit, piece: @Composable () -> Unit) {
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var pieceBounds by remember(key) { mutableStateOf<Rect?>(null) }
+    val selectedGesture by rememberUpdatedState(onGesture)
+    val motion = remember { Animatable(1f) }
+    var displayed by remember { mutableStateOf(key) }
+    val reduced = LocalReducedMotion.current
+    LaunchedEffect(key, reduced) {
+        if (displayed != key) {
+            displayed = key
+            motion.snapTo(0f)
+            motion.animateTo(1f, tween(if (reduced) 80 else 160))
+        }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth().testTag("reading_page").drawerGestureRegion()
+        .onGloballyPositioned { coordinates = it }
+        .pointerInput(immersive, gestures) {
+            if (!gestures) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (down.isConsumed) return@awaitEachGesture
+                var horizontal = false
+                val slop = viewConfiguration.touchSlop
+                val inPiece = pieceBounds?.contains(coordinates?.localToRoot(down.position) ?: down.position) == true
+                while (true) {
+                    val event = awaitPointerEvent()
+                    if (event.changes.count { it.pressed } > 1) break
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.isConsumed) break
+                    val distance: Offset = change.position - down.position
+                    if (!horizontal && abs(distance.y) > slop && abs(distance.y) >= abs(distance.x)) break
+                    if (abs(distance.x) > slop && abs(distance.x) > abs(distance.y)) horizontal = true
+                    if (!change.pressed) {
+                        if (horizontal && abs(distance.x) >= minOf(72.dp.toPx(), size.width / 4f)) {
+                            change.consume()
+                            selectedGesture(if (distance.x < 0) 1 else -1)
+                        } else if (!horizontal && abs(distance.y) <= slop &&
+                            change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis && (immersive || !inPiece)) {
+                            change.consume()
+                            val fraction = down.position.x / size.width.coerceAtLeast(1)
+                            selectedGesture(if (!immersive || fraction in 0.28f..0.72f) 0 else if (fraction < .28f) -1 else 1)
+                        }
+                        break
+                    }
+                    if (horizontal) change.consume()
+                }
+            }
+        }, contentAlignment = Alignment.TopCenter) {
+        val viewport = maxHeight
+        key(key) {
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().fillMaxHeight().verticalScroll(rememberScrollState())
+                .heightIn(min = viewport).padding(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = ReadingPlacement) {
+                Column(Modifier.fillMaxWidth().onGloballyPositioned { pieceBounds = it.boundsInRoot() }.graphicsLayer {
+                    alpha = motion.value
+                    if (!reduced) translationX = 12.dp.toPx() * direction * (1f - motion.value)
+                }, verticalArrangement = Arrangement.spacedBy(8.dp)) { piece() }
             }
         }
     }
 }
 
+private object ReadingPlacement : Arrangement.Vertical {
+    override fun Density.arrange(totalSize: Int, sizes: IntArray, outPositions: IntArray) {
+        outPositions[0] = ((totalSize - sizes[0]) * .4f).toInt().coerceAtLeast(0)
+    }
+}
+
 @Composable
-internal fun ReviewStack(batch: String, size: Int, position: Int, offset: MutableFloatState, select: (Int) -> Unit,
-    card: @Composable (Int, Modifier) -> Unit) {
-    val reduced = LocalReducedMotion.current
-    val rebound = remember(batch) { Animatable(0f) }
-    val lastPosition = remember(batch) { intArrayOf(position) }
-    val from = remember(batch, position) { lastPosition[0] }
-    val origin = remember(batch, position) { offset.floatValue }
-    val direction = if (origin != 0f) kotlin.math.sign(origin) else if (position > from || from == size - 1 && position == 0) -1f else 1f
-    val progress = remember(batch, position) { Animatable(if (from == position) 1f else 0f) }
-    val fadeIn = remember(batch, position) { Animatable(if (from == position) 1f else 0f) }
-    var outgoing by remember(batch, position) { mutableStateOf(from != position) }
-    SideEffect { lastPosition[0] = position }
-    val selected by rememberUpdatedState(select)
-    val scope = rememberCoroutineScope()
-    val threshold = with(LocalDensity.current) { 72.dp.toPx() }
-    LaunchedEffect(progress, reduced) {
-        offset.floatValue = 0f
-        if (from != position) {
-            progress.animateTo(1f, tween(if (reduced) 80 else 240, easing = LinearEasing))
-            outgoing = false
-            if (reduced) fadeIn.animateTo(1f, tween(80))
-        }
-    }
-    fun settle() {
-        val distance = offset.floatValue
-        offset.floatValue = 0f
-        scope.launch {
-            rebound.snapTo(distance)
-            rebound.animateTo(0f, if (reduced) snap() else MoeriseMotion.responsive())
-        }
-    }
-    Box(Modifier.fillMaxSize().clipToBounds().drawerGestureRegion().pointerInput(batch, size, position) {
-        if (size < 2) return@pointerInput
-        detectHorizontalDragGestures(
-            onDragStart = { outgoing = false; scope.launch { fadeIn.snapTo(1f); rebound.snapTo(0f) } },
-            onDragCancel = ::settle,
-            onDragEnd = {
-                val distance = offset.floatValue
-                if (kotlin.math.abs(distance) < threshold) settle()
-                else {
-                    selected((position + (if (distance < 0f) 1 else -1) + size) % size)
-                }
-            },
-        ) { change, distance ->
-            change.consume()
-            offset.floatValue += distance
-        }
-    }) {
-        if (!reduced || !outgoing) key(position) {
-            card(position, Modifier.graphicsLayer {
-                if (reduced) alpha = fadeIn.value
-                else if (outgoing) {
-                    translationY = 8.dp.toPx() * (1f - progress.value)
-                    scaleX = .96f + .04f * progress.value
-                    scaleY = scaleX
-                    alpha = .92f + .08f * progress.value
-                } else translationX = offset.floatValue + rebound.value
-            })
-        }
-        if (outgoing) key(from) {
-            if (reduced) {
-                card(from, Modifier.clearAndSetSemantics {}.graphicsLayer { alpha = 1f - progress.value })
-            } else {
-                Box(Modifier.fillMaxSize().clearAndSetSemantics {}.graphicsLayer {
-                    val fraction = progress.value
-                    val end = direction * this.size.width * .92f
-                    translationX = origin + (end - origin) * fraction
-                    rotationZ = direction * 2.5f * fraction
-                }.clip(RoundedCornerShape(12.dp)).background(MoeriseColors.Surface)) {
-                    card(from, Modifier.graphicsLayer { alpha = ((1f - progress.value) / .3f).coerceAtMost(1f) })
-                }
-            }
-        }
+private fun ReadingAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    TextButton(onClick, modifier, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Muted)) { Text(text) }
+}
+
+@Composable
+private fun DiscoveryState(message: String, error: Boolean, settings: Boolean, strings: Strings,
+    onSettings: () -> Unit, retry: (() -> Unit)?) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        DiscoveryMessage(message, error, Modifier.testTag(if (error) "discovery_error" else "discovery_message"))
+        if (settings) ReadingAction(strings.text("打开设置", "Open Settings"), onSettings, Modifier.testTag("walk_settings"))
+        else if (retry != null) ReadingAction(strings.text("重试", "Retry"), retry, Modifier.testTag("discovery_retry"))
     }
 }
 
@@ -337,98 +304,6 @@ private fun DiscoveryMessage(text: String, error: Boolean = false, modifier: Mod
     Text(text, style = MaterialTheme.typography.bodySmall,
         color = if (error) MaterialTheme.colorScheme.error else MoeriseColors.Muted,
         modifier = modifier.semantics { liveRegion = if (error) LiveRegionMode.Assertive else LiveRegionMode.Polite })
-}
-
-@Composable
-private fun WalkStart(walk: WalkState, connected: Boolean, timezone: String, strings: Strings, onStart: (String) -> Unit) {
-    val enabled = !walk.loading && (walk.offline && walk.hasLocalNotes || connected && walk.embeddingEnabled == true)
-    val looking = walk.loading || walk.initialConfigurationLoading
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        WebAction(if (looking) strings.text("翻找中…", "Looking…") else strings.text("随机开始", "Random start"),
-            onClick = { onStart("") }, modifier = Modifier.heightIn(min = 52.dp).testTag("walk_start"),
-            enabled = enabled, contentPadding = PaddingValues(horizontal = 28.dp, vertical = 8.dp))
-        if (walk.floaters.isNotEmpty() || walk.floatersLoading) {
-            Text(strings.text("从一条笔记开始", "Start from a note"), Modifier.padding(top = 4.dp),
-                style = MaterialTheme.typography.labelMedium, color = MoeriseColors.Muted)
-        }
-        if (walk.floaters.isEmpty() && walk.floatersLoading) {
-            DiscoveryMessage(strings.text("正在加载笔记…", "Loading notes…"))
-        }
-        if (walk.floaters.isNotEmpty()) {
-            val shape = RoundedCornerShape(12.dp)
-            BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(MoeriseColors.Surface)
-                .border(1.dp, MoeriseColors.CardBorder, shape)) {
-                val count = if (maxWidth < 520.dp) 4 else 6
-                Column {
-                    walk.floaters.take(count).forEachIndexed { index, note ->
-                        if (index > 0) HorizontalDivider(color = MoeriseColors.Line)
-                        val summary = note.summary.ifBlank { strings.text("笔记", "Note") }
-                        val date = displayNoteDay(note.createTime, timezone, strings.text("zh", "en") == "en")
-                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("walk_floater_${note.name}")
-                            .clickable(enabled = enabled, role = Role.Button) { onStart(note.name) }
-                            .semantics { contentDescription = strings.text("从这条笔记开始：$summary", "Start from this note: $summary") }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(summary, Modifier.weight(1f).clearAndSetSemantics {}, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyMedium, color = if (enabled) MoeriseColors.Ink else MoeriseColors.Muted)
-                            Text(date, style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DiscoveryCard(modifier: Modifier, scroll: ScrollState, content: @Composable (Dp) -> Unit) {
-    Surface(modifier.testTag("review_card"), shape = RoundedCornerShape(12.dp), color = MoeriseColors.Surface,
-        border = BorderStroke(1.dp, MoeriseColors.CardBorder)) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val minContentHeight = (maxHeight - 44.dp).coerceAtLeast(0.dp)
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 22.dp)) {
-                content(minContentHeight)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun DiscoveryNoteContent(note: Note, timezone: String, mobile: MobileController, strings: Strings,
-    review: Boolean = false, onTag: ((String) -> Unit)? = null, minHeight: Dp = 0.dp) {
-    val presentation = rememberNotePresentation(note.content, note.tags)
-    val date = displayNoteDay(note.createTime, timezone, strings.text("zh", "en") == "en")
-    val age = if (review) remember(note.createTime) { elapsedNoteDays(note.createTime, epochMillis()) } else null
-    val core = mobile.session.core
-    Column(Modifier.fillMaxWidth().heightIn(min = minHeight),
-        verticalArrangement = if (review) Arrangement.SpaceBetween else Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            MarkdownBody(presentation.body, note = note, core = core, tags = presentation.inlineTags, onTag = onTag, strings = strings)
-            NoteAttachments(note, core, strings)
-        }
-        Column(Modifier.padding(top = if (review) 12.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            NoteTags(presentation.tags, plain = true, onTag = onTag)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(when {
-                    !review || age == null -> date
-                    age == 0L -> strings.text("今天", "Today")
-                    else -> strings.text("$age 天前", "$age ${if (age == 1L) "day" else "days"} ago")
-                }, color = MoeriseColors.InkColophon, style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.testTag("discovery_date"))
-                if (!review) {
-                    val interaction = remember { MutableInteractionSource() }
-                    val active = actionHighlighted(interaction)
-                    Box(Modifier.heightIn(min = 44.dp).testTag("discovery_open")
-                        .clickable(interactionSource = interaction, indication = null, role = Role.Button) { mobile.openNote(note.name) },
-                        contentAlignment = Alignment.CenterEnd) {
-                        Text(strings.text("在主页查看", "View on home"), style = MaterialTheme.typography.bodySmall,
-                            color = if (active) MoeriseColors.Accent else MoeriseColors.Muted)
-                    }
-                }
-            }
-        }
-    }
 }
 
 fun discoveryError(code: String, strings: Strings): String = when (code) {

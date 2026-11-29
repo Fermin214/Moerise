@@ -298,7 +298,10 @@ test('long timeline notes fold by height and collapse beneath the mobile sticky 
   const expand = card.getByRole('button', { name: '展开', exact: true });
   const collapse = card.getByRole('button', { name: '收起', exact: true });
   await expand.waitFor();
-  assert.equal(await preview.evaluate(element => element.offsetHeight), 260);
+  assert.deepEqual(await preview.evaluate(element => {
+    const style = getComputedStyle(element), shade = getComputedStyle(element, '::after');
+    return [element.offsetHeight, Number.parseFloat(style.lineHeight) * 11, shade.backgroundImage.includes('68%')];
+  }), [264, 264, true]);
   assert.equal(await preview.locator('.attachment-list a').count(), 4);
   assert.equal(await preview.locator('.note-tags').count(), 1);
   const colophon = card.locator(':scope > .note-colophon');
@@ -356,8 +359,8 @@ test('paper login disables incomplete and submitting forms, retaining rejected i
     getComputedStyle(node.querySelector('.memos-login')).backgroundColor]), ['rgb(247, 246, 242)', 'rgba(0, 0, 0, 0)']);
   assert.deepEqual(await password.evaluate(node => {
     const style = getComputedStyle(node);
-    return [style.backgroundColor, style.borderColor, style.height];
-  }), ['rgb(252, 251, 248)', 'rgb(145, 139, 128)', '44px']);
+    return [style.backgroundColor, style.borderTopWidth, style.borderBottomColor, style.height];
+  }), ['rgba(0, 0, 0, 0)', '0px', 'rgb(145, 139, 128)', '44px']);
   assert.equal(await submit.isDisabled(), true);
   await username.evaluate(node => { node.value = ' owner '; });
   assert.equal(await submit.isDisabled(), true);
@@ -1865,6 +1868,22 @@ test('inserting a saved note keeps both editors connected and preserves keyboard
   assert.deepEqual(errors, []);
 });
 
+test('a filtered-out save echoes at the composer without clearing the filter or blocking the next draft', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(`${url}/?query=${encodeURIComponent('不匹配的关键词')}`); await login(page);
+  const composer = page.locator('#content'), saved = page.locator('#composer-status');
+  assert.equal(await composer.getAttribute('placeholder'), '此刻……');
+  const placeholderColor = await composer.evaluate(node => getComputedStyle(node, '::placeholder').color);
+  await composer.fill('另记一条');
+  await composer.press('Control+Enter');
+  await page.waitForFunction(() => document.querySelector('#composer-status').textContent === '已记录');
+  assert.equal(await saved.evaluate(node => getComputedStyle(node).color), placeholderColor);
+  assert.equal(new URL(page.url()).searchParams.get('query'), '不匹配的关键词');
+  assert.equal(await page.locator('#notes [data-name="memos/created-1"]').count(), 0);
+  await composer.fill('紧接着写');
+  assert.equal(await composer.inputValue(), '紧接着写');
+});
+
 test('English fallback, live language switching and stored preference preserve original notes and unsaved forms', { timeout: 60_000 }, async t => {
   const { page, state, errors, url } = await fixture(t, 'fr-FR');
   await page.goto(url);
@@ -1880,13 +1899,17 @@ test('English fallback, live language switching and stored preference preserve o
   await page.locator('#attachment-input').setInputFiles({ name: '图片.png', mimeType: 'image/png', buffer: png });
   await note.getByRole('button', { name: 'More actions' }).click();
   await note.getByRole('menuitem', { name: 'Edit', exact: true }).click();
-  const editor = page.locator('form.editor'); await editor.locator('textarea').fill('Editing 原文');
+  const editor = page.locator('form.editor'), field = editor.locator('textarea');
+  await field.fill('');
+  assert.equal(await field.getAttribute('placeholder'), 'Right now…');
+  await field.fill('Editing 原文');
   await page.evaluate(() => { globalThis.languageEditor = document.querySelector('form.editor'); });
   await setUILanguage(page, 'zh-CN');
   assert.equal(await page.locator('#add-attachment').getAttribute('aria-label'), '添加附件');
   assert.equal(await page.locator('#calendar-title').textContent(), '2026年10月');
   assert.equal(await page.evaluate(() => globalThis.languageEditor === document.querySelector('form.editor')), true);
   assert.equal(await editor.locator('textarea').inputValue(), 'Editing 原文');
+  assert.equal(await field.getAttribute('placeholder'), '此刻……');
   assert.equal(await page.locator('#content').inputValue(), '未保存的想法 #标签');
   assert.match(await page.locator('#draft-attachments').textContent(), /图片.png/);
   await setUILanguage(page, 'en');

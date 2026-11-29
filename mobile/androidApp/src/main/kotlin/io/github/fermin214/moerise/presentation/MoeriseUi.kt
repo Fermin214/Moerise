@@ -37,16 +37,12 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
@@ -189,6 +185,7 @@ fun WebToolbar(
     syncStatus: SyncStatus? = null,
     onSync: (() -> Unit)? = null,
     onCompose: (() -> Unit)? = null,
+    composerEcho: Boolean = false,
 ) {
     val searchExpanded = LocalWebSearchOpen.current
     val syncAction = onSync ?: LocalWebSyncAction.current
@@ -207,8 +204,17 @@ fun WebToolbar(
             }) {
                 WebIcon(WebIcon.Search, strings.text("搜索笔记", "Search notes"), Modifier.size(20.dp))
             }
-            if (onCompose != null) IconButton(onClick = onCompose, modifier = Modifier.size(44.dp).testTag("quick_compose")) {
-                WebIcon(WebIcon.Plus, strings.text("新建笔记", "New note"), Modifier.size(20.dp))
+            if (onCompose != null) {
+                val label = strings.text("新建笔记", "New note")
+                val entry = Modifier.testTag("quick_compose")
+                if (composerEcho) TextButton(onClick = onCompose,
+                    modifier = entry.height(44.dp).widthIn(min = 44.dp).semantics { contentDescription = label; liveRegion = LiveRegionMode.Polite },
+                    contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(strings.text("已记录", "Saved"), color = MoeriseColors.InkColophon,
+                        style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("quick_compose_echo"))
+                } else IconButton(onClick = onCompose, modifier = entry.size(44.dp)) {
+                    WebIcon(WebIcon.Plus, label, Modifier.size(20.dp))
+                }
             }
         }
         LocalWebSearchPanel.current?.invoke()
@@ -299,24 +305,12 @@ fun WebTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifi
     tagPrefix: String? = null, enabled: Boolean = true) {
     val focus = remember(labels.size) { List(labels.size) { FocusRequester() } }
     val scope = rememberCoroutineScope()
-    val measured = remember(labels) { mutableStateMapOf<Int, Pair<Float, Float>>() }
-    val reduced = LocalReducedMotion.current
-    val target = measured[selected]
-    val position = animateFloatAsState(target?.first ?: 0f, if (reduced) snap() else MoeriseMotion.responsive(), label = "tab position")
-    val width = animateFloatAsState(target?.second ?: 0f, if (reduced) snap() else MoeriseMotion.responsive(), label = "tab width")
-    val density = LocalDensity.current
-    Surface(modifier.fillMaxWidth(), color = MoeriseColors.TabTrack, shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MoeriseColors.CardBorder)) {
-        Box(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp)) {
-        if (target != null) Box(Modifier.width(with(density) { width.value.toDp() }).height(44.dp).graphicsLayer {
-            translationX = position.value
-        }.background(MoeriseColors.Surface, RoundedCornerShape(8.dp)))
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             labels.forEachIndexed { index, label ->
                 val bringIntoView = remember { BringIntoViewRequester() }
                 Surface(
                     modifier = Modifier.then(if (tagPrefix != null) Modifier.testTag("${tagPrefix}_$index") else Modifier)
-                        .onGloballyPositioned { coordinates -> measured[index] = coordinates.positionInParent().x to coordinates.size.width.toFloat() }
                         .focusRequester(focus[index]).bringIntoViewRequester(bringIntoView)
                         .onFocusChanged { if (it.isFocused) scope.launch { bringIntoView.bringIntoView() } }
                         .onPreviewKeyEvent { event ->
@@ -337,14 +331,18 @@ fun WebTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifi
                     color = Color.Transparent,
                     shape = RoundedCornerShape(8.dp),
                 ) {
-                    Box(Modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                    Box(Modifier.heightIn(min = 44.dp),
                         contentAlignment = androidx.compose.ui.Alignment.Center) {
-                        Text(label, fontSize = 15.sp, color = if (selected == index) MoeriseColors.Accent else MoeriseColors.Muted,
-                            fontWeight = if (selected == index) FontWeight.SemiBold else FontWeight.Normal)
+                        Text(label, fontSize = 14.sp, color = if (selected == index) MoeriseColors.Ink else MoeriseColors.Muted,
+                            fontWeight = if (selected == index) FontWeight.Medium else FontWeight.Normal)
+                        if (selected == index) Box(Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                            .matchParentSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
+                            HorizontalDivider(thickness = 2.dp, color = MoeriseColors.Accent)
+                        }
                     }
                 }
             }
-        }
+        HorizontalDivider(color = MoeriseColors.Line)
         }
     }
 }

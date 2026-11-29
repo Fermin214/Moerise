@@ -26,6 +26,7 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/attachment_paths" />
         </provider>
         <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@style/Theme.Moerise.Splash"
             android:configChanges="uiMode"
             android:screenOrientation="portrait" android:windowSoftInputMode="adjustResize|stateAlwaysHidden">
             <intent-filter>
