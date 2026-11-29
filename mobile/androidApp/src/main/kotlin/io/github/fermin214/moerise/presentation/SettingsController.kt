@@ -18,6 +18,7 @@ class SettingsController(
     private val scope: CoroutineScope,
     private val onChanged: (JsonObject, JsonObject, Set<String>) -> Unit = { _, _, _ -> },
     private val onFeedback: (String) -> Unit = {},
+    private val onSnapshot: (JsonObject) -> Unit = {},
 ) {
     private val mutable = MutableStateFlow(SettingsUiState())
     val state = mutable.asStateFlow()
@@ -75,6 +76,7 @@ class SettingsController(
                         secrets = draft?.secrets ?: SettingsForm.secretNames.associateWith { SecretEdit() },
                         times = draft?.times?.takeIf { it != SettingsForm.times(draft.snapshot!!) } ?: SettingsForm.times(snapshot))
                     previous?.let { onChanged(it, snapshot, emptySet()) }
+                    onSnapshot(snapshot)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error

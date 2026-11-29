@@ -29,12 +29,14 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +57,7 @@ private val readingFeatherHeight = 12.dp
 private val readingEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 private data class PageSnapshot(val key: String, val note: Note?, val date: String, val direction: Int)
+private enum class ReadingLayer { Canvas, Controls, Colophon, Status, FooterPaper }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -82,6 +85,7 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("ui-preferences", android.content.Context.MODE_PRIVATE) }
     var hintSeen by remember(preferences) { mutableStateOf(preferences.getBoolean(immersiveHint, false)) }
+    val reserveHint = remember(preferences) { !hintSeen }
     val haptic = rememberMoeriseHaptic()
     var turnDirection by remember(page) { mutableIntStateOf(1) }
     val readingScope = rememberCoroutineScope()
@@ -151,10 +155,69 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
         else -> null
     }
 
-    Box(Modifier.fillMaxSize().safeDrawingPadding().testTag("${page}_page")) {
+    val warnings = if (isReview) emptyList() else walk.result?.warnings.orEmpty().distinct()
+    ReadingLayers(Modifier.fillMaxSize().safeDrawingPadding().testTag("${page}_page"),
+        showControls = !immersive && (hasPage || canReplaceSeed), showColophon = immersive && hasPage, duration = duration,
+        status = if (hasPage && (message != null || warnings.isNotEmpty())) {
+            {
+                Column {
+                    PaperFeather(readingFeatherHeight)
+                    Column(Modifier.fillMaxWidth().background(MoeriseColors.ScrollPaper).padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        warnings.forEach { DiscoveryMessage(discoveryError(it, strings)) }
+                        if (message != null) DiscoveryState(message, error != null && !disabled, disabled, strings, onSettings, retry,
+                            actionsEnabled = !immersive)
+                    }
+                }
+            }
+        } else null,
+        controls = {
+            Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isReview) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                        repeat(count) { index ->
+                            val selected = index == review.position
+                            Box(Modifier.size(if (selected) 22.dp else 15.dp, 44.dp).testTag("review_item_$index")
+                                .semantics { contentDescription = strings.text("第 ${index + 1} / $count 条", "Note ${index + 1} of $count") }
+                                .selectable(selected, enabled = !immersive, role = Role.RadioButton) { selectReview(index) }, contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(if (selected) 16.dp else 5.dp, 5.dp).background(
+                                    if (selected) MoeriseColors.Accent else MoeriseColors.FieldBorder.copy(alpha = .45f), RoundedCornerShape(4.dp)))
+                            }
+                        }
+                    }
+                    if (note?.state == "NORMAL") ReadingAction(strings.text("从这条漫步", "Walk from here"),
+                        { onWalk(note) }, Modifier.testTag("review_walk"), enabled = !immersive)
+                    WebAction(strings.text("下一条", "Next note"), { turn(1) }, Modifier.testTag("review_next"), enabled = !immersive && count > 1)
+                } else {
+                    if (hasPage) Text(progress, Modifier.weight(1f), color = MoeriseColors.InkColophon, style = MaterialTheme.typography.labelSmall)
+                    else Spacer(Modifier.weight(1f))
+                    ReadingAction(strings.text("换一条路", "New path"), { mobile.walk.start() }, Modifier.testTag("walk_new"),
+                        enabled = !immersive && canStartWalk)
+                    if (hasPage) WebAction(strings.text("继续漫步", "Continue walk"), { turn(1) }, Modifier.testTag("walk_next"),
+                        enabled = !immersive && !walk.loading && walk.result?.exhausted == false && canStartWalk)
+                }
+            }
+        },
+        colophon = {
+            Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (reserveHint) Text(strings.text("轻点两侧或滑动翻页 · 点中央唤回菜单", "Tap the sides or swipe to turn · Tap the center for menus"),
+                    if (!hintSeen) Modifier.testTag("immersive_hint") else Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {},
+                    color = MoeriseColors.InkColophon.copy(alpha = .75f), style = MaterialTheme.typography.labelSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                    Text(date, Modifier.weight(2f).testTag("immersive_date"), color = MoeriseColors.InkColophon.copy(alpha = .66f),
+                        style = MaterialTheme.typography.labelSmall)
+                    Text(progress, Modifier.weight(1f).testTag("immersive_progress"), color = MoeriseColors.InkColophon.copy(alpha = .66f),
+                        style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                }
+            }
+        },
+    ) { bottomPadding ->
+      Box(Modifier.fillMaxSize()) {
         if (hasPage) {
             val key = if (isReview) "${batch?.id}:${review.position}" else "${walk.cursor}:${note?.name}"
-            ReadingPage(PageSnapshot(key, note, date, turnDirection), immersive, !searchOpen, ::gesture) { snapshot, active ->
+            ReadingPage(PageSnapshot(key, note, date, turnDirection), immersive, !searchOpen, bottomPadding, ::gesture) { snapshot, active ->
                 val metadataAlpha by animateFloatAsState(if (immersive) 0f else 1f, tween(duration), label = "reading metadata")
                 val metadata = Modifier.graphicsLayer { alpha = metadataAlpha }
                     .then(if (immersive || !active) Modifier.semantics { hideFromAccessibility() } else Modifier)
@@ -175,11 +238,6 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
                             modifier = Modifier.align(Alignment.CenterVertically).testTag("discovery_date"))
                     }
                 }
-                if (active) Column(metadata) {
-                    if (!isReview) walk.result?.warnings?.distinct()?.forEach { DiscoveryMessage(discoveryError(it, strings)) }
-                    if (message != null) DiscoveryState(message, error != null && !disabled, disabled, strings, onSettings, retry,
-                        actionsEnabled = !immersive)
-                }
             }
         } else if (message != null) Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
             DiscoveryState(message, error != null && !disabled, disabled, strings, onSettings, retry)
@@ -192,52 +250,7 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
                 PaperFeather(readingFeatherHeight, paperAtBottom = false)
             }
         }
-        AnimatedVisibility(!immersive && (hasPage || canReplaceSeed), Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration))) {
-            ReadingFooter {
-                Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (isReview) {
-                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                            repeat(count) { index ->
-                                val selected = index == review.position
-                                Box(Modifier.size(if (selected) 22.dp else 15.dp, 44.dp).testTag("review_item_$index")
-                                    .semantics { contentDescription = strings.text("第 ${index + 1} / $count 条", "Note ${index + 1} of $count") }
-                                    .selectable(selected, role = Role.RadioButton) { selectReview(index) }, contentAlignment = Alignment.Center) {
-                                    Box(Modifier.size(if (selected) 16.dp else 5.dp, 5.dp).background(
-                                        if (selected) MoeriseColors.Accent else MoeriseColors.FieldBorder.copy(alpha = .45f), RoundedCornerShape(4.dp)))
-                                }
-                            }
-                        }
-                        if (note?.state == "NORMAL") ReadingAction(strings.text("从这条漫步", "Walk from here"),
-                            { onWalk(note) }, Modifier.testTag("review_walk"))
-                        WebAction(strings.text("下一条", "Next note"), { turn(1) }, Modifier.testTag("review_next"), enabled = count > 1)
-                    } else {
-                        if (hasPage) Text(progress, Modifier.weight(1f), color = MoeriseColors.InkColophon, style = MaterialTheme.typography.labelSmall)
-                        else Spacer(Modifier.weight(1f))
-                        ReadingAction(strings.text("换一条路", "New path"), { mobile.walk.start() }, Modifier.testTag("walk_new"),
-                            enabled = canStartWalk)
-                        if (hasPage) WebAction(strings.text("继续漫步", "Continue walk"), { turn(1) }, Modifier.testTag("walk_next"),
-                            enabled = !walk.loading && walk.result?.exhausted == false && canStartWalk)
-                    }
-                }
-            }
-        }
-        AnimatedVisibility(immersive && hasPage, Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration))) {
-            ReadingFooter {
-                Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!hintSeen) Text(strings.text("轻点两侧或滑动翻页 · 点中央唤回菜单", "Tap the sides or swipe to turn · Tap the center for menus"),
-                        Modifier.testTag("immersive_hint"), color = MoeriseColors.InkColophon.copy(alpha = .75f), style = MaterialTheme.typography.labelSmall)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(date, Modifier.testTag("immersive_date"), color = MoeriseColors.InkColophon.copy(alpha = .66f), style = MaterialTheme.typography.labelSmall)
-                        Text(progress, Modifier.testTag("immersive_progress"), color = MoeriseColors.InkColophon.copy(alpha = .66f),
-                            style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
+      }
     }
 }
 
@@ -249,16 +262,56 @@ internal fun PaperFeather(height: Dp, modifier: Modifier = Modifier, paperAtBott
 }
 
 @Composable
-private fun ReadingFooter(content: @Composable () -> Unit) {
-    Column {
-        PaperFeather(readingFeatherHeight)
-        Box(Modifier.fillMaxWidth().height(readingFooterHeight).background(MoeriseColors.ScrollPaper),
-            contentAlignment = Alignment.Center) { content() }
+private fun ReadingLayers(modifier: Modifier, showControls: Boolean, showColophon: Boolean, duration: Int,
+    controls: @Composable () -> Unit, colophon: @Composable () -> Unit, status: (@Composable () -> Unit)?,
+    canvas: @Composable (Dp) -> Unit) {
+    val navAlpha = animateFloatAsState(if (showControls) 1f else 0f, tween(duration), label = "reading controls")
+    val colophonAlpha = animateFloatAsState(if (showColophon) 1f else 0f, tween(duration), label = "reading colophon")
+    SubcomposeLayout(modifier) { constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val nav = subcompose(ReadingLayer.Controls) {
+            Box(if (showControls) Modifier else Modifier.clearAndSetSemantics {}) { controls() }
+        }.single().measure(loose)
+        val foot = subcompose(ReadingLayer.Colophon) {
+            Box(if (showColophon) Modifier else Modifier.clearAndSetSemantics {}) { colophon() }
+        }.single().measure(loose)
+        val notice = subcompose(ReadingLayer.Status) {
+            if (status != null) Box(if (showControls) Modifier else Modifier.clearAndSetSemantics {}) { status() }
+        }.singleOrNull()?.measure(loose)
+        val footerHeight = maxOf(readingFooterHeight.roundToPx(), nav.height, foot.height)
+        val featherHeight = readingFeatherHeight.roundToPx()
+        val reserve = footerHeight + (notice?.height ?: featherHeight)
+        val paper = subcompose(ReadingLayer.FooterPaper) {
+            val color = MoeriseColors.ScrollPaper
+            Column {
+                PaperFeather(readingFeatherHeight)
+                Spacer(Modifier.fillMaxWidth().height(footerHeight.toDp()).background(color))
+            }
+        }.single().measure(loose)
+        val page = subcompose(ReadingLayer.Canvas) { canvas(reserve.toDp()) }.single().measure(constraints)
+        layout(page.width, page.height) {
+            page.placeRelative(0, 0)
+            val navigation = navAlpha.value
+            val reading = colophonAlpha.value
+            val bottom = page.height - footerHeight
+            if (navigation > 0f || reading > 0f) {
+                val opacity = (navigation + reading).coerceAtMost(1f)
+                paper.placeRelativeWithLayer(0, bottom - featherHeight) { alpha = opacity }
+            }
+            if (navigation > 0f) {
+                if (notice != null) notice.placeRelativeWithLayer((page.width - notice.width) / 2,
+                    bottom - notice.height) { alpha = navigation }
+                nav.placeRelativeWithLayer((page.width - nav.width) / 2, bottom + (footerHeight - nav.height) / 2) { alpha = navigation }
+            }
+            if (reading > 0f) foot.placeRelativeWithLayer((page.width - foot.width) / 2, bottom + (footerHeight - foot.height) / 2) {
+                alpha = reading
+            }
+        }
     }
 }
 
 @Composable
-private fun ReadingPage(page: PageSnapshot, immersive: Boolean, gestures: Boolean,
+private fun ReadingPage(page: PageSnapshot, immersive: Boolean, gestures: Boolean, bottomPadding: Dp,
     onGesture: (Int) -> Unit, piece: @Composable (PageSnapshot, Boolean) -> Unit) {
     val selectedGesture by rememberUpdatedState(onGesture)
     val reduced = LocalReducedMotion.current
@@ -316,7 +369,7 @@ private fun ReadingPage(page: PageSnapshot, immersive: Boolean, gestures: Boolea
             val active = snapshot.key == page.key
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().fillMaxHeight().verticalScroll(rememberScrollState())
                 .heightIn(min = viewport).padding(start = 24.dp, end = 24.dp,
-                    top = readingHeaderHeight + readingFeatherHeight, bottom = readingFooterHeight + readingFeatherHeight),
+                    top = readingHeaderHeight + readingFeatherHeight, bottom = bottomPadding),
                 verticalArrangement = ReadingPlacement) {
                 Column(Modifier.fillMaxWidth().then(if (active) Modifier.testTag("reading_piece")
                     else Modifier.semantics { hideFromAccessibility() }), verticalArrangement = Arrangement.spacedBy(8.dp)) {

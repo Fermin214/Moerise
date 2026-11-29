@@ -102,7 +102,10 @@ class MobileController(
         notices.offer(MobileNotice(session.state.value.profile?.accountKey, code, undo))
     }
     val settings = SettingsController({ session.core }, { session.state.value.profile?.accountKey }, scope,
-        ::settingsChanged, { notice(it) })
+        ::settingsChanged, { notice(it) }, onSnapshot = { snapshot ->
+            val enabled = snapshot["settings"]?.jsonObject?.get("embedding")?.jsonObject?.get("enabled")?.jsonPrimitive?.boolean
+            if (enabled != walk.state.value.embeddingEnabled) walk.configurationChanged(enabled)
+        })
     val homeNote = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
         onChanged = ::noteChanged)
     val noteActions = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
@@ -158,7 +161,7 @@ class MobileController(
             if (session.state.value.profile?.accountKey == key) filterReads.changed(previous, note)
         }, onSaved = ::noteSaved, onCommitted = ::writeCommitted)
     val sync: SyncController = SyncController(session, repository, writes, scope, { refreshTimelines() }, initialForeground, privacy,
-        draftLock = editorLock)
+        draftLock = editorLock, onProjectionChanged = { key -> if (accountVisible(key)) walk.invalidatePrefetch() })
     private fun noteSaved(key: String, note: Note, draftId: String?) {
         if (!accountVisible(key)) return
         walk.invalidatePrefetch()

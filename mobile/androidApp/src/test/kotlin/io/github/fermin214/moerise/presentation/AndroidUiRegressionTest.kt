@@ -537,6 +537,70 @@ class AndroidUiRegressionTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun narrowReadingViewportKeepsTheLargeFontColophonAndBodyInPlace() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-walk-font").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val secrets = MemorySecrets()
+        val origin = "http://127.0.0.1:1"
+        val account = "$origin\u0000instance\u0000users/owner"
+        val note = Note("instance", "memos/font", "Reading body", "NORMAL", "hash", createTime = "2026-11-14T20:00:00Z")
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(
+                ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "Pacific/Kiritimati")))
+            repository.recordLocalNote(account, note)
+        }
+        val session = SessionController(secrets, true, scope)
+        try {
+            val mobile = MobileController(session, { repository }, scope)
+            waitForMainCondition("the offline account is restored") { session.state.value.profile != null }
+            compose.runOnIdle { mobile.walk.start(note); mobile.page("walk") }
+            waitForMainCondition("the offline note has opened") { mobile.walk.state.value.result?.item?.note == note && !mobile.walk.state.value.loading }
+            compose.runOnUiThread {
+                host.get().setContent {
+                    val density = androidx.compose.ui.platform.LocalDensity.current.density
+                    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density, 2f)) {
+                        MoeriseTheme {
+                            Box(Modifier.width(320.dp).fillMaxHeight()) {
+                                DiscoveryScreen("walk", mobile, strings, {}, {}, {}, {})
+                            }
+                        }
+                    }
+                }
+            }
+            val body = compose.onNodeWithText("Reading body")
+            assertEquals(320.dp, compose.onNodeWithTag("reading_page").getUnclippedBoundsInRoot().width)
+            val anchor = body.fetchSemanticsNode().positionInRoot.y
+            body.performTouchInput { click(center) }
+            val hint = compose.onNodeWithTag("immersive_hint").assertIsDisplayed()
+            val date = compose.onNodeWithTag("immersive_date").assertTextEquals("Nov 15, 2026").assertIsDisplayed()
+            val progress = compose.onNodeWithTag("immersive_progress").assertTextEquals("Step 1").assertIsDisplayed()
+            val footer = listOf(hint, date, progress).map { node ->
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                val layout = layouts.single()
+                assertFalse(layout.hasVisualOverflow, "${layout.layoutInput.text}: ${layout.size}; width=${layout.didOverflowWidth}, height=${layout.didOverflowHeight}")
+                assertEquals(node.fetchSemanticsNode().size.height.toFloat(), node.fetchSemanticsNode().boundsInRoot.height)
+                node.getUnclippedBoundsInRoot()
+            }
+            assertTrue(footer[0].bottom <= minOf(footer[1].top, footer[2].top))
+            assertTrue(maxOf(footer[1].bottom, footer[2].bottom) - footer[0].top > 64.dp)
+            assertEquals(anchor, body.fetchSemanticsNode().positionInRoot.y)
+            compose.onNodeWithTag("reading_page").performTouchInput { click(Offset(center.x, height * .25f)) }
+            compose.onNodeWithTag("open_menu").assertIsDisplayed()
+            assertEquals(anchor, body.fetchSemanticsNode().positionInRoot.y)
+        } finally {
+            compose.runOnUiThread { session.close(); job.cancel() }
+            waitForMainCondition("reading fixture closes") { job.isCompleted }
+            database.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun archiveSaveEchoKeepsTheScrollAndComposerEntry() {
         createHost()
         val folder = Files.createTempDirectory("moerise-archive-save-").toFile()
@@ -629,6 +693,7 @@ class AndroidUiRegressionTest {
         assertEquals("Oct 30, 2026", displayNoteDay(afterMidnight.toString(), timezone, english = true))
         val recent = Note("instance", "memos/recent", "Review first paragraph", "NORMAL", "hash",
             createTime = Instant.ofEpochMilli(epochMillis() - 600_000).toString())
+        val openingNote = recent.copy(name = "memos/opening", content = (1..30).joinToString("\n\n") { "Walk opening paragraph $it" })
         val longReview = recent.copy(name = "memos/long-review", content = (1..32).joinToString("\n\n") { "Review paragraph $it" })
         val review = ReviewBatch("day", "2026-10-30", timezone, listOf(
             ReviewItem(recent.name, recent.sourceHash, recent.createTime, unavailable = false, note = recent),
@@ -637,6 +702,7 @@ class AndroidUiRegressionTest {
         ))
         val syncAvailable = java.util.concurrent.atomic.AtomicBoolean()
         val initialWalkRequests = java.util.concurrent.atomic.AtomicInteger()
+        val openingTurnRequests = java.util.concurrent.atomic.AtomicInteger()
         val settingsAvailable = java.util.concurrent.atomic.AtomicBoolean()
         val settingsPayload = """{"version":1,"settings":{"timezone":"$timezone",
             "review":{"count":5,"min_age_hours":72,"recent_days":7,"include_archived":false},
@@ -655,10 +721,12 @@ class AndroidUiRegressionTest {
                     "/api/app/v1/capabilities" -> MockResponse().setBody("""{"version":"0.4.0","login_methods":["password"],"notes":"ready","telemetry":{"schema":1,"allowed":true}}""")
                     "/api/app/v1/session" -> MockResponse().setBody("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"$timezone","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
                     "/api/app/v1/walks/start" -> if (initialWalkRequests.incrementAndGet() == 1) MockResponse().setBody(
-                        CoreJson.encodeToString(WalkResult("random", WalkHit(recent), listOf(recent.name), false, emptyList())))
+                        CoreJson.encodeToString(WalkResult("random", WalkHit(openingNote), listOf(openingNote.name), false, emptyList())))
                     else MockResponse().setResponseCode(503).setBody("""{"error":{"code":"INDEX_NOT_READY"}}""")
-                    "/api/app/v1/walks/next" -> if (!advance.get())
+                    "/api/app/v1/walks/next" -> if (!advance.get()) {
+                        if (request.body.readUtf8().contains(openingNote.name)) openingTurnRequests.incrementAndGet()
                         MockResponse().setResponseCode(503).setBody("""{"error":{"code":"INDEX_NOT_READY"}}""")
+                    }
                     else {
                         val path = (CoreJson.parseToJsonElement(request.body.readUtf8()) as kotlinx.serialization.json.JsonObject)["path"]
                         val visited = (path as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content }
@@ -694,9 +762,24 @@ class AndroidUiRegressionTest {
             assertNull(mobile.walk.state.value.result)
             assertTrue(walkRows().isEmpty())
             compose.onNodeWithTag("nav_walk").performScrollTo().performClick()
-            waitForMainCondition("entering the walk consumes the prepared note") { mobile.walk.state.value.result?.item?.note == recent }
+            waitForMainCondition("entering the walk consumes the prepared note") { mobile.walk.state.value.result?.item?.note == openingNote }
             assertEquals(1, initialWalkRequests.get())
             assertEquals(listOf("user" to 1), walkRows().map { it.source to it.count })
+            val reading = compose.onNodeWithTag("reading_page")
+            val openingLine = compose.onNodeWithText("Walk opening paragraph 1").assertIsDisplayed()
+            val openingTop = openingLine.fetchSemanticsNode().positionInRoot.y
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            reading.performTouchInput { click(Offset(width * .85f, height * .25f)) }
+            waitForMainCondition("turning from a long note fails") { mobile.walk.state.value.error == "INDEX_NOT_READY" }
+            compose.onNodeWithTag("discovery_retry").assertDoesNotExist()
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            val failedTurnRequests = openingTurnRequests.get()
+            compose.onNodeWithTag("discovery_error").assertIsDisplayed()
+            compose.onNodeWithTag("discovery_retry").assertIsDisplayed().performClick()
+            waitForMainCondition("the on-screen retry sends a new request") {
+                openingTurnRequests.get() == failedTurnRequests + 1 && mobile.walk.state.value.error == "INDEX_NOT_READY"
+            }
+            assertEquals(openingTop, openingLine.fetchSemanticsNode().positionInRoot.y)
             compose.onNodeWithTag("walk_new").performClick()
             waitForMainCondition("a new online path fails") { mobile.walk.state.value.error == "INDEX_NOT_READY" }
             compose.onNodeWithTag("discovery_retry").assertIsDisplayed()
@@ -720,12 +803,11 @@ class AndroidUiRegressionTest {
             assertTrue(runBlocking { reconnect.await() })
             waitForMainCondition("the walk reconnects") { !mobile.walk.state.value.offline }
             assertEquals(path, mobile.walk.state.value.result?.path)
-            val reading = compose.onNodeWithTag("reading_page")
             reading.performTouchInput { click(center) }
-            compose.onNodeWithTag("immersive_hint").assertIsDisplayed()
+            compose.onNodeWithTag("immersive_progress").assertIsDisplayed()
             reading.performTouchInput { click(Offset(width - 2f, 2f)) }
             waitForMainCondition("the next request fails") { mobile.walk.state.value.error == "INDEX_NOT_READY" }
-            compose.onNodeWithTag("immersive_hint").assertIsDisplayed()
+            compose.onNodeWithTag("immersive_progress").assertIsDisplayed()
             assertEquals(1, mobile.walk.state.value.cursor)
             advance.set(true)
             reading.performTouchInput { click(Offset(width - 2f, 2f)) }
@@ -784,9 +866,12 @@ class AndroidUiRegressionTest {
             val logoutBounds = logout.getUnclippedBoundsInRoot()
             assertTrue(kotlin.math.abs((logoutLabel.left + logoutLabel.right - logoutBounds.left - logoutBounds.right).value) <= 1f)
             assertTrue(logoutBounds.width > 300.dp)
+            compose.runOnIdle { mobile.walk.configurationChanged(false) }
             settingsAvailable.set(true)
             reload.performScrollTo().performClick()
-            waitForMainCondition("settings snapshot has loaded") { mobile.settings.state.value.snapshot != null }
+            waitForMainCondition("the first settings snapshot unlocks walking") {
+                mobile.settings.state.value.snapshot != null && mobile.walk.state.value.embeddingEnabled == true
+            }
             val searchTab = compose.onNodeWithTag("settings_tab_1").performScrollTo()
             searchTab.performTouchInput { click(center) }
             searchTab.assertIsSelected()

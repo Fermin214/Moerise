@@ -37,6 +37,7 @@ class SyncController internal constructor(
     private val draftLock: Mutex = Mutex(),
     private val checkConnection: suspend () -> Boolean = session::checkConnection,
     private val core: () -> CoreClient? = { session.core },
+    private val onProjectionChanged: (String) -> Unit = {},
 ) {
     private val mutable = MutableStateFlow(SyncUiState())
     val state = mutable.asStateFlow()
@@ -190,6 +191,7 @@ class SyncController internal constructor(
                 if (!currentAccount(key)) return@cycle false
                 val outcome = if (drain.drained) repo.syncNotes(key, active) else null
                 if (!currentAccount(key)) return@cycle false
+                if (outcome == SyncNotesOutcome.UPDATED) onProjectionChanged(key)
                 val pending = draftLock.withLock {
                     val notes = repo.queuedNotes(key)
                     val pending = repo.automaticWritesPending(key)
