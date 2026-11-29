@@ -492,8 +492,7 @@ async function runScenario(kind) {
         return reply.json();
       };
       await page.locator('#settings-tab-review').click();
-      const editChannel = title => page.locator('.settings-row').filter({ hasText: title })
-        .getByRole('button', { name: '编辑', exact: true }).click();
+      const editChannel = title => page.locator('button.settings-entry').filter({ hasText: title }).click();
       const operation = label => page.getByRole('combobox', { name: `${label}操作`, exact: true });
       const credential = label => page.getByLabel(`${label}新值`, { exact: true });
       const editor = page.locator('dialog.settings-edit');

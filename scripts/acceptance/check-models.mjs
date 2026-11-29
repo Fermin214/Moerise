@@ -204,7 +204,7 @@ try {
   };
   const editor = page.locator('dialog.settings-edit');
   const edit = async (advanced = false) => {
-    await page.locator('.settings-row').filter({ hasText: '向量模型' }).getByRole('button', { name: '编辑', exact: true }).click();
+    await page.locator('button.settings-entry').filter({ hasText: '向量模型' }).click();
     if (advanced) await editor.getByText('高级参数', { exact: true }).click();
   };
   const save = async () => {
