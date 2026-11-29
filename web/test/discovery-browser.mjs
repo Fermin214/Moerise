@@ -119,6 +119,11 @@ test('review keeps complete localized dates, long content, position controls and
   assert.equal(await note.evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
   await page.keyboard.press('ArrowRight');
   await note.filter({ hasText: '末尾文字 1' }).waitFor();
+  assert.ok(Math.abs(await note.evaluate(node => {
+    const viewport = node.getBoundingClientRect(), piece = node.querySelector('.reading-piece').getBoundingClientRect();
+    const style = getComputedStyle(node), top = parseFloat(style.paddingTop), bottom = parseFloat(style.paddingBottom);
+    return (piece.top - viewport.top - top) / (viewport.height - piece.height - top - bottom);
+  }) - .48) < .01);
   await note.locator('.note-content').evaluate(content => {
     const selection = window.getSelection(), range = document.createRange();
     range.selectNodeContents(content); selection.removeAllRanges(); selection.addRange(range);

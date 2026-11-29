@@ -71,10 +71,8 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                 MoeriseBrandMark(modifier = Modifier.testTag("login_brand_mark"))
                 Text("Moerise", modifier = Modifier.padding(start = 1.6.dp, top = 12.dp), fontFamily = FontFamily.Serif,
                     fontSize = 23.sp, letterSpacing = 1.6.sp, color = MoeriseColors.BrandInk)
-                Text(strings.text("欢迎回来", "Welcome back"), color = MoeriseColors.InkColophon,
-                    fontSize = 13.5.sp, modifier = Modifier.padding(top = 4.dp))
-                Spacer(Modifier.height(24.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Spacer(Modifier.height(36.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     if (changingServer) ConnectionField(
                         origin, { origin = it }, strings.text("服务地址", "Server address"),
                         "server_origin", !state.busy, placeholder = "https://notes.example.org",
@@ -101,18 +99,19 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                             }
                         },
                     )
-                    state.error?.let {
-                        Text(connectionError(it, strings), color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium)
-                    }
-                    WebAction(
-                        if (state.busy) strings.text("连接中…", "Connecting…") else strings.text("登录", "Sign in"),
-                        onClick = ::submitLogin,
-                        enabled = canLogin,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("server_login"),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    )
                 }
+                Spacer(Modifier.height(28.dp))
+                state.error?.let {
+                    Text(connectionError(it, strings), Modifier.align(Alignment.Start).padding(bottom = 8.dp),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+                WebAction(
+                    if (state.busy) strings.text("连接中…", "Connecting…") else strings.text("登录", "Sign in"),
+                    onClick = ::submitLogin,
+                    enabled = canLogin,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("server_login"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
         Box(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 4.dp)) {
@@ -146,7 +145,6 @@ private fun ConnectionField(
     val focus = LocalFocusManager.current
     val textStyle = MaterialTheme.typography.bodyLarge
     var focused by remember { mutableStateOf(false) }
-    val underline = if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
         BasicTextField(
@@ -156,10 +154,9 @@ private fun ConnectionField(
             visualTransformation = visualTransformation,
             textStyle = textStyle.copy(color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f)),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).onFocusChanged { focused = it.isFocused }
+            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).onFocusChanged { focused = it.isFocused }.paperFieldUnderline(focused)
                 .testTag(tag).semantics { contentDescription = label },
             decorationBox = { innerTextField ->
-                Column {
                     Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f).padding(vertical = 8.dp)
                             .testTag(if (value.isEmpty()) "${tag}_empty" else "${tag}_filled")) {
@@ -168,8 +165,6 @@ private fun ConnectionField(
                         }
                         trailing?.invoke()
                     }
-                    HorizontalDivider(color = underline, thickness = if (focused) 1.5.dp else 1.dp)
-                }
             },
         )
     }

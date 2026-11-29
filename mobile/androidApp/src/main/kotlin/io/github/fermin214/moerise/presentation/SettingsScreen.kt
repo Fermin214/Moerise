@@ -1,7 +1,6 @@
 package io.github.fermin214.moerise.presentation
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +32,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
 import kotlinx.serialization.json.JsonObject
@@ -122,15 +123,9 @@ fun SettingsScreen(
                 if (tab == 0) SettingsSection(strings.text("笔记同步", "Note sync")) {
                     val lastSync = sync.lastSyncAt?.let { displayServiceTime(java.time.Instant.ofEpochMilli(it).toString(),
                         connection.profile?.timezone ?: "UTC") }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(strings.text("上次同步", "Last sync"), style = MaterialTheme.typography.bodyMedium)
-                            SettingsHint(lastSync ?: strings.text("尚未同步", "No sync yet"))
-                        }
-                        val action = LocalWebSyncAction.current ?: mobile::synchronize
-                        TextButton(action, Modifier.testTag("settings_sync"), colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Ink)) {
-                            Text(strings.text("立即同步", "Sync now"))
-                        }
+                    val action = LocalWebSyncAction.current ?: mobile::synchronize
+                    SettingsStatusAction(strings.text("上次同步", "Last sync"), lastSync ?: strings.text("尚未同步", "No sync yet")) {
+                        SettingsGhost(strings.text("立即同步", "Sync now"), action, Modifier.testTag("settings_sync"))
                     }
                 }
                 when {
@@ -153,8 +148,8 @@ fun SettingsScreen(
                                     SettingsCheckbox(controller, state, "stargazing.enabled",
                                         strings.text("启用观星", "Enable stargazing"), atomic = true)
                                     if (state.values["stargazing.enabled"] == "true" && state.values["embedding.enabled"] == "true") {
-                                        SettingsRow(strings.text("星图更新", "Star map updates"),
-                                            hint = strings.text("每日 03:00 更新", "Updates daily at 03:00"), separator = false) {
+                                        SettingsStatusAction(strings.text("星图更新", "Star map updates"),
+                                            strings.text("每日 03:00 更新", "Updates daily at 03:00")) {
                                             SettingsGhost(strings.text("重新生成星图", "Rebuild star map"), controller::rebuildMap,
                                                 enabled = !state.rebuildingMap && !state.conflict,
                                                 modifier = Modifier.testTag("settings_rebuild_map"))
@@ -179,7 +174,7 @@ fun SettingsScreen(
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
                         SettingsHint(profile.origin, Modifier.padding(bottom = 12.dp))
                         HorizontalDivider(color = MoeriseColors.Line)
-                        TextButton(mobile::askLogout, Modifier.testTag("account_logout"),
+                        TextButton(mobile::askLogout, Modifier.fillMaxWidth().testTag("account_logout"),
                             colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger), contentPadding = PaddingValues(0.dp)) {
                             Text(strings.text("退出登录", "Sign out"))
                         }
@@ -226,7 +221,7 @@ fun SettingsScreen(
         title = { Text(strings.text("放弃未保存的修改？", "Discard unsaved changes?")) },
         confirmButton = { TextButton({ controller.discardDraft(); discard = false; editor = null }) {
             Text(strings.text("放弃修改", "Discard changes"))
-        } }, dismissButton = { WebSecondaryAction(strings.text("继续编辑", "Keep editing"), { discard = false }) })
+        } }, dismissButton = { SettingsGhost(strings.text("继续编辑", "Keep editing"), { discard = false }) })
 }
 
 @Composable
@@ -443,7 +438,8 @@ private fun channelChoices(strings: Strings) = listOf(
     "feishu-webhook" to strings.text("飞书群 Webhook", "Feishu group webhook"),
 )
 
-private fun channelLabel(value: String?, strings: Strings) = when (value) {
+private fun channelLabel(value: String?, strings: Strings): String = channelChoices(strings)
+    .firstOrNull { it.first == value }?.second ?: when (value) {
     "disabled" -> strings.text("未配置", "Not configured")
     "configured" -> strings.text("已配置", "Configured")
     "connecting" -> strings.text("连接中", "Connecting")
@@ -564,12 +560,27 @@ private fun SettingsSection(title: String, content: @Composable ColumnScope.() -
 
 @Composable
 private fun SettingsBookRow(label: String, value: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
-        Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Muted,
-            textAlign = androidx.compose.ui.text.style.TextAlign.End)
-        WebIcon(WebIcon.ChevronRight, modifier = Modifier.size(14.dp), tint = MoeriseColors.Muted)
+    BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
+        contentAlignment = Alignment.CenterStart) {
+        val labelLimit = maxWidth * .5f
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(label, Modifier.widthIn(max = labelLimit), style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
+            Text(value, Modifier.weight(1f).testTag("settings_book_value"), style = MaterialTheme.typography.bodyMedium,
+                color = MoeriseColors.Muted, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            WebIcon(WebIcon.ChevronRight, modifier = Modifier.size(14.dp).testTag("settings_book_chevron"), tint = MoeriseColors.Muted)
+        }
+    }
+}
+
+@Composable
+private fun SettingsStatusAction(label: String, status: String, action: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            SettingsHint(status)
+        }
+        action()
     }
 }
 
@@ -740,13 +751,14 @@ private fun SettingsInput(
         modifier = modifier.drawerGestureRegion()
             .focusRequester(focus)
             .onFocusChanged { focused = it.isFocused }
-            .border(1.dp, if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder, RoundedCornerShape(8.dp))
+            .then(if (multiline) Modifier.background(MoeriseColors.SurfaceMuted, RoundedCornerShape(8.dp))
+                else Modifier.paperFieldUnderline(focused))
             .semantics { contentDescription = label },
         decorationBox = { input ->
             Box(
                 Modifier.fillMaxWidth().heightIn(min = if (multiline) 90.dp else 44.dp)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                contentAlignment = Alignment.TopStart,
+                    .padding(horizontal = if (multiline) 10.dp else 0.dp, vertical = 8.dp),
+                contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
             ) {
                 if (value.isEmpty() && placeholder.isNotEmpty()) Text(
                     placeholder, style = MaterialTheme.typography.bodyLarge, color = MoeriseColors.InkColophon,
@@ -778,17 +790,15 @@ private fun SettingsSelect(
                 { expanded = true }, Modifier.testTag(tag), enabled,
             )
         } else {
-            Surface(
-                color = MoeriseColors.Surface,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder),
+            Box(
                 modifier = Modifier.fillMaxWidth().testTag(tag)
                     .onFocusChanged { focused = it.hasFocus }
+                    .paperFieldUnderline(focused || expanded)
                     .semantics { contentDescription = label }
                     .clickable(enabled = enabled, role = Role.Button) { expanded = true },
             ) {
                 Row(
-                    Modifier.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                    Modifier.heightIn(min = 44.dp).padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -826,7 +836,8 @@ private fun SettingsGhost(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    WebSecondaryAction(label, onClick, modifier, enabled)
+    TextButton(onClick, modifier, enabled = enabled,
+        colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Ink)) { Text(label) }
 }
 
 @Composable

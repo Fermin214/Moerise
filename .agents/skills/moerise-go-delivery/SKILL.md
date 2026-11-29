@@ -7,7 +7,7 @@ description: 开发、重构或排查 Moerise 跨端接口、认证会话、同�
 
 ## 跨端契约与调用链同步
 
-- 改动 HTTP 路由、状态码、错误码、SSE 事件、分页游标或读取路径前，先用 `grep -rn` 盘点 `internal/`、`tests/`、`web/src/`、`web/test/`、`mobile/`、`scripts/acceptance/` 与 `scripts/android/seed-*.mjs` 的全量调用方。
+- 改动 HTTP 路由、状态码、错误码、分页游标或读取路径前，先用 `grep -rn` 盘点 `internal/`、`tests/`、`web/src/`、`web/test/`、`mobile/`、`scripts/acceptance/` 与 `scripts/android/seed-*.mjs` 的全量调用方。
 - 修改 `internal/openapi_gen.go` 或请求/响应结构体后，确认所有非 `204` / `HEAD` 的成功状态码（包括 `206`）都声明了媒体类型与 `content` Schema，且 `[]byte` 字段生成 Base64 `string`/`byte` 而非整数数组。
 - 本地直读投影生效后，联调和种子脚本必须通过 `/api/app/v1` 写入，避免直接写 Memos 造成 Core 索引不可见。
 

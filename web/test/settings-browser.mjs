@@ -275,12 +275,12 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   state.value.settings.embedding.enabled = true;
   state.index = 'ready';
   await login(page, url);
-  async function assertSecondary(control) {
+  async function assertTextAction(control) {
     await control.waitFor();
     assert.deepEqual(await control.evaluate(node => {
-      const { backgroundColor, color, borderTopColor, borderTopWidth, borderRadius } = getComputedStyle(node);
-      return [backgroundColor, color, borderTopColor, borderTopWidth, borderRadius];
-    }), ['rgb(252, 251, 248)', 'rgb(31, 30, 28)', 'rgb(228, 225, 216)', '1px', '10px']);
+      const { backgroundColor, color, borderTopWidth } = getComputedStyle(node);
+      return [backgroundColor, color, borderTopWidth];
+    }), ['rgba(0, 0, 0, 0)', 'rgb(31, 30, 28)', '0px']);
   }
   const timezone = timezoneRow(page);
   await timezone.waitFor();
@@ -288,11 +288,28 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
     assert.equal(await control.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
   }
   assert.equal(await page.locator('#settings-panel-general').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
+  const logout = page.locator('#settings-account #logout');
+  assert.equal(await logout.evaluate(node => node.offsetWidth === node.parentElement.clientWidth &&
+    getComputedStyle(node).textAlign === 'center'), true);
   await tab(page, 'search');
+  const model = page.locator('#settings-embedding-status');
+  assert.equal(await model.innerText(), 'qwen3.7-text-embedding');
+  assert.equal(await model.evaluate(node => node.scrollWidth === node.clientWidth &&
+    getComputedStyle(node).whiteSpace === 'nowrap'), true);
   await edit(page, '向量模型');
-  await assertSecondary(dialog(page).getByRole('button', { name: '关闭' }));
+  await assertTextAction(dialog(page).getByRole('button', { name: '关闭' }));
+  const input = dialog(page).getByLabel('模型名称');
+  await input.focus();
+  assert.deepEqual(await input.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.borderTopWidth, style.borderBottomWidth, style.boxShadow !== 'none'];
+  }), ['0px', '1px', true]);
   await dialog(page).getByRole('button', { name: '关闭' }).click();
-  await assertSecondary(page.locator('#settings-rebuild-map'));
+  const rebuild = page.locator('#settings-rebuild-map');
+  await page.mouse.move(0, 0);
+  await assertTextAction(rebuild);
+  assert.equal(await rebuild.evaluate(node => Math.abs(node.getBoundingClientRect().right -
+    node.parentElement.getBoundingClientRect().right) < 1), true);
 });
 
 test('appearance changes immediately, persists locally and follows the system when reset', async t => {

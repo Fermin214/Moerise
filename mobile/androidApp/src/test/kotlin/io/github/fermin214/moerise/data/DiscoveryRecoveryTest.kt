@@ -156,15 +156,13 @@ class DiscoveryRecoveryTest {
         val calls = AtomicInteger()
         val engine = MockEngine { request ->
             if (request.url.encodedPath.endsWith("/session")) respond(identity)
-            else if (request.url.encodedPath.endsWith("/models")) {
-                assertEquals(HttpMethod.Get, request.method)
-                respond("""{"embedding":{"enabled":true,"configured":true}}""")
-            } else if (request.url.encodedPath.endsWith("/notes")) {
+            else if (request.url.encodedPath.endsWith("/notes")) {
                 assertEquals(HttpMethod.Get, request.method)
                 assertEquals("NORMAL", request.url.parameters["state"])
                 respond("""{"notes":[],"next_page_token":""}""")
             }
             else {
+                assertTrue(request.url.encodedPath.endsWith("/walks/start") || request.url.encodedPath.endsWith("/walks/next"))
                 assertEquals("https://notes.example", request.headers[HttpHeaders.Origin])
                 assertEquals("token", request.headers["X-CSRF-Token"])
                 val body = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
@@ -240,11 +238,10 @@ class DiscoveryRecoveryTest {
         val engine = MockEngine { request ->
             if (request.url.encodedPath.endsWith("/session")) {
                 respond(identity)
-            } else if (request.url.encodedPath.endsWith("/models")) {
-                respond("""{"embedding":{"enabled":true,"configured":true}}""")
             } else if (request.url.encodedPath.endsWith("/notes")) {
                 respond("""{"notes":[],"next_page_token":""}""")
             } else {
+                assertTrue(request.url.encodedPath.endsWith("/walks/start") || request.url.encodedPath.endsWith("/walks/next"))
                 when (calls.incrementAndGet()) {
                     1 -> respond("""{"mode":"continue","item":{"note":${note("a")}},"path":["memos/a"],"exhausted":false,"warnings":[]}""")
                     2 -> {
@@ -263,7 +260,14 @@ class DiscoveryRecoveryTest {
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             val walk = WalkController({ core }, { key }, scope, enablePrefetch = true)
-            withContext(dispatcher) { walk.start("memos/a"); walk.visible(true) }
+            withContext(dispatcher) {
+                val seed = CoreJson.decodeFromString<io.github.fermin214.moerise.domain.Note>(note("a")).copy(content = "Cached body")
+                walk.start(seed)
+                assertEquals("Cached body", walk.state.value.result?.item?.note?.content)
+                assertEquals(0, walk.state.value.cursor)
+                assertEquals(0, calls.get())
+                walk.visible(true)
+            }
             withTimeout(10_000) { walk.state.first { !it.loading && it.result?.item?.note?.name == "memos/a" } }
             withTimeout(10_000) { prefetchBStarted.await() }
             withContext(dispatcher) { walk.next() }
@@ -282,6 +286,45 @@ class DiscoveryRecoveryTest {
             scope.cancel()
             core.close()
             dispatcher.close()
+        }
+    }
+
+    @Test
+    fun initialWalkUsesOnlyTheOwnedPrefetchAndDoesNotPublishUntilNavigation() = runBlocking<Unit> {
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val calls = AtomicInteger()
+        val started = kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val release = CompletableDeferred<Unit>()
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/walks/start" -> {
+                    val call = calls.incrementAndGet()
+                    started.send(call)
+                    if (call == 1) withContext(NonCancellable) { release.await() }
+                    respond("""{"mode":"random","item":{"note":${note("start-$call")}},"path":["memos/start-$call"],"exhausted":true,"warnings":[]}""")
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        }
+        val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
+        try {
+            val walk = WalkController({ core }, { key }, scope, enablePrefetch = true)
+            withContext(dispatcher) { walk.prefetchInitial(); walk.prefetchInitial() }
+            assertEquals(1, withTimeout(10_000) { started.receive() })
+            assertNull(walk.state.value.result)
+            assertFalse(walk.state.value.loading)
+            withContext(dispatcher) { walk.invalidatePrefetch(); walk.prefetchInitial() }
+            release.complete(Unit)
+            assertEquals(2, withTimeout(10_000) { started.receive() })
+            withContext(dispatcher) { walk.visible(true) }
+            withTimeout(10_000) { walk.state.first { it.result != null } }
+            assertEquals("memos/start-2", walk.state.value.result?.item?.note?.name)
+            assertEquals(2, calls.get())
+        } finally {
+            release.complete(Unit)
+            scope.cancel(); core.close(); dispatcher.close()
         }
     }
 }

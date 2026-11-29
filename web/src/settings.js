@@ -91,13 +91,20 @@ function select(options) {
 
 function row(parent, label, control, hint = '') {
   const wrapper = el('div', 'row settings-row'), title = el('div', 'settings-label');
-  const caption = el(control.id ? 'label' : 'span', '', label);
-  if (control.id) caption.htmlFor = control.id;
+  const associated = control.id && control.matches('input, select, textarea');
+  const caption = el(associated ? 'label' : 'span', '', label);
+  if (associated) caption.htmlFor = control.id;
   title.append(caption);
   if (hint) title.append(el('span', 'sub', hint));
   wrapper.append(title, control); parent.append(wrapper);
   if (control.tagName === 'SELECT') wrapper.classList.add('settings-choice');
   return wrapper;
+}
+
+function statusAction(parent, label, status, action) {
+  const entry = row(parent, label, action, status);
+  entry.classList.add('settings-status-action');
+  return entry;
 }
 
 function switchInput(id, value) {
@@ -307,7 +314,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       showChoices();
     });
     picker.addEventListener('submit', event => { event.preventDefault(); choose(search.value.trim()); });
-    picker.append(search, error, choices, button(l("关闭"), 'secondary', () => modal.close()));
+    picker.append(search, error, choices, button(l("关闭"), 'ghost settings-text-action', () => modal.close()));
     modal.dialog.append(el('h2', '', title), picker);
     showChoices(); modal.show();
   }
@@ -317,7 +324,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const container = el('form', 'settings-edit-form');
     const error = el('p', 'error sub');
     error.setAttribute('role', 'alert'); error.hidden = true;
-    const reloadButton = button(l("重新加载设置"), 'secondary', reloadSettings);
+    const reloadButton = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
     reloadButton.hidden = !conflict;
     const inputs = new Map(), secrets = new Map(), onRebase = [];
     let revision = 0, busy = false, closing = false, locked = [];
@@ -371,12 +378,12 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     }
     const extra = populate({ container, field, secret, onRebase }) || {};
     const save = el('button', 'save', target ? l("测试并保存") : l("保存"));
-    const cancel = button(l("关闭"), 'secondary', requestClose);
+    const cancel = button(l("关闭"), 'ghost settings-text-action', requestClose);
     const address = inputs.get('embedding.base_url');
     const needsConfirmation = () => confirmEmbedding &&
       secrets.get('embedding_api_key').action.value === 'replace' &&
       confirmedOrigin !== (embeddingOrigin(readField(address)) || null);
-    const confirmAddress = address ? button('', 'secondary settings-confirm-address', () => {
+    const confirmAddress = address ? button('', 'ghost settings-text-action settings-confirm-address', () => {
       confirmedOrigin = embeddingOrigin(readField(address));
       if (addressError) { addressError = false; error.hidden = true; }
       updateConfirmation();
@@ -512,7 +519,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       protocol.addEventListener('change', update); onRebase.push(update); update();
       let check;
       if (snapshot.settings.embedding.enabled) {
-        check = button(l("检查 Embedding 连接"), 'secondary', async () => {
+        check = button(l("检查 Embedding 连接"), 'ghost settings-text-action', async () => {
           const ticket = snapshot.version;
           check.disabled = true;
           try {
@@ -567,10 +574,10 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       const append = value => {
         const line = el('div', 'settings-time'), input = el('input');
         input.type = 'time'; input.required = true; input.value = value;
-        line.append(input, button(l("移除"), 'secondary', () => { line.remove(); update(); }));
+        line.append(input, button(l("移除"), 'ghost settings-text-action', () => { line.remove(); update(); }));
         list.append(line); update();
       };
-      const add = button(l("添加时段"), 'secondary', () => append(''));
+      const add = button(l("添加时段"), 'ghost settings-text-action', () => append(''));
       let original = snapshot.settings.notifications.times;
       for (const clock of original) append(clock);
       container.append(list, add);
@@ -729,7 +736,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       return card;
     }
     pageError = el('p', 'error sub'); pageError.hidden = true; pageError.setAttribute('role', 'alert');
-    reload = button(l("重新加载设置"), 'secondary', reloadSettings); reload.hidden = true;
+    reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings); reload.hidden = true;
     form.append(pageError, reload);
 
     const general = section('general', l("通用"));
@@ -743,15 +750,14 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     row(general, l("外观"), theme);
     const timezone = summary(general, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
     const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
-    const syncActions = el('div', 'settings-inline-actions'), synced = el('span', 'sub');
-    const syncButton = button(l("立即同步"), 'secondary settings-sync', async () => {
+    const syncButton = button(l("立即同步"), 'ghost settings-text-action settings-sync', async () => {
       const page = lifecycle;
       syncButton.disabled = true;
       try { await sync(); } finally {
         if (!page.signal.aborted) syncButton.disabled = false;
       }
     });
-    syncActions.append(synced, syncButton); row(general, l("上次同步"), syncActions);
+    const synced = statusAction(general, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
     summaries.set(synced, () => lastSync() ? new Date(lastSync()).toLocaleString() : l("尚未同步"));
     window.addEventListener('moerisesync', () => { if (synced.isConnected) setText(synced, summaries.get(synced)()); }, { signal: lifecycle.signal });
 
@@ -766,7 +772,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     stargazing.name = 'stargazing.enabled';
     stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
     row(search, l("启用观星"), stargazing);
-    const rebuild = button(l("重新生成星图"), 'secondary', async () => {
+    const rebuild = button(l("重新生成星图"), 'ghost settings-text-action', async () => {
       const page = lifecycle;
       rebuild.disabled = true;
       try {
@@ -777,7 +783,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       } finally { rebuild.disabled = false; }
     });
     rebuild.id = 'settings-rebuild-map';
-    const rebuildRow = row(search, l("星图更新"), rebuild, l("每日 03:00 更新"));
+    const rebuildRow = statusAction(search, l("星图更新"), l("每日 03:00 更新"), rebuild);
 
     const review = section('review', l("回顾与推送"));
     summary(review, l("每日回顾"), () => l("{0} 条", { 0: snapshot.settings.review.count }), editReview);
@@ -866,7 +872,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         form = null;
         pageError = el('p', 'error sub');
         pageError.setAttribute('role', 'alert');
-        reload = button(l("重新加载设置"), 'secondary', reloadSettings);
+        reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
         root.replaceChildren(pageError, reload);
       }
       failure(editor?.error || pageError, err);

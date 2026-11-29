@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -38,7 +39,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -301,15 +307,29 @@ internal fun actionHighlighted(interaction: MutableInteractionSource): Boolean {
 }
 
 @Composable
+internal fun Modifier.paperFieldUnderline(focused: Boolean): Modifier {
+    val color = if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder
+    val thickness = if (focused) 1.5.dp else 1.dp
+    return drawBehind {
+        val height = thickness.toPx()
+        drawRect(color, topLeft = Offset(0f, size.height - height), size = Size(size.width, height))
+    }
+}
+
+@Composable
 fun WebTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier,
     tagPrefix: String? = null, enabled: Boolean = true) {
     val focus = remember(labels.size) { List(labels.size) { FocusRequester() } }
     val scope = rememberCoroutineScope()
+    val input = LocalInputModeManager.current
+    val accent = MoeriseColors.Accent
     Column(modifier.fillMaxWidth()) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             labels.forEachIndexed { index, label ->
                 val bringIntoView = remember { BringIntoViewRequester() }
-                Surface(
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                Box(
                     modifier = Modifier.then(if (tagPrefix != null) Modifier.testTag("${tagPrefix}_$index") else Modifier)
                         .focusRequester(focus[index]).bringIntoViewRequester(bringIntoView)
                         .onFocusChanged { if (it.isFocused) scope.launch { bringIntoView.bringIntoView() } }
@@ -326,24 +346,25 @@ fun WebTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifi
                                 onSelect(next); focus[next].requestFocus(); true
                             }
                         }
-                        .semantics { this.selected = selected == index }
-                        .clickable(enabled = enabled, role = Role.Tab) { onSelect(index) },
-                    color = Color.Transparent,
-                    shape = RoundedCornerShape(8.dp),
+                        .selectable(selected == index, interaction, indication = null, enabled = enabled, role = Role.Tab) { onSelect(index) }
+                        .heightIn(min = 44.dp).drawBehind {
+                            if (selected == index) {
+                                val height = 2.dp.toPx()
+                                drawRect(accent, topLeft = Offset(0f, size.height - height), size = Size(size.width, height))
+                            }
+                            if (focused && input.inputMode == InputMode.Keyboard) {
+                                val inset = 1.dp.toPx()
+                                drawRect(accent, Offset(inset, inset), Size(size.width - 2 * inset, size.height - 2 * inset), style = Stroke(inset))
+                            }
+                        },
+                    contentAlignment = androidx.compose.ui.Alignment.Center,
                 ) {
-                    Box(Modifier.heightIn(min = 44.dp),
-                        contentAlignment = androidx.compose.ui.Alignment.Center) {
-                        Text(label, fontSize = 14.sp, color = if (selected == index) MoeriseColors.Ink else MoeriseColors.Muted,
-                            fontWeight = if (selected == index) FontWeight.Medium else FontWeight.Normal)
-                        if (selected == index) Box(Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
-                            .matchParentSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
-                            HorizontalDivider(thickness = 2.dp, color = MoeriseColors.Accent)
-                        }
-                    }
+                    Text(label, fontSize = 14.sp, color = if (selected == index) MoeriseColors.Ink else MoeriseColors.Muted,
+                        fontWeight = if (selected == index) FontWeight.Medium else FontWeight.Normal)
                 }
             }
-        HorizontalDivider(color = MoeriseColors.Line)
         }
+        HorizontalDivider(Modifier.testTag("settings_tab_rule"), color = MoeriseColors.Line)
     }
 }
 

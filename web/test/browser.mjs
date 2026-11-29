@@ -170,7 +170,13 @@ async function fixture(t, language = 'zh-CN', options = {}) {
 async function login(page) {
   await page.locator('#login-form').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.memos-brand').innerText(), 'Moerise');
-  assert.match(await page.locator('.memos-welcome').innerText(), /^(欢迎回来|Welcome back)$/);
+  assert.equal(await page.getByText(/^(欢迎回来|Welcome back)$/).count(), 0);
+  assert.deepEqual(await page.locator('#login-form').evaluate(form => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const preceding = document.querySelector('#auth-error').hidden ? '.memos-brand' : '#auth-error';
+    return [form.getBoundingClientRect().top - rect(preceding).bottom,
+      rect('label[for="password"]').top - rect('#username').bottom, rect('#login').top - rect('#password').bottom];
+  }), [36, 18, 28]);
   await page.locator('#username').fill('test');
   await page.locator('#password').fill('test');
   await page.locator('#login').click();
@@ -300,8 +306,16 @@ test('long timeline notes fold by height and collapse beneath the mobile sticky 
   await expand.waitFor();
   assert.deepEqual(await preview.evaluate(element => {
     const style = getComputedStyle(element), shade = getComputedStyle(element, '::after');
-    return [element.offsetHeight, Number.parseFloat(style.lineHeight) * 11, shade.backgroundImage.includes('68%')];
-  }), [264, 264, true]);
+    const line = Number.parseFloat(style.lineHeight), fade = Number.parseFloat(shade.height);
+    return [element.offsetHeight, line * 11, Math.abs(fade - line * 1.6) < 0.5,
+      shade.backgroundImage.includes('92%'), fade * .08 < 4];
+  }), [264, 264, true, true, true]);
+  assert.deepEqual(await expand.evaluate(button => {
+    const text = document.createRange(); text.selectNodeContents(button);
+    const bounds = button.getBoundingClientRect();
+    return [bounds.top - button.previousElementSibling.getBoundingClientRect().bottom, bounds.height >= 36,
+      text.getBoundingClientRect().top - bounds.top < 10];
+  }), [0, true, true]);
   assert.equal(await preview.locator('.attachment-list a').count(), 4);
   assert.equal(await preview.locator('.note-tags').count(), 1);
   const colophon = card.locator(':scope > .note-colophon');

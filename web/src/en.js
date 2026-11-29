@@ -360,7 +360,6 @@ export const english = {
   "请写下正文或添加附件。": "Write something or add an attachment.",
   "正文不能超过 64 KiB。": "Note content must not exceed 64 KiB.",
   "登录": "Sign in",
-  "欢迎回来": "Welcome back",
   "外观": "Appearance",
   "跟随系统": "Follow system",
   "浅色": "Light",

@@ -181,10 +181,11 @@ class CoreClient(
         return next
     }
 
-    suspend fun api(method: HttpMethod, path: String, body: String? = null, idempotencyKey: String? = null): String {
+    suspend fun api(method: HttpMethod, path: String, body: String? = null, idempotencyKey: String? = null,
+        reportFailure: Boolean = true): String {
         val started = epochMillis()
         return try { authenticated(method, path, body, idempotencyKey) } catch (error: Exception) {
-            if (path != "/telemetry" && error !is kotlinx.coroutines.CancellationException) onRequestFailure(started, error)
+            if (reportFailure && path != "/telemetry" && error !is CancellationException) onRequestFailure(started, error)
             throw error
         }
     }

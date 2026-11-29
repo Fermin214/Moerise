@@ -269,7 +269,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         if (drawer.visible) drawer.close()
     }
     val tagFromReading: (String) -> Unit = { tag -> showFilter(SearchQuery(tags = setOf(tag)), "home") }
-    fun startWalk(note: Note) { mobile.walk.start(note.name); navigate("walk") }
+    fun startWalk(note: Note) { mobile.walk.start(note); navigate("walk") }
     LaunchedEffect(homeNote.name) {
         if (homeNote.name != null) {
             page = "home"
@@ -297,6 +297,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         targetPositioned = true
     }
     LaunchedEffect(query.text, query.mode) { if (searchOpen) { delay(250); if (searchOpen) showFilter(query) } }
+    LaunchedEffect(drawerVisible, account, connection.connected, connection.needsLogin) {
+        if (drawerVisible) mobile.prefetchWalk()
+    }
     LaunchedEffect(drawerVisible, month, account, connection.connected, connection.needsLogin, sidebarTagState, timezone, filterRevision) {
         if (drawerVisible && account != null && !connection.needsLogin) {
             sidebar.change(SearchQuery(state = sidebarTagState))
@@ -361,9 +364,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                         !canDraw -> Unit
                         account == null || connection.needsLogin || page == "connect" -> ConnectionScreen(session, strings) { page = "home" }
                         page == "settings" -> SettingsScreen(mobile, strings, onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen })
-                        page in setOf("review", "walk") -> DiscoveryScreen(page, mobile, strings, onMenu = ::openDrawer,
+                        page in setOf("review", "walk") -> key(page) { DiscoveryScreen(page, mobile, strings, onMenu = ::openDrawer,
                             onSearch = { searchOpen = !searchOpen }, onWalk = ::startWalk,
-                            onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading, composerEcho = echoVisible)
+                            onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading, composerEcho = echoVisible) }
                         page == "map" -> StarMapScreen(mobile, strings, mapNotesScroll,
                             onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen }, onTag = tagFromReading)
                         else -> Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().testTag("home")) {
@@ -380,7 +383,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                 LazyColumn(Modifier.fillMaxHeight().widthIn(max = 800.dp).fillMaxWidth().testTag("${page}_timeline"),
                                     state = timelineScroll,
                                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp,
-                                        bottom = if (page == "home") 8.dp else 24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                        bottom = if (capsuleVisible) 34.dp else 24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                     if (page == "archive") item { Text(strings.text("归档", "Archive"),
                                         style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("archive_page")) }
                                     if (query.tags.isNotEmpty() || query.date.isNotEmpty()) item { WebFilterBar(query, strings) { showFilter(it) } }
@@ -484,6 +487,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                         }
                                     }
                                 }
+                                if (capsuleVisible) PaperFeather(26.dp, Modifier.align(Alignment.BottomCenter).testTag("composer_feather"))
                             }
                             if (capsuleVisible) ComposerDock(composer.draft?.content.orEmpty(), echoVisible, strings,
                                 capsuleEnabled, mobile::openComposer, onPlaced = {
@@ -562,7 +566,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
 private fun ComposerDock(draft: String, saved: Boolean, strings: Strings, enabled: Boolean, onClick: () -> Unit, onPlaced: () -> Unit) {
     val preview = draft.lineSequence().firstOrNull { it.isNotBlank() }
     Column(Modifier.fillMaxWidth().background(MoeriseColors.ScrollPaper), horizontalAlignment = Alignment.CenterHorizontally) {
-        HorizontalDivider(color = MoeriseColors.Line)
         Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().height(51.dp).testTag("compose_capsule")
             .then(if (enabled) Modifier.onGloballyPositioned { onPlaced() } else Modifier)
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -145,8 +145,8 @@ fun MoeriseBrandMark(size: Dp = 52.dp, modifier: Modifier = Modifier) {
         modifier = modifier.size(size),
         shape = shape,
         color = Color.Transparent,
-        shadowElevation = 2.dp,
-        border = BorderStroke(0.75.dp, MoeriseColors.BrandBorder),
+        shadowElevation = 1.dp,
+        border = BorderStroke(0.5.dp, MoeriseColors.BrandBorder),
     ) {
         Canvas(Modifier.fillMaxSize()) {
             drawRect(
