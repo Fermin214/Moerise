@@ -422,7 +422,68 @@ class DiscoveryRecoveryTest {
     }
 
     @Test
-    fun publishingASyncedDeletionInvalidatesTheWalkPrefetchForThatAccount() = runBlocking<Unit> {
+    fun replayingWalkHistoryDoesNotCancelEmbeddingRecoveryAndAFailedCheckCanRetry() = runBlocking<Unit> {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val checkArrived = CompletableDeferred<Unit>()
+        val failCheck = CompletableDeferred<Unit>()
+        val checks = AtomicInteger()
+        val turns = AtomicInteger()
+        val origin = "https://notes.example"
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/walks/start" -> respond(walkResult("first", exhausted = false))
+                "/walks/next" -> when (turns.incrementAndGet()) {
+                    1 -> respond(walkResult("second", exhausted = false, prior = listOf("memos/first")))
+                    2 -> respond("""{"error":{"code":"EMBEDDING_DISABLED"}}""", HttpStatusCode.ServiceUnavailable)
+                    else -> respond(walkResult("third", prior = listOf("memos/first", "memos/second")))
+                }
+                "/models" -> if (checks.incrementAndGet() == 1) {
+                    checkArrived.complete(Unit); failCheck.await()
+                    respond("""{"error":{"code":"REQUEST_TIMEOUT"}}""", HttpStatusCode.GatewayTimeout)
+                } else respond("""{"embedding":{"enabled":true}}""")
+                else -> error(request.url.encodedPath)
+            }
+        })
+        try {
+            val walk = WalkController({ core }, { key }, scope)
+            walk.visible(true)
+            withTimeout(10_000) { walk.state.first { it.cursor == 0 } }
+            walk.next()
+            withTimeout(10_000) { walk.state.first { it.cursor == 1 } }
+            walk.next()
+            withTimeout(10_000) { walk.state.first { it.embeddingEnabled == false } }
+            walk.visible(false)
+            walk.visible(true)
+            withTimeout(10_000) { checkArrived.await() }
+            walk.previous()
+            assertEquals(0, walk.state.value.cursor)
+            failCheck.complete(Unit)
+            withTimeout(10_000) { walk.state.first { it.embeddingCheckError == "REQUEST_TIMEOUT" } }
+            assertEquals(1, checks.get())
+            walk.checkEmbedding()
+            withTimeout(10_000) { walk.state.first { it.embeddingEnabled == true } }
+            assertNull(walk.state.value.embeddingCheckError)
+            assertEquals(0, walk.state.value.cursor)
+            walk.next()
+            assertEquals(1, walk.state.value.cursor)
+            walk.next()
+            withTimeout(10_000) { walk.state.first { it.cursor == 2 } }
+            assertEquals(2, checks.get())
+            assertEquals(3, turns.get())
+        } finally {
+            failCheck.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin(); core.close()
+        }
+    }
+
+    @Test
+    fun publishingASyncedDeletionInvalidatesInFlightWalkPrefetch() = verifySyncedDeletion(false)
+
+    @Test
+    fun publishingASyncedDeletionInvalidatesCompletedWalkPrefetch() = verifySyncedDeletion(true)
+
+    private fun verifySyncedDeletion(prefetchCompleted: Boolean) = runBlocking<Unit> {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val folder = java.nio.file.Files.createTempDirectory("walk-sync-deletion").toFile()
@@ -440,7 +501,7 @@ class DiscoveryRecoveryTest {
                         SyncNotesResponse("delta", deleted = listOf("memos/deleted"), nextCursor = "next", syncGeneration = "generation")))
                     "/api/app/v1/walks/start" -> if (requests.incrementAndGet() == 1) {
                         prefetchArrived.complete(Unit)
-                        check(release.await(10, TimeUnit.SECONDS))
+                        if (!prefetchCompleted) check(release.await(10, TimeUnit.SECONDS))
                         MockResponse().setBody(walkResult("deleted"))
                     } else MockResponse().setBody(walkResult("current"))
                     else -> MockResponse().setResponseCode(404)
@@ -460,8 +521,13 @@ class DiscoveryRecoveryTest {
                 }
             }
             withTimeout(10_000) { mobile.sync.state.first { it.lastSyncAt == 1L } }
-            withContext(dispatcher) { mobile.walk.prefetchInitial() }
+            val prefetch = withContext(dispatcher) { assertNotNull(mobile.walk.prefetchInitial()) }
             withTimeout(10_000) { prefetchArrived.await() }
+            if (prefetchCompleted) {
+                withTimeout(10_000) { prefetch.join() }
+                assertFalse(prefetch.isCancelled)
+            } else assertTrue(prefetch.isActive)
+            assertNull(mobile.walk.state.value.result)
             assertTrue(withContext(dispatcher) { mobile.sync.synchronizeOnce(SyncTrigger.MANUAL) })
             assertNull(repository.localNote(account, "memos/deleted"))
             withContext(dispatcher) { mobile.walk.visible(true) }
@@ -475,6 +541,7 @@ class DiscoveryRecoveryTest {
         }
     }
 
-    private fun walkResult(name: String) = CoreJson.encodeToString(WalkResult("random",
-        WalkHit(CoreJson.decodeFromString<Note>(note(name))), listOf("memos/$name"), true, emptyList()))
+    private fun walkResult(name: String, exhausted: Boolean = true, prior: List<String> = emptyList()) =
+        CoreJson.encodeToString(WalkResult(if (prior.isEmpty()) "random" else "continue",
+            WalkHit(CoreJson.decodeFromString<Note>(note(name))), prior + "memos/$name", exhausted, emptyList()))
 }

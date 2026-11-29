@@ -142,6 +142,7 @@ data class WalkState(
     val error: String? = null, val retry: WalkRequest? = null,
     val embeddingEnabled: Boolean? = null,
     val offline: Boolean = false,
+    val embeddingCheckError: String? = null,
 ) {
     val seedUnavailable: Boolean get() = retry?.let { it.start && it.name.isNotEmpty() } == true &&
         error in setOf("SOURCE_NOT_FOUND", "WALK_ARCHIVED", "NO_SOURCE_VECTORS")
@@ -159,6 +160,7 @@ class WalkController(
     private var visible = false
     private var generation = 0L
     private var request: Job? = null
+    private var embeddingCheck: Job? = null
     private var pendingStart: WalkRequest? = null
     private class Prefetch(val input: WalkRequest, val account: String, val client: CoreClient) {
         var job: Job? = null
@@ -179,6 +181,7 @@ class WalkController(
             resumeOnlineOrLocal()
         } else {
             ++generation; request?.cancel(); invalidatePrefetch()
+            cancelEmbeddingCheck()
             mutable.update {
                 if (!it.loading) it else failed(it, "WALK_INTERRUPTED")
             }
@@ -186,11 +189,11 @@ class WalkController(
     }
     fun clear() { visible(false); pendingStart = null; invalidatePrefetch(); mutable.value = WalkState() }
 
-    fun prefetchInitial() {
+    internal fun prefetchInitial(): Job? {
         val current = state.value
         if (!enablePrefetch || visible || !online() || current.embeddingEnabled == false || current.result != null ||
-            current.retry != null || pendingStart != null || initial != null) return
-        schedulePrefetch(WalkRequest(start = true))
+            current.retry != null || pendingStart != null || initial != null) return null
+        return schedulePrefetch(WalkRequest(start = true))
     }
 
     fun invalidatePrefetch() {
@@ -227,25 +230,48 @@ class WalkController(
             resumePath()
             return
         }
+        if (state.value.loading) {
+            ++generation; request?.cancel()
+            mutable.update { it.copy(loading = false) }
+        }
+        checkEmbedding()
+    }
+
+    private fun cancelEmbeddingCheck() {
+        embeddingCheck?.cancel()
+        embeddingCheck = null
+        mutable.update { if (it.embeddingCheckError == null) it else it.copy(embeddingCheckError = null) }
+    }
+
+    fun checkEmbedding() {
+        if (!visible || !online() || state.value.embeddingEnabled != false || embeddingCheck?.isActive == true) return
         val client = core() ?: return
         val key = account() ?: return
-        val stamp = ++generation
-        request?.cancel()
-        mutable.update { if (it.loading) it.copy(loading = false) else it }
         val probe = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext[Job]
+            fun ownsCheck() = embeddingCheck === owner && visible && online() && key == account() && client === core()
             try {
                 val models = CoreJson.parseToJsonElement(client.api(HttpMethod.Get, "/models", reportFailure = false)).jsonObject
-                val enabled = models["embedding"]?.jsonObject?.get("enabled")?.jsonPrimitive?.booleanOrNull
-                if (enabled == true && stamp == generation && visible && online() && key == account() && client === core()) {
+                val enabled = requireNotNull(models["embedding"]?.jsonObject?.get("enabled")?.jsonPrimitive?.booleanOrNull) {
+                    "WALK_RESPONSE_INVALID"
+                }
+                if (enabled && ownsCheck()) {
                     state.value.retry?.takeIf { it.start }?.let { pendingStart = pendingStart ?: it }
-                    mutable.update { it.copy(embeddingEnabled = true, error = null, retry = null) }
+                    mutable.update { it.copy(embeddingEnabled = true,
+                        error = it.error.takeUnless { code -> code == "EMBEDDING_DISABLED" || it.result == null },
+                        retry = it.retry.takeIf { input -> input?.start == false && it.error != "EMBEDDING_DISABLED" }) }
                     resumePath()
                 }
             } catch (error: Exception) {
-                if (error is CancellationException) throw error
+                currentCoroutineContext().ensureActive()
+                if (error is CancellationException && error !is TimeoutCancellationException) throw error
+                if (ownsCheck()) mutable.update { it.copy(embeddingCheckError = walkFailureCode(error)) }
+            } finally {
+                if (embeddingCheck === owner) embeddingCheck = null
             }
         }
-        request = probe
+        embeddingCheck = probe
+        mutable.update { it.copy(embeddingCheckError = null) }
         probe.start()
     }
 
@@ -283,6 +309,7 @@ class WalkController(
         if (!visible) return
         if (offline) {
             ++generation; request?.cancel()
+            cancelEmbeddingCheck()
             val retry = state.value.retry
             if (retry?.start == true) pendingStart = retry
             mutable.update { it.copy(loading = false, error = null, retry = null) }
@@ -295,6 +322,7 @@ class WalkController(
     }
 
     fun configurationChanged(enabled: Boolean?) {
+        cancelEmbeddingCheck()
         invalidatePrefetch()
         if (online()) {
             ++generation; request?.cancel()
@@ -365,12 +393,12 @@ class WalkController(
         slot.job?.cancel()
     }
 
-    private fun schedulePrefetch(input: WalkRequest) {
-        if (!online() || !enablePrefetch) return
-        val slot = Prefetch(input, account() ?: return, core() ?: return)
+    private fun schedulePrefetch(input: WalkRequest): Job? {
+        if (!online() || !enablePrefetch) return null
+        val slot = Prefetch(input, account() ?: return null, core() ?: return null)
         currentPrefetch(input)?.let(::discardPrefetch)
         if (input.start) initial = slot else following = slot
-        slot.job = scope.launch(start = CoroutineStart.LAZY) {
+        val work = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 slot.projection = repository?.invoke()?.projection
                 slot.revision = slot.projection?.value
@@ -385,7 +413,9 @@ class WalkController(
                 if (slot.result == null && slot.error == null) discardPrefetch(slot)
             }
         }
-        slot.job?.start()
+        slot.job = work
+        work.start()
+        return work
     }
 
     private fun send(input: WalkRequest) {

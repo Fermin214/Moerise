@@ -703,6 +703,9 @@ class AndroidUiRegressionTest {
         val syncAvailable = java.util.concurrent.atomic.AtomicBoolean()
         val initialWalkRequests = java.util.concurrent.atomic.AtomicInteger()
         val openingTurnRequests = java.util.concurrent.atomic.AtomicInteger()
+        val holdShortRetry = java.util.concurrent.atomic.AtomicBoolean()
+        val shortRetryArrived = CountDownLatch(1)
+        val releaseShortRetry = CountDownLatch(1)
         val settingsAvailable = java.util.concurrent.atomic.AtomicBoolean()
         val settingsPayload = """{"version":1,"settings":{"timezone":"$timezone",
             "review":{"count":5,"min_age_hours":72,"recent_days":7,"include_archived":false},
@@ -723,14 +726,20 @@ class AndroidUiRegressionTest {
                     "/api/app/v1/walks/start" -> if (initialWalkRequests.incrementAndGet() == 1) MockResponse().setBody(
                         CoreJson.encodeToString(WalkResult("random", WalkHit(openingNote), listOf(openingNote.name), false, emptyList())))
                     else MockResponse().setResponseCode(503).setBody("""{"error":{"code":"INDEX_NOT_READY"}}""")
-                    "/api/app/v1/walks/next" -> if (!advance.get()) {
-                        if (request.body.readUtf8().contains(openingNote.name)) openingTurnRequests.incrementAndGet()
-                        MockResponse().setResponseCode(503).setBody("""{"error":{"code":"INDEX_NOT_READY"}}""")
-                    }
-                    else {
-                        val path = (CoreJson.parseToJsonElement(request.body.readUtf8()) as kotlinx.serialization.json.JsonObject)["path"]
-                        val visited = (path as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content }
-                        MockResponse().setBody(CoreJson.encodeToString(WalkResult("continue", WalkHit(third), visited + third.name, false, emptyList())))
+                    "/api/app/v1/walks/next" -> {
+                        val body = request.body.readUtf8()
+                        if (!advance.get()) {
+                            if (body.contains(openingNote.name)) openingTurnRequests.incrementAndGet()
+                            else if (holdShortRetry.compareAndSet(true, false)) {
+                                shortRetryArrived.countDown()
+                                check(releaseShortRetry.await(10, TimeUnit.SECONDS))
+                            }
+                            MockResponse().setResponseCode(503).setBody("""{"error":{"code":"INDEX_NOT_READY"}}""")
+                        } else {
+                            val path = (CoreJson.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject)["path"]
+                            val visited = (path as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                            MockResponse().setBody(CoreJson.encodeToString(WalkResult("continue", WalkHit(third), visited + third.name, false, emptyList())))
+                        }
                     }
                     "/api/app/v1/sync/notes" -> if (syncAvailable.get()) {
                         MockResponse().setBody(CoreJson.encodeToString(SyncNotesResponse(
@@ -803,12 +812,26 @@ class AndroidUiRegressionTest {
             assertTrue(runBlocking { reconnect.await() })
             waitForMainCondition("the walk reconnects") { !mobile.walk.state.value.offline }
             assertEquals(path, mobile.walk.state.value.result?.path)
+            val shortNote = compose.onNodeWithText(requireNotNull(mobile.walk.state.value.result?.item?.note?.content)).assertIsDisplayed()
+            val shortTop = shortNote.fetchSemanticsNode().positionInRoot.y
             reading.performTouchInput { click(center) }
             compose.onNodeWithTag("immersive_progress").assertIsDisplayed()
             reading.performTouchInput { click(Offset(width - 2f, 2f)) }
             waitForMainCondition("the next request fails") { mobile.walk.state.value.error == "INDEX_NOT_READY" }
             compose.onNodeWithTag("immersive_progress").assertIsDisplayed()
             assertEquals(1, mobile.walk.state.value.cursor)
+            assertEquals(shortTop, shortNote.fetchSemanticsNode().positionInRoot.y)
+            reading.performTouchInput { click(center) }
+            assertEquals(shortTop, shortNote.fetchSemanticsNode().positionInRoot.y)
+            holdShortRetry.set(true)
+            compose.onNodeWithTag("discovery_retry").assertIsDisplayed().performClick()
+            waitForMainCondition("the short note retry is in flight") { shortRetryArrived.count == 0L && mobile.walk.state.value.loading }
+            compose.onNodeWithTag("discovery_error").assertDoesNotExist()
+            assertEquals(shortTop, shortNote.fetchSemanticsNode().positionInRoot.y)
+            releaseShortRetry.countDown()
+            waitForMainCondition("the retry reports its failure") { mobile.walk.state.value.error == "INDEX_NOT_READY" }
+            assertEquals(shortTop, shortNote.fetchSemanticsNode().positionInRoot.y)
+            reading.performTouchInput { click(center) }
             advance.set(true)
             reading.performTouchInput { click(Offset(width - 2f, 2f)) }
             waitForMainCondition("a successful turn advances the cursor") { mobile.walk.state.value.cursor == 2 }
@@ -905,6 +928,7 @@ class AndroidUiRegressionTest {
             compose.runOnIdle { session.language(UiLanguage.CHINESE) }
             assertChannels(listOf("QQ 私聊", "Telegram", "飞书应用机器人", "飞书群 Webhook"))
         } finally {
+            releaseShortRetry.countDown()
             try {
                 try { compose.runOnUiThread { job.cancel(); session.close() } }
                 finally { server.shutdown() }

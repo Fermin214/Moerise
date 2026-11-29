@@ -136,16 +136,21 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
     }
     PlatformBackHandler(immersive) { hintTurn?.cancel(); finishHint(); immersive = false }
     val error = if (isReview) review.error else walk.error
+    val embeddingCheckError = walk.embeddingCheckError.takeUnless { isReview || walk.offline }
     val disabled = !isReview && !walk.offline && (walk.embeddingEnabled == false || error == "EMBEDDING_DISABLED")
+    val openEmbeddingSettings = disabled && embeddingCheckError == null
+    val showError = embeddingCheckError != null || error != null && !disabled
     val canStartWalk = !disabled && !isReview
     val canReplaceSeed = canStartWalk && walk.seedUnavailable && !walk.loading
     val retry = when {
+        embeddingCheckError != null -> mobile.walk::checkEmbedding
         disabled || error == null -> null
         isReview -> mobile.review::refresh
         walk.retry != null && !walk.seedUnavailable -> mobile.walk::retry
         else -> null
     }
     val message = when {
+        embeddingCheckError != null -> discoveryError(embeddingCheckError, strings)
         disabled -> strings.text("请在设置中启用 Embedding，再开始漫步。", "Enable embeddings in Settings before starting a walk.")
         error != null -> discoveryError(error, strings)
         isReview && !hasPage && review.loading -> strings.text("正在加载回顾…", "Loading review…")
@@ -165,7 +170,7 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
                     Column(Modifier.fillMaxWidth().background(MoeriseColors.ScrollPaper).padding(horizontal = 24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         warnings.forEach { DiscoveryMessage(discoveryError(it, strings)) }
-                        if (message != null) DiscoveryState(message, error != null && !disabled, disabled, strings, onSettings, retry,
+                        if (message != null) DiscoveryState(message, showError, openEmbeddingSettings, strings, onSettings, retry,
                             actionsEnabled = !immersive)
                     }
                 }
@@ -240,7 +245,7 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
                 }
             }
         } else if (message != null) Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
-            DiscoveryState(message, error != null && !disabled, disabled, strings, onSettings, retry)
+            DiscoveryState(message, showError, openEmbeddingSettings, strings, onSettings, retry)
         }
 
         AnimatedVisibility(!immersive, Modifier.align(Alignment.TopCenter), enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration))) {
@@ -280,7 +285,7 @@ private fun ReadingLayers(modifier: Modifier, showControls: Boolean, showColopho
         }.singleOrNull()?.measure(loose)
         val footerHeight = maxOf(readingFooterHeight.roundToPx(), nav.height, foot.height)
         val featherHeight = readingFeatherHeight.roundToPx()
-        val reserve = footerHeight + (notice?.height ?: featherHeight)
+        val reserve = footerHeight + featherHeight
         val paper = subcompose(ReadingLayer.FooterPaper) {
             val color = MoeriseColors.ScrollPaper
             Column {
