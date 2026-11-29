@@ -772,33 +772,37 @@ private fun SettingsSelect(
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(enabled) { if (!enabled) expanded = false }
     Box(modifier) {
-        if (bookRow) SettingsBookRow(label, options.firstOrNull { it.first == value }?.second ?: value,
-            { expanded = true }, Modifier.testTag(tag), enabled)
-        else
-        Surface(
-            color = MoeriseColors.Surface,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder),
-            modifier = Modifier.fillMaxWidth().testTag(tag)
-                .onFocusChanged { focused = it.hasFocus }
-                .semantics { contentDescription = label }
-                .clickable(enabled = enabled, role = Role.Button) { expanded = true },
-        ) {
-            Row(
-                Modifier.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (bookRow) {
+            SettingsBookRow(
+                label, options.firstOrNull { it.first == value }?.second ?: value,
+                { expanded = true }, Modifier.testTag(tag), enabled,
+            )
+        } else {
+            Surface(
+                color = MoeriseColors.Surface,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, if (focused) MoeriseColors.Accent else MoeriseColors.FieldBorder),
+                modifier = Modifier.fillMaxWidth().testTag(tag)
+                    .onFocusChanged { focused = it.hasFocus }
+                    .semantics { contentDescription = label }
+                    .clickable(enabled = enabled, role = Role.Button) { expanded = true },
             ) {
-                Text(
-                    options.firstOrNull { it.first == value }?.second ?: value,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
-                    modifier = Modifier.weight(1f),
-                )
-                WebIcon(
-                    WebIcon.ChevronRight, modifier = Modifier.size(16.dp),
-                    tint = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
-                )
+                Row(
+                    Modifier.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        options.firstOrNull { it.first == value }?.second ?: value,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
+                        modifier = Modifier.weight(1f),
+                    )
+                    WebIcon(
+                        WebIcon.ChevronRight, modifier = Modifier.size(16.dp),
+                        tint = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
+                    )
+                }
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
