@@ -5,15 +5,23 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 import io.github.fermin214.moerise.presentation.*
+import io.github.fermin214.moerise.domain.Note
+import io.github.fermin214.moerise.domain.SyncNotesResponse
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
@@ -156,15 +164,13 @@ class DiscoveryRecoveryTest {
         val calls = AtomicInteger()
         val engine = MockEngine { request ->
             if (request.url.encodedPath.endsWith("/session")) respond(identity)
-            else if (request.url.encodedPath.endsWith("/models")) {
-                assertEquals(HttpMethod.Get, request.method)
-                respond("""{"embedding":{"enabled":true,"configured":true}}""")
-            } else if (request.url.encodedPath.endsWith("/notes")) {
+            else if (request.url.encodedPath.endsWith("/notes")) {
                 assertEquals(HttpMethod.Get, request.method)
                 assertEquals("NORMAL", request.url.parameters["state"])
                 respond("""{"notes":[],"next_page_token":""}""")
             }
             else {
+                assertTrue(request.url.encodedPath.endsWith("/walks/start") || request.url.encodedPath.endsWith("/walks/next"))
                 assertEquals("https://notes.example", request.headers[HttpHeaders.Origin])
                 assertEquals("token", request.headers["X-CSRF-Token"])
                 val body = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
@@ -240,11 +246,10 @@ class DiscoveryRecoveryTest {
         val engine = MockEngine { request ->
             if (request.url.encodedPath.endsWith("/session")) {
                 respond(identity)
-            } else if (request.url.encodedPath.endsWith("/models")) {
-                respond("""{"embedding":{"enabled":true,"configured":true}}""")
             } else if (request.url.encodedPath.endsWith("/notes")) {
                 respond("""{"notes":[],"next_page_token":""}""")
             } else {
+                assertTrue(request.url.encodedPath.endsWith("/walks/start") || request.url.encodedPath.endsWith("/walks/next"))
                 when (calls.incrementAndGet()) {
                     1 -> respond("""{"mode":"continue","item":{"note":${note("a")}},"path":["memos/a"],"exhausted":false,"warnings":[]}""")
                     2 -> {
@@ -263,7 +268,14 @@ class DiscoveryRecoveryTest {
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             val walk = WalkController({ core }, { key }, scope, enablePrefetch = true)
-            withContext(dispatcher) { walk.start("memos/a"); walk.visible(true) }
+            withContext(dispatcher) {
+                val seed = CoreJson.decodeFromString<io.github.fermin214.moerise.domain.Note>(note("a")).copy(content = "Cached body")
+                walk.start(seed)
+                assertEquals("Cached body", walk.state.value.result?.item?.note?.content)
+                assertEquals(0, walk.state.value.cursor)
+                assertEquals(0, calls.get())
+                walk.visible(true)
+            }
             withTimeout(10_000) { walk.state.first { !it.loading && it.result?.item?.note?.name == "memos/a" } }
             withTimeout(10_000) { prefetchBStarted.await() }
             withContext(dispatcher) { walk.next() }
@@ -284,4 +296,252 @@ class DiscoveryRecoveryTest {
             dispatcher.close()
         }
     }
+
+    @Test
+    fun initialWalkUsesOnlyTheOwnedPrefetchAndDoesNotPublishUntilNavigation() = runBlocking<Unit> {
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val calls = AtomicInteger()
+        val started = kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val release = CompletableDeferred<Unit>()
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/walks/start" -> {
+                    val call = calls.incrementAndGet()
+                    started.send(call)
+                    if (call == 1) withContext(NonCancellable) { release.await() }
+                    respond("""{"mode":"random","item":{"note":${note("start-$call")}},"path":["memos/start-$call"],"exhausted":true,"warnings":[]}""")
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        }
+        val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
+        try {
+            val walk = WalkController({ core }, { key }, scope, enablePrefetch = true)
+            withContext(dispatcher) { walk.prefetchInitial(); walk.prefetchInitial() }
+            assertEquals(1, withTimeout(10_000) { started.receive() })
+            assertNull(walk.state.value.result)
+            assertFalse(walk.state.value.loading)
+            withContext(dispatcher) { walk.invalidatePrefetch(); walk.prefetchInitial() }
+            release.complete(Unit)
+            assertEquals(2, withTimeout(10_000) { started.receive() })
+            withContext(dispatcher) { walk.visible(true) }
+            withTimeout(10_000) { walk.state.first { it.result != null } }
+            assertEquals("memos/start-2", walk.state.value.result?.item?.note?.name)
+            assertEquals(2, calls.get())
+        } finally {
+            release.complete(Unit)
+            scope.cancel(); core.close(); dispatcher.close()
+        }
+    }
+
+    @Test
+    fun reenteringAndReconnectingCheckOnlyAKnownDisabledEmbedding() = runBlocking<Unit> {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val requests = mutableListOf<String>()
+        val enabled = java.util.concurrent.atomic.AtomicBoolean()
+        var online = true
+        val origin = "https://notes.example"
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            val path = request.url.encodedPath.substringAfter("/api/app/v1")
+            synchronized(requests) { requests += path }
+            when (path) {
+                "/session" -> respond(identity)
+                "/models" -> respond("""{"embedding":{"enabled":${enabled.get()}}}""")
+                "/walks/start" -> if (enabled.get()) respond(walkResult("opened"))
+                    else respond("""{"error":{"code":"EMBEDDING_DISABLED"}}""", HttpStatusCode.ServiceUnavailable)
+                else -> error(path)
+            }
+        })
+        try {
+            val walk = WalkController({ core }, { key }, scope, online = { online })
+            fun walkRequests() = synchronized(requests) { requests.filter { it != "/session" } }
+            walk.visible(true)
+            withTimeout(10_000) { walk.state.first { it.embeddingEnabled == false } }
+            assertEquals(listOf("/walks/start"), walkRequests())
+            walk.visible(false)
+            walk.visible(true)
+            withTimeout(10_000) { while (walkRequests().size < 2) yield() }
+            assertEquals(listOf("/walks/start", "/models"), walkRequests())
+            walk.visible(false)
+            enabled.set(true)
+            walk.visible(true)
+            withTimeout(10_000) { walk.state.first { it.result?.item?.note?.name == "memos/opened" } }
+            assertEquals(listOf("/walks/start", "/models", "/models", "/walks/start"), walkRequests())
+
+            enabled.set(false)
+            walk.start()
+            withTimeout(10_000) { walk.state.first { it.embeddingEnabled == false } }
+            online = false
+            walk.connectivityChanged()
+            withTimeout(10_000) { walk.state.first { it.error == "NOTE_NOT_FOUND" } }
+            enabled.set(true)
+            online = true
+            walk.connectivityChanged()
+            withTimeout(10_000) { walk.state.first { it.result?.item?.note?.name == "memos/opened" } }
+            assertEquals(listOf("/walks/start", "/models", "/walks/start"), walkRequests().takeLast(3))
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin(); core.close()
+        }
+    }
+
+    @Test
+    fun adoptingAnInFlightWalkFailureWaitsForAnExplicitRetry() = runBlocking<Unit> {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val origin = "https://notes.example"
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/walks/start" -> if (calls.incrementAndGet() == 1) {
+                    arrived.complete(Unit); release.await()
+                    respond("""{"error":{"code":"REQUEST_TIMEOUT"}}""", HttpStatusCode.GatewayTimeout)
+                } else respond(walkResult("retried"))
+                else -> error(request.url.encodedPath)
+            }
+        })
+        try {
+            val walk = WalkController({ core }, { key }, scope, enablePrefetch = true)
+            walk.prefetchInitial()
+            withTimeout(10_000) { arrived.await() }
+            walk.visible(true)
+            assertTrue(walk.state.value.loading)
+            release.complete(Unit)
+            withTimeout(10_000) { walk.state.first { it.error == "REQUEST_TIMEOUT" && !it.loading } }
+            assertEquals(1, calls.get())
+            walk.retry()
+            withTimeout(10_000) { walk.state.first { it.result?.item?.note?.name == "memos/retried" } }
+            assertEquals(2, calls.get())
+        } finally {
+            release.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin(); core.close()
+        }
+    }
+
+    @Test
+    fun replayingWalkHistoryDoesNotCancelEmbeddingRecoveryAndAFailedCheckCanRetry() = runBlocking<Unit> {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val checkArrived = CompletableDeferred<Unit>()
+        val failCheck = CompletableDeferred<Unit>()
+        val checks = AtomicInteger()
+        val turns = AtomicInteger()
+        val origin = "https://notes.example"
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/walks/start" -> respond(walkResult("first", exhausted = false))
+                "/walks/next" -> when (turns.incrementAndGet()) {
+                    1 -> respond(walkResult("second", exhausted = false, prior = listOf("memos/first")))
+                    2 -> respond("""{"error":{"code":"EMBEDDING_DISABLED"}}""", HttpStatusCode.ServiceUnavailable)
+                    else -> respond(walkResult("third", prior = listOf("memos/first", "memos/second")))
+                }
+                "/models" -> if (checks.incrementAndGet() == 1) {
+                    checkArrived.complete(Unit); failCheck.await()
+                    respond("""{"error":{"code":"REQUEST_TIMEOUT"}}""", HttpStatusCode.GatewayTimeout)
+                } else respond("""{"embedding":{"enabled":true}}""")
+                else -> error(request.url.encodedPath)
+            }
+        })
+        try {
+            val walk = WalkController({ core }, { key }, scope)
+            walk.visible(true)
+            withTimeout(10_000) { walk.state.first { it.cursor == 0 } }
+            walk.next()
+            withTimeout(10_000) { walk.state.first { it.cursor == 1 } }
+            walk.next()
+            withTimeout(10_000) { walk.state.first { it.embeddingEnabled == false } }
+            walk.visible(false)
+            walk.visible(true)
+            withTimeout(10_000) { checkArrived.await() }
+            walk.previous()
+            assertEquals(0, walk.state.value.cursor)
+            failCheck.complete(Unit)
+            withTimeout(10_000) { walk.state.first { it.embeddingCheckError == "REQUEST_TIMEOUT" } }
+            assertEquals(1, checks.get())
+            walk.checkEmbedding()
+            withTimeout(10_000) { walk.state.first { it.embeddingEnabled == true } }
+            assertNull(walk.state.value.embeddingCheckError)
+            assertEquals(0, walk.state.value.cursor)
+            walk.next()
+            assertEquals(1, walk.state.value.cursor)
+            walk.next()
+            withTimeout(10_000) { walk.state.first { it.cursor == 2 } }
+            assertEquals(2, checks.get())
+            assertEquals(3, turns.get())
+        } finally {
+            failCheck.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin(); core.close()
+        }
+    }
+
+    @Test
+    fun publishingASyncedDeletionInvalidatesInFlightWalkPrefetch() = verifySyncedDeletion(false)
+
+    @Test
+    fun publishingASyncedDeletionInvalidatesCompletedWalkPrefetch() = verifySyncedDeletion(true)
+
+    private fun verifySyncedDeletion(prefetchCompleted: Boolean) = runBlocking<Unit> {
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val folder = java.nio.file.Files.createTempDirectory("walk-sync-deletion").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val requests = AtomicInteger()
+        val prefetchArrived = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val server = MockWebServer().apply {
+            this.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/app/v1/capabilities" -> MockResponse().setBody("""{"login_methods":["password"],"notes":"ready"}""")
+                    "/api/app/v1/session" -> MockResponse().setBody(identity)
+                    "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(
+                        SyncNotesResponse("delta", deleted = listOf("memos/deleted"), nextCursor = "next", syncGeneration = "generation")))
+                    "/api/app/v1/walks/start" -> if (requests.incrementAndGet() == 1) {
+                        prefetchArrived.complete(Unit)
+                        if (!prefetchCompleted) check(release.await(10, TimeUnit.SECONDS))
+                        MockResponse().setBody(walkResult("deleted"))
+                    } else MockResponse().setBody(walkResult("current"))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        val origin = server.url("/").toString().removeSuffix("/")
+        val account = "$origin\u0000one\u0000users/owner"
+        val session = SessionController(MemorySecrets(), true, scope)
+        try {
+            database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1L))
+            repository.recordLocalNote(account, CoreJson.decodeFromString<Note>(note("deleted")))
+            val mobile = withContext(dispatcher) {
+                MobileController(session, { repository }, scope, initialForeground = false).also {
+                    session.login(origin, "owner", "password")
+                }
+            }
+            withTimeout(10_000) { mobile.sync.state.first { it.lastSyncAt == 1L } }
+            val prefetch = withContext(dispatcher) { assertNotNull(mobile.walk.prefetchInitial()) }
+            withTimeout(10_000) { prefetchArrived.await() }
+            if (prefetchCompleted) {
+                withTimeout(10_000) { prefetch.join() }
+                assertFalse(prefetch.isCancelled)
+            } else assertTrue(prefetch.isActive)
+            assertNull(mobile.walk.state.value.result)
+            assertTrue(withContext(dispatcher) { mobile.sync.synchronizeOnce(SyncTrigger.MANUAL) })
+            assertNull(repository.localNote(account, "memos/deleted"))
+            withContext(dispatcher) { mobile.walk.visible(true) }
+            withTimeout(10_000) { mobile.walk.state.first { it.result?.item?.note?.name == "memos/current" } }
+            assertEquals(listOf("memos/current"), mobile.walk.state.value.result?.path)
+            assertEquals(2, requests.get())
+        } finally {
+            release.countDown()
+            withContext(dispatcher) { session.close(); scope.coroutineContext[Job]!!.cancelAndJoin() }
+            server.shutdown(); database.close(); folder.deleteRecursively(); dispatcher.close()
+        }
+    }
+
+    private fun walkResult(name: String, exhausted: Boolean = true, prior: List<String> = emptyList()) =
+        CoreJson.encodeToString(WalkResult(if (prior.isEmpty()) "random" else "continue",
+            WalkHit(CoreJson.decodeFromString<Note>(note(name))), prior + "memos/$name", exhausted, emptyList()))
 }

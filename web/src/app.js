@@ -1052,7 +1052,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
     window.scrollTo(0, 0);
     const account = settingsAccount = el('section', 'card settings-card settings-account');
     account.id = 'settings-account';
-    const signOut = button(l("退出登录"), 'secondary settings-sign-out', logout); signOut.id = 'logout';
+    const signOut = button(l("退出登录"), 'ghost settings-sign-out', logout); signOut.id = 'logout';
     account.append(el('span', '', $('account-name').textContent), signOut);
     $('workspace').append(account);
     const module = await routeModule(() => import('./settings.js'), generation, sequence);

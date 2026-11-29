@@ -2,12 +2,19 @@ package io.github.fermin214.moerise.presentation
 
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.Note
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable data class ReviewItem(
     val name: String, @SerialName("selected_source_hash") val selectedSourceHash: String,
@@ -133,11 +140,10 @@ data class WalkState(
     val result: WalkResult? = null, val history: List<WalkResult> = emptyList(), val cursor: Int = -1,
     val loading: Boolean = false,
     val error: String? = null, val retry: WalkRequest? = null,
-    val embeddingEnabled: Boolean? = null, val embeddingConfigured: Boolean? = null,
-    val configurationLoading: Boolean = false, val configurationError: String? = null,
+    val embeddingEnabled: Boolean? = null,
     val offline: Boolean = false,
+    val embeddingCheckError: String? = null,
 ) {
-    val initialConfigurationLoading: Boolean get() = configurationLoading && embeddingEnabled == null
     val seedUnavailable: Boolean get() = retry?.let { it.start && it.name.isNotEmpty() } == true &&
         error in setOf("SOURCE_NOT_FOUND", "WALK_ARCHIVED", "NO_SOURCE_VECTORS")
 }
@@ -154,141 +160,193 @@ class WalkController(
     private var visible = false
     private var generation = 0L
     private var request: Job? = null
-    private var prefetchGeneration = 0L
-    private var prefetchJob: Job? = null
-    private var prefetched: Pair<List<String>, WalkResult>? = null
-    private var configurationJob: Job? = null
-    private var configurationGeneration = 0L
+    private var embeddingCheck: Job? = null
     private var pendingStart: WalkRequest? = null
+    private class Prefetch(val input: WalkRequest, val account: String, val client: CoreClient) {
+        var job: Job? = null
+        var projection: StateFlow<Long>? = null
+        var revision: Long? = null
+        var adopted = false
+        var result: WalkResult? = null
+        var error: Exception? = null
+    }
+    private var initial: Prefetch? = null
+    private var following: Prefetch? = null
 
     fun visible(value: Boolean) {
         if (value == visible) return
         visible = value
         if (value) {
             mutable.update { it.copy(offline = !online()) }
-            if (online()) loadConfiguration() else enterPath()
+            resumeOnlineOrLocal()
         } else {
-            ++generation; request?.cancel(); cancelPrefetch()
-            ++configurationGeneration; configurationJob?.cancel()
-            mutable.update { it.copy(loading = false, configurationLoading = false,
-                error = if (it.loading) "WALK_INTERRUPTED" else it.error) }
+            ++generation; request?.cancel(); invalidatePrefetch()
+            cancelEmbeddingCheck()
+            mutable.update {
+                if (!it.loading) it else failed(it, "WALK_INTERRUPTED")
+            }
         }
     }
-    fun clear() { visible(false); pendingStart = null; cancelPrefetch(); mutable.value = WalkState() }
-    fun start(name: String = "") {
+    fun clear() { visible(false); pendingStart = null; invalidatePrefetch(); mutable.value = WalkState() }
+
+    internal fun prefetchInitial(): Job? {
+        val current = state.value
+        if (!enablePrefetch || visible || !online() || current.embeddingEnabled == false || current.result != null ||
+            current.retry != null || pendingStart != null || initial != null) return null
+        return schedulePrefetch(WalkRequest(start = true))
+    }
+
+    fun invalidatePrefetch() {
+        initial?.let(::discardPrefetch)
+        following?.let(::discardPrefetch)
+    }
+
+    fun start(name: String = "") = startPath(name, null)
+
+    fun start(note: Note) = startPath(note.name, note)
+
+    private fun startPath(name: String, note: Note?) {
         ++generation; request?.cancel()
-        cancelPrefetch()
+        invalidatePrefetch()
         pendingStart = WalkRequest(start = true, name = name)
-        mutable.update { it.copy(result = null, history = emptyList(), cursor = -1, loading = false, error = null, retry = null) }
-        if (visible) {
-            if (online() && state.value.embeddingEnabled == null) loadConfiguration()
-            else enterPath()
+        mutable.update { current ->
+            val seed = note?.takeIf { account()?.let(it::belongsTo) == true && it.state == "NORMAL" &&
+                (!online() || current.embeddingEnabled != false) }
+                ?.let { WalkResult("continue", WalkHit(it), listOf(it.name), false, emptyList()) }
+            current.copy(result = seed, history = listOfNotNull(seed), cursor = if (seed == null) -1 else 0,
+                loading = false, error = null, retry = null)
+        }
+        enterPath()
+    }
+    private fun resumePath() {
+        if (!enterPath()) {
+            val current = state.value
+            if (!current.loading && current.cursor == current.history.lastIndex) current.result?.let(::prefetch)
         }
     }
-    private fun enterPath() {
-        if (!visible || online() && state.value.embeddingEnabled != true) return
-        val input = pendingStart ?: WalkRequest(start = true, name = "").takeIf {
-            state.value.result == null && state.value.retry == null
+
+    private fun resumeOnlineOrLocal() {
+        if (!online() || state.value.embeddingEnabled != false) {
+            resumePath()
+            return
         }
-        if (input != null) {
-            pendingStart = null
-            send(input)
+        if (state.value.loading) {
+            ++generation; request?.cancel()
+            mutable.update { it.copy(loading = false) }
         }
+        checkEmbedding()
+    }
+
+    private fun cancelEmbeddingCheck() {
+        embeddingCheck?.cancel()
+        embeddingCheck = null
+        mutable.update { if (it.embeddingCheckError == null) it else it.copy(embeddingCheckError = null) }
+    }
+
+    fun checkEmbedding() {
+        if (!visible || !online() || state.value.embeddingEnabled != false || embeddingCheck?.isActive == true) return
+        val client = core() ?: return
+        val key = account() ?: return
+        val probe = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext[Job]
+            fun ownsCheck() = embeddingCheck === owner && visible && online() && key == account() && client === core()
+            try {
+                val models = CoreJson.parseToJsonElement(client.api(HttpMethod.Get, "/models", reportFailure = false)).jsonObject
+                val enabled = requireNotNull(models["embedding"]?.jsonObject?.get("enabled")?.jsonPrimitive?.booleanOrNull) {
+                    "WALK_RESPONSE_INVALID"
+                }
+                if (enabled && ownsCheck()) {
+                    state.value.retry?.takeIf { it.start }?.let { pendingStart = pendingStart ?: it }
+                    mutable.update { it.copy(embeddingEnabled = true,
+                        error = it.error.takeUnless { code -> code == "EMBEDDING_DISABLED" || it.result == null },
+                        retry = it.retry.takeIf { input -> input?.start == false && it.error != "EMBEDDING_DISABLED" }) }
+                    resumePath()
+                }
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (error is CancellationException && error !is TimeoutCancellationException) throw error
+                if (ownsCheck()) mutable.update { it.copy(embeddingCheckError = walkFailureCode(error)) }
+            } finally {
+                if (embeddingCheck === owner) embeddingCheck = null
+            }
+        }
+        embeddingCheck = probe
+        mutable.update { it.copy(embeddingCheckError = null) }
+        probe.start()
+    }
+
+    private fun enterPath(): Boolean {
+        val current = state.value
+        if (!visible || online() && current.embeddingEnabled == false) return false
+        val input = pendingStart ?: WalkRequest(start = true).takeIf { current.result == null && current.retry == null } ?: return false
+        pendingStart = null
+        send(input)
+        return true
     }
     fun previous() { replay(state.value.cursor - 1) }
 
     private fun replay(cursor: Int): Boolean {
         val result = state.value.history.getOrNull(cursor) ?: return false
-        ++generation; request?.cancel(); cancelPrefetch()
+        ++generation; request?.cancel(); invalidatePrefetch()
         mutable.update { it.copy(cursor = cursor, result = result, loading = false, error = null, retry = null) }
         if (cursor == state.value.history.lastIndex) prefetch(result)
         return true
     }
     fun next() {
         val current = state.value
-        if (!visible || current.loading || (online() && current.embeddingEnabled != true)) return
+        if (!visible || current.loading || (online() && current.embeddingEnabled == false)) return
         if (replay(current.cursor + 1)) return
         val result = state.value.result ?: return
         if (result.exhausted || result.item == null) return
-        val buffered = prefetched?.takeIf { it.first == result.path }?.second
-        if (buffered != null) {
-            prefetched = null
-            if (buffered.item != null || buffered.exhausted) {
-                prefetch(accept(buffered, start = false))
-                return
-            }
-        }
         send(WalkRequest(false, result.item.note.name, result.path))
     }
-    fun retry() { cancelPrefetch(); state.value.retry?.let(::send) }
-    fun retryConfiguration() = loadConfiguration()
+    fun retry() { invalidatePrefetch(); state.value.retry?.let(::send) }
     fun connectivityChanged() {
         val offline = !online()
         if (state.value.offline == offline) return
         mutable.update { it.copy(offline = offline) }
-        cancelPrefetch()
+        invalidatePrefetch()
         if (!visible) return
         if (offline) {
-            ++configurationGeneration; configurationJob?.cancel()
-            mutable.update { it.copy(configurationLoading = false, configurationError = null) }
-            if (state.value.result == null) {
-                ++generation; request?.cancel()
-                val retry = state.value.retry
-                if (retry?.start == true) pendingStart = retry
-                mutable.update { it.copy(loading = false, error = null, retry = null) }
-                enterPath()
-            }
+            ++generation; request?.cancel()
+            cancelEmbeddingCheck()
+            val retry = state.value.retry
+            if (retry?.start == true) pendingStart = retry
+            mutable.update { it.copy(loading = false, error = null, retry = null) }
+            enterPath()
         } else {
             if (state.value.result?.let { it.exhausted && it.item == null } == true)
                 mutable.update { it.copy(result = null) }
-            loadConfiguration()
+            resumeOnlineOrLocal()
         }
     }
 
-    fun configurationChanged() {
-        mutable.update { it.copy(embeddingEnabled = null, embeddingConfigured = null) }
-        if (visible) loadConfiguration()
-    }
-
-    private fun cancelPrefetch() {
-        ++prefetchGeneration
-        prefetchJob?.cancel()
-        prefetchJob = null
-        prefetched = null
-    }
-
-    private fun loadConfiguration() {
-        if (!visible || !online()) return
-        val active = core() ?: return
-        val key = account() ?: return
-        val stamp = ++configurationGeneration
-        configurationJob?.cancel()
-        mutable.update { it.copy(configurationLoading = true, configurationError = null) }
-        configurationJob = scope.launch {
-            try {
-                val models = CoreJson.parseToJsonElement(active.api(HttpMethod.Get, "/models")).jsonObject
-                val embedding = models.getValue("embedding").jsonObject
-                val enabled = requireNotNull(embedding["enabled"]?.jsonPrimitive?.booleanOrNull) { "WALK_RESPONSE_INVALID" }
-                val configured = embedding["configured"]?.jsonPrimitive?.booleanOrNull
-                if (stamp != configurationGeneration || key != account() || active !== core()) return@launch
-                mutable.update { it.copy(embeddingEnabled = enabled, embeddingConfigured = configured, configurationLoading = false) }
-                if (enabled) {
-                    enterPath()
-                    if (state.value.cursor == state.value.history.lastIndex && !state.value.loading)
-                        state.value.result?.let(::prefetch)
-                } else cancelPrefetch()
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                if (stamp == configurationGeneration && key == account() && active === core())
-                    mutable.update { it.copy(configurationLoading = false, configurationError = errorCode(error)) }
+    fun configurationChanged(enabled: Boolean?) {
+        cancelEmbeddingCheck()
+        invalidatePrefetch()
+        if (online()) {
+            ++generation; request?.cancel()
+            state.value.retry?.takeIf { it.start }?.let { pendingStart = it }
+            mutable.update {
+                val current = if (enabled == false && it.retry?.start == true) failed(it, "EMBEDDING_DISABLED") else it
+                current.copy(loading = false, error = null, retry = null, embeddingEnabled = enabled)
             }
-        }
+            resumePath()
+        } else mutable.update { it.copy(embeddingEnabled = enabled) }
+    }
+
+    private fun failed(current: WalkState, error: String): WalkState {
+        val disabled = if (error == "EMBEDDING_DISABLED") false else current.embeddingEnabled
+        return if (current.retry?.start == true) current.copy(result = null, history = emptyList(), cursor = -1,
+            loading = false, error = error, embeddingEnabled = disabled)
+        else current.copy(loading = false, error = error, embeddingEnabled = disabled)
     }
 
     private fun accept(result: WalkResult, start: Boolean): WalkResult {
         val current = state.value
         val displayed = if (result.item == null && !start) result.copy(item = current.result?.item) else result
         val history = when {
+            start -> listOfNotNull(displayed.takeIf { it.item != null })
             result.item != null -> current.history + result
             displayed.item != null -> current.history.dropLast(1) + displayed
             else -> current.history
@@ -299,7 +357,17 @@ class WalkController(
     }
 
     private fun prefetch(result: WalkResult) {
-        schedulePrefetch(result, account() ?: return, core() ?: return)
+        val note = result.item?.note ?: return
+        if (visible && !result.exhausted && state.value.embeddingEnabled != false)
+            schedulePrefetch(WalkRequest(false, note.name, result.path))
+    }
+
+    private suspend fun fetch(client: CoreClient, input: WalkRequest, key: String, reportFailure: Boolean = true): WalkResult {
+        require(input.name.isEmpty() || noteResource.matches(input.name)) { "INVALID_ARGUMENT" }
+        val response = client.api(HttpMethod.Post, if (input.start) "/walks/start" else "/walks/next", input.body(),
+            reportFailure = reportFailure)
+        return validateWalkResult(withContext(Dispatchers.Default) { CoreJson.decodeFromString<WalkResult>(response) },
+            if (input.start) emptyList() else input.path, input, key)
     }
 
     private fun validateWalkResult(result: WalkResult, prior: List<String>, input: WalkRequest, key: String): WalkResult {
@@ -314,38 +382,52 @@ class WalkController(
         return result
     }
 
-    private fun schedulePrefetch(current: WalkResult, key: String, active: CoreClient) {
-        if (!online() || !enablePrefetch || current.exhausted || current.item == null || !visible) return
-        val input = WalkRequest(false, current.item.note.name, current.path)
-        val pStamp = ++prefetchGeneration
-        prefetchJob?.cancel()
-        prefetched = null
-        prefetchJob = scope.launch {
+    private fun currentPrefetch(input: WalkRequest) = if (input.start) initial else following
+
+    private fun owns(slot: Prefetch) = currentPrefetch(slot.input) === slot && online() &&
+        slot.account == account() && slot.client === core() && slot.projection?.value == slot.revision
+
+    private fun discardPrefetch(slot: Prefetch) {
+        if (currentPrefetch(slot.input) !== slot) return
+        if (slot.input.start) initial = null else following = null
+        slot.job?.cancel()
+    }
+
+    private fun schedulePrefetch(input: WalkRequest): Job? {
+        if (!online() || !enablePrefetch) return null
+        val slot = Prefetch(input, account() ?: return null, core() ?: return null)
+        currentPrefetch(input)?.let(::discardPrefetch)
+        if (input.start) initial = slot else following = slot
+        val work = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                require(noteResource.matches(input.name)) { "INVALID_ARGUMENT" }
-                val response = active.api(HttpMethod.Post, "/walks/next", input.body())
-                val nextResult = validateWalkResult(
-                    withContext(Dispatchers.Default) { CoreJson.decodeFromString<WalkResult>(response) },
-                    input.path, input, key,
-                )
-                if (pStamp == prefetchGeneration && visible && key == account() && active === core() &&
-                    state.value.result?.path == current.path) {
-                    prefetched = current.path to nextResult
-                }
+                slot.projection = repository?.invoke()?.projection
+                slot.revision = slot.projection?.value
+                if (!owns(slot)) return@launch
+                val result = fetch(slot.client, input, slot.account, reportFailure = false)
+                if (owns(slot) && (slot.adopted || result.item != null || result.exhausted)) slot.result = result
             } catch (error: Exception) {
-                if (error is CancellationException) throw error
+                currentCoroutineContext().ensureActive()
+                if (error is CancellationException && error !is TimeoutCancellationException) throw error
+                if (owns(slot) && (slot.adopted || walkFailureCode(error) == "EMBEDDING_DISABLED")) slot.error = error
+            } finally {
+                if (slot.result == null && slot.error == null) discardPrefetch(slot)
             }
         }
+        slot.job = work
+        work.start()
+        return work
     }
 
     private fun send(input: WalkRequest) {
-        if (!visible || state.value.loading || online() && state.value.embeddingEnabled != true) return
+        if (!visible || state.value.loading || online() && state.value.embeddingEnabled == false) return
         val active = core()
         val key = account() ?: return
         val stamp = ++generation
         val started = epochMillis()
+        val buffered = currentPrefetch(input)?.takeIf { it.input == input && owns(it) }
+        buffered?.adopted = true
         mutable.update { it.copy(loading = true, error = null, retry = input) }
-        request = scope.launch {
+        val work = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 require(input.name.isEmpty() || noteResource.matches(input.name)) { "INVALID_ARGUMENT" }
                 if (!online()) {
@@ -362,39 +444,39 @@ class WalkController(
                     return@launch
                 }
                 val client = active ?: throw IllegalArgumentException("SESSION_REQUIRED")
-                val pendingPrefetch = if (!input.start) prefetchJob else null
-                if (pendingPrefetch?.isActive == true) {
-                    pendingPrefetch.join()
-                    val buffered = prefetched?.takeIf { it.first == input.path }?.second
-                    if (buffered != null && (buffered.item != null || buffered.exhausted)) {
-                        prefetched = null
-                        if (stamp != generation || key != account() || active !== core()) return@launch
-                        privacy?.record("walk", started = started)
-                        prefetch(accept(buffered, start = false))
-                        return@launch
-                    }
-                }
-                cancelPrefetch()
-                val response = client.api(HttpMethod.Post, if (input.start) "/walks/start" else "/walks/next", input.body())
-                val result = validateWalkResult(
-                    withContext(Dispatchers.Default) { CoreJson.decodeFromString<WalkResult>(response) },
-                    if (input.start) emptyList() else input.path, input, key,
-                )
+                buffered?.job?.join()
                 if (stamp != generation || key != account() || active !== core()) return@launch
+                val owned = buffered?.takeIf(::owns)
+                currentPrefetch(input)?.let(::discardPrefetch)
+                owned?.error?.let { throw it }
+                val result = owned?.result ?: fetch(client, input, key)
+                if (stamp != generation || key != account() || active !== core()) return@launch
+                mutable.update { it.copy(embeddingEnabled = true) }
                 if (result.item == null && !result.exhausted) {
                     privacy?.record("walk", "over_limit", started)
-                    mutable.update { it.copy(loading = false, error = "WALK_RESOURCE_LIMIT",
-                        result = it.result?.copy(warnings = result.warnings), retry = input) }
+                    mutable.update {
+                        val failed = failed(it, "WALK_RESOURCE_LIMIT")
+                        failed.copy(result = failed.result?.copy(warnings = result.warnings))
+                    }
                 } else {
                     privacy?.record("walk", started = started)
                     prefetch(accept(result, input.start))
                 }
             } catch (error: Exception) {
-                if (key == account()) privacy?.record("walk", usageResult(error), started, error = error)
-                if (error is CancellationException) throw error
-                if (stamp == generation && key == account() && active === core())
-                    mutable.update { it.copy(loading = false, error = errorCode(error)) }
+                currentCoroutineContext().ensureActive()
+                if (error is CancellationException && error !is TimeoutCancellationException) throw error
+                if (stamp == generation && key == account() && active === core()) {
+                    privacy?.record("walk", usageResult(error), started, error = error)
+                    mutable.update { failed(it, walkFailureCode(error)) }
+                }
             }
         }
+        request = work
+        work.start()
+    }
+
+    private fun walkFailureCode(error: Exception) = when (error) {
+        is HttpRequestTimeoutException, is TimeoutCancellationException -> "REQUEST_TIMEOUT"
+        else -> errorCode(error)
     }
 }

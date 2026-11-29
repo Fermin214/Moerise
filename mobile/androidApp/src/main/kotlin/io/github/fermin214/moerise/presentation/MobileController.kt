@@ -102,7 +102,10 @@ class MobileController(
         notices.offer(MobileNotice(session.state.value.profile?.accountKey, code, undo))
     }
     val settings = SettingsController({ session.core }, { session.state.value.profile?.accountKey }, scope,
-        ::settingsChanged, { notice(it) })
+        ::settingsChanged, { notice(it) }, onSnapshot = { snapshot ->
+            val enabled = snapshot["settings"]?.jsonObject?.get("embedding")?.jsonObject?.get("enabled")?.jsonPrimitive?.boolean
+            if (enabled != walk.state.value.embeddingEnabled) walk.configurationChanged(enabled)
+        })
     val homeNote = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
         onChanged = ::noteChanged)
     val noteActions = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
@@ -129,12 +132,14 @@ class MobileController(
             refreshTimelines()
         }
         if (zoneChanged || previous["review"] != current["review"]) review.clear()
-        if (embeddingChanged) walk.configurationChanged()
+        if (embeddingChanged) walk.configurationChanged(current["embedding"]?.jsonObject?.get("enabled")?.jsonPrimitive?.boolean)
+        else walk.invalidatePrefetch()
         if ((zoneChanged || embeddingChanged) && search.state.value.query != SearchQuery()) search.search()
         if (zoneChanged || starsChanged || embeddingChanged) updateDiscovery()
     }
     private fun noteChanged(name: String, previous: Note?, note: Note?) {
         val key = session.state.value.profile?.accountKey ?: return
+        walk.invalidatePrefetch()
         filterReads.changed(previous ?: (timeline.state.value.notes + archive.state.value.notes).find { it.name == name }, note)
         if (note?.state == "NORMAL") homeNote.acceptSaved(session.state.value.profile?.accountKey.orEmpty(), note)
         else if (homeNote.state.value.name == name) homeNote.clear()
@@ -156,9 +161,10 @@ class MobileController(
             if (session.state.value.profile?.accountKey == key) filterReads.changed(previous, note)
         }, onSaved = ::noteSaved, onCommitted = ::writeCommitted)
     val sync: SyncController = SyncController(session, repository, writes, scope, { refreshTimelines() }, initialForeground, privacy,
-        draftLock = editorLock)
+        draftLock = editorLock, onProjectionChanged = { key -> if (accountVisible(key)) walk.invalidatePrefetch() })
     private fun noteSaved(key: String, note: Note, draftId: String?) {
         if (!accountVisible(key)) return
+        walk.invalidatePrefetch()
         val stableKey = if (draftId != null) {
             sync.state.value.notes.firstOrNull { it.id == draftId }?.targetName?.let { previous ->
                 timeline.state.value.displayKeys[previous] ?: previous
@@ -168,6 +174,11 @@ class MobileController(
         archive.onSaved(key, note, displayKey = stableKey)
         search.replaceNote(note, refresh = inForeground && visiblePage in setOf("home", "archive"), edited = draftId != null)
         homeNote.acceptSaved(key, note)
+    }
+
+    fun prefetchWalk() {
+        val state = session.state.value
+        if (inForeground && !clearing.value && !state.needsLogin && state.connected) walk.prefetchInitial()
     }
 
     private fun writeCommitted(key: String, remaining: DraftEntity?, write: PendingWriteEntity) {
@@ -223,7 +234,7 @@ class MobileController(
         privacy.foreground(value)
         prefetchAllowed.value = value && (visiblePage == null || visiblePage == "home")
         sync.foreground(value)
-        if (!value) search.leave()
+        if (!value) { search.leave(); walk.invalidatePrefetch() }
         else refreshVisibleSearch()
         if (!value) onQueueChanged()
         updateDiscovery()

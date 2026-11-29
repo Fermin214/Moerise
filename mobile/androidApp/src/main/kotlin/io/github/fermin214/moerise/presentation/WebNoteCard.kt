@@ -237,17 +237,18 @@ private fun FoldableNoteBody(
         val long = content[LongBody] == 0
         val shade = if (long && !expanded) subcompose(FoldSlot.Shade) {
             val paper = MoeriseColors.ScrollPaper
-            Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) { (lineHeight * 3).toDp() })
-                .background(Brush.verticalGradient(0f to Color.Transparent, .38f to paper.copy(alpha = .58f), .68f to paper, 1f to paper)))
+            Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) { (lineHeight * 1.6f).toDp() }).testTag("note_fold_shade")
+                .background(Brush.verticalGradient(0f to paper.copy(alpha = 0f), .55f to paper.copy(alpha = .65f), .92f to paper, 1f to paper)))
         }.single().measure(constraints.copy(minHeight = 0)) else null
         val toggle = if (long) subcompose(FoldSlot.Toggle) {
             val interactions = remember { MutableInteractionSource() }
             val pressed by interactions.collectIsPressedAsState()
-            Box(Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(6.dp))
+            Box(Modifier.heightIn(min = 36.dp).testTag("note_fold_toggle").clip(RoundedCornerShape(6.dp))
                 .background(if (pressed) MoeriseColors.AccentSurface else Color.Transparent)
                 .clickable(interactionSource = interactions, indication = null, role = Role.Button) { onExpand(!expanded) },
-                contentAlignment = Alignment.CenterStart) {
+                contentAlignment = Alignment.TopStart) {
                 Text(if (expanded) strings.text("收起", "Collapse") else strings.text("展开", "Expand"),
+                    modifier = Modifier.padding(top = 4.dp).testTag("note_fold_label"),
                     style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Accent)
             }
         }.single().measure(constraints.copy(minWidth = 0, minHeight = 0)) else null
