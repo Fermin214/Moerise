@@ -54,11 +54,58 @@ class LocalDraftRecoveryTest {
     }
 
     @Test
+    fun failedSignOutCommitKeepsTheAccountHiddenAndResumesAfterProcessRestart() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val preferences = context.getSharedPreferences("session-profile", Context.MODE_PRIVATE)
+        val disk = FailingProfilePreferences(preferences)
+        val store = AndroidConnectionProfileStore(disk)
+        val origin = "http://127.0.0.1:1"
+        val secrets = selectedConnection(origin)
+        val profile = assertNotNull(ConnectionRepository(secrets, store).selected())
+        val key = profile.accountKey
+        val folder = Files.createTempDirectory("moerise-logout-commit").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val notes = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val beforeFrame = CompletableDeferred<Unit>()
+        notes.recordLocalNote(key, Note("instance", "memos/private", "Private note", "NORMAL", "hash"))
+        val first = SessionController(secrets, true, scope, removalRepository = { notes }, profileStore = store,
+            beforeStartupConnection = { beforeFrame.await() })
+        try {
+            withTimeout(10_000) { first.state.first { it.profile?.accountKey == key } }
+            disk.fail = true
+            assertFailsWith<IllegalStateException> { first.logout() }
+            assertNull(first.state.value.profile)
+            assertTrue(notes.hasPendingLogout(key))
+            assertEquals(profile, ConnectionRepository(secrets, store).selected())
+            assertNotNull(preferences.getString("selected-profile", null))
+            var requests = 0
+            SessionController(secrets, true, scope, removalRepository = { notes },
+                profileStore = AndroidConnectionProfileStore(preferences), onNetworkRequest = { requests++ }).use { restart ->
+                val mobile = MobileController(restart, { notes }, scope, initialForeground = false)
+                withTimeout(10_000) { restart.state.first { !it.loading } }
+                assertNull(restart.state.value.profile)
+                assertEquals(0, requests)
+                assertNull(mobile.localScreen.value)
+                assertTrue(mobile.timeline.state.value.notes.isEmpty())
+                assertFalse(notes.hasPendingLogout(key))
+                assertNull(preferences.getString("selected-profile", null))
+                assertNotNull(notes.localNote(key, "memos/private"))
+            }
+        } finally {
+            first.close()
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rejectedColdRestoreKeepsDraftAndRestartsForSameAccountAfterLogin() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-cold-relogin-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
-        val profileStore = AndroidConnectionProfileStore(ApplicationProvider.getApplicationContext())
+        val profileStore = AndroidConnectionProfileStore(ApplicationProvider.getApplicationContext<Context>())
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val allow401 = CountDownLatch(1)
         val readStarted = CompletableDeferred<Unit>()

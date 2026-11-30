@@ -54,6 +54,8 @@ class AndroidRuntime(application: MoeriseApplication) {
     private var scheduleRetry: Job? = null
     private var scheduleRetryDelay = 30_000L
     private val requests = AtomicInteger()
+    private val firstFrame = CompletableDeferred<Unit>()
+    private val startupConnection = CompletableDeferred<Unit>()
     private val database = scope.async(Dispatchers.IO) { androidDatabase(application) }
     private val repository = scope.async(Dispatchers.IO) {
         NoteRepository(database.await(), androidAttachmentFiles(application))
@@ -71,6 +73,7 @@ class AndroidRuntime(application: MoeriseApplication) {
         languageStore = AndroidUiLanguageStore(application),
         onThemeChange = { applyApplicationNightMode(application, it) },
         profileStore = AndroidConnectionProfileStore(application),
+        beforeStartupConnection = { startupConnection.await() },
     ) {
         val count = requests.incrementAndGet()
         Trace.setCounter("moerise_network_requests", count)
@@ -89,7 +92,6 @@ class AndroidRuntime(application: MoeriseApplication) {
         installPreferences = AndroidInstallPreferences(application),
     )
     private var inForeground = false
-    private val firstFrame = CompletableDeferred<Unit>()
     private val attachmentCleanup = scope.launch {
         withTimeoutOrNull(1500) { firstFrame.await() }
         supervisorScope {
@@ -98,7 +100,10 @@ class AndroidRuntime(application: MoeriseApplication) {
         }
     }
 
-    internal fun firstScreenDrawn() { firstFrame.complete(Unit) }
+    internal fun firstScreenDrawn() {
+        firstFrame.complete(Unit)
+        startupConnection.complete(Unit)
+    }
 
     init {
         onClientFailure = { error -> mainHandler.post {
@@ -182,6 +187,7 @@ class AndroidRuntime(application: MoeriseApplication) {
     }
 
     internal suspend fun synchronizeInBackground(): Boolean = try {
+        startupConnection.complete(Unit)
         syncPendingWrites()
     } finally {
         attachmentCleanup.join()

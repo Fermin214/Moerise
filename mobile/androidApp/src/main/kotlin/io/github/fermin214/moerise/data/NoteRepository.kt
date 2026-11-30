@@ -263,6 +263,8 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
 
     internal suspend fun hasPendingLogout(key: String) = feature(key, pendingLogout) != null
 
+    internal suspend fun markPendingLogout(key: String) = putFeature(key, pendingLogout, "")
+
     internal suspend fun completePendingLogout(key: String) { db.dao().deleteFeature(key, pendingLogout) }
 
     internal suspend fun finishAccountAttachmentRemoval(key: String) = removalLock.withLock { finishAttachmentRemoval(key) }

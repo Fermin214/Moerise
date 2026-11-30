@@ -1,8 +1,10 @@
 package io.github.fermin214.moerise.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import io.github.fermin214.moerise.domain.SessionIdentity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,15 +23,23 @@ data class ConnectionProfile(
 
 private const val selectedProfile = "selected-profile"
 
-class AndroidConnectionProfileStore(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences("session-profile", Context.MODE_PRIVATE)
+class AndroidConnectionProfileStore internal constructor(private val preferences: SharedPreferences) {
+    constructor(context: Context) : this(context.applicationContext.getSharedPreferences("session-profile", Context.MODE_PRIVATE))
 
-    internal fun migrated() = preferences.getBoolean("migrated", false)
-    internal fun read() = preferences.getString(selectedProfile, null)
-    internal suspend fun write(value: String?, migrated: Boolean = true) = withContext(Dispatchers.IO) {
+    private data class Selection(val value: String?, val migrated: Boolean)
+    private var committed: Selection? = null
+
+    private fun selection() = committed ?: Selection(preferences.getString(selectedProfile, null),
+        preferences.getBoolean("migrated", false)).also { committed = it }
+
+    internal fun migrated() = selection().migrated
+    internal fun read() = selection().value
+    internal suspend fun write(value: String?, migrated: Boolean = true) = withContext(NonCancellable + Dispatchers.IO) {
+        selection()
         check(preferences.edit().putString(selectedProfile, value).putBoolean("migrated", migrated).commit()) {
             "LOCAL_PREFERENCES_FAILED"
         }
+        committed = Selection(value, migrated)
     }
 }
 

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -22,10 +23,12 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -106,10 +109,14 @@ private class ReadingTurn(private val scope: CoroutineScope) {
     }
 
     fun synchronize(page: PageSnapshot?) {
-        if (cover?.from?.key == page?.key) return
+        if (cover == null || cover?.from?.key == page?.key) return
         cover = null
         distance = 0f
         settling = false
+    }
+
+    fun cancelDrag() {
+        if (!settling) synchronize(null)
     }
 }
 
@@ -186,17 +193,30 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
         if (complete) haptic()
         reading.settle(complete, reduced, ::completeTurn)
     }
+    fun beginTurn(from: PageSnapshot, target: PageDestination, direction: Int): Boolean {
+        val pending = reading.waiting
+        if (pending != null && direction < 0 && !isReview && from.key == pending.key) {
+            if (!target.available()) return false
+            mobile.walk.cancelAdvance()
+            reading.waiting = null
+        }
+        return reading.begin(from, target, direction)
+    }
+    fun requestAdvance(from: PageSnapshot, request: () -> Boolean) {
+        if (reading.busy) return
+        reading.waiting = from
+        if (!request()) reading.waiting = null
+    }
     fun turn(direction: Int) {
         val from = current ?: return
-        if (reading.busy) return
         val target = destination(direction)
         if (target != null) {
-            if (reading.begin(from, target, direction)) settleTurn(true)
+            if (beginTurn(from, target, direction)) settleTurn(true)
         } else if (!isReview && direction > 0 && !walk.loading && walk.result?.exhausted == false &&
             (walk.offline || walk.embeddingEnabled != false)) {
+            if (reading.busy) return
             haptic()
-            reading.waiting = from
-            if (!mobile.walk.next()) reading.waiting = null
+            requestAdvance(from, mobile.walk::next)
         }
     }
     LaunchedEffect(reading, current?.key, walk.loading) {
@@ -220,11 +240,17 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
     val showError = embeddingCheckError != null || error != null && !disabled
     val canStartWalk = !disabled && !isReview
     val canReplaceSeed = canStartWalk && walk.seedUnavailable && !walk.loading
-    val retry = when {
+    val walkRetry = walk.retry
+    val retry: (() -> Unit)? = when {
         embeddingCheckError != null -> mobile.walk::checkEmbedding
         disabled || error == null -> null
         isReview -> mobile.review::refresh
-        walk.retry != null && !walk.seedUnavailable -> mobile.walk::retry
+        walkRetry != null && !walk.seedUnavailable -> {
+            {
+                if (walkRetry.start || current == null) mobile.walk.retry()
+                else requestAdvance(current, mobile.walk::retry)
+            }
+        }
         else -> null
     }
     val message = when {
@@ -308,7 +334,7 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
       Box(Modifier.fillMaxSize()) {
         if (current != null) {
             ReadingPage(current, reading, immersive, !searchOpen, bottomPadding,
-                onDragStart = { direction -> destination(direction)?.let { reading.begin(current, it, direction) } == true },
+                onDragStart = { direction -> destination(direction)?.let { beginTurn(current, it, direction) } == true },
                 onDragEnd = { direction, started, complete ->
                     if (complete) immersive = true
                     if (started) settleTurn(complete) else if (complete) turn(direction)
@@ -432,47 +458,52 @@ private fun ReadingPage(page: PageSnapshot, reading: ReadingTurn, immersive: Boo
                 val childPressed = down.isConsumed
                 var direction = 0
                 var started = false
-                val velocity = VelocityTracker().apply { addPointerInputChange(down) }
-                val slop = viewConfiguration.touchSlop
-                while (true) {
-                    val event = awaitPointerEvent()
-                    if (event.changes.count { it.pressed } > 1) break
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (change.isConsumed) break
-                    val distance = change.position - down.position
-                    velocity.addPointerInputChange(change)
-                    if (direction == 0) {
-                        if (change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) break
-                        if (abs(distance.y) > slop && abs(distance.y) >= abs(distance.x)) break
-                        if (abs(distance.x) > slop && abs(distance.x) > abs(distance.y)) {
-                            if (!immersive && distance.x > 0) break
-                            direction = if (distance.x < 0) 1 else -1
-                            if (!reduced) started = beginDrag(direction)
+                try {
+                    val velocity = VelocityTracker().apply { addPointerInputChange(down) }
+                    val slop = viewConfiguration.touchSlop
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.count { it.pressed } > 1) break
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed) break
+                        val distance = change.position - down.position
+                        velocity.addPointerInputChange(change)
+                        if (direction == 0) {
+                            if (change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) break
+                            if (abs(distance.y) > slop && abs(distance.y) >= abs(distance.x)) break
+                            if (abs(distance.x) > slop && abs(distance.x) > abs(distance.y)) {
+                                if (!immersive && distance.x > 0) break
+                                direction = if (distance.x < 0) 1 else -1
+                                if (!reduced) started = beginDrag(direction)
+                            }
                         }
-                    }
-                    val travel = -direction * distance.x - slop
-                    if (!change.pressed) {
+                        val travel = -direction * distance.x - slop
+                        if (!change.pressed) {
+                            if (direction != 0) {
+                                change.consume()
+                                val fling = -direction * velocity.calculateVelocity().x
+                                val handedOff = started
+                                started = false
+                                endDrag(direction, handedOff, travel >= size.width * .2f || (travel > 0f && fling >= 450.dp.toPx()))
+                            } else if (!childPressed && abs(distance.y) <= slop && abs(distance.x) <= slop) {
+                                change.consume()
+                                val fraction = down.position.x / size.width.coerceAtLeast(1)
+                                tap(when {
+                                    fraction > .72f -> 1
+                                    immersive && fraction < .28f -> -1
+                                    else -> 0
+                                })
+                            }
+                            return@awaitEachGesture
+                        }
                         if (direction != 0) {
                             change.consume()
-                            val fling = -direction * velocity.calculateVelocity().x
-                            endDrag(direction, started, travel >= size.width * .2f || (travel > 0f && fling >= 450.dp.toPx()))
-                        } else if (!childPressed && abs(distance.y) <= slop && abs(distance.x) <= slop) {
-                            change.consume()
-                            val fraction = down.position.x / size.width.coerceAtLeast(1)
-                            tap(when {
-                                fraction > .72f -> 1
-                                immersive && fraction < .28f -> -1
-                                else -> 0
-                            })
+                            if (started) reading.drag(travel)
                         }
-                        return@awaitEachGesture
                     }
-                    if (direction != 0) {
-                        change.consume()
-                        if (started) reading.drag(travel)
-                    }
+                } finally {
+                    if (started) reading.cancelDrag()
                 }
-                if (started) endDrag(direction, true, false)
             }
         }, contentAlignment = Alignment.TopCenter) {
         val viewport = maxHeight
@@ -488,7 +519,8 @@ private fun ReadingPage(page: PageSnapshot, reading: ReadingTurn, immersive: Boo
             } else Modifier
             Box(Modifier.fillMaxSize().then(layer).background(paper)
                 .testTag(if (top) "reading_cover" else "reading_paper")
-                .then(if (active) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() }),
+                .then(if (active) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                    .focusProperties { onEnter = { cancelFocusChange() } }.focusGroup()),
                 contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().fillMaxHeight()
                     .verticalScroll(rememberScrollState(), enabled = active && cover == null)
@@ -500,6 +532,11 @@ private fun ReadingPage(page: PageSnapshot, reading: ReadingTurn, immersive: Boo
                         piece(snapshot, active)
                     }
                 }
+                if (!active) Box(Modifier.matchParentSize().pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent(PointerEventPass.Initial)
+                    }
+                })
             }
         }
         if (cover != null) Spacer(Modifier.align(AbsoluteAlignment.TopLeft).fillMaxHeight().width(10.dp).zIndex(2f)

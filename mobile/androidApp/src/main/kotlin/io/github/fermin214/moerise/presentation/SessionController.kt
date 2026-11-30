@@ -32,6 +32,7 @@ class SessionController(
     private val onThemeChange: (UiTheme) -> Unit = {},
     private val languageStore: UiLanguageStore = MemoryUiLanguageStore(),
     profileStore: AndroidConnectionProfileStore? = null,
+    private val beforeStartupConnection: suspend () -> Unit = {},
     private val onNetworkRequest: () -> Unit = {},
 ) : AutoCloseable {
     private val repository = ConnectionRepository(secrets, profileStore)
@@ -61,6 +62,7 @@ class SessionController(
     private var settingsRevision = 0L
     private var operation: Job? = null
     private var preloadedHome: Pair<String, LocalTimelinePage>? = null
+    private var startupFrameRequired = false
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
     var core: CoreClient? = null
         private set
@@ -70,6 +72,7 @@ class SessionController(
         if (initialLanguage == null) scope.launch {
             try {
                 state.first { !it.loading }
+                if (startupFrameRequired) beforeStartupConnection()
                 if (languageRevision != 0L) return@launch
                 val value = withContext(Dispatchers.IO) { secrets.read("ui-language") }
                 val saved = UiLanguage.entries.firstOrNull { it.name == value } ?: UiLanguage.SYSTEM
@@ -178,9 +181,15 @@ class SessionController(
             currentCoroutineContext().ensureActive()
             val profile = restoreSelection(preload)
             if (stamp != generation) return
-            val active = profile?.let { client(it.origin, stamp).also { client -> client.bindAccount(it.accountKey); core = client } }
+            val waitingForStartupFrame = preload && preloadedHome?.second?.let { it.confirmed || it.notes.isNotEmpty() } == true
+            startupFrameRequired = waitingForStartupFrame
+            if (!waitingForStartupFrame && profile != null) core = client(profile.origin, stamp).also { it.bindAccount(profile.accountKey) }
             mutableState.value = SessionUiState(loading = false, profile = profile)
-            if (profile == null || active == null) return
+            if (profile == null) return
+            if (waitingForStartupFrame) beforeStartupConnection()
+            if (stamp != generation) return
+            startupFrameRequired = false
+            val active = core ?: client(profile.origin, stamp).also { it.bindAccount(profile.accountKey); core = it }
             refreshConnection(active, profile, stamp, timeStamp)
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
@@ -271,7 +280,7 @@ class SessionController(
     }
 
     suspend fun checkConnection(): Boolean {
-        if (state.value.busy || state.value.needsLogin) return false
+        if (state.value.busy || state.value.needsLogin || startupFrameRequired) return false
         val stamp = generation
         val timeStamp = settingsRevision
         val profile = state.value.profile ?: return false
@@ -354,8 +363,18 @@ class SessionController(
 
     suspend fun logout(clearDownloads: suspend () -> Unit = clearProtectedDownloads) {
         stopForRemoval()
-        clearDownloads()
-        finishLogout()
+        val account = state.value.profile?.accountKey
+        val notes = removalRepository?.invoke()
+        if (account != null) notes?.markPendingLogout(account)
+        try {
+            clearDownloads()
+            finishLogout()
+            if (account != null) notes?.completePendingLogout(account)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (account != null && notes != null) hidePendingLogout()
+            throw error
+        }
     }
 
     internal suspend fun logoutAfterRemoval(account: String, notes: NoteRepository, clearDownloads: suspend () -> Unit) {
@@ -364,12 +383,15 @@ class SessionController(
             finishLogout()
             notes.completePendingLogout(account)
         } catch (error: Exception) {
-            core?.retire()
-            core = null
-            mutableState.value = SessionUiState(loading = false)
-            reportRemovalFailure()
+            hidePendingLogout()
             throw error
         }
+    }
+
+    private suspend fun hidePendingLogout() {
+        core?.retire()
+        core = null
+        mutableState.value = SessionUiState(loading = false, error = "LOCAL_REMOVE_FAILED")
     }
 
     internal fun reportRemovalFailure() {

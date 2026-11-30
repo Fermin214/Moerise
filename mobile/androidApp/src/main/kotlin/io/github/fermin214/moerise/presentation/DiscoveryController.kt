@@ -323,7 +323,19 @@ class WalkController(
         if (result.exhausted || result.item == null) return false
         return send(WalkRequest(false, result.item.note.name, result.path))
     }
-    fun retry() { invalidatePrefetch(); state.value.retry?.let(::send) }
+    fun retry(): Boolean {
+        invalidatePrefetch()
+        return state.value.retry?.let(::send) == true
+    }
+
+    internal fun cancelAdvance() {
+        val current = state.value
+        if (!current.loading || current.retry?.start != false) return
+        ++generation
+        request?.cancel()
+        invalidatePrefetch()
+        mutable.update { it.copy(loading = false, retry = null) }
+    }
     fun connectivityChanged() {
         val offline = !online()
         if (state.value.offline == offline) return

@@ -2,6 +2,7 @@ package io.github.fermin214.moerise.data
 
 import android.app.UiModeManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.ui.graphics.toArgb
@@ -74,6 +75,30 @@ class SessionPreferencesTest {
         }
         assertEquals(profile, ConnectionRepository(secrets, store).selected())
         assertTrue(store.migrated())
+    }
+
+    @Test
+    fun failedMigrationCommitCannotDeleteTheOnlyPersistedSelection() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val preferences = context.getSharedPreferences("session-profile", Context.MODE_PRIVATE)
+        val disk = FailingProfilePreferences(preferences)
+        val profile = ConnectionProfile("https://notes.example", "account", "instance", "users/owner", "笔记", "UTC")
+        val encoded = CoreJson.encodeToString(profile)
+        val secrets = MemorySecrets().apply { write("selected-profile", encoded) }
+        val store = AndroidConnectionProfileStore(disk)
+        val repository = ConnectionRepository(secrets, store)
+        disk.fail = true
+        repeat(2) {
+            assertFailsWith<IllegalStateException> { repository.selected() }
+            assertEquals(encoded, secrets.read("selected-profile"))
+            assertNull(store.read())
+            assertNull(preferences.getString("selected-profile", null))
+        }
+        assertEquals(encoded, disk.getString("selected-profile", null))
+        disk.fail = false
+        assertEquals(profile, repository.selected())
+        assertEquals(encoded, preferences.getString("selected-profile", null))
+        assertNull(secrets.read("selected-profile"))
     }
 
     @Test
@@ -233,5 +258,34 @@ class SessionPreferencesTest {
             assertEquals(UiLanguage.CHINESE, session.language.value)
             assertTrue(uncaught.isEmpty())
         } finally { release.complete(Unit); session.close(); scope.coroutineContext[Job]!!.cancelAndJoin(); dispatcher.close() }
+    }
+}
+
+internal class FailingProfilePreferences(private val persisted: SharedPreferences) : SharedPreferences by persisted {
+    var fail = false
+    private var value = persisted.getString("selected-profile", null)
+    private var migrated = persisted.getBoolean("migrated", false)
+    override fun getString(key: String, defValue: String?) = if (key == "selected-profile") value else persisted.getString(key, defValue)
+    override fun getBoolean(key: String, defValue: Boolean) = if (key == "migrated") migrated else persisted.getBoolean(key, defValue)
+
+    override fun edit(): SharedPreferences.Editor {
+        val editor = persisted.edit()
+        var nextValue = value
+        var nextMigrated = migrated
+        return object : SharedPreferences.Editor by editor {
+            override fun putString(key: String, value: String?) = apply {
+                check(key == "selected-profile")
+                nextValue = value
+            }
+            override fun putBoolean(key: String, value: Boolean) = apply {
+                check(key == "migrated")
+                nextMigrated = value
+            }
+            override fun commit(): Boolean {
+                value = nextValue
+                migrated = nextMigrated
+                return !fail && editor.putString("selected-profile", value).putBoolean("migrated", migrated).commit()
+            }
+        }
     }
 }
