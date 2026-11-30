@@ -493,9 +493,10 @@ async function runScenario(kind) {
       };
       await page.locator('#settings-tab-review').click();
       const editChannel = title => page.locator('button.settings-entry').filter({ hasText: title }).click();
-      const operation = label => page.getByRole('combobox', { name: `${label}操作`, exact: true });
-      const credential = label => page.getByLabel(`${label}新值`, { exact: true });
       const editor = page.locator('dialog.settings-edit');
+      const credential = label => editor.getByLabel(label, { exact: true });
+      const clearCredential = label => editor.locator('.paper-field').filter({ has: page.getByLabel(label, { exact: true }) })
+        .getByRole('button', { name: '清除', exact: true }).click();
       const saveEditor = async () => {
         const result = await changeSettings(() => editor.locator('.save').click());
         await editor.waitFor({ state: 'hidden' });
@@ -503,17 +504,15 @@ async function runScenario(kind) {
       };
       await editChannel('飞书应用机器人');
       await page.locator('[name="channel.feishu_mode"]').selectOption('callback');
-      assert.ok(await operation('Verification Token').isVisible());
+      assert.ok(await credential('Verification Token').isVisible());
       await page.locator('[name="channel.feishu_mode"]').selectOption('websocket');
-      assert.equal(await operation('Verification Token').isVisible(), false);
+      assert.equal(await credential('Verification Token').isVisible(), false);
       await editor.getByRole('button', { name: '关闭', exact: true }).click();
       await editChannel('飞书群 Webhook');
-      await operation('Webhook URL').selectOption('replace');
       await credential('Webhook URL').fill('https://example.invalid/review');
       const images = page.locator('[name="channel.webhook_images"]');
       await images.check();
       await page.locator('[name="channel.webhook_app_id"]').fill('cli_fixture');
-      await operation('Webhook App Secret').selectOption('replace');
       await credential('Webhook App Secret').fill(randomBytes(20).toString('hex'));
       saved = await saveEditor();
       assert.equal(saved.secrets.webhook_app_secret.configured, true);
@@ -521,8 +520,10 @@ async function runScenario(kind) {
       assert.equal(saved.settings.channel.webhook_url, undefined);
       await editChannel('飞书群 Webhook');
       await images.uncheck();
-      await operation('Webhook App Secret').selectOption('clear');
-      await operation('Webhook URL').selectOption('clear');
+      assert.equal(await credential('Webhook App Secret').isDisabled(), true);
+      assert.equal(await credential('Webhook App ID').isVisible(), false);
+      await clearCredential('Webhook App Secret');
+      await clearCredential('Webhook URL');
       saved = await saveEditor();
       assert.equal(saved.settings.channel.webhook_images, false);
       assert.equal(saved.secrets.webhook_app_secret.configured, false);

@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager.LayoutParams
+import android.widget.Magnifier
 import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -59,6 +60,7 @@ import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.data.CoreJson
 import io.github.fermin214.moerise.data.DraftEntity
 import io.github.fermin214.moerise.data.MemorySecrets
+import io.github.fermin214.moerise.data.LocalRemovalCounts
 import io.github.fermin214.moerise.data.NoteRepository
 import io.github.fermin214.moerise.data.SessionCookies
 import io.github.fermin214.moerise.data.SecretStore
@@ -104,7 +106,22 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowDialog
+
+@Implements(Magnifier::class)
+class ReadingMagnifierShadow {
+    companion object {
+        var shown = false
+    }
+
+    @Implementation
+    fun show(x: Float, y: Float) { shown = true }
+
+    @Implementation
+    fun dismiss() = Unit
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [29], qualifiers = "w360dp-h640dp")
@@ -112,6 +129,16 @@ class AndroidUiRegressionTest {
     @get:Rule val compose = createEmptyComposeRule()
     private lateinit var host: ActivityController<ComponentActivity>
     private val strings = Strings(UiLanguage.ENGLISH)
+
+    private fun settingsPayload(timezone: String) = """{"version":1,"settings":{"timezone":"$timezone",
+        "review":{"count":5,"min_age_hours":72,"recent_days":7,"include_archived":false},
+        "notifications":{"enabled":false,"times":["09:00"]},"stargazing":{"enabled":true},
+        "embedding":{"enabled":true,"provider":"openai-compatible","protocol":"openai-compatible","base_url":"",
+        "model":"qwen3.7-text-embedding","dimensions":1024,"send_dimensions":false,"batch_size":20,"timeout_seconds":30,
+        "max_concurrency":2,"max_retries":2,"query_instruction":""},
+        "channel":{"kind":"none","app_id":"","user_open_id":"","destination":"","qq_app_id":"",
+        "feishu_mode":"websocket","webhook_images":false,"webhook_app_id":""}},
+        "secrets":{"embedding_api_key":{"configured":true},"webhook_app_secret":{"configured":true}}}"""
 
     private fun createHost(inTouchMode: Boolean = true) {
         compose.runOnUiThread {
@@ -328,20 +355,33 @@ class AndroidUiRegressionTest {
             val cardBounds = compose.onNode(card).getUnclippedBoundsInRoot()
             val date = compose.onNode(hasTestTag("note_card_date") and withinCard, useUnmergedTree = true).getUnclippedBoundsInRoot()
             val body = compose.onNode(hasTestTag("note_card_body") and withinCard, useUnmergedTree = true).getUnclippedBoundsInRoot()
-            assertTrue(date.top - body.bottom in 9.dp..11.dp, "$cardTag: $body → $date")
-            assertTrue(cardBounds.bottom - date.bottom in 14.dp..19.dp, "$cardTag: $date → $cardBounds")
+            assertTrue(date.top - body.bottom in 13.dp..15.dp, "$cardTag: $body → $date")
+            assertTrue(cardBounds.bottom - date.bottom in 13.dp..15.dp, "$cardTag: $date → $cardBounds")
             for (tag in actionTags) {
                 val bounds = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
                 assertEquals(44.dp, bounds.width)
                 assertEquals(44.dp, bounds.height)
                 assertTrue(bounds.top >= body.bottom)
                 assertTrue(date.top >= bounds.top && date.bottom <= bounds.bottom)
+                if (tag.startsWith("note_more")) assertEquals(date.top + date.height / 2, bounds.top + bounds.height / 2)
             }
         }
         val action = compose.onNodeWithTag("note_more_memos/test")
 
         editor.performClick().assertIsFocused()
-        action.performClick()
+        action.performTouchInput { down(center) }
+        val withinAction = hasAnyAncestor(hasTestTag("note_more_memos/test"))
+        val wash = compose.onNode(hasTestTag("light_icon_feedback") and withinAction, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val icon = compose.onNode(hasTestTag("light_icon_glyph") and withinAction, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val bounds = action.getUnclippedBoundsInRoot()
+        assertEquals(30.dp, wash.width)
+        assertEquals(30.dp, wash.height)
+        assertEquals(bounds.left + bounds.width / 2, wash.left + wash.width / 2)
+        assertEquals(bounds.top + bounds.height / 2, wash.top + wash.height / 2)
+        assertEquals(icon.left + icon.width / 2, wash.left + wash.width / 2)
+        assertEquals(icon.top + icon.height / 2, wash.top + wash.height / 2)
+        action.performTouchInput { up() }
+        compose.onNode(hasTestTag("light_icon_feedback") and withinAction, useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("edit_note_memos/test").performClick()
         editor.assertIsNotFocused()
     }
@@ -365,7 +405,7 @@ class AndroidUiRegressionTest {
         val body = compose.onNodeWithTag("note_card_body").getUnclippedBoundsInRoot()
         val date = compose.onNodeWithTag("note_card_date").getUnclippedBoundsInRoot()
         assertTrue(date.height >= 32.dp)
-        assertTrue(date.top - body.bottom in 9.dp..11.dp)
+        assertTrue(date.top - body.bottom in 13.dp..15.dp)
         assertTrue(card.bottom - body.bottom > 44.dp)
         val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and
@@ -528,19 +568,17 @@ class AndroidUiRegressionTest {
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             compose.onNodeWithTag("immersive_hint").assertIsDisplayed()
             newPath.assertDoesNotExist()
-            val cover = compose.onNodeWithTag("reading_cover", useUnmergedTree = true)
+            val piece = compose.onNodeWithTag("reading_piece")
+            val bounds = piece.getUnclippedBoundsInRoot()
             reading.performTouchInput {
                 down(Offset(width * .25f, height * .25f))
                 moveTo(Offset(width * .65f, height * .25f), delayMillis = 180)
             }
-            cover.assertExists()
+            assertEquals(bounds, piece.getUnclippedBoundsInRoot())
             compose.runOnIdle { reduced.value = true }
-            cover.assertDoesNotExist()
             reading.performTouchInput { up() }
-            assertEquals(1, mobile.walk.state.value.cursor)
-            reading.performTouchInput { click(Offset(2f, height * .25f)) }
-            waitForMainCondition("left edge replays step one") { mobile.walk.state.value.cursor == 0 }
-            cover.assertDoesNotExist()
+            assertEquals(0, mobile.walk.state.value.cursor)
+            compose.onNodeWithTag("immersive_progress").assertTextEquals("Step 1")
             compose.onNodeWithTag("immersive_date").assertTextEquals("Nov 15, 2026")
             compose.onNodeWithTag("immersive_hint").assertDoesNotExist()
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
@@ -666,8 +704,145 @@ class AndroidUiRegressionTest {
         }
     }
 
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun archiveAndRestoreRemoveTheOldInkBeforeTheNextCardMovesUp() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-archive-ink-").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        val session = SessionController(MemorySecrets(), true, scope)
+        val original = Note("instance", "memos/moving", "M".repeat(23), "NORMAL", "original", createTime = "2026-11-26T12:00:00Z")
+        val normalSibling = original.copy(name = "memos/normal", content = "Home sibling", createTime = "2026-11-26T11:00:00Z")
+        val archivedSibling = normalSibling.copy(name = "memos/archived", content = "Archive sibling", state = "ARCHIVED")
+        val releaseArchive = CountDownLatch(1)
+        val releaseRestore = CountDownLatch(1)
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/app/v1/capabilities" -> MockResponse().setBody("""{"login_methods":["password"],"notes":"ready"}""")
+                    "/api/app/v1/session" -> MockResponse().setBody("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                    "/api/app/v1/notes/moving" -> if (request.method != "PATCH") MockResponse().setResponseCode(404) else {
+                        val archiving = request.body.readUtf8().contains("ARCHIVED")
+                        check((if (archiving) releaseArchive else releaseRestore).await(10, TimeUnit.SECONDS))
+                        MockResponse().setBody(CoreJson.encodeToString(original.copy(
+                            state = if (archiving) "ARCHIVED" else "NORMAL", sourceHash = if (archiving) "archived" else "restored")))
+                    }
+                    "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(SyncNotesResponse(
+                        mode = "delta", items = emptyList(), nextCursor = "cursor", hasMore = false, syncGeneration = "generation")))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        try {
+            val origin = server.url("/").toString().removeSuffix("/")
+            val account = "$origin\u0000instance\u0000users/owner"
+            runBlocking {
+                database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+                for (note in listOf(original, normalSibling, archivedSibling)) repository.recordLocalNote(account, note)
+            }
+            val mobile = MobileController(session, { repository }, scope)
+            compose.runOnIdle { session.language(UiLanguage.ENGLISH); session.login(origin, "owner", "test-password") }
+            waitForMainCondition("the account is connected") { session.state.value.connected && mobile.localScreen.value == account }
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            fun move(label: String, sibling: Note, release: CountDownLatch) {
+                val card = compose.onNodeWithTag("note_card_${original.name}").assertIsDisplayed()
+                val peek = compose.onNodeWithTag("note_card_${sibling.name}").assertIsDisplayed()
+                val before = peek.getUnclippedBoundsInRoot()
+                val ink = compose.onNodeWithText(original.content).fetchSemanticsNode().boundsInWindow
+                val samples = mutableListOf<Pair<Int, Int>>()
+                val paper = LightMoerisePalette.ScrollPaper.toArgb()
+                val bitmap = activityBitmap()
+                try {
+                    for (column in (ink.left + ink.width * .55f).toInt() until ink.right.toInt())
+                        for (line in ink.top.toInt() until ink.bottom.toInt())
+                            if (bitmap.getPixel(column, line) != paper) samples += column to line
+                } finally { bitmap.recycle() }
+                assertTrue(samples.size > 20)
+                compose.onNodeWithTag("note_more_${original.name}").performClick()
+                val action = compose.onNodeWithTag("archive_note_${original.name}").assertTextEquals(label).assertIsEnabled()
+                compose.mainClock.autoAdvance = false
+                try {
+                    action.performClick()
+                    waitForMainCondition("$label changes the visible list before the receipt") { original.name in mobile.stateActions.state.value }
+                    compose.mainClock.advanceTimeBy(32)
+                    card.assertDoesNotExist()
+                    assertTrue(peek.getUnclippedBoundsInRoot().top < before.top)
+                    val changed = activityBitmap()
+                    try { assertTrue(samples.all { (column, line) -> changed.getPixel(column, line) == paper }) }
+                    finally { changed.recycle() }
+                } finally { compose.mainClock.autoAdvance = true; release.countDown() }
+                if (label == "Archive") compose.onNodeWithText("Undo").assertIsDisplayed()
+                waitForMainCondition("$label settles") { original.name !in mobile.stateActions.state.value }
+                card.assertDoesNotExist()
+            }
+            move("Archive", normalSibling, releaseArchive)
+            compose.onNodeWithTag("open_menu").performClick()
+            compose.onNodeWithTag("nav_archive").performScrollTo().performClick()
+            waitForMainCondition("the archived note and its neighbor are visible") { mobile.archive.state.value.notes.size == 2 }
+            move("Restore", archivedSibling, releaseRestore)
+        } finally {
+            releaseArchive.countDown(); releaseRestore.countDown()
+            try {
+                try { compose.runOnUiThread { session.close(); job.cancel() } }
+                finally { server.shutdown() }
+                waitForMainCondition("archive coroutines stop") { job.isCompleted }
+            } finally { database.close(); folder.deleteRecursively() }
+        }
+    }
+
     private fun hasTestTagPrefix(prefix: String) = SemanticsMatcher("test tag starts with $prefix") {
         it.config.getOrElse(SemanticsProperties.TestTag) { "" }.startsWith(prefix)
+    }
+
+    private fun assertPaperFieldSpacing(first: String, next: String) {
+        val field = compose.onNodeWithTag(first, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val title = compose.onNodeWithTag("${first}_label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val input = compose.onNode(hasTestTag("${first}_empty") or hasTestTag("${first}_filled"), useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        val nextTitle = compose.onNodeWithTag("${next}_label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val inner = input.top - title.bottom
+        val outer = nextTitle.top - field.bottom
+        assertTrue(inner in 3.dp..6.dp && outer in 20.dp..24.dp && outer > inner)
+        assertTrue(field.height >= 44.dp && field.bottom - input.bottom in 3.dp..5.dp)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun logoutCheckboxAlignsWithTheTitleAndWholeRowControlsTheWarning() {
+        createHost()
+        val state = mutableStateOf(LogoutState("account"))
+        var confirmed: Boolean? = null
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme { LogoutDialog(state.value, false, strings, { confirmed = it }, {}) }
+            }
+        }
+        val title = compose.onNodeWithTag("logout_title").getUnclippedBoundsInRoot()
+        val check = compose.onNodeWithTag("logout_checkmark", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val label = compose.onNodeWithTag("logout_clear_label", useUnmergedTree = true)
+        assertEquals(title.left, check.left)
+        assertEquals(label.getUnclippedBoundsInRoot().top, check.top)
+        val toggle = compose.onNodeWithTag("logout_clear_local").assertIsOff()
+        assertTrue(toggle.getUnclippedBoundsInRoot().height >= 44.dp)
+        label.performTouchInput { click(center) }
+        toggle.assertIsOn()
+        val confirm = compose.onNodeWithTag("logout_confirm").assertTextEquals("Confirm deletion and sign out")
+        val window = requireNotNull(ShadowDialog.getLatestDialog().window).decorView
+        withNodeBitmap(confirm, window) { pixels ->
+            assertTrue((0 until pixels.width).any { column -> (0 until pixels.height).any { line ->
+                Color(pixels.getPixel(column, line)) == LightMoerisePalette.Danger
+            } })
+        }
+        confirm.performClick()
+        assertEquals(true, confirmed)
+        compose.runOnIdle { state.value = state.value.copy(counts = LocalRemovalCounts(2, 3, 1)) }
+        toggle.assertDoesNotExist()
+        compose.onNodeWithTag("logout_cleanup_counts").assertTextEquals("2 queued notes, 3 conflict copies, 1 staged attachments.")
+        confirm.assertTextEquals("Delete and sign out")
     }
 
     private fun assertButtonPalette(node: SemanticsNodeInteraction, fill: Color, frame: Color, window: View = host.get().window.decorView) {
@@ -698,6 +873,7 @@ class AndroidUiRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(shadows = [ReadingMagnifierShadow::class])
     fun onlineWalkFallsBackToLocalNotesAndReviewUsesTheFullServiceDate() {
         createHost()
         val folder = Files.createTempDirectory("moerise-online-directory").toFile()
@@ -714,7 +890,8 @@ class AndroidUiRegressionTest {
         val recent = Note("instance", "memos/recent", "Review first paragraph", "NORMAL", "hash",
             createTime = Instant.ofEpochMilli(epochMillis() - 600_000).toString())
         val openingNote = recent.copy(name = "memos/opening", content = (1..30).joinToString("\n\n") { "Walk opening paragraph $it" })
-        val longReview = recent.copy(name = "memos/long-review", content = (1..32).joinToString("\n\n") { "Review paragraph $it" })
+        val longReview = recent.copy(name = "memos/long-review", createTime = beforeMidnight,
+            content = (1..32).joinToString("\n\n") { "Review paragraph $it" })
         val review = ReviewBatch("day", "2026-10-30", timezone, listOf(
             ReviewItem(recent.name, recent.sourceHash, recent.createTime, unavailable = false, note = recent),
             ReviewItem("memos/missing", "deleted", recent.createTime, unavailable = true),
@@ -727,14 +904,6 @@ class AndroidUiRegressionTest {
         val shortRetryArrived = CountDownLatch(1)
         val releaseShortRetry = CountDownLatch(1)
         val settingsAvailable = java.util.concurrent.atomic.AtomicBoolean()
-        val settingsPayload = """{"version":1,"settings":{"timezone":"$timezone",
-            "review":{"count":5,"min_age_hours":72,"recent_days":7,"include_archived":false},
-            "notifications":{"enabled":false,"times":["09:00"]},"stargazing":{"enabled":true},
-            "embedding":{"enabled":true,"provider":"openai-compatible","protocol":"openai-compatible","base_url":"",
-            "model":"qwen3.7-text-embedding","dimensions":1024,"send_dimensions":false,"batch_size":20,"timeout_seconds":30,
-            "max_concurrency":2,"max_retries":2,"query_instruction":""},
-            "channel":{"kind":"none","app_id":"","user_open_id":"","destination":"","qq_app_id":"",
-            "feishu_mode":"websocket","webhook_images":false,"webhook_app_id":""}},"secrets":{}}"""
         val advance = java.util.concurrent.atomic.AtomicBoolean()
         val freshTurnArrived = CountDownLatch(1)
         val releaseFreshTurn = CountDownLatch(1)
@@ -743,9 +912,9 @@ class AndroidUiRegressionTest {
         val abandonFirstTurn = java.util.concurrent.atomic.AtomicBoolean()
         val fourthRequests = java.util.concurrent.atomic.AtomicInteger()
         val syncedNotes = listOf(recent, recent.copy(name = "memos/synced", content = "Synced while the walk was open"))
-        val third = recent.copy(name = "memos/third", content = "Third walk note")
+        val third = recent.copy(name = "memos/third", createTime = beforeMidnight, content = "Third walk note")
         val previewUrl = "https://example.org/preview"
-        val fourth = recent.copy(name = "memos/fourth", content = "Fourth prefetched walk note\n\n<$previewUrl>")
+        val fourth = recent.copy(name = "memos/fourth", createTime = afterMidnight.toString(), content = "Fourth prefetched walk note\n\n<$previewUrl>")
         val openedUrls = mutableListOf<String>()
         val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -789,7 +958,7 @@ class AndroidUiRegressionTest {
                             mode = "full", items = syncedNotes, nextCursor = "synced", hasMore = false, syncGeneration = "walk-test")))
                     } else MockResponse().setResponseCode(404)
                     "/api/app/v1/reviews/daily" -> MockResponse().setBody(CoreJson.encodeToString(review))
-                    "/api/app/v1/settings" -> if (settingsAvailable.get()) MockResponse().setBody(settingsPayload) else MockResponse().setResponseCode(404)
+                    "/api/app/v1/settings" -> if (settingsAvailable.get()) MockResponse().setBody(settingsPayload(timezone)) else MockResponse().setResponseCode(404)
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -823,7 +992,12 @@ class AndroidUiRegressionTest {
             assertEquals(1, initialWalkRequests.get())
             assertEquals(listOf("user" to 1), walkRows().map { it.source to it.count })
             val reading = compose.onNodeWithTag("reading_page")
-            val cover = compose.onNodeWithTag("reading_cover", useUnmergedTree = true)
+            fun assertOnePage() = compose.onAllNodesWithTag("reading_piece", useUnmergedTree = true).assertCountEquals(1)
+            fun assertFoot(progress: String, date: String) {
+                compose.onNodeWithTag("immersive_progress").assertTextEquals(progress)
+                compose.onNodeWithTag("immersive_date").assertTextEquals(date)
+                assertOnePage()
+            }
             val openingLine = compose.onNodeWithText("Walk opening paragraph 1").assertIsDisplayed()
             val openingTop = openingLine.fetchSemanticsNode().positionInRoot.y
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
@@ -874,7 +1048,8 @@ class AndroidUiRegressionTest {
                 down(Offset(width * .25f, center.y))
                 moveTo(Offset(width * .75f, center.y), delayMillis = 180)
             }
-            cover.assertExists()
+            shortNote.assertIsDisplayed()
+            assertOnePage()
             assertTrue(mobile.walk.state.value.loading)
             reading.performTouchInput { up() }
             assertFalse(mobile.walk.state.value.loading)
@@ -902,11 +1077,11 @@ class AndroidUiRegressionTest {
                 down(Offset(width * .85f, center.y))
                 moveTo(Offset(width * .30f, center.y), delayMillis = 180)
             }
-            cover.assertDoesNotExist()
+            assertOnePage()
             assertEquals(shortTop, shortNote.fetchSemanticsNode().positionInRoot.y)
             reading.performTouchInput { up() }
             waitForMainCondition("the weak-network turn fails") { mobile.walk.state.value.error == "INDEX_NOT_READY" }
-            cover.assertDoesNotExist()
+            assertOnePage()
             shortNote.assertIsDisplayed()
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             advance.set(true)
@@ -914,78 +1089,71 @@ class AndroidUiRegressionTest {
             waitForMainCondition("retry awaits the response without moving the current note") {
                 freshTurnArrived.count == 0L && mobile.walk.state.value.loading
             }
-            cover.assertDoesNotExist()
+            assertOnePage()
             shortNote.assertIsDisplayed()
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             reading.performTouchInput {
                 down(Offset(width * .25f, center.y))
                 moveTo(Offset(width * .37f, center.y), delayMillis = 180)
             }
-            cover.assertExists()
+            shortNote.assertIsDisplayed()
+            assertOnePage()
             assertTrue(mobile.walk.state.value.loading)
             compose.mainClock.autoAdvance = false
             try {
-                val forwardPaper = compose.onNode(hasTestTag("reading_piece") and hasAnyAncestor(hasTestTag("reading_cover")),
-                    useUnmergedTree = true)
                 reading.performTouchInput { advanceEventTime(150); up() }
                 assertTrue(mobile.walk.state.value.loading)
                 releaseFreshTurn.countDown()
                 waitForMainCondition("the delayed turn provides the next page") { mobile.walk.state.value.cursor == 2 }
-                compose.mainClock.advanceTimeBy(96)
-                forwardPaper.assertDoesNotExist()
-                compose.mainClock.advanceTimeBy(224)
-                forwardPaper.assertExists()
-                compose.mainClock.advanceTimeBy(320)
+                compose.mainClock.advanceTimeBy(32)
+                compose.onNodeWithText("Third walk note").assertIsDisplayed()
+                shortNote.assertDoesNotExist()
+                assertFoot("Step 3", "Oct 29, 2026")
             } finally { compose.mainClock.autoAdvance = true }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("immersive_hint").fetchSemanticsNodes().isEmpty() }
-            waitForMainCondition("the following note is available for a drag") { mobile.walk.adjacent(1)?.item?.note == fourth }
+            waitForMainCondition("the following note is prefetched") { mobile.walk.prefetchedNext()?.item?.note == fourth }
             reading.performTouchInput {
                 down(Offset(width * .80f, center.y))
                 moveTo(Offset(width * .65f, center.y), delayMillis = 180)
             }
-            assertTrue(cover.fetchSemanticsNode().boundsInRoot.width < reading.fetchSemanticsNode().boundsInRoot.width)
+            assertFoot("Step 3", "Oct 29, 2026")
             assertEquals(2, mobile.walk.state.value.cursor)
             reading.performTouchInput { advanceEventTime(150); up() }
-            cover.assertDoesNotExist()
+            assertFoot("Step 3", "Oct 29, 2026")
             assertEquals(2, mobile.walk.state.value.cursor)
             reading.performTouchInput {
                 down(Offset(width * .80f, center.y))
                 moveTo(Offset(width * .30f, center.y), delayMillis = 180)
             }
-            cover.assertExists()
+            compose.onNodeWithText("Third walk note").assertIsDisplayed()
             assertEquals(2, mobile.walk.state.value.cursor)
             reading.performTouchInput { up() }
             compose.onNodeWithText("Fourth prefetched walk note").assertIsDisplayed()
+            compose.onNodeWithText("Third walk note").assertDoesNotExist()
+            assertFoot("Step 4", "Oct 30, 2026")
             assertEquals(1, fourthRequests.get())
             reading.performTouchInput { click(Offset(width * .15f, height * .25f)) }
-            waitForMainCondition("left tap covers the fourth step with the third") { mobile.walk.state.value.cursor == 2 }
+            assertFoot("Step 3", "Oct 29, 2026")
             reading.performTouchInput { click(center) }
             val nextWalk = compose.onNodeWithTag("walk_next").assertIsDisplayed()
             compose.mainClock.autoAdvance = false
             try {
                 val bounds = nextWalk.getUnclippedBoundsInRoot()
                 nextWalk.performClick()
-                compose.mainClock.advanceTimeBy(96)
-                cover.assertExists()
+                compose.mainClock.advanceTimeBy(32)
                 assertEquals(bounds, nextWalk.getUnclippedBoundsInRoot())
-                assertEquals(2, mobile.walk.state.value.cursor)
-                val preview = compose.onNodeWithText(previewUrl, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-                val viewport = reading.fetchSemanticsNode().boundsInRoot
-                val edge = cover.fetchSemanticsNode().boundsInRoot.right
-                assertTrue(preview.right > edge)
-                reading.performTouchInput {
-                    click(Offset((maxOf(edge, preview.left) + preview.right) / 2 - viewport.left,
-                        preview.center.y - viewport.top))
-                }
+                assertEquals(3, mobile.walk.state.value.cursor)
+                compose.onNodeWithText(previewUrl, useUnmergedTree = true).assertIsDisplayed()
+                assertOnePage()
                 assertTrue(openedUrls.isEmpty())
-                compose.mainClock.advanceTimeBy(320)
             } finally { compose.mainClock.autoAdvance = true }
             waitForMainCondition("continue advances to the saved fourth step") { mobile.walk.state.value.cursor == 3 }
             compose.onNodeWithText(previewUrl, useUnmergedTree = true).performTouchInput { click(center) }
             assertEquals(listOf(previewUrl), openedUrls)
-            reading.performTouchInput { click(center) }
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            assertFoot("Step 4", "Oct 30, 2026")
             reading.performTouchInput { click(Offset(width * .15f, height * .25f)) }
-            waitForMainCondition("left tap restores the third step") { mobile.walk.state.value.cursor == 2 }
+            assertFoot("Step 3", "Oct 29, 2026")
             reading.performTouchInput { click(center) }
             compose.onNodeWithTag("open_menu").performClick()
             compose.onNodeWithTag("nav_review").performScrollTo().performClick()
@@ -996,7 +1164,15 @@ class AndroidUiRegressionTest {
             val before = paragraph.fetchSemanticsNode().positionInRoot.y
             val sheet = reading.fetchSemanticsNode().boundsInRoot
             assertTrue(before in (sheet.top + sheet.height * .38f)..(sheet.top + sheet.height * .52f))
-            paragraph.performTouchInput { click(center) }
+            val textLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            paragraph.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(textLayouts)) }
+            val letter = textLayouts.single().getBoundingBox(2).center
+            compose.runOnIdle { ReadingMagnifierShadow.shown = false }
+            paragraph.performTouchInput { longClick(letter) }
+            compose.runOnIdle { assertTrue(ReadingMagnifierShadow.shown) }
+            compose.onNodeWithTag("review_next").assertIsDisplayed()
+            assertEquals(0, mobile.review.state.value.position)
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             compose.onNodeWithTag("immersive_date").assertIsDisplayed()
             assertEquals(before, paragraph.fetchSemanticsNode().positionInRoot.y)
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
@@ -1022,59 +1198,39 @@ class AndroidUiRegressionTest {
             compose.onNodeWithTag("open_menu").performClick()
             compose.onNodeWithTag("nav_review").performScrollTo().performClick()
             val reviewButton = compose.onNodeWithTag("review_next").assertIsDisplayed()
-            val reviewBounds = reading.fetchSemanticsNode().boundsInWindow
             val firstFrame = activityBitmap()
             try {
                 reading.performTouchInput {
                     down(Offset(width * .80f, center.y))
                     moveTo(Offset(width * .66f, center.y), delayMillis = 180)
                 }
-                val firstEdge = cover.fetchSemanticsNode().boundsInWindow.right
-                assertTrue(firstEdge < reviewBounds.right)
-                reading.performTouchInput { moveBy(Offset(-16f, 0f), delayMillis = 120) }
-                val movingEdge = cover.fetchSemanticsNode().boundsInWindow.right
-                assertEquals(16f, firstEdge - movingEdge, absoluteTolerance = 1f)
                 assertEquals(0, mobile.review.state.value.position)
+                assertOnePage()
                 val moving = activityBitmap()
-                try {
-                    val translation = kotlin.math.round(reviewBounds.right - movingEdge).toInt()
-                    val row = paragraph.fetchSemanticsNode().boundsInWindow
-                    val left = reviewBounds.left.toInt() + 20
-                    val right = movingEdge.toInt() - 20
-                    val body = row.top.toInt() - 4 until row.bottom.toInt() + 4
-                    val paper = LightMoerisePalette.ScrollPaper.toArgb()
-                    var paperSamples = 0
-                    for (column in left until right) for (line in body) {
-                        val source = column + translation
-                        if ((source - 2..source + 2).all { firstFrame.getPixel(it, line) == paper }) {
-                            assertEquals(paper, moving.getPixel(column, line), "Paper at ($column, $line)")
-                            paperSamples++
-                        }
-                    }
-                    assertTrue(paperSamples > 100)
-                    val edge = movingEdge.toInt()
-                    val shadowY = row.top.toInt() - 24
-                    assertNotEquals(paper, moving.getPixel(edge + 3, shadowY))
-                    assertEquals(paper, moving.getPixel(edge + 14, shadowY))
-                } finally { moving.recycle() }
+                try { assertTrue(firstFrame.sameAs(moving)) } finally { moving.recycle() }
                 reading.performTouchInput { advanceEventTime(150); up() }
-                cover.assertDoesNotExist()
                 assertEquals(0, mobile.review.state.value.position)
             } finally { firstFrame.recycle() }
             compose.mainClock.autoAdvance = false
             try {
                 val bounds = reviewButton.getUnclippedBoundsInRoot()
                 reviewButton.performClick()
-                compose.mainClock.advanceTimeBy(96)
-                cover.assertExists()
+                compose.mainClock.advanceTimeBy(32)
                 assertEquals(bounds, reviewButton.getUnclippedBoundsInRoot())
-                assertEquals(0, mobile.review.state.value.position)
-                compose.mainClock.advanceTimeBy(320)
+                assertEquals(1, mobile.review.state.value.position)
+                compose.onNodeWithText("This note was deleted or is no longer accessible.").assertIsDisplayed()
+                reviewButton.performClick()
+                compose.mainClock.advanceTimeBy(32)
+                assertEquals(2, mobile.review.state.value.position)
+                compose.onNodeWithText("Review paragraph 1").assertIsDisplayed()
             } finally { compose.mainClock.autoAdvance = true }
-            waitForMainCondition("the review button commits the second note") { mobile.review.state.value.position == 1 }
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            assertFoot("3 / 3", "Oct 29, 2026")
             reading.performTouchInput { click(Offset(width * .15f, height * .25f)) }
-            waitForMainCondition("the left edge turns back to the first note") { mobile.review.state.value.position == 0 }
+            assertFoot("2 / 3", "")
+            reading.performTouchInput { click(Offset(width * .15f, height * .25f)) }
+            paragraph.assertIsDisplayed()
+            assertFoot("1 / 3", displayNoteDay(recent.createTime, timezone, true))
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             reviewButton.assertIsDisplayed()
             reading.performTouchInput { click(Offset(width * .85f, height * .25f)) }
@@ -1085,11 +1241,10 @@ class AndroidUiRegressionTest {
                 down(Offset(width * .25f, center.y))
                 moveTo(Offset(width * .85f, center.y), delayMillis = 180)
             }
-            val previousCover = cover.fetchSemanticsNode().boundsInWindow
-            assertEquals(reviewBounds.left, previousCover.left, absoluteTolerance = 1f)
-            assertTrue(previousCover.width in (reviewBounds.width * .5f)..(reviewBounds.width * .65f))
+            assertFoot("2 / 3", "")
             reading.performTouchInput { up() }
-            waitForMainCondition("right drag covers the second note with the first") { mobile.review.state.value.position == 0 }
+            paragraph.assertIsDisplayed()
+            assertFoot("1 / 3", displayNoteDay(recent.createTime, timezone, true))
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             reading.performTouchInput { swipe(Offset(width * .85f, center.y), Offset(width * .25f, center.y), 180) }
             compose.onNodeWithTag("immersive_progress").assertTextEquals("2 / 3").assertIsDisplayed()
@@ -1146,6 +1301,94 @@ class AndroidUiRegressionTest {
             val rebuild = compose.onNodeWithTag("settings_rebuild_map").getUnclippedBoundsInRoot()
             assertEquals(rule.getUnclippedBoundsInRoot().right, rebuild.right)
             assertEquals(rebuild.right, logoutBounds.right)
+        } finally {
+            releaseAbandonedTurn.countDown()
+            releaseFreshTurn.countDown()
+            releaseShortRetry.countDown()
+            try {
+                try { compose.runOnUiThread { job.cancel(); session.close() } }
+                finally { server.shutdown() }
+                waitForMainCondition("the walk and review coroutines stop") { job.isCompleted }
+            } finally { database.close(); folder.deleteRecursively() }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h900dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun settingsDialogsShareFieldGeometryAndKeepSecretEditsAndChecksLocal() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-settings-dialog-").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        val session = SessionController(MemorySecrets(), true, scope)
+        val checkFails = java.util.concurrent.atomic.AtomicBoolean()
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/app/v1/capabilities" -> MockResponse().setBody("""{"login_methods":["password"],"notes":"ready"}""")
+                    "/api/app/v1/session" -> MockResponse().setBody("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                    "/api/app/v1/settings" -> MockResponse().setBody(settingsPayload("UTC"))
+                    "/api/app/v1/models" -> MockResponse().setBody("""{"version":1,"embedding":{},"index_status":"ready"}""")
+                    "/api/app/v1/admin/notifications" -> MockResponse().setBody("""{"notifications":[]}""")
+                    "/api/app/v1/models/embedding/check" -> if (checkFails.get())
+                        MockResponse().setResponseCode(503).setBody("""{"error":{"code":"EMBEDDING_AUTH"}}""")
+                        else MockResponse().setBody("""{"version":1,"status":"ok","duration_ms":17}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        try {
+            val mobile = MobileController(session, { repository }, scope, initialForeground = false)
+            compose.runOnIdle { session.language(UiLanguage.ENGLISH); session.login(server.url("/").toString(), "owner", "test-password") }
+            waitForMainCondition("the account is connected") { session.state.value.connected }
+            compose.runOnUiThread { host.get().setContent { MoeriseTheme { SettingsScreen(mobile, strings, {}, {}) } } }
+            waitForMainCondition("settings load") { mobile.settings.state.value.snapshot != null }
+            compose.onNodeWithTag("settings_tab_1").performClick()
+            compose.onNodeWithText("Embedding model").performClick()
+            val check = compose.onNodeWithTag("settings_embedding_check")
+            val checkText = compose.onNodeWithText("Check Embedding connection", useUnmergedTree = true)
+            val advanced = compose.onNodeWithTag("settings_embedding_advanced")
+            val advancedText = compose.onNodeWithText("Advanced settings", useUnmergedTree = true)
+            val secret = compose.onNodeWithTag("settings_secret_embedding_api_key_value", useUnmergedTree = true)
+            val clear = compose.onNodeWithTag("settings_secret_embedding_api_key_clear")
+            val result = compose.onNodeWithTag("settings_embedding_check_result")
+            fun stateDescriptionIs(value: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value)
+            check.performScrollTo().assertIsEnabled()
+            val titleLeft = compose.onNodeWithTag("settings_embedding_base_url_label", useUnmergedTree = true).getUnclippedBoundsInRoot().left
+            assertEquals(titleLeft, checkText.getUnclippedBoundsInRoot().left)
+            assertEquals(titleLeft, advancedText.getUnclippedBoundsInRoot().left)
+            advanced.performScrollTo().assert(stateDescriptionIs("Closed")).performTouchInput { click(Offset(width - 8f, center.y)) }
+            advanced.assert(stateDescriptionIs("Expanded"))
+            compose.onNodeWithTag("settings_embedding_advanced_arrow", useUnmergedTree = true).assertExists()
+            advanced.performClick()
+            check.performScrollTo().performClick()
+            waitForMainCondition("the model connection is checked") { mobile.settings.state.value.checks["embedding"] != null }
+            result.performScrollTo().assertTextEquals("Connection successful (17 ms)")
+            compose.onAllNodesWithText("Connection successful (17 ms)").assertCountEquals(1)
+            compose.onNodeWithText("Connection successful.").assertDoesNotExist()
+            checkFails.set(true)
+            check.performScrollTo().performClick()
+            waitForMainCondition("the connection failure reaches the dialog") { mobile.settings.state.value.checkErrors["embedding"] == "EMBEDDING_AUTH" }
+            result.performScrollTo().assertTextContains("The embedding API key was rejected", substring = true)
+            secret.performScrollTo().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+            compose.onNodeWithText("Saved · leave blank to keep", useUnmergedTree = true).assertExists()
+            secret.performTextReplacement("candidate-key")
+            assertEquals(SecretEdit("replace", "candidate-key"), mobile.settings.state.value.secrets["embedding_api_key"])
+            check.assertDoesNotExist()
+            secret.performTextReplacement("")
+            check.assertExists()
+            clear.performScrollTo().assertTextEquals("Clear").performClick()
+            secret.assertIsNotEnabled()
+            compose.onNodeWithText("Clears on save", useUnmergedTree = true).assertExists()
+            assertEquals(SecretEdit("clear"), mobile.settings.state.value.secrets["embedding_api_key"])
+            clear.assertTextEquals("Restore").performClick()
+            secret.assertIsEnabled()
+            assertEquals(SecretEdit(), mobile.settings.state.value.secrets["embedding_api_key"])
+            compose.onNodeWithText("Close").performClick()
             compose.onNodeWithTag("settings_tab_2").performClick()
             fun assertChannels(names: List<String>) {
                 for (name in names) compose.onNodeWithText(name, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
@@ -1170,22 +1413,35 @@ class AndroidUiRegressionTest {
             compose.onNodeWithText("Review rules", useUnmergedTree = true).performScrollTo().performTouchInput { click(center) }
             for (tag in listOf("settings_review_count", "settings_review_min_age_hours", "settings_review_recent_days"))
                 assertSingleUnderline(tag)
+            assertPaperFieldSpacing("settings_review_count", "settings_review_min_age_hours")
             assertSingleUnderline("settings_review_include_archived", showUnderline = false)
             compose.onNodeWithText("Close").performClick()
             compose.onNodeWithText("QQ private chat", useUnmergedTree = true).performScrollTo().performTouchInput { click(center) }
             assertSingleUnderline("settings_channel_qq_app_id")
             assertSingleUnderline("settings_secret_qq_app_secret_value")
+            compose.onNodeWithText("Enter QQ AppSecret", useUnmergedTree = true).assertExists()
+            compose.onNodeWithTag("settings_secret_qq_app_secret_clear").assertDoesNotExist()
             compose.onNodeWithText("Close").performClick()
-            compose.runOnIdle { session.language(UiLanguage.CHINESE) }
-            assertChannels(listOf("QQ 私聊", "Telegram", "飞书应用机器人", "飞书群 Webhook"))
+            compose.onNodeWithText("Feishu group webhook", useUnmergedTree = true).performScrollTo().performTouchInput { click(center) }
+            val images = compose.onNodeWithTag("settings_channel_webhook_images")
+            val webhookKey = compose.onNodeWithTag("settings_secret_webhook_app_secret_value", useUnmergedTree = true)
+            val clearWebhookKey = compose.onNodeWithTag("settings_secret_webhook_app_secret_clear")
+            webhookKey.performScrollTo().assertIsNotEnabled()
+            compose.onNodeWithTag("settings_channel_webhook_app_id").assertDoesNotExist()
+            images.performScrollTo().performClick()
+            webhookKey.performScrollTo().assertIsEnabled().performTextReplacement("candidate-webhook-key")
+            images.performScrollTo().performClick()
+            assertEquals(SecretEdit(), mobile.settings.state.value.secrets["webhook_app_secret"])
+            clearWebhookKey.performScrollTo().performClick()
+            assertEquals(SecretEdit("clear"), mobile.settings.state.value.secrets["webhook_app_secret"])
+            clearWebhookKey.performClick()
+            webhookKey.assertIsNotEnabled()
+            compose.onNodeWithText("Close").performClick()
         } finally {
-            releaseAbandonedTurn.countDown()
-            releaseFreshTurn.countDown()
-            releaseShortRetry.countDown()
             try {
                 try { compose.runOnUiThread { job.cancel(); session.close() } }
                 finally { server.shutdown() }
-                waitForMainCondition("the walk and review coroutines stop") { job.isCompleted }
+                waitForMainCondition("settings coroutines stop") { job.isCompleted }
             } finally { database.close(); folder.deleteRecursively() }
         }
     }
@@ -1660,8 +1916,8 @@ class AndroidUiRegressionTest {
             val user = compose.onNodeWithTag("server_username")
             val submit = compose.onNodeWithTag("server_login").assertIsNotEnabled()
             val password = compose.onNodeWithTag("server_password")
-            assertEquals(36.dp, compose.onNodeWithText("Server address").getUnclippedBoundsInRoot().top - brand.bottom)
-            assertEquals(18.dp, compose.onNodeWithText("Username").getUnclippedBoundsInRoot().top - origin.getUnclippedBoundsInRoot().bottom)
+            assertEquals(36.dp, compose.onNodeWithText("Server address", useUnmergedTree = true).getUnclippedBoundsInRoot().top - brand.bottom)
+            assertPaperFieldSpacing("server_origin", "server_username")
             assertTrue(kotlin.math.abs((submit.getUnclippedBoundsInRoot().top - password.getUnclippedBoundsInRoot().bottom).value - 28f) <= 4)
             origin.performTextReplacement(server.url("/").toString().removeSuffix("/"))
             user.performTextReplacement(" owner ")

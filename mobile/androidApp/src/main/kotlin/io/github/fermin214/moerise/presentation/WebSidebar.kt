@@ -1,9 +1,11 @@
 package io.github.fermin214.moerise.presentation
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -13,6 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -36,9 +43,7 @@ fun WebSidebar(
         Row(Modifier.fillMaxWidth().height(44.dp).padding(start = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             BrandTitle(Modifier.weight(1f))
-            IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
-                WebIcon(WebIcon.Close, strings.text("关闭导航", "Close navigation"))
-            }
+            LightIconButton(WebIcon.Close, strings.text("关闭导航", "Close navigation"), onClose)
         }
             Column(Modifier.weight(1f).fillMaxWidth().testTag("sidebar_scroll").verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -110,16 +115,20 @@ internal fun LogoutDialog(
     AlertDialog(
         onDismissRequest = onDismiss, modifier = Modifier.platformTestTags(),
         title = { Text(if (counts == null) strings.text("退出登录？", "Sign out?")
-            else strings.text("确认清除本地数据并退出？", "Delete local data and sign out?")) },
+            else strings.text("确认清除本地数据并退出？", "Delete local data and sign out?"), Modifier.testTag("logout_title")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (counts == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(clearLocal, { clearLocal = it }, enabled = !busy, modifier = Modifier.testTag("logout_clear_local"))
-                        Text(strings.text(
-                            "同时清除此设备上的本地数据（含未同步待发笔记、草稿、冲突副本与缓存，不影响服务器已保存笔记）",
-                            "Also clear local data on this device, including queued notes, drafts, conflict copies and cache. Notes saved on the server are kept.",
-                        ))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("logout_clear_local")
+                        .toggleable(clearLocal, enabled = !busy, role = Role.Checkbox) { clearLocal = it },
+                        verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LogoutCheckmark(clearLocal)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(strings.text("同时清除本机数据", "Also clear local data"), Modifier.testTag("logout_clear_label"),
+                                color = MoeriseColors.Ink, style = MaterialTheme.typography.bodyMedium)
+                            Text(strings.text("含草稿、待发笔记与缓存，不影响服务器", "Includes drafts, queued notes and cache. Server data stays."),
+                                color = MoeriseColors.Muted, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 } else {
                     Text(strings.text("待发笔记 ${counts.queued} 条、冲突副本 ${counts.conflicts} 条、暂存附件 ${counts.attachments} 个。",
@@ -134,18 +143,36 @@ internal fun LogoutDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(clearLocal || counts != null) }, enabled = !busy,
-                modifier = Modifier.testTag("logout_confirm")) {
+                modifier = Modifier.testTag("logout_confirm"), colors = ButtonDefaults.textButtonColors(
+                    contentColor = if (clearLocal || counts != null) MoeriseColors.Danger else MaterialTheme.colorScheme.primary)) {
                 Text(when {
                     counts != null -> strings.text("清除并退出", "Delete and sign out")
                     clearLocal -> strings.text("确认清除并退出", "Confirm deletion and sign out")
                     else -> strings.text("退出登录", "Sign out")
-                }, color = if (counts != null) MaterialTheme.colorScheme.error else Color.Unspecified)
+                })
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !busy) { Text(strings.text("取消", "Cancel")) }
         },
     )
+}
+
+@Composable
+private fun LogoutCheckmark(checked: Boolean) {
+    val border = if (checked) MoeriseColors.Accent else MoeriseColors.FieldBorder
+    val ink = MoeriseColors.OnAccent
+    Canvas(Modifier.size(18.dp).testTag("logout_checkmark")) {
+        val line = 1.5.dp.toPx()
+        val inset = if (checked) 0f else line / 2f
+        drawRoundRect(border, Offset(inset, inset), Size(size.width - 2 * inset, size.height - 2 * inset),
+            CornerRadius(3.dp.toPx()), style = if (checked) androidx.compose.ui.graphics.drawscope.Fill else Stroke(line))
+        if (checked) {
+            val joint = Offset(size.width * .42f, size.height * .67f)
+            drawLine(ink, Offset(size.width * .24f, size.height * .49f), joint, line, StrokeCap.Round)
+            drawLine(ink, joint, Offset(size.width * .78f, size.height * .33f), line, StrokeCap.Round)
+        }
+    }
 }
 
 @Composable
@@ -176,12 +203,8 @@ private fun SidebarCalendar(
             Text(heading, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Medium, color = MoeriseColors.BrandInk,
                 modifier = Modifier.weight(1f).padding(start = 6.dp))
-            IconButton(onClick = { onMonth(shiftMonth(month, -1)) }, modifier = Modifier.size(44.dp)) {
-                WebIcon(WebIcon.ChevronLeft, strings.text("上个月", "Previous month"), Modifier.size(16.dp))
-            }
-            IconButton(onClick = { onMonth(shiftMonth(month, 1)) }, modifier = Modifier.size(44.dp)) {
-                WebIcon(WebIcon.ChevronRight, strings.text("下个月", "Next month"), Modifier.size(16.dp))
-            }
+            LightIconButton(WebIcon.ChevronLeft, strings.text("上个月", "Previous month"), { onMonth(shiftMonth(month, -1)) }, glyphSize = 16.dp)
+            LightIconButton(WebIcon.ChevronRight, strings.text("下个月", "Next month"), { onMonth(shiftMonth(month, 1)) }, glyphSize = 16.dp)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             strings.text("一,二,三,四,五,六,日", "M,T,W,T,F,S,S").split(',').forEach {

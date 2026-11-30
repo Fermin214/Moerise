@@ -1,4 +1,4 @@
-import { el, button } from './dom.js';
+import { el, button, icon } from './dom.js';
 import { l, setText, setAttr, resolveText, languagePreference, setLanguage, locale } from './i18n.js';
 import { setTheme, themePreference } from './theme.js';
 import { createModal } from './modal.js';
@@ -66,15 +66,15 @@ export function buildSettingsPatch(snapshot, draft, operations = {}) {
   for (const name of Object.keys(secretLabels)) {
     const operation = operations[name];
     if (!operation) continue;
-    if (!['keep', 'replace', 'clear'].includes(operation.action)) throw invalid(l("请选择密钥操作。"));
+    if (!['keep', 'replace', 'clear'].includes(operation.action)) throw invalid(l("请检查密钥设置。"));
     if (operation.action === 'replace') {
       const value = operation.value;
       if (typeof value !== 'string' || !value.trim() || /[*•●…]/u.test(value)) {
-        throw invalid(l("{0} 需要填写真实的新值，不能使用遮蔽字符。", { 0: secretLabels[name] }));
+        throw invalid(l("请直接粘贴完整的 {0}。", { 0: secretLabels[name] }));
       }
       secrets[name] = { action: 'replace', value };
     } else {
-      if (operation.value !== undefined) throw invalid(l("保持或清空密钥不能携带新值。"));
+      if (operation.value !== undefined) throw invalid(l("请检查密钥设置。"));
       secrets[name] = { action: operation.action };
     }
   }
@@ -98,6 +98,22 @@ function row(parent, label, control, hint = '') {
   if (hint) title.append(el('span', 'sub', hint));
   wrapper.append(title, control); parent.append(wrapper);
   if (control.tagName === 'SELECT') wrapper.classList.add('settings-choice');
+  return wrapper;
+}
+
+function paperField(parent, title, input, { hint, action } = {}) {
+  const wrapper = el('div', 'paper-field');
+  const label = el('label', '', title);
+  label.htmlFor = input.id;
+  wrapper.append(label, input);
+  if (action) wrapper.append(action);
+  if (hint) {
+    const description = el('span', 'sub', hint);
+    description.id = `${input.id}-hint`;
+    input.setAttribute('aria-describedby', description.id);
+    wrapper.append(description);
+  }
+  parent.append(wrapper);
   return wrapper;
 }
 
@@ -170,6 +186,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       EMBEDDING_UNAVAILABLE: l("Embedding 连接失败，请检查服务和地址。"),
       CHANNEL_AUTH: l("飞书拒绝了应用凭据，请检查 App ID 和 App Secret。"),
       MODEL_CHECK_TIMEOUT: l("连接检查超时，请稍后重试。"),
+      MODEL_CHECK_PROTOCOL: l("无法读取连接检查结果，请重试。"),
       CHANNEL_CHECK_TIMEOUT: l("连接检查超时，请稍后重试。"),
     };
     node.hidden = false;
@@ -180,7 +197,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   function markConflict() {
     conflict = true;
     reload.hidden = false;
-    if (editor) { editor.reload.hidden = false; editor.save.disabled = true; }
+    if (editor) { editor.reload.hidden = false; editor.save.disabled = true; editor.update(); }
     failure(editor?.error || pageError, { code: 'SETTINGS_CONFLICT' });
   }
 
@@ -280,8 +297,10 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const picker = el('form', 'settings-timezone-form'), search = el('input'), choices = el('ul', 'settings-timezone-choices');
     const error = el('p', 'error sub', l("请填写有效的 IANA 时区，例如 Asia/Hong_Kong。"));
     error.id = 'settings-timezone-error'; error.hidden = true; error.setAttribute('role', 'alert');
-    search.type = 'search'; search.autofocus = true; search.autocomplete = 'off'; search.spellcheck = false;
-    setAttr(search, 'aria-label', l("搜索或输入时区")); setAttr(search, 'placeholder', l("搜索或输入时区"));
+    search.id = 'settings-timezone-query'; search.type = 'search'; search.autofocus = true; search.autocomplete = 'off'; search.spellcheck = false;
+    const searchField = paperField(picker, l("搜索或输入时区"), search);
+    searchField.firstChild.classList.add('sr');
+    setAttr(search, 'placeholder', l("搜索或输入时区"));
     async function choose(zone) {
       if (!zone || timezonePicker !== modal) return;
       try {
@@ -314,14 +333,15 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       showChoices();
     });
     picker.addEventListener('submit', event => { event.preventDefault(); choose(search.value.trim()); });
-    picker.append(search, error, choices, button(l("关闭"), 'ghost settings-text-action', () => modal.close()));
+    picker.append(error, choices, button(l("关闭"), 'ghost settings-text-action', () => modal.close()));
     modal.dialog.append(el('h2', '', title), picker);
     showChoices(); modal.show();
   }
 
   function editDialog(title, populate, { target, deferred } = {}) {
     if (editor) return;
-    const container = el('form', 'settings-edit-form');
+    const container = el('form', 'settings-edit-form paper-form-stack');
+    container.method = 'post';
     const error = el('p', 'error sub');
     error.setAttribute('role', 'alert'); error.hidden = true;
     const reloadButton = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
@@ -335,10 +355,11 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       if (await confirmDiscard(hasChanges())) modal.close(true);
       closing = false;
     };
+    const dialogRequests = new AbortController();
     const modal = createModal({
       parent: root, className: 'card settings-edit', label: title,
       canClose: () => { requestClose(); return false; },
-      onClose: () => { if (editor?.modal === modal) editor = null; onDirtyChange(); },
+      onClose: () => { dialogRequests.abort(); if (editor?.modal === modal) editor = null; onDirtyChange(); },
     });
     function field(path, label, { type = 'text', options, hint, min, max, step } = {}) {
       const keys = path.split('.');
@@ -355,34 +376,48 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       if (step !== undefined) input.step = step;
       if (type === 'number') input.required = true;
       inputs.set(path, { input, type, original, keys });
-      row(container, label, input, hint);
+      if (type === 'checkbox') row(container, label, input, hint);
+      else paperField(container, label, input, { hint });
       return input;
     }
-    function secret(name) {
-      const label = secretLabels[name], box = el('div', 'settings-secret');
-      const action = select([['keep', l("保持")], ['replace', l("替换")], ['clear', l("清空")]]);
-      setAttr(action, 'aria-label', l("{0}操作", { 0: label }));
+    function secret(name, { allowReplace = () => true, visible = () => true } = {}) {
+      const label = secretLabels[name];
       const input = el('input');
-      input.type = 'password'; input.name = name; input.autocomplete = 'new-password'; input.hidden = true;
-      setAttr(input, 'aria-label', l("{0}新值", { 0: label }));
-      action.addEventListener('change', () => {
-        input.hidden = action.value !== 'replace'; input.required = !input.hidden;
-        if (input.hidden) input.value = '';
-        else input.focus();
+      input.id = `settings-secret-${name}`; input.type = 'password'; input.name = name; input.autocomplete = 'new-password';
+      let clearing = false;
+      const configured = () => snapshot.secrets?.[name]?.configured === true;
+      const action = button('', 'ghost settings-text-action paper-field-action', () => {
+        clearing = !clearing;
+        input.value = '';
+        update();
+        changed();
       });
-      const status = el('span', 'sub');
-      const update = () => setText(status, snapshot.secrets?.[name]?.configured ? l("已配置") : l("未配置"));
+      const wrapper = paperField(container, label, input, { action });
+      function update() {
+        wrapper.hidden = !visible();
+        if (!allowReplace()) input.value = '';
+        input.disabled = clearing || !allowReplace();
+        action.hidden = !configured() && !clearing;
+        setText(action, clearing ? l("恢复") : l("清除"));
+        setAttr(action, 'aria-describedby', input.id + '-label');
+        setAttr(input, 'placeholder', clearing ? l("保存后将清除") : configured() ? l("已保存，留空保持不变") :
+          l("输入 {0}", { 0: name === 'embedding_api_key' ? 'API Key' : label }));
+      }
+      wrapper.firstChild.id = input.id + '-label';
+      const operation = () => !input.closest('[hidden]') && clearing ? { action: 'clear' } :
+        !input.closest('[hidden]') && allowReplace() && input.value ? { action: 'replace', value: input.value } : null;
       onRebase.push(update); update();
-      box.append(status, action, input);
-      row(container, label, box); secrets.set(name, { action, input });
+      secrets.set(name, { operation, update });
     }
-    const extra = populate({ container, field, secret, onRebase }) || {};
+    const extra = populate({ container, field, secret, onRebase, dialogRequests }) || {};
     const save = el('button', 'save', target ? l("测试并保存") : l("保存"));
     const cancel = button(l("关闭"), 'ghost settings-text-action', requestClose);
     const address = inputs.get('embedding.base_url');
-    const needsConfirmation = () => confirmEmbedding &&
-      secrets.get('embedding_api_key').action.value === 'replace' &&
-      confirmedOrigin !== (embeddingOrigin(readField(address)) || null);
+    const needsConfirmation = () => {
+      if (!address || secrets.get('embedding_api_key').operation()?.action !== 'replace') return false;
+      const savedOrigin = embeddingOrigin(address.original), origin = embeddingOrigin(readField(address));
+      return (confirmEmbedding || savedOrigin && savedOrigin !== origin) && confirmedOrigin !== (origin || null);
+    };
     const confirmAddress = address ? button('', 'ghost settings-text-action settings-confirm-address', () => {
       confirmedOrigin = embeddingOrigin(readField(address));
       if (addressError) { addressError = false; error.hidden = true; }
@@ -400,20 +435,27 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       if (confirmedOrigin !== origin) confirmedOrigin = '';
       const required = needsConfirmation();
       confirmAddress.hidden = !required || !origin;
-      extra.confirmationRequired?.(required);
       setText(confirmAddress, l("确认向 {0} 发送密钥", { 0: origin }));
     }
-    const changed = () => {
-      revision++; onDirtyChange();
+    const hasChanges = () => [...inputs.values()].some(field => !field.input.closest('[hidden]') && !same(field.original, readField(field))) ||
+      [...secrets.values()].some(secret => secret.operation()) || !!extra.hasChanges?.();
+    const update = () => {
       updateConfirmation();
+      extra.update?.(hasChanges());
       if (target === 'embedding') {
-        const enabled = inputs.get('embedding.enabled').input.checked && secrets.get('embedding_api_key').action.value !== 'clear';
+        const enabled = inputs.get('embedding.enabled').input.checked && secrets.get('embedding_api_key').operation()?.action !== 'clear';
         setText(save, enabled ? l("测试并保存") : l("保存"));
       } else if (target in channels) {
-        const primary = channels[target][1], operation = secrets.get(primary).action.value;
-        setText(save, operation === 'replace' || operation === 'keep' && snapshot.secrets[primary]?.configured ?
+        const primary = channels[target][1], operation = secrets.get(primary).operation()?.action;
+        setText(save, operation === 'replace' || !operation && snapshot.secrets[primary]?.configured ?
           l("测试并保存") : l("保存"));
       }
+    };
+    const changed = () => {
+      revision++;
+      for (const field of secrets.values()) field.update();
+      update();
+      onDirtyChange();
     };
     container.addEventListener('input', changed);
     container.addEventListener('change', changed);
@@ -432,15 +474,16 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         }
         const draft = {}, operations = {};
         for (const field of inputs.values()) {
+          if (field.input.closest('[hidden]')) continue;
           const value = readField(field);
           if (same(field.original, value)) continue;
           const [group, key] = field.keys;
           if (key) (draft[group] ||= {})[key] = value;
           else draft[group] = value;
         }
-        for (const [name, { action, input }] of secrets) {
-          if (action.disabled || action.value === 'keep') continue;
-          operations[name] = action.value === 'replace' ? { action: 'replace', value: input.value } : { action: 'clear' };
+        for (const [name, secret] of secrets) {
+          const operation = secret.operation();
+          if (operation) operations[name] = operation;
         }
         addressError = false;
         extra.read?.(draft);
@@ -464,9 +507,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       }
     });
     editor = {
-      modal, error, reload: reloadButton, save,
-      hasChanges: () => [...inputs.values()].some(field => !same(field.original, readField(field))) ||
-        [...secrets.values()].some(({ action }) => action.value !== 'keep') || !!extra.hasChanges?.(),
+      modal, error, reload: reloadButton, save, hasChanges, update,
       rebase() {
         const before = address && embeddingOrigin(readField(address));
         for (const field of inputs.values()) {
@@ -492,7 +533,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   }
 
   function editEmbedding() {
-    editDialog(l("向量模型"), ({ container, field, secret, onRebase }) => {
+    editDialog(l("向量模型"), ({ container, field, secret, onRebase, dialogRequests }) => {
       field('embedding.enabled', l("启用 Embedding"), { type: 'checkbox' });
       const protocol = field('embedding.protocol', l("接口协议"), {
         options: [['dashscope', 'DashScope'], ['openai-compatible', l("OpenAI 兼容 Embedding")]],
@@ -501,43 +542,58 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       field('embedding.model', l("模型名称"));
       secret('embedding_api_key');
       const advanced = el('details', 'settings-advanced');
-      advanced.append(el('summary', '', l("高级参数"))); container.append(advanced);
+      const summary = el('summary', '', l("高级参数"));
+      summary.append(icon('M6 9l6 6 6-6'));
+      const advancedFields = el('div', 'paper-form-stack');
+      advanced.append(summary, advancedFields);
       for (const [key, label, min, max, step] of [
         ['dimensions', l("向量维度"), 1, 16384], ['timeout_seconds', l("请求超时（秒）"), 1, 120, 'any'],
         ['max_concurrency', l("并发数"), 1, 8], ['max_retries', l("重试次数"), 0, 3], ['batch_size', l("批量大小"), 1, 20],
-      ]) advanced.append(field(`embedding.${key}`, label, { type: 'number', min, max, step }).closest('.settings-row'));
+      ]) advancedFields.append(field(`embedding.${key}`, label, { type: 'number', min, max, step }).closest('.paper-field'));
       const send = field('embedding.send_dimensions', l("发送维度参数"), { type: 'checkbox',
         hint: l("让模型按你填写的维度生成向量。模型只支持固定维度时可以关闭。") });
       const instruction = field('embedding.query_instruction', l("查询指令"), { type: 'textarea',
         hint: l("在搜索词前加一句任务提示，帮助模型理解你想找什么。") });
-      advanced.append(send.closest('.settings-row'), instruction.closest('.settings-row'));
+      advancedFields.append(send.closest('.settings-row'), instruction.closest('.paper-field'));
       const update = () => {
         const generic = protocol.value === 'openai-compatible';
         send.closest('.settings-row').hidden = !generic;
-        instruction.closest('.settings-row').hidden = generic;
+        instruction.closest('.paper-field').hidden = generic;
       };
       protocol.addEventListener('change', update); onRebase.push(update); update();
-      let check;
-      if (snapshot.settings.embedding.enabled) {
-        check = button(l("检查 Embedding 连接"), 'ghost settings-text-action', async () => {
-          const ticket = snapshot.version;
-          check.disabled = true;
-          try {
-            const result = await requestWhile(lifecycle, '/models/embedding/check', { method: 'POST', body: { version: ticket } });
-            if (check.isConnected && snapshot.version === result.version) snackbar(l("连接正常，{0} 毫秒", { 0: result.duration_ms }));
-          } catch (err) {
-            if (check.isConnected) {
-              if (err.code === 'SETTINGS_CONFLICT') markConflict();
-              else failure(editor.error, err);
-            }
-          } finally {
-            check.disabled = false;
-          }
-        });
-        container.append(check);
+      let checking = false, checkRevision = 0;
+      const connection = el('div', 'settings-connection-check'), result = el('p', 'sub');
+      result.setAttribute('role', 'status');
+      const check = button(l("检查 Embedding 连接"), 'ghost settings-text-action', async () => {
+        if (check.disabled || connection.hidden) return;
+        const ticket = snapshot.version, stamp = ++checkRevision;
+        checking = true; check.disabled = true;
+        result.classList.remove('error'); setText(result, '');
+        const active = () => !dialogRequests.signal.aborted && stamp === checkRevision;
+        try {
+          const data = await requestWhile(dialogRequests, '/models/embedding/check', { method: 'POST', body: { version: ticket } });
+          if (!active()) return;
+          if (data.version !== ticket) throw { code: 'SETTINGS_CONFLICT' };
+          if (data.status !== 'ok' || !Number.isSafeInteger(data.duration_ms) || data.duration_ms < 0) throw { code: 'MODEL_CHECK_PROTOCOL' };
+          setText(result, l("连接正常（{0} ms）", { 0: data.duration_ms }));
+        } catch (err) {
+          if (!active()) return;
+          if (err.code === 'SETTINGS_CONFLICT') markConflict();
+          result.classList.add('error'); failure(result, err);
+        } finally {
+          checking = false;
+          check.disabled = conflict;
+        }
+      });
+      connection.append(check, result);
+      container.append(connection, advanced);
+      function updateCheck(dirty) {
+        connection.hidden = !snapshot.settings.embedding.enabled || dirty;
+        check.disabled = checking || conflict;
+        if (connection.hidden) { checkRevision++; setText(result, ''); }
       }
       return {
-        confirmationRequired(required) { if (check) check.hidden = required; },
+        update: updateCheck,
         read(draft) {
           if (!draft.embedding) return;
           const embedding = draft.embedding, generic = protocol.value === 'openai-compatible';
@@ -560,22 +616,25 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
 
   function editTimes() {
     editDialog(l("推送时段"), ({ container }) => {
-      const list = el('div', 'settings-time-list');
+      const list = el('div', 'paper-form-stack');
       const read = () => [...list.querySelectorAll('input')].map(input => input.value);
       const update = () => {
         const rows = [...list.children];
         rows.forEach((line, index) => {
-          setAttr(line.firstChild, 'aria-label', l("推送时段 {0}", { 0: index + 1 }));
+          setText(line.firstChild, l("推送时段 {0}", { 0: index + 1 }));
           line.lastChild.disabled = rows.length === 1;
         });
         add.disabled = rows.length >= 24;
         container.dispatchEvent(new Event('input'));
       };
+      let nextTime = 0;
       const append = value => {
-        const line = el('div', 'settings-time'), input = el('input');
+        const input = el('input');
+        input.id = `settings-time-${++nextTime}`;
         input.type = 'time'; input.required = true; input.value = value;
-        line.append(input, button(l("移除"), 'ghost settings-text-action', () => { line.remove(); update(); }));
-        list.append(line); update();
+        const remove = button(l("移除"), 'ghost settings-text-action paper-field-action', () => { line.remove(); update(); });
+        const line = paperField(list, '', input, { action: remove });
+        update();
       };
       const add = button(l("添加时段"), 'ghost settings-text-action', () => append(''));
       let original = snapshot.settings.notifications.times;
@@ -603,14 +662,10 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
 
   function editChannel(target) {
     editDialog(channels[target][0], ({ container, field, secret, onRebase }) => {
-      function conditional(trigger, predicate, populate) {
-        const anchor = container.lastChild;
-        populate();
-        const block = el('div'); container.append(block);
-        while (anchor.nextSibling !== block) block.append(anchor.nextSibling);
+      function conditional(trigger, predicate, control) {
+        const wrapper = control.closest('.paper-field');
         const update = () => {
-          block.hidden = !predicate();
-          for (const control of block.querySelectorAll('input,select')) control.disabled = block.hidden;
+          wrapper.hidden = control.disabled = !predicate();
         };
         trigger.addEventListener('change', update); onRebase.push(update); update();
       }
@@ -630,15 +685,15 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         field('channel.user_open_id', l("用户 Open ID"), {
           hint: l("私人应用可留空以绑定首个私聊，支持随时私聊速记与查回顾。多人应用请指定用户。"),
         });
-        conditional(mode, () => mode.value === 'callback', () => {
-          secret('verification_token'); secret('encrypt_key');
-        });
+        const callback = () => mode.value === 'callback';
+        secret('verification_token', { visible: callback });
+        secret('encrypt_key', { visible: callback });
       } else {
         secret('webhook_url'); secret('webhook_secret');
         const images = field('channel.webhook_images', l("推送图片"), { type: 'checkbox' });
-        conditional(images, () => images.checked || snapshot.secrets.webhook_app_secret?.configured, () => {
-          field('channel.webhook_app_id', 'Webhook App ID'); secret('webhook_app_secret');
-        });
+        conditional(images, () => images.checked, field('channel.webhook_app_id', 'Webhook App ID'));
+        secret('webhook_app_secret', { allowReplace: () => images.checked,
+          visible: () => images.checked || snapshot.secrets.webhook_app_secret?.configured });
       }
     }, { target });
   }

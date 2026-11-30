@@ -201,7 +201,7 @@ private fun NoteCardScaffold(
             val enlarged = density.fontScale > 1f
             val dateHeight = if (enlarged) Modifier.heightIn(min = scaledLineHeight) else Modifier.height(16.dp)
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.Top) {
-                Box(Modifier.weight(1f).padding(top = 10.dp).then(dateHeight).testTag("note_card_date")
+                Box(Modifier.weight(1f).padding(top = 14.dp).then(dateHeight).testTag("note_card_date")
                     .semantics(mergeDescendants = true) {},
                     contentAlignment = Alignment.CenterStart) {
                     Text(date, modifier = Modifier.fillMaxWidth(),
@@ -271,15 +271,12 @@ fun WebNoteMenu(strings: Strings, actions: List<NoteMenuAction>, tag: String = "
     val leaveWriting = LocalLeaveWriting.current
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) {
+        LightIconButton(WebIcon.More, strings.text("更多操作", "More actions"), onClick = {
             if (!open) leaveWriting()
             open = !open
-        }.testTag(tag).semantics {
+        }, modifier = Modifier.testTag(tag).semantics {
             stateDescription = if (open) strings.text("已展开", "Expanded") else strings.text("已收起", "Closed")
-        }, contentAlignment = Alignment.TopCenter) {
-            WebIcon(WebIcon.More, strings.text("更多操作", "More actions"), Modifier.padding(top = 10.dp).size(16.dp),
-                tint = MoeriseColors.FieldBorder)
-        }
+        }, showFeedback = !open, glyphSize = 16.dp, tint = MoeriseColors.FieldBorder)
         DropdownMenu(expanded = open, onDismissRequest = { open = false },
             modifier = Modifier.platformTestTags()) {
             actions.forEach { action ->

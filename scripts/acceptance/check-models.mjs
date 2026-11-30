@@ -214,8 +214,7 @@ try {
   };
   const fillEmbedding = async (model, key) => {
     await field('embedding.enabled').check(); await field('embedding.base_url').fill(modelURL); await field('embedding.model').fill(model);
-    await page.getByRole('combobox', { name: 'Embedding API Key操作', exact: true }).selectOption('replace');
-    await page.getByLabel('Embedding API Key新值', { exact: true }).fill(key);
+    await editor.getByLabel('Embedding API Key', { exact: true }).fill(key);
   };
   await check('模型关闭时的真实笔记、搜索和浏览器登录', async () => {
     await api('POST', '/session', { username, password });
@@ -250,7 +249,7 @@ try {
     fixture.failure = 401;
     await edit();
     await page.getByRole('button', { name: '检查 Embedding 连接', exact: true }).click();
-    await editor.getByRole('alert').filter({ hasText: '密钥被拒绝' }).waitFor();
+    await editor.locator('.settings-connection-check').getByRole('status').filter({ hasText: '密钥被拒绝' }).waitFor();
     assert.equal((await page.locator('#settings-page').textContent()).includes(embeddingKey), false);
     const status = await models();
     const error = await api('POST', '/models/embedding/check', { version: status.version }, 503);
@@ -267,7 +266,7 @@ try {
     await settingPage();
     await edit();
     await page.getByRole('button', { name: '检查 Embedding 连接', exact: true }).click();
-    await editor.locator('.snackbar').filter({ hasText: '连接正常' }).waitFor();
+    await editor.locator('.settings-connection-check').getByRole('status').filter({ hasText: '连接正常' }).waitFor();
     await editor.getByRole('button', { name: '关闭', exact: true }).click();
   });
   await check('增量编辑复用未变片段与通用语义查询', async () => {
@@ -304,7 +303,7 @@ try {
   await check('Embedding 切换后连接检查正常', async () => {
     await edit();
     await page.getByRole('button', { name: '检查 Embedding 连接', exact: true }).click();
-    await editor.locator('.snackbar').filter({ hasText: '连接正常' }).waitFor();
+    await editor.locator('.settings-connection-check').getByRole('status').filter({ hasText: '连接正常' }).waitFor();
     await editor.getByRole('button', { name: '关闭', exact: true }).click();
   });
   await check('索引重建保留设置、密钥与真实浏览器会话', async () => {
