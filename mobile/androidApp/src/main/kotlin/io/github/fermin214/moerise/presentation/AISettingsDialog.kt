@@ -14,7 +14,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.domain.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -37,8 +36,9 @@ private fun AIActions(content: @Composable RowScope.() -> Unit) =
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = content)
 
 @Composable
-private fun AIConfirm(title: String, action: String, strings: Strings, close: () -> Unit, apply: () -> Unit) {
+private fun AIConfirm(title: String, action: String, strings: Strings, close: () -> Unit, message: String? = null, apply: () -> Unit) {
     LocalDataSheet(title, close) {
+        message?.let { AISecondary(it) }
         AIActions {
             TextButton(close) { Text(strings.text("取消", "Cancel")) }
             TextButton({ close(); apply() }, colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger)) {
@@ -49,13 +49,14 @@ private fun AIConfirm(title: String, action: String, strings: Strings, close: ()
 }
 
 @Composable
-internal fun AITokensDialog(client: CoreClient, strings: Strings, close: () -> Unit) {
+internal fun AITokensDialog(lists: SettingsLists, strings: Strings, close: () -> Unit) {
+    val client = lists.client
     val scope = rememberCoroutineScope()
     val labels = aiScopes(strings)
-    var tokens by remember(client) { mutableStateOf<List<AIToken>?>(null) }
+    val tokens by lists.tokens.state.collectAsState()
     var editing by remember { mutableStateOf(false) }
     var secret by remember { mutableStateOf<String?>(null) }
-    var revoke by remember { mutableStateOf<AIToken?>(null) }
+    var deleting by remember { mutableStateOf<AIToken?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun run(action: suspend () -> Unit) {
@@ -70,25 +71,32 @@ internal fun AITokensDialog(client: CoreClient, strings: Strings, close: () -> U
             } finally { busy = false }
         }
     }
-    LaunchedEffect(client) { run { tokens = client.aiTokens() } }
-    LocalDataSheet(strings.text("访问令牌", "Access tokens"), { if (!busy) close() }) {
+    LaunchedEffect(lists) {
+        try { lists.tokens.refresh() }
+        catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            error = errorCode(failure)
+        }
+    }
+    LocalDataSheet(strings.text("访问令牌", "Access tokens"), { if (!busy) close() }, minHeight = 272.dp) {
+        if (tokens == null && error == null) LocalDataLoading(strings)
         if (tokens?.isEmpty() == true) AISecondary(strings.text("暂无访问令牌。", "No access tokens."))
         tokens.orEmpty().forEachIndexed { index, token ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (index > 0) HorizontalDivider(color = MoeriseColors.Line)
-                Text(token.name)
+                Row(Modifier.fillMaxWidth().testTag("ai_token_row"), verticalAlignment = Alignment.CenterVertically) {
+                    Text(token.name, Modifier.weight(1f))
+                    TextButton({ deleting = token }, enabled = !busy, modifier = Modifier.testTag("ai_token_delete"),
+                        contentPadding = PaddingValues(start = 12.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger)) {
+                        Text(strings.text("删除", "Delete"))
+                    }
+                }
                 AISecondary(token.scopes.mapNotNull(labels::get).joinToString(" · "))
                 token.lastUsedAt?.let {
                     val time = displayServiceTime(it, ZoneId.systemDefault().id)
                     AISecondary(strings.text("最近使用：$time", "Last used: $time"))
                 } ?: AISecondary(strings.text("尚未使用", "Never used"))
-                if (token.revokedAt != null) AISecondary(strings.text("已吊销", "Revoked"))
-                else AIActions {
-                    TextButton({ revoke = token }, enabled = !busy,
-                        colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger)) {
-                        Text(strings.text("吊销", "Revoke"))
-                    }
-                }
             }
         }
         if (!editing) error?.let { Text(settingsMessage(it, strings), color = MoeriseColors.Danger) }
@@ -99,15 +107,25 @@ internal fun AITokensDialog(client: CoreClient, strings: Strings, close: () -> U
     }
     if (editing) CreateAITokenSheet(strings, labels, busy, error, { if (!busy) editing = false }) { name, scopes ->
         run {
-            secret = client.createAIToken(name, scopes)
-            editing = false
-            tokens = client.aiTokens()
+            lists.tokens.change { cached ->
+                secret = client.createAIToken(name, scopes)
+                editing = false
+                cached
+            }
         }
     }
     secret?.let { token -> AITokenSecret(token, strings) { secret = null } }
-    revoke?.let { token ->
-        AIConfirm(strings.text("吊销这个令牌？", "Revoke this token?"), strings.text("吊销", "Revoke"), strings,
-            { revoke = null }) { run { client.revokeAIToken(token.id); tokens = client.aiTokens() } }
+    deleting?.let { token ->
+        AIConfirm(strings.text("删除这个令牌？", "Delete this token?"), strings.text("删除", "Delete"), strings,
+            { deleting = null }, strings.text("删除后，使用此令牌的客户端将立即失去访问权限。",
+                "Clients using this token will lose access immediately.")) {
+            run {
+                lists.tokens.change { cached ->
+                    client.revokeAIToken(token.id)
+                    cached?.filterNot { it.id == token.id }
+                }
+            }
+        }
     }
 }
 
@@ -166,10 +184,13 @@ private fun AITokenSecret(token: String, strings: Strings, close: () -> Unit) {
 }
 
 @Composable
-internal fun AIRevisionsDialog(client: CoreClient, strings: Strings, onChange: () -> Unit, close: () -> Unit) {
+internal fun AIRevisionsDialog(lists: SettingsLists, strings: Strings, onChange: () -> Unit, close: () -> Unit) {
+    val client = lists.client
     val scope = rememberCoroutineScope()
-    var revisions by remember(client) { mutableStateOf<List<AIRevision>?>(null) }
-    var next by remember { mutableLongStateOf(0) }
+    val firstPage by lists.revisions.state.collectAsState()
+    var extra by remember(firstPage) { mutableStateOf<AIRevisions?>(null) }
+    val revisions = firstPage?.revisions.orEmpty() + extra?.revisions.orEmpty()
+    val next = extra?.nextBefore ?: firstPage?.nextBefore ?: 0L
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<AIRollbackResult?>(null) }
@@ -188,25 +209,42 @@ internal fun AIRevisionsDialog(client: CoreClient, strings: Strings, onChange: (
             } finally { busy = false }
         }
     }
-    suspend fun load(before: Long = 0) {
-        val page = client.aiRevisions(before)
-        revisions = if (before > 0) revisions.orEmpty() + page.revisions else page.revisions
-        next = page.nextBefore
+    suspend fun loadMore() {
+        val page = client.aiRevisions(next)
+        extra = page.copy(revisions = (extra?.revisions.orEmpty() + page.revisions).distinctBy { it.id })
     }
     fun rollback(input: AIRollback) = run {
-        val report = client.rollbackAI(input)
-        result = report
-        resultTitles = revisions.orEmpty().associate { it.id to it.title.ifBlank { it.name } }
-        retry = if (report.skippedModified.isEmpty()) null else input.copy(forceConflicts = true,
-            confirmedConflicts = report.skippedModified.map { AIConflictVersion(it.id, it.sourceHash) })
-        if (report.rolledBack.isNotEmpty()) onChange()
-        load()
+        lists.revisions.change { cached ->
+            val report = client.rollbackAI(input)
+            result = report
+            resultTitles = revisions.associate { it.id to it.title.ifBlank { it.name } }
+            retry = if (report.skippedModified.isEmpty()) null else input.copy(forceConflicts = true,
+                confirmedConflicts = report.skippedModified.map { AIConflictVersion(it.id, it.sourceHash) })
+            extra = null
+            if (report.rolledBack.isEmpty()) cached
+            else {
+                onChange()
+                val boundaries = report.rolledBack.groupBy { it.name }.mapValues { (_, changes) -> changes.minOf { it.id } }
+                val rolledBackAt = java.time.Instant.now().toString()
+                cached?.copy(revisions = cached.revisions.map { item ->
+                    if (item.rolledBackAt == null && boundaries[item.name]?.let { item.id >= it } == true)
+                        item.copy(rolledBackAt = rolledBackAt) else item
+                })
+            }
+        }
     }
-    LaunchedEffect(client) { run { load() } }
-    LocalDataSheet(strings.text("AI 修改记录", "AI changes"), { if (!busy) close() }) {
-        if (revisions?.isEmpty() == true && result == null) AISecondary(strings.text("暂无 AI 修改。", "No AI changes."))
+    LaunchedEffect(lists) {
+        try { lists.revisions.refresh() }
+        catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            error = errorCode(failure)
+        }
+    }
+    LocalDataSheet(strings.text("AI 修改记录", "AI changes"), { if (!busy) close() }, minHeight = 272.dp) {
+        if (firstPage == null && error == null) LocalDataLoading(strings)
+        if (firstPage != null && revisions.isEmpty() && result == null) AISecondary(strings.text("暂无 AI 修改。", "No AI changes."))
         result?.let { report ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("ai_rollback_result")) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("ai_rollback_result")) {
                 val (done, deleted, modified) = report
                 Text(strings.text("已回滚 ${done.size} 条，已删除 ${deleted.size} 条，有冲突 ${modified.size} 条。",
                     "Rolled back: ${done.size}. Deleted: ${deleted.size}. Conflicts: ${modified.size}."))
@@ -215,40 +253,54 @@ internal fun AIRevisionsDialog(client: CoreClient, strings: Strings, onChange: (
                         resultTitles[it.id] ?: it.name.ifBlank { "#${it.id}" }
                     })
                 }
-                if (retry != null) TextButton({ confirm = true }, enabled = !busy,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger)) {
+                if (retry != null) Button({ confirm = true }, enabled = !busy,
+                    modifier = Modifier.align(Alignment.End).testTag("ai_overwrite_conflicts"),
+                    colors = ButtonDefaults.buttonColors(containerColor = MoeriseColors.Danger, contentColor = MoeriseColors.OnDanger)) {
                     Text(strings.text("覆盖冲突", "Overwrite conflicts"))
                 }
             }
         }
-        val shownBatches = mutableSetOf<Pair<String, String>>()
-        revisions.orEmpty().forEachIndexed { index, item ->
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val latest = revisions.filter { it.rolledBackAt == null }.distinctBy { it.name }.associate { it.name to it.id }
+        val groups = revisions.groupBy { Triple(it.actorId, it.batchId, if (it.batchId.isEmpty()) it.id else 0L) }
+        groups.values.forEachIndexed { index, group ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (index > 0) HorizontalDivider(color = MoeriseColors.Line)
-                Text(item.title.ifBlank { item.name })
-                val operation = when (item.operation) {
-                    "create" -> strings.text("创建", "Create")
-                    "organize" -> strings.text("整理", "Organize")
-                    else -> strings.text("编辑", "Edit")
+                val first = group.first()
+                if (first.batchId.isNotEmpty()) Row(Modifier.fillMaxWidth().testTag("ai_batch_header"),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(first.actorName)
+                        AISecondary(strings.text("批次：${first.batchId}", "Batch: ${first.batchId}"))
+                    }
+                    if (group.any { it.rolledBackAt == null }) {
+                        TextButton({ rollback(AIRollback(actorId = first.actorId, batchId = first.batchId,
+                            knownRevisionIds = group.map { it.id })) }, enabled = !busy) { Text(strings.text("整批回滚", "Roll back batch")) }
+                    }
                 }
-                AISecondary("${item.actorName} · $operation · ${displayServiceTime(item.createdAt, ZoneId.systemDefault().id)}")
-                if (item.batchId.isNotEmpty()) AISecondary(strings.text("批次：${item.batchId}", "Batch: ${item.batchId}"))
-                if (item.reason.isNotEmpty()) AISecondary(item.reason)
-                if (item.rolledBackAt != null) AISecondary(strings.text("已回滚", "Rolled back"))
-                else AIActions {
-                    TextButton({ rollback(AIRollback(revisionId = item.id)) }, enabled = !busy) { Text(strings.text("回滚", "Roll back")) }
-                    if (item.batchId.isNotEmpty() && shownBatches.add(item.actorId to item.batchId)) {
-                        TextButton({
-                            val ids = revisions.orEmpty().filter { it.actorId == item.actorId && it.batchId == item.batchId }.map { it.id }
-                            rollback(AIRollback(actorId = item.actorId, batchId = item.batchId, knownRevisionIds = ids))
-                        }, enabled = !busy) { Text(strings.text("整批回滚", "Roll back batch")) }
+                group.forEach { item ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(item.title.ifBlank { item.name })
+                            val operation = when (item.operation) {
+                                "create" -> strings.text("创建", "Create")
+                                "organize" -> strings.text("整理", "Organize")
+                                else -> strings.text("编辑", "Edit")
+                            }
+                            val time = displayServiceTime(item.createdAt, ZoneId.systemDefault().id)
+                            AISecondary(if (item.batchId.isEmpty()) "${item.actorName} · $operation · $time" else "$operation · $time")
+                            if (item.reason.isNotEmpty()) AISecondary(item.reason)
+                            if (item.rolledBackAt != null) AISecondary(strings.text("已回滚", "Rolled back"))
+                        }
+                        if (latest[item.name] == item.id) TextButton({ rollback(AIRollback(revisionId = item.id)) }, enabled = !busy) {
+                            Text(strings.text("回滚", "Roll back"))
+                        }
                     }
                 }
             }
         }
         error?.let { Text(settingsMessage(it, strings), color = MoeriseColors.Danger) }
         AIActions {
-            if (next > 0) TextButton({ run { load(next) } }, enabled = !busy) { Text(strings.text("加载更多", "Load more")) }
+            if (next > 0) TextButton({ run { loadMore() } }, enabled = !busy) { Text(strings.text("加载更多", "Load more")) }
             TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
         }
     }

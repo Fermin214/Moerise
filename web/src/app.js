@@ -3,12 +3,14 @@ import { Draft, readAttachments } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
 import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, attachmentURL, rasterImage } from './routes.js';
 import { el, button } from './dom.js';
-import { validNote, observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
+import { validNote, observeFoldedBodies, renderNoteCard, renderReadingCard, resizeWritingField } from './notes.js';
 import { createTimeline, readTimeline, storeTimelineSnapshot } from './timeline.js';
 import { createClient, validIdentity, sessionOwner } from './client.js';
 import { closeMenus } from './menus.js';
 import { bindSearchInput } from './search-input.js';
 import { createLeaveGuard } from './leave-guard.js';
+import { createModal } from './modal.js';
+import { passwordVisibility } from './forms.js';
 import { createRouter } from './router.js';
 import { clearMedia } from './media.js';
 import { initShell } from './shell.js';
@@ -20,6 +22,7 @@ import { serviceDate, nextServiceDay, timelineTime } from './timeline-time.js';
 import { initTheme } from './theme.js';
 
 const $ = id => document.getElementById(id);
+const authEyes = ['password', 'setup-token', 'setup-password'].map(id => passwordVisibility($(id)));
 const logoutKey = 'moerise.logout-pending';
 let logoutCSRF = null;
 try { logoutCSRF = sessionStorage.getItem(logoutKey); } catch {}
@@ -94,9 +97,9 @@ const client = createClient({
 });
 const { request, sessionRequest } = client;
 let capabilitiesRequest;
-function readCapabilities() {
+function readCapabilities(timeout) {
   if (!capabilitiesRequest) {
-    const pending = request('/capabilities').catch(error => {
+    const pending = request('/capabilities', { timeout }).catch(error => {
       if (capabilitiesRequest === pending) capabilitiesRequest = null;
       throw error;
     });
@@ -110,12 +113,17 @@ const discoveryCard = (note, className, bottomTags = true) => renderReadingCard(
   onTag: tag => navigate(timelineURL('/', { tags: [tag] })),
 });
 const pageDirty = () => settingsPage?.hasChanges();
+const dirtyEditor = () => [...editors.values()].some(editor => editor.hasChanges());
 const leaveGuard = createLeaveGuard(() => !!identity && (pageDirty() || draft.locked || readingFiles ||
-  !!draft.content.trim() || !!draft.attachments.length || [...editors.values()].some(editor => editor.hasChanges())));
+  !!draft.content.trim() || !!draft.attachments.length || dirtyEditor()));
 const router = createRouter({
-  isDirty: pageDirty, confirmLeave: () => leaveGuard.confirm(),
+  isDirty: () => pageDirty() || dirtyEditor(), confirmLeave: () => leaveGuard.confirm(),
   beforeNavigate: (writeHistory = true) => { shell.closeNavigation(); searchInput.cancel(); rememberView(writeHistory); },
-  onChange: kind => { if (identity) showRoute({ focus: kind !== 'filter', returning: kind === 'return' }); },
+  onChange: kind => {
+    if (!identity) return;
+    for (const editor of editors.values()) editor.discard();
+    showRoute({ focus: kind !== 'filter', returning: kind === 'return' });
+  },
 });
 
 function showError(element, err) {
@@ -156,11 +164,11 @@ function updateStargazing(enabled = identity?.stargazing_enabled !== false) {
   }
 }
 function clearDrafts() {
-  for (const editor of editors.values()) editor.draft.clear();
+  for (const editor of editors.values()) editor.discard();
   editors.clear(); pendingWrites.clear(); failures.clear(); draft.clear();
   draftOwner = null;
 }
-function hidePrivate({ resume = false } = {}) {
+function hidePrivate({ resume = false, probing = false } = {}) {
   shell.reset();
   clearTimeout(savedEcho);
   $('composer-status').classList.remove('shown'); setText($('composer-status'), '');
@@ -174,10 +182,12 @@ function hidePrivate({ resume = false } = {}) {
     for (const editor of editors.values()) editor.suspend();
   } else clearDrafts();
   $('app').hidden = $('workspace').hidden = true;
-  $('auth').hidden = false;
+  $('auth').hidden = probing;
+  $('retry-session').hidden = true;
   for (const id of ['notes', 'tags', 'filters', 'calendar', 'draft-attachments']) $(id).replaceChildren();
   sidebarTagState = sidebarCalendarKey = '';
   for (const id of ['content', 'q', 'attachment-input', 'username', 'password']) $(id).value = '';
+  for (const update of authEyes) update(true);
   for (const id of ['save-error', 'list-error', 'sidebar-error']) showError($(id), null);
   $('empty').hidden = $('account').hidden = true;
   setText($('account-name'), setText($('calendar-title'), ''));
@@ -209,6 +219,7 @@ function authControls({ busy = false, login = true, setup = false } = {}) {
   $('retry-logout').hidden = !logoutCSRF || busy;
   for (const id of ['username', 'password']) $(id).disabled = busy;
   $('auth').querySelector('[data-language]').disabled = busy;
+  for (const update of authEyes) update();
   monitorLoginAutofill();
 }
 function expire(err, resume = true) {
@@ -308,8 +319,9 @@ function setSidebarTagScope(path) {
     sidebarTagSequence++;
     const host = $('tags');
     sidebarCommits.delete(host);
-    host.replaceChildren();
     sidebarTagState = state;
+    const cached = sidebarTags.get(state)?.data;
+    if (Array.isArray(cached?.tags)) renderTags(cached.tags, sidebarTagContext().values.tags);
   }
   return state;
 }
@@ -342,15 +354,16 @@ async function enter(value, restored = false) {
   $('auth').hidden = true;
   $('app').hidden = $('workspace').hidden = false;
   $('password').value = '';
+  for (const update of authEyes) update(true);
   monitorLoginAutofill();
   setText($('account-name'), identity.user.display_name?.trim() || identity.user.name.replace(/^users\//, ''));
   $('account').hidden = false;
   refreshServiceDay(); month = serviceDay.slice(0, 7);
   $('content').value = draft.content;
-  for (const editor of editors.values()) editor.update();
   updateComposer();
   connectPrivacy(identity, sessionRequest, restored && location.pathname === '/' ? performance.now() : null, readCapabilities);
   await showRoute();
+  if (identity) for (const editor of editors.values()) editor.show();
 }
 async function restore() {
   if (logoutCSRF) {
@@ -358,17 +371,23 @@ async function restore() {
     return logout();
   }
   const generation = invalidate();
-  hidePrivate(); authControls({ busy: true, login: false }); showError($('auth-error'), null);
+  hidePrivate({ probing: true }); authControls({ busy: true, login: false }); showError($('auth-error'), null);
   try {
-    const value = await request('/session');
+    const value = await request('/session', { timeout: 8_000 });
     stale(generation); authControls();
     await enter(value, true);
   } catch (err) {
     if (generation !== epoch || err.name === 'AbortError') return;
-    let capabilities;
-    try { capabilities = await readCapabilities(); }
-    catch (error) { if (error.name === 'AbortError') return; }
+    let capabilities, failure = err;
+    if (err.status === 401 || err.status === 503) {
+      try { capabilities = await readCapabilities(4_000); }
+      catch (error) {
+        if (error.name === 'AbortError') return;
+        failure = error;
+      }
+    }
     if (generation !== epoch) return;
+    $('auth').hidden = false;
     if (capabilities?.setup_required) {
       authControls({ setup: true });
       return;
@@ -378,8 +397,10 @@ async function restore() {
       showError($('auth-error'), { code: 'MIGRATING_FROM_MEMOS' });
       return;
     }
-    authControls();
-    showError($('auth-error'), err.status === 401 ? null : err);
+    const needsRetry = failure.status !== 401;
+    authControls({ login: !needsRetry });
+    showError($('auth-error'), needsRetry ? failure : null);
+    $('retry-session').hidden = !needsRetry;
   }
 }
 $('setup-form').addEventListener('submit', async event => {
@@ -532,6 +553,7 @@ function sidebarData(cache, key, path, owner) {
     entry.promise = request(path, { controller: entry.controller }).then(data => {
       entry.controller = null;
       entry.loadedAt = Date.now();
+      entry.data = data;
       return data;
     }).catch(err => {
       if (cache.get(key) === entry) cache.delete(key);
@@ -552,8 +574,9 @@ function schedulePreload() {
   preloadTimer = setTimeout(async () => {
     const owner = preloadController = new AbortController();
     try {
-      await loadSidebar(owner);
-      if (owner.signal.aborted || document.hidden) return;
+      await Promise.all([loadSidebar(owner), readTags('ARCHIVED', owner).catch(error => {
+        if (error.status === 401) throw error;
+      })]);
       if (owner.signal.aborted || document.hidden || mapSnapshot || identity?.stargazing_enabled === false) return;
       const started = performance.now();
       const snapshot = await request('/map', { controller: owner, maxBytes: 8 * 1024 * 1024 }).then(value => {
@@ -692,8 +715,6 @@ function changeMonth(delta) {
   loadSidebar();
 }
 function renderNote(note, detail = false) {
-  const editor = editors.get(note.name);
-  if (editor) return editor.form;
   const actions = [
     [l("编辑"), () => startEdit(note), ''],
     ...(!detail ? [[l("打开笔记"), () => openNote(note), '']] : []),
@@ -718,31 +739,19 @@ function renderList(items, entering) {
   const list = $('notes'), names = new Set(items.map(note => note.name));
   const positions = entering ? motionPositions(list.children) : null;
   cardObserver.disconnect();
-  const focusedEditor = list.contains(document.activeElement) ? document.activeElement.closest('form.editor') : null;
   const existing = new Map([...list.children].map(node => [node.dataset.name, node]));
   for (const [name, node] of existing) if (!names.has(name)) node.remove();
   let cursor = list.firstElementChild;
   for (const note of items) {
     const previous = existing.get(note.name);
-    const node = editors.get(note.name)?.form ||
-      (previous?.matches('article') && previous.dataset.sourceHash === note.source_hash ? previous : renderNote(note, notePath.test(location.pathname)));
-    if (node !== cursor) {
-      if (node.parentNode === list && node === focusedEditor) {
-        // 移动周围卡片，保持编辑表单连接，避免输入失焦。
-        const after = node.nextSibling;
-        while (cursor && cursor !== node) {
-          const next = cursor.nextElementSibling;
-          list.insertBefore(cursor, after); cursor = next;
-        }
-      } else list.insertBefore(node, cursor);
-    }
+    const node = previous?.dataset.sourceHash === note.source_hash ? previous : renderNote(note, notePath.test(location.pathname));
+    if (node !== cursor) list.insertBefore(node, cursor);
     if (previous && previous !== node) previous.remove();
     cursor = node.nextElementSibling;
   }
   if (isTimeline()) {
     const width = Math.round(list.getBoundingClientRect().width);
     [...list.children].forEach((card, index) => {
-      if (card.matches('.editor')) return;
       const height = noteSizes.get(`${card.dataset.name}:${card.dataset.sourceHash}:${width}`);
       if (index >= 6 && height && card.getBoundingClientRect().top >= innerHeight) {
         card.style.containIntrinsicBlockSize = `auto ${height}px`; card.classList.add('timeline-deferred');
@@ -770,9 +779,6 @@ function replaceCard(note) {
     if (card === next) return;
     card.replaceWith(next);
     observeFoldedBodies($('notes'));
-    if (card.matches('.editor') !== next.matches('.editor')) animateMotion(next, [
-      { transform: 'scale(.99)', opacity: .7 }, { transform: 'none', opacity: 1 },
-    ]);
   }
 }
 function appendNoteError(card, note, err) {
@@ -783,10 +789,18 @@ function appendNoteError(card, note, err) {
 }
 async function publishNoteWrite(note, updated) {
   const { name } = note;
-  editors.get(name)?.draft.clear(); editors.delete(name); pendingWrites.delete(name); failures.delete(name);
+  const editor = editors.get(name);
+  pendingWrites.delete(name); failures.delete(name);
+  editor?.discard();
   syncStatus.clear(name);
   leaveGuard.update(); dirtySnapshots();
-  if (updated) replaceCard(updated);
+  if (updated) {
+    replaceCard(updated);
+    if (editor && document.activeElement === document.body) {
+      [...$('notes').children].find(card => card.dataset.name === name)
+        ?.querySelector('.more, .note-actions button')?.focus({ preventScroll: true });
+    }
+  }
   sidebarChanged(note, updated);
   if (timeline) await timeline.update(name, updated);
   else if (location.pathname === `/notes/${noteID(name)}`) {
@@ -810,6 +824,7 @@ async function refreshNote(note, { missingOnly = false } = {}) {
   } catch (err) {
     if (!current()) return;
     if (unconfirmedDelete && err.status === 404 && err.code === 'SOURCE_NOT_FOUND') await publishNoteWrite(note, null);
+    else if (err.status !== 401 && editors.has(name)) editors.get(name).showFailure(err);
     else if (!missingOnly || err.status === 401) handleFailure($('list-error'), err);
   } finally {
     if (noteRefreshes.get(name) === attempt) noteRefreshes.delete(name);
@@ -891,33 +906,45 @@ function selectedFiles(box, model, locked, update) {
   });
 }
 function startEdit(note) {
-  if (pendingWrites.has(note.name)) return;
   const existing = editors.get(note.name);
-  if (existing) { existing.text.focus(); return; }
+  if (existing) { existing.show(); return; }
+  if (pendingWrites.has(note.name)) return;
   const model = new Draft(); model.content = note.content;
   const removed = new Set();
-  let reading = false, readSequence = 0;
-  const form = el('form', 'card composer editing editor');
+  let modal, reading = false, closing = false, readSequence = 0;
+  const form = el('form', 'composer editor');
   form.dataset.name = note.name; setAttr(form, 'aria-label', l("编辑笔记"));
-  const text = el('textarea'); text.value = note.content; text.rows = notePath.test(location.pathname) ? 5 : 3;
+  const text = el('textarea'); text.value = note.content; text.rows = 3; text.autofocus = true;
   setAttr(text, 'aria-label', l("编辑笔记内容"));
   setAttr(text, 'placeholder', l("此刻……"));
   const retained = el('div', 'attachment-list'), added = el('div', 'attachment-list');
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions'), input = el('input', 'sr');
   input.type = 'file'; input.multiple = true; input.tabIndex = -1;
   const add = button('+', 'btn', () => input.click()); setAttr(add, 'aria-label', l("添加附件"));
-  const cancel = button(l("取消"), 'secondary', () => {
-    if (pendingWrites.get(note.name)?.busy) return;
-    readSequence++; model.clear(); editors.delete(note.name);
-    if (!pendingWrites.has(note.name)) {
-      failures.delete(note.name);
-      syncStatus.clear(note.name);
-    }
-    replaceCard(note); leaveGuard.update();
-  });
-  const save = button(l("保存"), 'save', () => form.requestSubmit()); save.append(el('small', '', 'Ctrl ↵'));
+  const cancel = button(l("取消"), 'ghost', requestClose);
+  const save = el('button', 'save'); save.type = 'submit';
+  const saveLabel = el('span', '', l("保存"));
+  save.append(saveLabel, el('small', '', 'Ctrl ↵'));
   const message = el('p', 'error'); message.hidden = true; message.setAttribute('role', 'alert');
-  const refresh = button(l("刷新笔记"), 'ghost', () => refreshNote(note)); refresh.hidden = true;
+  const refresh = button(l("刷新笔记"), 'ghost', async () => {
+    if (closing) return;
+    closing = true;
+    try {
+      if (!(await leaveGuard.confirm(context.hasChanges()))) return;
+    } finally { closing = false; }
+    if (modal) await refreshNote(note);
+  });
+  refresh.hidden = true;
+  async function requestClose() {
+    if (closing || pendingWrites.get(note.name)?.busy) return;
+    closing = true;
+    try {
+      if (await leaveGuard.confirm(context.hasChanges()) && modal) {
+        context.discard();
+        if (pendingWrites.has(note.name)) replaceCard(note);
+      }
+    } finally { closing = false; }
+  }
   function update() {
     const busy = !!pendingWrites.get(note.name)?.busy;
     text.readOnly = model.locked || busy;
@@ -926,33 +953,60 @@ function startEdit(note) {
     refresh.disabled = busy;
     save.disabled = busy || reading || (!model.locked && !model.content.trim() && !model.attachments.length && !(note.attachments || []).some(item => !removed.has(item.name)));
     form.setAttribute('aria-busy', String(busy || reading));
+    resizeWritingField(text);
     leaveGuard.update();
-    selectedFiles(added, model, () => model.locked || reading, update);
+    selectedFiles(added, model, () => model.locked || reading, changed);
     retained.replaceChildren();
     for (const item of note.attachments || []) {
       if (removed.has(item.name)) continue;
       const row = el('span', 'attachment', item.filename || l("附件"));
-      const remove = button('×', 'dlink', () => { if (!model.locked && !busy) { removed.add(item.name); update(); } });
+      const remove = button('×', 'dlink', () => { if (!model.locked && !busy) { removed.add(item.name); changed(); } });
       setAttr(remove, 'aria-label', l("移除附件 {0}", { 0: item.filename || l("附件") })); remove.disabled = model.locked || busy;
       row.append(remove); retained.append(row);
     }
   }
+  function changed() {
+    noteRefreshes.delete(note.name);
+    update();
+  }
   const context = {
-    draft: model, form, text, update,
+    draft: model, update, resize: () => resizeWritingField(text),
     hasChanges: () => model.locked || reading || model.content !== note.content || !!model.attachments.length || !!removed.size,
-    suspend() { readSequence++; reading = false; update(); },
-    showFailure(err) { showError(message, err); refresh.hidden = false; },
+    suspend() {
+      readSequence++; reading = false;
+      modal?.destroy(); modal = null;
+    },
+    discard() {
+      context.suspend(); model.clear(); editors.delete(note.name);
+      noteRefreshes.delete(note.name);
+      if (!pendingWrites.has(note.name)) {
+        failures.delete(note.name); syncStatus.clear(note.name);
+      }
+      leaveGuard.update();
+    },
+    show() {
+      if (modal) { text.focus(); return; }
+      modal = createModal({ parent: document.body, className: 'note-edit-dialog', label: l("编辑笔记"),
+        canClose: () => { requestClose(); return false; } });
+      modal.dialog.append(el('h2', '', l("编辑笔记")), form);
+      modal.show(); update();
+      if (failures.has(note.name)) context.showFailure(failures.get(note.name));
+      text.setSelectionRange(text.value.length, text.value.length);
+    },
+    showFailure(err) {
+      showError(message, err); refresh.hidden = false;
+      setText(saveLabel, model.locked ? l("重试原提交") : l("保存"));
+    },
   };
   editors.set(note.name, context);
-  text.addEventListener('input', () => { model.content = text.value; update(); });
+  text.addEventListener('input', () => { model.content = text.value; changed(); });
   text.addEventListener('keydown', event => {
     if (event.isComposing) return;
-    if (event.key === 'Escape') { event.preventDefault(); if (!cancel.disabled) cancel.click(); }
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!save.disabled) form.requestSubmit(); }
   });
   input.addEventListener('change', async () => {
     const generation = epoch, sequence = ++readSequence, files = [...input.files]; input.value = '';
-    reading = true; update();
+    reading = true; changed();
     try {
       const attachments = await readAttachments(files, model.attachments);
       stale(generation);
@@ -974,8 +1028,8 @@ function startEdit(note) {
     showError(message, null); performWrite(note);
   });
   bar.append(add, input, actions); actions.append(cancel, save);
-  form.append(text, retained, added, bar, message, refresh);
-  update(); replaceCard(note); text.focus(); text.setSelectionRange(text.value.length, text.value.length);
+  form.append(text, retained, added, message, refresh, bar);
+  context.show();
 }
 function startFromNote(note) {
   navigate(`/walk?${new URLSearchParams({ name: note.name })}`);
@@ -1014,6 +1068,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
   $('notes').hidden = $('page-end').hidden = ['/settings', '/review', '/walk', '/map'].includes(location.pathname);
   for (const id of ['back', 'view-title', 'capability', 'empty', 'list-retry', 'filters', 'load-more']) $(id).hidden = true;
   showError($('list-error'), null); $('composer').hidden = location.pathname !== '/';
+  resizeWritingField($('content'));
   const detail = notePath.exec(location.pathname);
   const title = detail ? l("笔记") : pages.get(location.pathname) || l("页面不存在");
   setText(document.querySelector('title'), () => `${resolveText(title)} - Moerise`);
@@ -1094,10 +1149,11 @@ async function showRoute({ focus = false, returning = false } = {}) {
   } else if (location.pathname === '/settings') {
     setText($('view-title'), l("设置")); $('view-title').hidden = false;
     window.scrollTo(0, 0);
-    const account = settingsAccount = el('section', 'card settings-card settings-account');
+    const account = settingsAccount = el('div', 'settings-account');
     account.id = 'settings-account';
     const signOut = button(l("退出登录"), 'ghost settings-sign-out', logout); signOut.id = 'logout';
-    account.append(el('span', '', $('account-name').textContent), signOut);
+    const owner = el('span', '', $('account-name').textContent); owner.id = 'android-owner';
+    account.append(owner, signOut);
     $('workspace').append(account);
     const module = await routeModule(() => import('./settings.js'), generation, sequence);
     if (!module) return;
@@ -1129,6 +1185,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
   }
 }
 function updateComposer() {
+  resizeWritingField($('content'));
   $('save').disabled = saving || readingFiles || !identity || (!draft.locked && !draft.content.trim() && !draft.attachments.length);
   $('content').readOnly = saving || draft.locked;
   $('add-attachment').disabled = $('attachment-input').disabled = saving || readingFiles || draft.locked;
@@ -1257,6 +1314,11 @@ $('back').addEventListener('click', () => {
   else navigate(safeFrom(new URLSearchParams(location.search).get('from')));
 });
 $('retry-logout').addEventListener('click', logout);
+$('retry-session').addEventListener('click', restore);
+window.addEventListener('resize', () => {
+  resizeWritingField($('content'));
+  for (const editor of editors.values()) editor.resize();
+});
 document.addEventListener('click', event => {
   const link = event.target.closest('a[data-route]');
   if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) {

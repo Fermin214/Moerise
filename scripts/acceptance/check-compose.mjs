@@ -124,7 +124,19 @@ try {
       await page.locator('#username').fill(username);
       await page.locator('#password').fill(password);
       await page.locator('#login').click();
+      const welcome = page.getByRole('dialog', { name: '欢迎使用 Moerise' });
+      const privacySwitch = welcome.getByRole('switch');
+      assert.equal(await privacySwitch.isChecked(), false);
+      assert.ok(await privacySwitch.evaluate(node => node.offsetWidth / node.offsetHeight > 1.4));
+      await welcome.getByRole('button', { name: '进入 Moerise' }).click();
       await page.getByText('Compose 本地真源', { exact: false }).first().waitFor();
+      const nativeCard = page.locator('#notes article').filter({ hasText: 'Compose 本地真源' }).first();
+      await nativeCard.getByRole('button', { name: '更多操作' }).click();
+      await nativeCard.getByRole('menuitem', { name: '编辑' }).click();
+      const editor = page.getByRole('dialog', { name: '编辑笔记' });
+      await editor.getByRole('textbox', { name: '编辑笔记内容' }).waitFor();
+      assert.equal(await page.locator('#notes form').count(), 0);
+      await editor.getByRole('button', { name: '取消' }).click();
       await page.goto(origin + '/settings');
       await page.getByRole('button', { name: '导入与导出' }).click();
       const download = page.waitForEvent('download');
@@ -183,9 +195,9 @@ try {
       await revisions.getByRole('button', { name: '关闭' }).click();
       await page.getByRole('button', { name: '访问令牌' }).click();
       await tokens.getByText('最近使用：', { exact: false }).waitFor();
-      await tokens.getByRole('button', { name: '吊销', exact: true }).click();
-      await page.getByRole('dialog', { name: '吊销这个令牌？' }).getByRole('button', { name: '吊销' }).click();
-      await tokens.getByText('已吊销', { exact: false }).waitFor();
+      await tokens.getByRole('button', { name: '删除', exact: true }).click();
+      await page.getByRole('dialog', { name: '删除这个令牌？' }).getByRole('button', { name: '删除' }).click();
+      await tokens.getByText('暂无访问令牌。').waitFor();
       await mcp(aiToken, 'create_note', { idempotency_key: 'revoked', content: 'revoked' }, 401);
     } finally { await browser.close(); }
   }

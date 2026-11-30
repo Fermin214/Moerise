@@ -466,6 +466,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     suspend fun readCachedSnapshot(key: String, kind: String): CachedSnapshotEntity? = db.dao().cachedSnapshot(key, kind)
     suspend fun putCachedSnapshot(key: String, kind: String, body: String, fetchedAt: Long = epochMillis()) =
         db.dao().putCachedSnapshot(CachedSnapshotEntity(key, kind, body, fetchedAt))
+    suspend fun deleteCachedSnapshot(key: String, kind: String) = db.dao().deleteCachedSnapshot(key, kind)
 
     private suspend fun updateSnapshot(key: String, remote: Note) {
         val previous = snapshot(key)?.notes ?: emptyList()

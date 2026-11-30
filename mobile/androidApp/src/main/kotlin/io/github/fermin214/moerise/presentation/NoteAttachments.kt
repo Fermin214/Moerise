@@ -41,9 +41,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
-internal fun JsonObject.isImageAttachment() = this["type"]?.jsonPrimitive?.content?.startsWith("image/") == true
+internal fun JsonObject.isImageAttachment() = (this["type"] as? JsonPrimitive)?.contentOrNull?.startsWith("image/") == true
 
 @Composable
 fun NoteAttachments(note: Note, core: CoreClient?, strings: Strings) {
@@ -51,10 +53,10 @@ fun NoteAttachments(note: Note, core: CoreClient?, strings: Strings) {
     val (images, other) = note.attachments.partition(JsonObject::isImageAttachment)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (images.size == 1) ProtectedAttachmentImage(note, images.single(), core, strings,
-            Modifier.align(Alignment.CenterHorizontally))
+            Modifier.align(Alignment.Start).testTag("note_single_image"))
         if (images.size > 1) {
             val columns = if (images.size == 2) 2 else 3
-            Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 360.dp).fillMaxWidth(),
+            Column(Modifier.align(Alignment.Start).widthIn(max = 360.dp).fillMaxWidth().testTag("note_image_grid"),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 images.chunked(columns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -101,7 +103,7 @@ internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreCl
                     if (image.retryable) TextButton(onClick = { result = null; retry++ }) { Text(strings.text("重试", "Retry")) }
                 }
             }
-            is ProtectedImageResult.Loaded -> BoxWithConstraints(width.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            is ProtectedImageResult.Loaded -> BoxWithConstraints(width.fillMaxWidth(), contentAlignment = Alignment.TopStart) {
                 val bitmap = image.bitmap
                 val ratio = bitmap.width.toFloat() / bitmap.height
                 if (onRatio != null) SideEffect { onRatio(ratio) }

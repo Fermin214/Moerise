@@ -2,6 +2,7 @@ import { el, button, icon } from './dom.js';
 import { l, setText, setAttr, resolveText, languagePreference, setLanguage, locale } from './i18n.js';
 import { setTheme, themePreference } from './theme.js';
 import { createModal } from './modal.js';
+import { passwordVisibility } from './forms.js';
 import { privacySettings } from './privacy.js';
 import { snackbar } from './snackbar.js';
 import { openDataDialog, openPasswordDialog, openTrashDialog } from './settings-data.js';
@@ -396,10 +397,12 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         changed();
       });
       const wrapper = paperField(container, label, input, { action });
+      const updateVisibility = passwordVisibility(input, { onlyWhenFilled: true });
       function update() {
         wrapper.hidden = !visible();
         if (!allowReplace()) input.value = '';
         input.disabled = clearing || !allowReplace();
+        updateVisibility();
         action.hidden = !configured() && !clearing;
         setText(action, clearing ? l("恢复") : l("清除"));
         setAttr(action, 'aria-describedby', input.id + '-label');
@@ -841,7 +844,10 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     general.append(ai);
     summary(ai, l("访问令牌"), () => '', () => openData(openTokensDialog));
     summary(ai, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
-    summary(general, l("修改密码"), () => '', () => openData(openPasswordDialog));
+    const accountGroup = account.parentElement;
+    summary(accountGroup, l("修改密码"), () => '', () => openData(openPasswordDialog));
+    accountGroup.append(account);
+    general.append(accountGroup);
 
     const search = section('search', l("检索与观星"));
     const embeddingStatus = summary(search, l("向量模型"), () => snapshot.settings.embedding.enabled ?
@@ -912,7 +918,6 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     refreshView();
     root.replaceChildren(form);
     selectTab(currentTab);
-    general.append(account);
   }
 
   async function reloadSettings() {
@@ -955,7 +960,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         pageError = el('p', 'error sub');
         pageError.setAttribute('role', 'alert');
         reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
-        root.replaceChildren(pageError, reload);
+        root.replaceChildren(pageError, reload, account.parentElement);
       }
       failure(editor?.error || pageError, err);
     } finally {
@@ -972,7 +977,9 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       currentTab = 'general';
       account = accountSection;
       root = el('div', 'settings-page'); root.id = 'settings-page';
-      root.append(el('p', 'sub', l("正在加载设置…"))); container.append(root);
+      const accountGroup = el('div', 'settings-data-group');
+      accountGroup.append(el('h3', '', l("账号")), account);
+      root.append(el('p', 'sub', l("正在加载设置…")), accountGroup); container.append(root);
       document.addEventListener('visibilitychange', () => document.hidden ? stopPoll() : refresh(), { signal: lifecycle.signal });
       if (pending) await queue;
       if (!owner.signal.aborted) return reloadSettings();

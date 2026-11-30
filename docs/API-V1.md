@@ -87,7 +87,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 ## 二、外部开放接口 (`/api/ext/v1`)
 
-外部接口使用 `Authorization: Bearer <令牌>`。支持配置中的静态令牌和本人在「通用 → 数据与 AI」创建的动态令牌。没有静态令牌且没有未吊销的动态令牌时，`/api/ext/v1` 与 `/mcp` 返回 `404`；启用后未认证返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
+外部接口使用 `Authorization: Bearer <令牌>`。支持配置中的静态令牌和本人在「通用 → 数据与 AI」创建的动态令牌。没有静态令牌且没有有效动态令牌时，`/api/ext/v1` 与 `/mcp` 返回 `404`；启用后未认证返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
 
 | 方法 | 路径 | 所需 Scope | 功能说明 |
 | --- | --- | --- | --- |
@@ -104,7 +104,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/ext/v1/jobs/{job_id}` | `sync:read` | 查看已有同步任务。 |
 | `POST` | `/api/ext/v1/discovery/walk` | `notes:read` | 提交起点及路径，执行只读语义漫步。 |
 
-`sync:read` 只返回状态、计数和任务元数据，不返回笔记内容。列表、检索与相关候选默认只返回 `NORMAL`；以 `include_archived=true` 纳入归档，以 `state=ARCHIVED` 加该开关只查归档。POST 检索在 JSON 中传 `include_archived`。
+`sync:read` 只返回状态、计数和任务元数据。列表、检索与相关候选默认只返回 `NORMAL`。列表可用 `state=ARCHIVED` 只查归档，或用 `include_archived=true` 查询全部状态。显式使用 `state=ALL` 仍需开启该开关。检索与相关候选也通过该开关纳入归档，单查归档时同时传 `state=ARCHIVED`。POST 检索在 JSON 中传 `include_archived`。
 
 ---
 
@@ -115,11 +115,11 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使各类 AI 工具能够安全检索知识库。
 
-- **传输方式**：`/mcp` 使用无会话 Streamable HTTP，返回 JSON；调用方需携带 Bearer Token。`tools/list` 仅列出该令牌授权的工具，直接调用未授权工具返回 JSON-RPC 错误。
+- **传输方式**：`/mcp` 使用无会话 Streamable HTTP 并返回 JSON。通过反向代理访问时可保留公网 `Host`。调用方需携带 Bearer 令牌，已认证的跨站浏览器请求返回 `403`。`tools/list` 仅列出该令牌授权的工具，直接调用未授权工具返回 JSON-RPC 错误。
 - **暴露的 MCP 工具**：
   - `semantic_search`：多模式检索笔记，要求 `notes:read`。
   - `get_memo`：通过 `name`（如 `memos/abc123`）获取笔记，要求 `notes:read`。
-  - `list_memos`：分页列出笔记，要求 `notes:read`。
+  - `list_memos`：分页列出笔记，要求 `notes:read`。归档参数与 REST 列表一致。
   - `get_related_memos`：查找相关笔记，要求 `notes:read`。
   - `semantic_walk`：随机开始或沿语义候选前进，要求 `notes:read`。
   - `note_timeline`：按 `query` 检索并均分时间区间，取每桶排名最高的一条笔记。可选 `from`（含）、`until`（不含，均为 UTC 日期）、`buckets`（默认 6，范围 1–12）。未指定的边界取全部命中的最早或最晚创建时间；空桶返回 `sample: null`。
@@ -139,13 +139,13 @@ Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使�
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| `GET` | `/ai/tokens` | 列出动态令牌、权限、最近使用与吊销时间，不提供明文。 |
+| `GET` | `/ai/tokens` | 列出有效动态令牌的名称、权限和最近使用时间。 |
 | `POST` | `/ai/tokens` | 接收 `name`、`scopes`，在创建响应中一次性返回 `token`。 |
-| `DELETE` | `/ai/tokens/{token_id}` | 即时吊销动态令牌。 |
+| `DELETE` | `/ai/tokens/{token_id}` | 删除动态令牌，使用该令牌的客户端立即失去访问权限。 |
 | `GET` | `/ai/revisions` | 按新增倒序列出 AI 修改，支持 `before` 游标。 |
 | `POST` | `/ai/revisions/rollback` | 用 `revision_id` 回滚一条，或 `actor_id` + `batch_id` 倒序回滚一批。 |
 
-回滚创建会将笔记移入回收站，其他修订恢复写前快照。结果按 `rolled_back`、`skipped_deleted` 和 `skipped_modified` 列出修订。批量请求可附上界面已知的 `known_revision_ids`，用于识别查看记录后被永久删除的项目；服务端不保留已清除的修订。覆盖后续修改须显式传入 `force_conflicts: true`，并在 `confirmed_conflicts` 中提交用户已确认的 `{id, source_hash}`（取自 `skipped_modified`）。强制重试只处理确认清单里的修订，校验笔记在请求开始时仍是确认的版本，再按历史哈希衔接同一笔记的连续修订。
+回滚创建会将笔记移入回收站，其他修订恢复写前快照。成功回滚后，同一笔记从目标修订起的所有较新 AI 修订一并标记已回滚。结果按 `rolled_back`、`skipped_deleted` 和 `skipped_modified` 列出请求中实际应用的修订与仍需处理的项目。批量请求可附上界面已知的 `known_revision_ids`，用于识别查看记录后被永久删除的项目。覆盖后续修改须显式传入 `force_conflicts: true`，并在 `confirmed_conflicts` 中提交用户已确认的 `{id, source_hash}`（取自 `skipped_modified`）。强制重试只处理确认清单里的修订，校验笔记在请求开始时仍是确认的版本，再按历史哈希衔接同一笔记的连续修订。
 
 ## 四、请求与失败处理
 

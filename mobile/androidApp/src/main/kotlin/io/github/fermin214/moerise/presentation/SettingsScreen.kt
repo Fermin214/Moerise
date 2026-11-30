@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +56,8 @@ fun SettingsScreen(
     val themeError by mobile.session.themeError.collectAsState()
     val sync by mobile.sync.state.collectAsState()
     val connection by mobile.session.state.collectAsState()
+    val client = mobile.session.core
+    val lists = mobile.settingsLists()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var editor by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
@@ -69,8 +70,11 @@ fun SettingsScreen(
         if (controller.dirty()) discard = true else editor = null
     }
 
-    LaunchedEffect(controller) { controller.load() }
+    LaunchedEffect(controller, client) { controller.load() }
     LaunchedEffect(controller, tab) { controller.selectTab(tab) }
+    LaunchedEffect(lists, tab, connection.connected) {
+        if (tab == 0 && connection.connected) lists?.prewarm()
+    }
     LaunchedEffect(state.status) {
         if (state.status in setOf("SETTINGS_SAVED", "SETTINGS_UNCHANGED")) editor = null
     }
@@ -200,9 +204,10 @@ fun SettingsScreen(
             }
         }
     }
-    val active = mobile.session.core
-    if (active != null) dataDialog?.let { target ->
-        LocalDataDialog(target, active, strings, mobile::synchronize) { dataDialog = null }
+    if (lists != null) dataDialog?.let { target ->
+        key(lists, target) {
+            LocalDataDialog(target, lists, strings, { mobile.refreshSettingsNotes(lists) }) { dataDialog = null }
+        }
     }
     editor?.let { target ->
         val title = when (target) {
@@ -715,10 +720,9 @@ private fun SettingsSecret(
     val clearing = edit?.action == "clear"
     val configured = state.snapshot.settingsObject("secrets").settingsObject(name).settingsBoolean("configured")
     val inputLabel = if (name == "embedding_api_key") "API Key" else label
-    PaperTextField(edit?.value.orEmpty(), { controller.secret(name, if (it.isEmpty()) "keep" else "replace", it) },
+    PaperPasswordField(edit?.value.orEmpty(), { controller.secret(name, if (it.isEmpty()) "keep" else "replace", it) },
         label, "settings_secret_${name}_value", enabled = !state.busy && !clearing && allowReplace,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        visualTransformation = PasswordVisualTransformation(),
+        strings = strings, onlyWhenFilled = true,
         placeholder = when {
             clearing -> strings.text("保存后将清除", "Clears on save")
             configured -> strings.text("已保存，留空保持不变", "Saved · leave blank to keep")

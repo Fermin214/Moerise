@@ -119,6 +119,17 @@ test('review keeps complete localized dates, long content, position controls and
   assert.equal(await note.evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
   await page.keyboard.press('ArrowRight');
   await note.filter({ hasText: '末尾文字 1' }).waitFor();
+  await page.waitForFunction(() => {
+    const heading = document.querySelector('.discovery-heading').getBoundingClientRect();
+    const body = document.querySelector('.discovery-note:not([hidden]) .reading-piece').getBoundingClientRect();
+    return Math.abs(heading.left - body.left) < 0.5;
+  });
+  assert.deepEqual(await note.evaluate(node => {
+    const left = selector => document.querySelector(selector).getBoundingClientRect().left;
+    const body = node.querySelector('.reading-piece').getBoundingClientRect().left;
+    return [Math.abs(left('.discovery-heading') - body) < 0.5, Math.abs(left('.discovery-controls') - body) < 0.5,
+      getComputedStyle(node.querySelector('.note-content')).fontSize];
+  }), [true, true, '18px']);
   assert.ok(Math.abs(await note.evaluate(node => {
     const viewport = node.getBoundingClientRect(), piece = node.querySelector('.reading-piece').getBoundingClientRect();
     const style = getComputedStyle(node), top = parseFloat(style.paddingTop), bottom = parseFloat(style.paddingBottom);

@@ -32,7 +32,7 @@ type memoArgs struct {
 }
 
 type listMemosArgs struct {
-	State           string `json:"state,omitempty" jsonschema:"NORMAL (default), ARCHIVED, or ALL; archived states require include_archived"`
+	State           string `json:"state,omitempty" jsonschema:"NORMAL (default), ARCHIVED, or ALL; ALL requires include_archived"`
 	IncludeArchived bool   `json:"include_archived,omitempty"`
 	PageSize        *int   `json:"page_size,omitempty" jsonschema:"Maximum notes per page, default 20, range 1 to 100"`
 	PageToken       string `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a previous notes page"`
@@ -82,7 +82,7 @@ func (a *API) newMCPHandler() http.Handler {
 				})
 			addDomainTool(server, "list_memos", "分页读取本人笔记，默认正常状态；复用笔记 REST 接口的分页游标，不记录阅读。",
 				func(ctx context.Context, args listMemosArgs) (NotePage, error) {
-					state, err := machineNoteState(args.State, args.IncludeArchived)
+					state, err := machineListNoteState(args.State, args.IncludeArchived)
 					if err != nil {
 						return NotePage{}, err
 					}
@@ -150,5 +150,5 @@ func (a *API) newMCPHandler() http.Handler {
 		}
 		return server
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 512 << 10,
-		CrossOriginProtection: http.NewCrossOriginProtection()})
+		DisableLocalhostProtection: true, CrossOriginProtection: http.NewCrossOriginProtection()})
 }

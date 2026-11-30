@@ -290,8 +290,8 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   }
   assert.equal(await page.locator('#settings-panel-general').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
   const logout = page.locator('#settings-account #logout');
-  assert.equal(await logout.evaluate(node => node.offsetWidth === node.parentElement.clientWidth &&
-    getComputedStyle(node).textAlign === 'center'), true);
+  assert.equal(await logout.evaluate(node => node.closest('.settings-data-group').querySelector('h3').textContent === '账号' &&
+    node.getBoundingClientRect().right === node.parentElement.getBoundingClientRect().right), true);
   await tab(page, 'search');
   const model = page.locator('#settings-embedding-status');
   assert.equal(await model.innerText(), 'qwen3.7-text-embedding');
@@ -303,8 +303,16 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   await input.focus();
   assert.deepEqual(await input.evaluate(node => {
     const style = getComputedStyle(node);
-    return [style.borderTopWidth, style.borderBottomWidth, style.boxShadow !== 'none'];
-  }), ['0px', '1px', true]);
+    return [style.borderTopWidth, style.borderBottomWidth, style.boxShadow !== 'none', style.outlineStyle];
+  }), ['0px', '1px', true, 'none']);
+  const apiKey = dialog(page).getByLabel('Embedding API Key', { exact: true });
+  const showKey = dialog(page).getByRole('button', { name: '显示密码' });
+  assert.equal(await showKey.count(), 0);
+  await apiKey.fill('new-key');
+  await showKey.click();
+  assert.equal(await apiKey.getAttribute('type'), 'text');
+  await apiKey.fill('');
+  assert.equal(await showKey.count(), 0);
   await dialog(page).getByRole('button', { name: '关闭' }).click();
   const rebuild = page.locator('#settings-rebuild-map');
   await page.mouse.move(0, 0);
@@ -676,12 +684,16 @@ test('local language and privacy stay local and diagnostics can still be edited 
   state.telemetry = true;
   await login(page, url);
   const welcome = page.getByRole('dialog', { name: '欢迎使用 Moerise' });
-  assert.equal(await welcome.getByRole('switch').isChecked(), false);
+  const welcomeSwitch = welcome.getByRole('switch');
+  const capsule = node => node.offsetWidth / node.offsetHeight > 1.4;
+  assert.equal(await welcomeSwitch.isChecked(), false);
+  assert.equal(await welcomeSwitch.evaluate(capsule), true);
   await page.keyboard.press('Escape');
   await page.locator('#settings-language').selectOption('en');
   await tabs(page).getByRole('tab', { name: 'Privacy' }).click();
   const sharing = page.getByRole('switch', { name: 'Share usage and error statistics' });
   assert.equal(await sharing.isChecked(), false);
+  assert.equal(await sharing.evaluate(capsule), true);
   assert.equal(state.patches.length, 0);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
   await page.context().setOffline(true);
@@ -696,6 +708,70 @@ test('local language and privacy stay local and diagnostics can still be edited 
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /"platform"/);
   assert.equal(state.patches.length, 0);
   assert.equal(state.batches.length, 0);
+});
+
+test('settings management uses primary fills, password visibility and compact rows', async t => {
+  const { page, url } = await fixture(t, { mobile: true });
+  await page.route('**/api/app/v1/ai/tokens', route => route.fulfill({ json: { tokens: [
+    { id: 'one', name: '客户端', scopes: ['notes:read'], last_used_at: '2026-10-30T00:00:00Z' },
+  ] } }));
+  await page.route('**/api/app/v1/trash', route => route.fulfill({ json: { notes: [
+    { name: 'memos/trash', content: '很长的笔记摘要'.repeat(20) },
+  ] } }));
+  await page.route('**/api/app/v1/import/preview?*', route => route.fulfill({ json: {
+    preview_id: 'preview', notes: 1, attachments: 0, conflicts: [], warnings: [],
+  } }));
+  await login(page, url);
+  const assertPrimary = async trigger => assert.equal(await trigger.evaluate(node => {
+    const style = getComputedStyle(node);
+    return ['rgb(47, 93, 98)', 'rgb(37, 75, 79)'].includes(style.backgroundColor) && style.borderTopWidth === '0px';
+  }), true);
+  await edit(page, '修改密码');
+  let sheet = page.getByRole('dialog', { name: '修改密码' });
+  await assertPrimary(sheet.getByRole('button', { name: '修改密码' }));
+  const field = sheet.getByLabel('当前密码', { exact: true });
+  const visibility = sheet.getByRole('button', { name: '显示密码' }).first();
+  await field.fill('test-value');
+  await visibility.click();
+  assert.equal(await field.getAttribute('type'), 'text');
+  assert.equal(await visibility.getAttribute('aria-pressed'), 'true');
+  await visibility.click();
+  assert.equal(await field.getAttribute('type'), 'password');
+  await sheet.getByRole('button', { name: '关闭' }).click();
+
+  await edit(page, '回收站');
+  sheet = page.getByRole('dialog', { name: '回收站' });
+  const restore = await sheet.getByRole('button', { name: '恢复' }).boundingBox();
+  const remove = await sheet.getByRole('button', { name: '永久删除' }).boundingBox();
+  assert.equal(restore.y, remove.y);
+  assert.ok(restore.x < remove.x);
+  await sheet.getByRole('button', { name: '关闭' }).click();
+
+  await edit(page, '访问令牌');
+  sheet = page.getByRole('dialog', { name: '访问令牌' });
+  const create = sheet.getByRole('button', { name: '创建令牌' });
+  await assertPrimary(create);
+  const token = sheet.locator('.settings-token-row');
+  const [title, scopes, lastUsed, deletion] = await token.evaluate(row =>
+    [...row.querySelectorAll('.settings-ai-detail > div, button')].map(node => {
+      const { y, right, height } = node.getBoundingClientRect();
+      return { y, right, height };
+    }));
+  assert.ok(Math.abs(title.y + title.height / 2 - deletion.y - deletion.height / 2) <= 2);
+  assert.ok(title.y < scopes.y && scopes.y < lastUsed.y);
+  await create.click();
+  const createSheet = page.getByRole('dialog', { name: '创建令牌' });
+  await assertPrimary(createSheet.getByRole('button', { name: '创建令牌' }));
+  await createSheet.getByRole('button', { name: '取消' }).click();
+  await sheet.getByRole('button', { name: '关闭' }).click();
+
+  await edit(page, '导入与导出');
+  sheet = page.getByRole('dialog', { name: '导入与导出' });
+  const preview = sheet.getByRole('button', { name: '预览导入' });
+  await assertPrimary(preview);
+  await sheet.locator('input[type=file]').setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture') });
+  await preview.click();
+  await assertPrimary(sheet.getByRole('button', { name: '确认导入' }));
 });
 
 test('leaving settings during a read discards the old response', async t => {

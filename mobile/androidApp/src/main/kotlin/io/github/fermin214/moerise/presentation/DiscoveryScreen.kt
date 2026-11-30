@@ -227,7 +227,10 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
                     if (direction == 0) {
                         if (immersive) finishHint()
                         immersive = !immersive
-                    } else turn(direction)
+                    } else {
+                        immersive = true
+                        turn(direction)
+                    }
                 },
             ) {
                 val metadataAlpha by animateFloatAsState(if (immersive) 0f else 1f, tween(duration), label = "reading metadata")
@@ -361,11 +364,11 @@ private fun ReadingPage(pageKey: String, immersive: Boolean, gestures: Boolean, 
                         } else if (!childPressed && abs(distance.y) <= slop && abs(distance.x) <= slop) {
                             change.consume()
                             val fraction = down.position.x / size.width.coerceAtLeast(1)
-                            tap(when {
-                                fraction > .72f -> 1
-                                immersive && fraction < .28f -> -1
-                                else -> 0
-                            })
+                            when {
+                                fraction > .67f -> tap(1)
+                                fraction >= .33f -> tap(0)
+                                immersive -> tap(-1)
+                            }
                         }
                         return@awaitEachGesture
                     }

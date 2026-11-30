@@ -35,29 +35,43 @@ class ReviewController(
     private val core: () -> CoreClient?, private val account: () -> String?, private val scope: CoroutineScope,
     private val privacy: PrivacyController? = null,
     private val repository: (suspend () -> NoteRepository)? = null,
+    private val preheatImages: suspend (CoreClient, List<Note>) -> Unit = { _, _ -> },
 ) {
     private val mutable = MutableStateFlow(ReviewState())
     val state = mutable.asStateFlow()
     private var visible = false
     private var generation = 0L
     private var request: Job? = null
+    private var images: Job? = null
 
     fun visible(value: Boolean) {
         if (value == visible) return
         visible = value
-        if (value) refresh() else leave()
+        if (value) { warmImages(); refresh() } else leave()
     }
 
     fun clear() { visible = false; leave(); mutable.value = ReviewState() }
-    private fun leave() { ++generation; request?.cancel(); mutable.update { it.copy(loading = false) } }
+    private fun leave() { ++generation; request?.cancel(); images?.cancel(); mutable.update { it.copy(loading = false) } }
 
     fun select(position: Int) {
         val count = state.value.batch?.items?.size ?: return
-        if (position in 0 until count) mutable.update { it.copy(position = position) }
+        if (position in 0 until count && position != state.value.position) {
+            mutable.update { it.copy(position = position) }
+            warmImages()
+        }
     }
     fun next() {
         val count = state.value.batch?.items?.size ?: return
         if (count > 0) select((state.value.position + 1) % count)
+    }
+
+    private fun warmImages() {
+        images?.cancel()
+        val active = core() ?: return
+        val current = state.value
+        val items = current.batch?.items?.takeIf { it.isNotEmpty() } ?: return
+        val notes = List(minOf(3, items.size)) { offset -> items[(current.position + offset) % items.size].note }.filterNotNull()
+        if (notes.isNotEmpty()) images = scope.launch { preheatImages(active, notes) }
     }
 
     private fun validateBatch(batch: ReviewBatch, key: String): ReviewBatch {
@@ -74,7 +88,10 @@ class ReviewController(
         val cached = repo.readCachedSnapshot(key, "review")
         if (cached != null && state.value.batch == null) {
             runCatching { validateBatch(CoreJson.decodeFromString(cached.body), key) }.getOrNull()?.let { batch ->
-                if (key == account()) mutable.update { it.copy(batch = it.batch ?: batch) }
+                if (key == account()) {
+                    mutable.update { it.copy(batch = it.batch ?: batch) }
+                    warmImages()
+                }
             }
         }
         val active = core() ?: return
@@ -87,6 +104,7 @@ class ReviewController(
             repo.putCachedSnapshot(key, "review", response)
             mutable.update { it.copy(batch = batch, position =
                 if (it.batch?.id == batch.id) it.position.coerceAtMost((batch.items.size - 1).coerceAtLeast(0)) else 0) }
+            warmImages()
         }
     }
 
@@ -103,7 +121,10 @@ class ReviewController(
                 if (state.value.batch == null && repo != null) {
                     repo.readCachedSnapshot(key, "review")?.let { cached ->
                         runCatching { validateBatch(CoreJson.decodeFromString(cached.body), key) }.getOrNull()?.let { batch ->
-                            if (stamp == generation && key == account()) mutable.update { it.copy(batch = batch, loading = active != null) }
+                            if (stamp == generation && key == account()) {
+                                mutable.update { it.copy(batch = batch, loading = active != null) }
+                                warmImages()
+                            }
                         }
                     }
                 }
@@ -115,6 +136,7 @@ class ReviewController(
                 mutable.update { it.copy(batch = batch, position =
                     if (it.batch?.id == batch.id) it.position.coerceAtMost((batch.items.size - 1).coerceAtLeast(0)) else 0,
                     loading = false) }
+                warmImages()
                 privacy?.record("review", started = started)
             } catch (error: Exception) {
                 if (key == account()) privacy?.record("review", usageResult(error), started, error = error)
@@ -154,6 +176,7 @@ class WalkController(
     private val repository: (suspend () -> NoteRepository)? = null,
     private val enablePrefetch: Boolean = false,
     private val online: () -> Boolean = { true },
+    private val preheatImages: suspend (CoreClient, List<Note>) -> Unit = { _, _ -> },
 ) {
     private val mutable = MutableStateFlow(WalkState())
     val state = mutable.asStateFlow()
@@ -161,9 +184,11 @@ class WalkController(
     private var generation = 0L
     private var request: Job? = null
     private var embeddingCheck: Job? = null
+    private var images: Job? = null
     private var pendingStart: WalkRequest? = null
     private class Prefetch(val input: WalkRequest, val account: String, val client: CoreClient) {
         var job: Job? = null
+        var images: Job? = null
         var projection: StateFlow<Long>? = null
         var revision: Long? = null
         var adopted = false
@@ -181,6 +206,7 @@ class WalkController(
             resumeOnlineOrLocal()
         } else {
             ++generation; request?.cancel(); invalidatePrefetch()
+            images?.cancel()
             cancelEmbeddingCheck()
             mutable.update {
                 if (!it.loading) it else failed(it, "WALK_INTERRUPTED")
@@ -208,6 +234,7 @@ class WalkController(
     private fun startPath(name: String, note: Note?) {
         ++generation; request?.cancel()
         invalidatePrefetch()
+        images?.cancel()
         pendingStart = WalkRequest(start = true, name = name)
         mutable.update { current ->
             val seed = note?.takeIf { account()?.let(it::belongsTo) == true && it.state == "NORMAL" &&
@@ -216,6 +243,7 @@ class WalkController(
             current.copy(result = seed, history = listOfNotNull(seed), cursor = if (seed == null) -1 else 0,
                 loading = false, error = null, retry = null)
         }
+        state.value.result?.let(::warmImages)
         enterPath()
     }
     private fun resumePath() {
@@ -298,6 +326,7 @@ class WalkController(
         ++generation; request?.cancel(); invalidatePrefetch()
         mutable.update { it.copy(cursor = cursor, result = result, loading = false, error = null, retry = null) }
         if (cursor == state.value.history.lastIndex) prefetch(result)
+        else warmImages(result)
         return true
     }
     fun next(): Boolean {
@@ -329,6 +358,7 @@ class WalkController(
         if (!visible) return
         if (offline) {
             ++generation; request?.cancel()
+            images?.cancel()
             cancelEmbeddingCheck()
             val retry = state.value.retry
             if (retry?.start == true) pendingStart = retry
@@ -378,8 +408,16 @@ class WalkController(
 
     private fun prefetch(result: WalkResult) {
         val note = result.item?.note ?: return
+        warmImages(result)
         if (visible && !result.exhausted && state.value.embeddingEnabled != false)
             schedulePrefetch(WalkRequest(false, note.name, result.path))
+    }
+
+    private fun warmImages(result: WalkResult) {
+        images?.cancel()
+        val active = core() ?: return
+        val note = result.item?.note ?: return
+        if (online()) images = scope.launch { preheatImages(active, listOf(note)) }
     }
 
     private suspend fun fetch(client: CoreClient, input: WalkRequest, key: String, reportFailure: Boolean = true): WalkResult {
@@ -411,6 +449,7 @@ class WalkController(
         if (currentPrefetch(slot.input) !== slot) return
         if (slot.input.start) initial = null else following = null
         slot.job?.cancel()
+        slot.images?.cancel()
     }
 
     private fun schedulePrefetch(input: WalkRequest): Job? {
@@ -424,7 +463,12 @@ class WalkController(
                 slot.revision = slot.projection?.value
                 if (!owns(slot)) return@launch
                 val result = fetch(slot.client, input, slot.account, reportFailure = false)
-                if (owns(slot) && (slot.adopted || result.item != null || result.exhausted)) slot.result = result
+                if (owns(slot) && (slot.adopted || result.item != null || result.exhausted)) {
+                    slot.result = result
+                    result.item?.note?.let { note ->
+                        slot.images = scope.launch { preheatImages(slot.client, listOf(note)) }
+                    }
+                }
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error

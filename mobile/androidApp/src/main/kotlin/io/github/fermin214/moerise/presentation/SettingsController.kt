@@ -2,6 +2,7 @@ package io.github.fermin214.moerise.presentation
 
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.data.CoreJson
+import io.github.fermin214.moerise.data.NoteRepository
 import io.github.fermin214.moerise.domain.CoreException
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.*
@@ -19,6 +20,7 @@ class SettingsController(
     private val onChanged: (JsonObject, JsonObject, Set<String>) -> Unit = { _, _, _ -> },
     private val onFeedback: (String) -> Unit = {},
     private val onSnapshot: (JsonObject) -> Unit = {},
+    private val repository: (suspend () -> NoteRepository)? = null,
 ) {
     private val mutable = MutableStateFlow(SettingsUiState())
     val state = mutable.asStateFlow()
@@ -45,38 +47,105 @@ class SettingsController(
 
     fun reload() = load(true)
 
+    private fun bindSession() {
+        if (owner != account() || client !== core()) {
+            val retained = sessionSnapshot.takeIf { owner == account() }
+            clear()
+            sessionSnapshot = retained
+        }
+        owner = account()
+        client = core()
+    }
+
+    suspend fun prefetch() {
+        if (visible) return
+        bindSession()
+        val active = client ?: return
+        val key = owner ?: return
+        if (!key.startsWith("${active.origin}\u0000")) return
+        try {
+            submitLock.withLock {
+                if (visible || !ownsSession(active, key)) return
+                restoreSnapshot(active, key)
+                if (visible || !ownsSession(active, key)) return
+                val snapshot = SettingsForm.readSnapshot(read(active.api(HttpMethod.Get, "/settings", reportFailure = false)))
+                if (ownsSession(active, key)) acceptSnapshot(active, key, snapshot)
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+        }
+    }
+
+    suspend fun clearCachedSnapshot(key: String) = submitLock.withLock {
+        repository?.invoke()?.deleteCachedSnapshot(key, "settings")
+        Unit
+    }
+
+    private suspend fun restoreSnapshot(active: CoreClient?, key: String) {
+        if (sessionSnapshot != null) return
+        val cached = try {
+            repository?.invoke()?.readCachedSnapshot(key, "settings")?.let { SettingsForm.readSnapshot(read(it.body)) }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            null
+        }
+        if (cached != null && ownsSession(active, key)) sessionSnapshot = cached
+    }
+
+    private suspend fun persistSnapshot(active: CoreClient, key: String, snapshot: JsonObject) {
+        try {
+            val repo = repository?.invoke() ?: return
+            if (ownsSession(active, key)) repo.putCachedSnapshot(key, "settings", snapshot.toString())
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+        }
+    }
+
+    private fun presentSnapshot(snapshot: JsonObject, draft: SettingsUiState? = null): SettingsUiState {
+        val original = draft?.snapshot
+        val oldValues = original?.let(SettingsForm::values).orEmpty()
+        val retained = draft?.values.orEmpty().filter { (path, value) -> value != oldValues[path] }
+        return (draft ?: SettingsUiState()).copy(snapshot = snapshot, values = SettingsForm.values(snapshot) + retained,
+            secrets = draft?.secrets ?: SettingsForm.secretNames.associateWith { SecretEdit() },
+            times = draft?.times?.takeIf { original != null && it != SettingsForm.times(original) } ?: SettingsForm.times(snapshot),
+            loading = false, error = null, conflict = false)
+    }
+
+    private suspend fun acceptSnapshot(active: CoreClient, key: String, snapshot: JsonObject) {
+        val previous = sessionSnapshot
+        sessionSnapshot = snapshot
+        previous?.takeIf { it != snapshot }?.let { onChanged(it, snapshot, emptySet()) }
+        onSnapshot(snapshot)
+        persistSnapshot(active, key, snapshot)
+    }
+
     private fun load(preserveDraft: Boolean) {
-        if (owner != account() || client !== core()) clear()
+        bindSession()
         val draft = state.value.takeIf { preserveDraft && it.snapshot != null }
         val stamp = ++generation
         cancelWork()
         visible = true
-        owner = account()
-        client = core()
         if (draft == null) resetRevisions()
-        mutable.value = draft?.copy(loading = true, error = null, atomicValues = emptyMap()) ?: SettingsUiState(loading = true)
+        mutable.value = draft?.copy(error = null, atomicValues = emptyMap())
+            ?: sessionSnapshot?.let { presentSnapshot(it) } ?: SettingsUiState(loading = true)
         val active = client
         val key = owner
-        if (active == null || key == null || !key.startsWith("${active.origin}\u0000")) {
+        if (key == null || active != null && !key.startsWith("${active.origin}\u0000")) {
             mutable.value = SettingsUiState(error = "ACCOUNT_CHANGED")
             return
         }
         operation = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 submitLock.withLock {
+                    restoreSnapshot(active, key)
+                    if (!owns(stamp, active, key)) return@withLock
+                    if (state.value.snapshot == null) sessionSnapshot?.let { mutable.value = presentSnapshot(it) }
+                    if (active == null) return@withLock
                     val response = read(active.api(HttpMethod.Get, "/settings"))
                     if (!owns(stamp, active, key)) return@withLock
                     val snapshot = SettingsForm.readSnapshot(response)
-                    val previous = sessionSnapshot
-                    sessionSnapshot = snapshot
-                    val values = SettingsForm.values(snapshot)
-                    val oldValues = draft?.snapshot?.let(SettingsForm::values).orEmpty()
-                    val retained = draft?.values.orEmpty().filter { (path, value) -> value != oldValues[path] }
-                    mutable.value = SettingsUiState(snapshot = snapshot, values = values + retained,
-                        secrets = draft?.secrets ?: SettingsForm.secretNames.associateWith { SecretEdit() },
-                        times = draft?.times?.takeIf { it != SettingsForm.times(draft.snapshot!!) } ?: SettingsForm.times(snapshot))
-                    previous?.let { onChanged(it, snapshot, emptySet()) }
-                    onSnapshot(snapshot)
+                    mutable.value = presentSnapshot(snapshot, state.value.takeIf { it.snapshot != null })
+                    acceptSnapshot(active, key, snapshot)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -85,7 +154,7 @@ class SettingsController(
                 if (owns(stamp, active, key)) {
                     operation = null
                     mutable.update { it.copy(loading = false) }
-                    if (state.value.snapshot != null) poll(stamp, active, key)
+                    if (active != null && state.value.snapshot != null) poll(stamp, active, key)
                 }
             }
         }
@@ -319,6 +388,7 @@ class SettingsController(
                         nextDay -> "SETTINGS_SAVED_TOMORROW"
                         else -> "SETTINGS_SAVED"
                     })
+                    persistSnapshot(active, key, saved)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -488,13 +558,13 @@ class SettingsController(
         return state.value.snapshot != null && !state.value.loading
     }
 
-    private fun owns(stamp: Long, active: CoreClient, key: String): Boolean {
+    private fun owns(stamp: Long, active: CoreClient?, key: String): Boolean {
         if (!visible || stamp != generation) return false
         if (key != account() || active !== core()) { clear(); return false }
         return ownsSession(active, key)
     }
 
-    private fun ownsSession(active: CoreClient, key: String) =
+    private fun ownsSession(active: CoreClient?, key: String) =
         owner == key && client === active && key == account() && active === core()
 
     internal fun cancelCheck(group: String) {

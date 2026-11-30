@@ -7,12 +7,15 @@ import org.robolectric.annotation.Config
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.data.CoreJson
 import io.github.fermin214.moerise.data.MemorySecrets
+import io.github.fermin214.moerise.data.NoteRepository
 import io.github.fermin214.moerise.data.SessionCookies
+import io.github.fermin214.moerise.data.testDatabase
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.nio.file.Files
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -170,6 +173,64 @@ class SettingsControllerTest {
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close()
+        }
+    }
+
+    @Test
+    fun settingsReentryAndColdStartPresentAccountSnapshotDuringRefresh() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-settings-cache").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(database)
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val reads = AtomicInteger()
+        val refreshing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/app/v1/session" -> respond(identity)
+                "/api/app/v1/settings" -> {
+                    val count = reads.incrementAndGet()
+                    if (count > 1) {
+                        refreshing.complete(Unit)
+                        release.await()
+                    }
+                    respond(settingsPayload().replace("\"version\":2", "\"version\":${count + 1}"))
+                }
+                else -> error(request.url.encodedPath)
+            }
+        })
+        var owner = key
+        fun controller() = SettingsController({ core }, { owner }, scope, repository = { repo })
+        try {
+            val settings = controller()
+            withContext(dispatcher) { settings.prefetch(); settings.load() }
+            withTimeout(5_000) { refreshing.await() }
+            assertFalse(settings.state.value.loading)
+            assertEquals(2L, SettingsForm.version(settings.state.value.snapshot!!))
+            withContext(dispatcher) {
+                settings.leave()
+                settings.load()
+                assertEquals("Asia/Shanghai", settings.state.value.values["timezone"])
+                settings.clear()
+            }
+            val restarted = controller()
+            withContext(dispatcher) { restarted.load() }
+            withTimeout(5_000) { restarted.state.first { it.snapshot != null } }
+            assertFalse(restarted.state.value.loading)
+            assertEquals("Asia/Shanghai", restarted.state.value.values["timezone"])
+            withContext(dispatcher) {
+                restarted.clear()
+                restarted.clearCachedSnapshot(key)
+                owner = "https://notes.example\u0000two\u0000users/another"
+                restarted.load()
+                assertNull(restarted.state.value.snapshot)
+            }
+            assertNull(repo.readCachedSnapshot(key, "settings"))
+        } finally {
+            release.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close(); dispatcher.close(); database.close(); folder.deleteRecursively()
         }
     }
 

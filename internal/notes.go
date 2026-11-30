@@ -111,6 +111,10 @@ func machineNoteState(state string, includeArchived bool) (string, error) {
 	return "", failure("INVALID_ARGUMENT", "Archived notes require include_archived=true", 422, false)
 }
 
+func machineListNoteState(state string, includeArchived bool) (string, error) {
+	return machineNoteState(state, includeArchived || state == "ARCHIVED")
+}
+
 func parseNoteList(query url.Values, live bool) (NoteList, error) {
 	args := NoteList{State: "NORMAL", PageSize: 20}
 	if live {
@@ -133,7 +137,7 @@ func parseNoteList(query url.Values, live bool) (NoteList, error) {
 		if err != nil {
 			return args, err
 		}
-		args.State, err = machineNoteState(query.Get("state"), archived)
+		args.State, err = machineListNoteState(query.Get("state"), archived)
 		if err != nil {
 			return args, err
 		}

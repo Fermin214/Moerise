@@ -61,6 +61,7 @@ class MobileController(
     private val onQueueChanged: () -> Unit = {},
     initialForeground: Boolean = true,
     installPreferences: InstallPreferences? = null,
+    preheatImages: suspend (CoreClient, List<Note>) -> Unit = { _, _ -> },
 ) {
     val privacy = PrivacyController(installPreferences, session, scope)
     private val editorLock = Mutex()
@@ -92,8 +93,9 @@ class MobileController(
     val sidebar = SearchController({ session.core }, { session.state.value.profile?.accountKey }, scope, filterReads, repository = repository) {
         session.state.value.profile?.timezone ?: "UTC"
     }
-    val review = ReviewController({ session.core }, { session.state.value.profile?.accountKey }, scope, privacy, repository)
-    val walk = WalkController({ session.core }, { session.state.value.profile?.accountKey }, scope, privacy, repository, enablePrefetch = true, online = { session.state.value.connected })
+    val review = ReviewController({ session.core }, { session.state.value.profile?.accountKey }, scope, privacy, repository, preheatImages)
+    val walk = WalkController({ session.core }, { session.state.value.profile?.accountKey }, scope, privacy, repository,
+        enablePrefetch = true, online = { session.state.value.connected }, preheatImages = preheatImages)
     val stars = StarMapController(repository, { session.core }, { session.state.value.profile?.accountKey }, scope, privacy, online = { session.state.value.connected })
     internal val notices = MobileNotices()
     private val mutableNewTimelineKey = MutableStateFlow<String?>(null)
@@ -101,11 +103,22 @@ class MobileController(
     internal fun notice(code: String, undo: (() -> Unit)? = null) {
         notices.offer(MobileNotice(session.state.value.profile?.accountKey, code, undo))
     }
-    val settings = SettingsController({ session.core }, { session.state.value.profile?.accountKey }, scope,
+    val settings = SettingsController({ session.core }, { session.state.value.profile?.accountKey?.takeIf(::accountVisible) }, scope,
         ::settingsChanged, { notice(it) }, onSnapshot = { snapshot ->
             val enabled = snapshot["settings"]?.jsonObject?.get("embedding")?.jsonObject?.get("enabled")?.jsonPrimitive?.boolean
             if (enabled != walk.state.value.embeddingEnabled) walk.configurationChanged(enabled)
-        })
+        }, repository = repository)
+    private var settingsLists: Pair<String, SettingsLists>? = null
+    internal fun settingsLists(): SettingsLists? {
+        val key = session.state.value.profile?.accountKey?.takeIf(::accountVisible) ?: return null
+        val active = session.core ?: return null
+        settingsLists?.let { (owner, lists) -> if (owner == key && lists.client === active) return lists }
+        return SettingsLists(active).also { settingsLists = key to it }
+    }
+    internal fun refreshSettingsNotes(lists: SettingsLists) {
+        synchronize()
+        scope.launch { if (settingsLists()?.let { it === lists } == true) lists.refreshNotes() }
+    }
     val homeNote = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
         onChanged = ::noteChanged)
     val noteActions = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
@@ -150,6 +163,10 @@ class MobileController(
             val progress = stateActions.state.value[name]
             val hit = progress?.hit?.takeIf { progress.action.intent?.undo == true }
             search.replaceNote(note, refresh = inForeground && visiblePage in setOf("home", "archive"), hit = hit)
+        } else {
+            settingsLists?.second?.takeIf { it.trash.state.value != null }?.let { lists ->
+                scope.launch { if (settingsLists() === lists) lists.refreshTrash() }
+            }
         }
     }
     private fun newEditor() = EditorController(repository, { session.core }, scope, editorLock)
@@ -270,8 +287,9 @@ class MobileController(
             var cacheCleanup: Job? = null
             session.state.map { it.profile?.accountKey to it.needsLogin }.distinctUntilChanged().collectLatest { (account, rejected) ->
                 val key = account.takeUnless { rejected }
+                val previous = previousAccount
                 val switched = previousAccount != null && account != null && previousAccount != account
-                previousAccount = account
+                previousAccount = key
                 mutableNewTimelineKey.value = null
                 leaveWriting()
                 filterSource.value = "NORMAL"
@@ -287,10 +305,23 @@ class MobileController(
                 walk.clear()
                 stars.clear()
                 settings.clear()
+                settingsLists = settingsLists?.takeIf { it.first == key && it.second.client === session.core }
                 homeNote.clear()
                 noteActions.clear()
                 stateActions.clear()
-                if (rejected && account != null) cacheCleanup = scope.launch { repository().clearCache(account) }
+                if (previous != null && previous != key || rejected && account != null) {
+                    val pendingCleanup = cacheCleanup
+                    cacheCleanup = scope.launch {
+                        pendingCleanup?.join()
+                        try {
+                            if (previous != null && previous != key) settings.clearCachedSnapshot(previous)
+                            if (rejected && account != null) repository().clearCache(account)
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            notice("LOCAL_WRITE_FAILED")
+                        }
+                    }
+                }
                 closeEditors()
                 if (switched) clearDownloadsAfterSessionChange()
                 if (key == null) restoreEditors(null)
@@ -349,8 +380,11 @@ class MobileController(
                 if (profile == null) return@collectLatest
                 delay(250)
                 try {
-                    review.prefetch()
-                    if (profile.stargazingEnabled) stars.prefetch()
+                    coroutineScope {
+                        launch { settings.prefetch() }
+                        review.prefetch()
+                        if (profile.stargazingEnabled) stars.prefetch()
+                    }
                 } catch (error: Exception) { if (error is CancellationException) throw error }
             }
         }

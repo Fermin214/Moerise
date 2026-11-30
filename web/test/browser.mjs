@@ -183,6 +183,94 @@ async function login(page) {
   await page.locator('#workspace').waitFor({ state: 'visible' });
 }
 
+test('session probing hides login until the result and exposes a retry on network failure', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  await page.route('**/api/app/v1/session', async route => {
+    await gate.promise;
+    await route.continue().catch(() => {});
+  }, { times: 1 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  assert.equal(await page.locator('#auth').isHidden(), true);
+  assert.equal(await page.locator('#app').isHidden(), true);
+  gate.resolve();
+  await page.locator('#app').waitFor();
+  assert.equal(await page.locator('#auth').isHidden(), true);
+
+  await page.route('**/api/app/v1/session', route => route.abort('failed'), { times: 1 });
+  await page.reload();
+  await page.locator('#auth-error').waitFor();
+  await page.locator('#retry-session').click();
+  await page.locator('#app').waitFor();
+  assert.equal(await page.locator('#auth').isHidden(), true);
+});
+
+test('wide paper layout, growing editors and explicit ordered list markers', async t => {
+  const { page, state, url } = await fixture(t, 'zh-CN', { viewport: { width: 1920, height: 1000 } });
+  state.notes.get('n00').content = '1. 甲\n说明一\n2. 乙\n说明二\n3. 丙\n7. 跳号';
+  await page.goto(url); await login(page);
+  const composer = page.locator('#content');
+  const bounds = await composer.boundingBox();
+  assert.equal((await page.locator('#sidebar').boundingBox()).width, 256);
+  assert.ok(Math.abs(bounds.x + bounds.width / 2 - 960) <= 1);
+  await composer.fill('输入草稿\n'.repeat(12));
+  assert.ok((await composer.boundingBox()).height > bounds.height);
+  assert.equal(await composer.evaluate(node => getComputedStyle(node).overscrollBehavior), 'contain');
+  const note = page.locator('article[data-name="memos/n00"]');
+  assert.deepEqual(await note.locator('ol').evaluateAll(lists => lists.map(list => list.start)), [1, 2, 3]);
+  assert.equal(await note.locator('li[value="7"]').innerText(), '跳号');
+  assert.equal(await note.locator('.note-content').evaluate(node => getComputedStyle(node).fontSize), '16px');
+
+  await menu(page, 'n00', '编辑');
+  const editor = page.getByRole('dialog', { name: '编辑笔记' });
+  const field = editor.getByRole('textbox');
+  const dialog = await editor.boundingBox();
+  assert.ok(Math.abs(dialog.x + dialog.width / 2 - 960) <= 1);
+  assert.equal(await page.locator('#notes textarea').count(), 0);
+  assert.equal(await page.getByRole('button', { name: /^保存/ }).count(), 1);
+  assert.equal(await field.evaluate(node => document.activeElement === node && getComputedStyle(node).outlineStyle === 'none'), true);
+  const originalHeight = (await field.boundingBox()).height;
+  await field.fill('长篇正文\n'.repeat(150));
+  assert.deepEqual(await field.evaluate(node => [
+    node.offsetHeight > 400 && node.offsetHeight <= 520,
+    node.scrollHeight > node.clientHeight,
+    getComputedStyle(node).overscrollBehavior,
+  ]), [true, true, 'contain']);
+  assert.ok((await field.boundingBox()).height > originalHeight);
+  await field.press('Escape');
+  await page.getByRole('button', { name: '继续编辑' }).click();
+  assert.equal(await field.inputValue(), '长篇正文\n'.repeat(150));
+  await field.fill('短篇正文');
+  assert.ok((await field.boundingBox()).height < originalHeight);
+  await field.press('Control+Enter');
+  await editor.waitFor({ state: 'detached' });
+  assert.equal(await composer.inputValue(), '输入草稿\n'.repeat(12));
+  await note.getByText('短篇正文').waitFor();
+  await page.evaluate(() => {
+    const supported = CSS.supports.bind(CSS);
+    CSS.supports = (...args) => args[0] === 'field-sizing' ? false : supported(...args);
+  });
+  await composer.fill('回退输入框\n'.repeat(80));
+  assert.ok(await composer.evaluate(node => parseFloat(node.style.blockSize) > node.offsetHeight));
+  await composer.fill('');
+  assert.equal((await composer.boundingBox()).height, bounds.height);
+
+  await page.locator('nav a[href="/archived"]').click();
+  await page.locator('article[data-name="memos/old"]').waitFor();
+  await page.locator('nav a[href="/"]').click();
+  await menu(page, 'n00', '编辑');
+  await field.fill('返回保护');
+  await page.evaluate(() => history.back());
+  await page.getByRole('button', { name: '继续编辑' }).click();
+  assert.equal(await field.inputValue(), '返回保护');
+  await page.evaluate(() => history.back());
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await page.waitForURL('**/archived');
+  await editor.waitFor({ state: 'detached' });
+});
+
 test('first login paint resolves appearance without waiting for app.js and keeps strict CSP', async t => {
   const { page, context, url, errors } = await fixture(t, 'zh-CN', { colorScheme: 'light' });
   await context.addInitScript(() => {
@@ -511,7 +599,10 @@ test('one visibility event after service midnight refreshes the sidebar without 
   assert.equal(await tag.locator('em').textContent(), '47');
   state.notes.set('external', { ...state.notes.get('n00'), name: 'memos/external', tags: ['想法'] });
 
-  const result = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/app/v1/tags', { timeout: 5_000 });
+  const result = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === '/api/app/v1/tags' && url.searchParams.get('state') === 'NORMAL';
+  }, { timeout: 5_000 });
   await page.clock.setSystemTime(new Date('2026-10-29T16:00:01Z'));
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await result;
@@ -536,7 +627,7 @@ test('a delayed tag refresh after saving a note survives the service month rollo
 
   const { promise: arrived, resolve: captured } = Promise.withResolvers();
   const { promise: hold, resolve: release } = Promise.withResolvers();
-  await page.route('**/api/app/v1/tags?*', async route => {
+  await page.route('**/api/app/v1/tags?state=NORMAL', async route => {
     const response = await route.fetch();
     captured(); await hold;
     await route.fulfill({ response });
@@ -758,29 +849,27 @@ test('archive tags stay scoped to archive while calendar dates always filter hom
   assert.ok(state.requests.filter(request => request.path === '/calendar').every(request => request.query.get('state') === 'NORMAL'));
 });
 
-test('scope switches clear stale tag buttons immediately and home detail preserves source filters', async t => {
+test('scope switches retain tags until replacements arrive and home detail preserves source filters', async t => {
   const { page, state, url } = await fixture(t);
   state.notes.get('old').tags = ['归档专属'];
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const endpoint = '**/api/app/v1/tags?state=ARCHIVED';
+  await page.route(endpoint, async route => {
+    await gate.promise;
+    await route.continue().catch(() => {});
+  });
   await page.goto(url); await login(page);
   const normal = page.locator('#tags button[title="#想法"]');
   const archived = page.locator('#tags button[title="#归档专属"]');
-  for (const [path, scope, oldTag, newTag] of [
-    ['/archived', 'ARCHIVED', normal, archived], ['/', 'NORMAL', archived, normal],
-  ]) {
-    await oldTag.waitFor();
-    const gate = Promise.withResolvers();
-    t.after(() => gate.resolve());
-    const endpoint = `**/api/app/v1/notes?state=${scope}&*`;
-    const hold = async route => { await gate.promise; await route.continue(); };
-    await page.route(endpoint, hold);
-    const requested = page.waitForRequest(endpoint);
-    await page.locator(`nav a[href="${path}"]`).click();
-    await requested;
-    assert.equal(await oldTag.count(), 0);
-    gate.resolve();
-    await newTag.waitFor();
-    await page.unroute(endpoint, hold);
-  }
+  await normal.waitFor();
+  await page.locator('nav a[href="/archived"]').click();
+  assert.equal(await normal.count(), 1);
+  gate.resolve();
+  await archived.waitFor();
+  await page.locator('nav a[href="/"]').click();
+  await normal.waitFor();
+  assert.equal(await archived.count(), 0);
   const parameters = new URLSearchParams({ query: '笔记', mode: 'hybrid', tag: '想法', date: '2026-10-29' });
   await page.goto(`${url}/?${parameters}`);
   await page.locator('#notes .note-colophon .dlink').first().click();
@@ -822,7 +911,7 @@ test('timeline colophons align with full touch targets below both tagged and unt
   }
 });
 
-test('note images center independently of file attachments', async t => {
+test('note images share the left edge of body text and file attachments', async t => {
   const { page, state, url } = await fixture(t);
   const note = state.notes.get('n02');
   const source = note.content;
@@ -831,12 +920,12 @@ test('note images center independently of file attachments', async t => {
   const card = page.locator('article[data-name="memos/n02"]');
   const image = card.locator('.attachment-list img');
   await image.waitFor();
-  const centered = node => {
+  const aligned = node => {
     const bounds = node.getBoundingClientRect();
     const parent = node.closest('.attachment-list, .note-content').getBoundingClientRect();
-    return Math.abs(bounds.left + bounds.right - parent.left - parent.right) <= 2;
+    return Math.abs(bounds.left - parent.left) <= 1;
   };
-  assert.equal(await image.evaluate(centered), true);
+  assert.equal(await image.evaluate(aligned), true);
   const file = card.locator('.attachment-list .attachment');
   assert.equal(await file.evaluate(node => node.getBoundingClientRect().left ===
     node.closest('.attachment-list').getBoundingClientRect().left), true);
@@ -844,7 +933,7 @@ test('note images center independently of file attachments', async t => {
   await page.reload();
   const inline = card.locator('.note-content img');
   await inline.waitFor();
-  assert.equal(await inline.evaluate(centered), true);
+  assert.equal(await inline.evaluate(aligned), true);
 
   const portrait = await page.evaluate(() => {
     const canvas = document.createElement('canvas'); canvas.width = 80; canvas.height = 160;
@@ -859,7 +948,7 @@ test('note images center independently of file attachments', async t => {
   const tall = grid.getByAltText('portrait.png');
   await tall.waitFor();
   await page.waitForFunction(() => document.querySelector('.attachment-grid img[alt="portrait.png"]')?.naturalHeight === 160);
-  assert.equal(await grid.evaluate(centered), true);
+  assert.equal(await grid.evaluate(aligned), true);
   assert.deepEqual(await tall.evaluate(node => {
     const style = getComputedStyle(node);
     const width = parseFloat(style.width) - 2, height = parseFloat(style.height) - 2;
@@ -1027,6 +1116,9 @@ test('mobile sync conflict has one cloud status and a distinct sidebar action', 
   await editor.locator('textarea').fill('引发冲突的修改');
   state.conflict = true;
   await editor.locator('textarea').press('Control+Enter');
+  await editor.getByRole('alert').waitFor();
+  await editor.getByRole('button', { name: '取消' }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
   const conflict = page.getByRole('img', { name: '同步冲突' });
   await conflict.waitFor();
   const statusPath = await conflict.locator('path').getAttribute('d');
@@ -1083,9 +1175,7 @@ test('successful writes are silent, failed and unconfirmed writes use the warnin
 test('a conflicting write stays visible during another write and after its success', async t => {
   const { page, url } = await fixture(t);
   await page.goto(url); await login(page);
-  await menu(page, 'n00', '编辑');
   const editor = page.locator('form.editor[data-name="memos/n00"]');
-  await editor.locator('textarea').fill('相同笔记重试');
   const gate = Promise.withResolvers();
   t.after(() => gate.resolve());
   await page.route('**/api/app/v1/notes', async route => {
@@ -1099,6 +1189,8 @@ test('a conflicting write stays visible during another write and after its succe
   await page.locator('#content').fill('另一条写入');
   await page.locator('#save').click();
   await create;
+  await menu(page, 'n00', '编辑');
+  await editor.locator('textarea').fill('相同笔记重试');
   await editor.locator('textarea').press('Control+Enter');
   const warning = page.locator('#sync-status[data-sync="conflict"]');
   await warning.waitFor();
@@ -1106,7 +1198,7 @@ test('a conflicting write stays visible during another write and after its succe
   await page.locator('[data-name="memos/created-1"]').waitFor();
   assert.equal(await warning.isVisible(), true);
   await page.unroute(endpoint, conflict);
-  await editor.getByRole('button', { name: /^保存/ }).click();
+  await editor.locator('button.save').click();
   await page.locator('article[data-name="memos/n00"]').filter({ hasText: '相同笔记重试' }).waitFor();
   assert.equal(await page.locator('#sync-status').isHidden(), true);
 });
@@ -1272,6 +1364,8 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   const raw = '  **保留 Markdown**\n#原生标签 #第二标签\n<script>globalThis.pwned = true</script>\n[危险](javascript:alert(1))';
   await editor.locator('textarea').fill(raw);
   await editor.locator('textarea').press('Escape');
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await editor.waitFor({ state: 'detached' });
   await page.locator('[data-name="memos/n00"] .note-content').waitFor();
   assert.equal(state.notes.get('n00').content.includes('保留 Markdown'), false);
   await menu(page, 'n00', '编辑');
@@ -1288,6 +1382,7 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   await editor.locator('textarea').press('Control+Enter');
   await editor.getByText('笔记已在其他入口修改，请刷新后再编辑。').waitFor();
   await editor.getByRole('button', { name: '刷新笔记' }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
   await page.locator('[data-name="memos/n00"] .note-content', { hasText: '外部修改' }).waitFor();
   await menu(page, 'n00', '归档');
   await page.locator('[data-name="memos/n00"]').waitFor({ state: 'detached' });
@@ -1318,6 +1413,7 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   await editor.locator('textarea').press('Control+Enter');
   await editor.getByText('保存结果尚未确认。').waitFor();
   await editor.getByRole('button', { name: '取消', exact: true }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
   await page.locator('[data-name="memos/created-1"]').getByRole('button', { name: '重试原提交' }).click();
   await page.locator('a[download="replace.txt"]').waitFor();
   assert.equal(state.notes.get('created-1').content, '');
@@ -1414,16 +1510,15 @@ test('session renewal restores unsaved drafts and replays ambiguous creates and 
   const editor = page.locator('[data-name="memos/n00"].editor'), text = editor.locator('textarea');
   await text.fill('编辑草稿原文');
   await editor.locator('input[type="file"]').setInputFiles({ name: 'edit.txt', mimeType: 'text/plain', buffer: Buffer.from('edit bytes') });
-  async function expireViaList(query) {
-    const list = request => request.pathname === '/api/app/v1/notes' && (request.searchParams.get('query') || '') === query;
-    await page.route(list, route => { state.session = false; return route.continue(); }, { times: 1 });
-    await page.locator('#q').fill(query); await page.locator('#q').press('Enter');
+  async function expireViaCalendar() {
+    await page.route('**/api/app/v1/calendar?*', route => { state.session = false; return route.continue(); }, { times: 1 });
+    await page.locator('#month-next').evaluate(node => node.click());
     await page.locator('#login-form').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#notes').textContent(), '');
     assert.equal(await page.locator('#content').inputValue(), '');
     await login(page); await editor.waitFor();
   }
-  await expireViaList('笔记');
+  await expireViaCalendar();
   assert.equal(await page.locator('#content').inputValue(), '创建草稿原文');
   assert.match(await page.locator('#draft-attachments').textContent(), /draft.txt/);
   assert.equal(await text.inputValue(), '编辑草稿原文');
@@ -1431,10 +1526,11 @@ test('session renewal restores unsaved drafts and replays ambiguous creates and 
   assert.match(await editor.textContent(), /edit.txt/);
 
   state.unknownCreate = true;
-  await page.locator('#save').click(); await page.locator('#save-error').waitFor({ state: 'visible' });
-  await expireViaList('笔记 ');
+  await page.locator('#composer').evaluate(node => node.requestSubmit());
+  await page.locator('#save-error:not([hidden])').waitFor({ state: 'attached' });
+  await expireViaCalendar();
   assert.equal(await page.locator('#content').getAttribute('readonly'), '');
-  await page.locator('#save').click();
+  await page.locator('#composer').evaluate(node => node.requestSubmit());
   await page.waitForFunction(() => document.getElementById('content').value === '');
   const creates = state.requests.filter(item => item.path === '/notes' && item.method === 'POST');
   assert.equal(creates.length, 2); assert.equal(state.created, 1);
@@ -1444,7 +1540,7 @@ test('session renewal restores unsaved drafts and replays ambiguous creates and 
 
   state.unknownPatch = true;
   await text.press('Control+Enter'); await editor.getByText('保存结果尚未确认。').waitFor();
-  await expireViaList('');
+  await expireViaCalendar();
   assert.equal(await text.getAttribute('readonly'), '');
   assert.equal(await text.inputValue(), '编辑草稿原文');
   await text.press('Control+Enter');
@@ -1478,11 +1574,11 @@ test('a sidebar 401 interrupts an in-flight edit without losing its retry or lea
     state.session = false;
     await route.continue();
   }, { times: 1 });
-  await page.locator('#month-next').click();
+  await page.locator('#month-next').evaluate(node => node.click());
   await page.locator('#login-form').waitFor({ state: 'visible' });
   release(); await page.unroute('**/api/app/v1/notes/n00');
   await login(page); await editor.waitFor();
-  assert.equal(await editor.getByRole('button', { name: '保存' }).isEnabled(), true);
+  assert.equal(await editor.getByRole('button', { name: '重试原提交' }).isEnabled(), true);
   await editor.locator('textarea').press('Control+Enter');
   await page.locator('[data-name="memos/n00"] .note-content', { hasText: '来源已保存但响应尚未到达' }).waitFor();
   const patches = state.requests.filter(item => item.path === '/notes/n00' && item.method === 'PATCH');
@@ -1544,10 +1640,14 @@ test('sidebar reuses aggregates, cancels obsolete months and refreshes only affe
   }
   release(); await page.locator('#tags button').first().waitFor();
   await page.unroute(/\/api\/app\/v1\/(?:tags|calendar)\?/);
-  const count = path => state.requests.filter(item => item.path === path).length;
+  const count = path => state.requests.filter(item => item.path === path &&
+    (path !== '/tags' || item.query.get('state') === 'NORMAL')).length;
   async function aggregatesAfter(action) {
     const responses = Promise.all(['tags', 'calendar'].map(name =>
-      page.waitForResponse(response => new URL(response.url()).pathname === `/api/app/v1/${name}` && response.ok())));
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === `/api/app/v1/${name}` && url.searchParams.get('state') === 'NORMAL' && response.ok();
+      })));
     await action(); await responses;
   }
   assert.equal(count('/tags'), 1); assert.equal(count('/calendar'), 1);
@@ -1591,14 +1691,17 @@ test('sidebar reuses aggregates, cancels obsolete months and refreshes only affe
   assert.deepEqual(errors, []);
 });
 
-test('sidebar selection and heatmap use warm-paper tones and a 3px current-day marker', async t => {
+test('sidebar hover and selection use distinct cool tones and retain the current-day marker', async t => {
   const { page, url } = await fixture(t);
   await page.goto(url); await login(page);
   const activeStyle = node => {
     const { color, backgroundColor, fontWeight } = getComputedStyle(node);
     return [color, backgroundColor, fontWeight];
   };
-  const accent = 'rgb(47, 93, 98)', muted = 'rgb(236, 241, 240)';
+  const accent = 'rgb(47, 93, 98)', muted = 'rgb(226, 236, 234)';
+  const hover = page.locator('nav a[href="/archived"]');
+  await hover.hover();
+  assert.equal((await hover.evaluate(activeStyle))[1], 'rgb(236, 241, 240)');
   assert.deepEqual(await page.locator('nav .ent.on').evaluate(activeStyle), [accent, muted, '600']);
   await page.locator('#tags .tag-row').first().click();
   assert.deepEqual(await page.locator('#tags .tag-row.on').evaluate(activeStyle), [accent, muted, '600']);
@@ -1615,7 +1718,7 @@ test('sidebar selection and heatmap use warm-paper tones and a 3px current-day m
   const luminance = values => values.map(value => value / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
     .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
-  for (const background of [[227, 231, 227], [204, 215, 211], [236, 241, 240]]) {
+  for (const background of [[227, 231, 227], [204, 215, 211], [226, 236, 234]]) {
     assert.ok((luminance(background) + .05) / (luminance([47, 93, 98]) + .05) >= 4.5);
   }
   await current.click();
@@ -1732,7 +1835,7 @@ test('referenced attachment rejection keeps the draft editable so its body can b
   assert.equal(await text.inputValue(), original);
   await text.fill(original.replace('![原图](/file/attachments/pic/image.png)', ''));
   await text.press('Control+Enter');
-  await page.locator('article.note').waitFor();
+  await editor.waitFor({ state: 'detached' });
   const patches = state.requests.filter(item => item.path === '/notes/n02' && item.method === 'PATCH');
   assert.equal(patches.length, 2);
   assert.notEqual(patches[0].headers['idempotency-key'], patches[1].headers['idempotency-key']);
@@ -1767,7 +1870,7 @@ test('an old note refresh cannot clear the draft and warning after another uncon
   await page.goto(url); await login(page);
   await menu(page, 'n00', '编辑');
   const editor = page.locator('form.editor[data-name="memos/n00"]');
-  const text = editor.locator('textarea'), save = editor.getByRole('button', { name: /^保存/ });
+  const text = editor.locator('textarea'), save = editor.locator('button.save');
   const warning = page.locator('#sync-status[data-sync="unknown"]');
   const content = '等待确认的编辑草稿';
   state.unknownPatch = true;
@@ -1783,7 +1886,9 @@ test('an old note refresh cannot clear the draft and warning after another uncon
   };
   await page.route(endpoint, intercept);
   const refresh = page.waitForRequest(request => request.url().endsWith('/notes/n00') && request.method() === 'GET');
-  await editor.getByRole('button', { name: '刷新笔记' }).click(); await refresh;
+  await editor.getByRole('button', { name: '刷新笔记' }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await refresh;
   await save.click();
   await editor.getByText('保存结果尚未确认。').waitFor();
   const response = page.waitForResponse(response => response.url().endsWith('/notes/n00') && response.request().method() === 'GET');
@@ -1863,12 +1968,12 @@ test('retrying a failed manual sync from the timeline clears only the sync warni
   await page.locator('#sync-status').waitFor({ state: 'hidden' });
 });
 
-test('inserting a saved note keeps both editors connected and preserves keyboard focus', { timeout: 60_000 }, async t => {
+test('inserting a saved note keeps the edit dialog and keyboard focus', { timeout: 60_000 }, async t => {
   const { page, state, errors, url } = await fixture(t);
   await page.goto(url); await login(page);
   await page.locator('[data-name="memos/n00"]').waitFor();
   await page.locator('#content').fill('触发时间线刷新');
-  await menu(page, 'n00', '编辑'); await menu(page, 'n01', '编辑');
+  await menu(page, 'n00', '编辑');
   const text = page.locator('[data-name="memos/n00"].editor textarea');
   await text.fill('连续输入中的草稿');
   const listReads = state.requests.filter(item => item.path === '/notes' && item.method === 'GET').length;
@@ -1877,7 +1982,7 @@ test('inserting a saved note keeps both editors connected and preserves keyboard
     globalThis.focusedRemoved = false;
     new MutationObserver(records => {
       if (records.some(record => [...record.removedNodes].includes(globalThis.focusedForm))) globalThis.focusedRemoved = true;
-    }).observe(document.getElementById('notes'), { childList: true });
+    }).observe(document.querySelector('.note-edit-dialog'), { childList: true });
     document.getElementById('composer').requestSubmit();
   });
   await page.waitForFunction(() => document.querySelector('#notes > :first-child')?.dataset.name === 'memos/created-1');
@@ -1935,8 +2040,9 @@ test('English fallback, live language switching and stored preference preserve o
   assert.equal(await page.locator('#content').inputValue(), '未保存的想法 #标签');
   assert.match(await page.locator('#draft-attachments').textContent(), /图片.png/);
   await setUILanguage(page, 'en');
-  assert.match(await page.locator('#draft-attachments').getByRole('button').getAttribute('aria-label'), /Remove attachment 图片.png/);
+  assert.match(await page.locator('#draft-attachments button').getAttribute('aria-label'), /Remove attachment 图片.png/);
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
   assert.deepEqual(await note.locator('.note-content p').allTextContents(), renderedParagraphs);
   await page.route('**/api/app/v1/search', route => route.fulfill({ status: 503, json: {
     error: { code: 'EMBEDDING_DISABLED', message: '敏感诊断 must not appear' },

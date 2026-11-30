@@ -7,19 +7,18 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.domain.DataImportReport
-import io.github.fermin214.moerise.domain.Note
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -27,26 +26,34 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun LocalDataDialog(target: String, client: CoreClient, strings: Strings, onChange: () -> Unit, onClose: () -> Unit) {
+internal fun LocalDataDialog(target: String, lists: SettingsLists, strings: Strings, onChange: () -> Unit, onClose: () -> Unit) {
+    val client = lists.client
     when (target) {
         "transfer" -> TransferDialog(client, strings, onChange, onClose)
-        "trash" -> TrashDialog(client, strings, onChange, onClose)
-        "ai-tokens" -> AITokensDialog(client, strings, onClose)
-        "ai-revisions" -> AIRevisionsDialog(client, strings, onChange, onClose)
+        "trash" -> TrashDialog(lists, strings, onChange, onClose)
+        "ai-tokens" -> AITokensDialog(lists, strings, onClose)
+        "ai-revisions" -> AIRevisionsDialog(lists, strings, onChange, onClose)
         "password" -> PasswordDialog(client, strings, onClose)
     }
 }
 
 @Composable
-internal fun LocalDataSheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun LocalDataSheet(title: String, close: () -> Unit, minHeight: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = close) {
         Surface(color = MoeriseColors.SheetSurface, shape = RoundedCornerShape(14.dp)) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(24.dp)
+            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(min = minHeight).padding(24.dp)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 content()
             }
         }
+    }
+}
+
+@Composable
+internal fun LocalDataLoading(strings: Strings) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 104.dp).testTag("settings_data_loading"), contentAlignment = Alignment.CenterStart) {
+        Text(strings.text("正在加载…", "Loading…"), style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
     }
 }
 
@@ -59,10 +66,8 @@ private fun PasswordDialog(client: CoreClient, strings: Strings, close: () -> Un
     val scope = rememberCoroutineScope()
     val title = strings.text("修改密码", "Change password")
     LocalDataSheet(title, { if (!busy) close() }) {
-        PaperTextField(current, { current = it }, strings.text("当前密码", "Current password"), "account_current_password", !busy,
-            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-        PaperTextField(next, { next = it }, strings.text("新密码", "New password"), "account_new_password", !busy,
-            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+        PaperPasswordField(current, { current = it }, strings.text("当前密码", "Current password"), "account_current_password", !busy, strings)
+        PaperPasswordField(next, { next = it }, strings.text("新密码", "New password"), "account_new_password", !busy, strings)
         error?.let { Text(connectionError(it, strings), color = MoeriseColors.Danger) }
         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
             TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
@@ -185,46 +190,47 @@ private fun TransferDialog(client: CoreClient, strings: Strings, onChange: () ->
 }
 
 @Composable
-private fun TrashDialog(client: CoreClient, strings: Strings, onChange: () -> Unit, close: () -> Unit) {
+private fun TrashDialog(lists: SettingsLists, strings: Strings, onChange: () -> Unit, close: () -> Unit) {
+    val client = lists.client
     val scope = rememberCoroutineScope()
-    var notes by remember { mutableStateOf<List<Note>?>(null) }
+    val notes by lists.trash.state.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<String?>(null) }
-    suspend fun load() {
-        notes = client.trash()
-    }
-    fun change(operation: suspend () -> Unit) {
+    fun change(name: String, operation: suspend () -> Unit) {
         if (busy) return
         busy = true
         error = null
         scope.launch {
             try {
-                operation()
-                load()
-                onChange()
+                lists.trash.change { cached ->
+                    operation()
+                    onChange()
+                    if (name.isEmpty()) emptyList() else cached?.filterNot { it.name == name }
+                }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 error = errorCode(failure)
             } finally { busy = false }
         }
     }
-    LaunchedEffect(client) {
-        try { load() } catch (failure: Exception) {
+    LaunchedEffect(lists) {
+        try { lists.trash.refresh() } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             error = errorCode(failure)
         }
     }
-    LocalDataSheet(strings.text("回收站", "Trash"), { if (!busy) close() }) {
+    LocalDataSheet(strings.text("回收站", "Trash"), { if (!busy) close() }, minHeight = 272.dp) {
         error?.let { Text(dataError(it, strings), color = MoeriseColors.Danger) }
         val items = notes
+        if (items == null && error == null) LocalDataLoading(strings)
         if (items?.isEmpty() == true) Text(strings.text("回收站为空。", "Trash is empty."), color = MoeriseColors.Muted)
         items?.forEach { note ->
             Column {
                 Text(note.content.lineSequence().firstOrNull()?.take(100)?.ifBlank { null }
                     ?: strings.text("附件笔记", "Note with attachments"))
                 Row {
-                    TextButton({ change { client.restoreTrash(note.name) } }, enabled = !busy) {
+                    TextButton({ change(note.name) { client.restoreTrash(note.name) } }, enabled = !busy) {
                         Text(strings.text("恢复", "Restore"))
                     }
                     TextButton({ confirm = note.name }, enabled = !busy) {
@@ -248,7 +254,7 @@ private fun TrashDialog(client: CoreClient, strings: Strings, onChange: () -> Un
                 TextButton({ confirm = null }) { Text(strings.text("取消", "Cancel")) }
                 TextButton({
                     confirm = null
-                    change { client.purgeTrash(name.ifEmpty { null }) }
+                    change(name) { client.purgeTrash(name.ifEmpty { null }) }
                 }) { Text(strings.text("永久删除", "Delete permanently"), color = MoeriseColors.Danger) }
             }
         }

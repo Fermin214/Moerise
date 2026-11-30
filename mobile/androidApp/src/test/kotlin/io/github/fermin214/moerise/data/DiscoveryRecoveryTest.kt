@@ -117,6 +117,7 @@ class DiscoveryRecoveryTest {
         val arrived = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<Unit>()
+        val warmed = CompletableDeferred<List<String>>()
         val calls = AtomicInteger()
         val engine = MockEngine { request ->
             if (request.url.encodedPath.endsWith("/session")) respond(identity)
@@ -132,9 +133,10 @@ class DiscoveryRecoveryTest {
         }
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
-            val review = ReviewController({ core }, { key }, scope)
+            val review = ReviewController({ core }, { key }, scope, preheatImages = { _, notes -> warmed.complete(notes.map { it.name }) })
             withContext(dispatcher) { review.visible(true) }
             withTimeout(10_000) { review.state.first { !it.loading && it.batch != null } }
+            assertEquals(listOf("memos/a"), withTimeout(10_000) { warmed.await() })
             assertEquals("2026-11-15", review.state.value.batch?.date)
             assertEquals("Pacific/Kiritimati", review.state.value.batch?.timezone)
             assertTrue(review.state.value.batch!!.items[1].unavailable)
@@ -243,6 +245,7 @@ class DiscoveryRecoveryTest {
         val prefetchBReleased = CompletableDeferred<Unit>()
         val prefetchCStarted = CompletableDeferred<Unit>()
         val prefetchCReleased = CompletableDeferred<Unit>()
+        val warmedNext = CompletableDeferred<Unit>()
         val engine = MockEngine { request ->
             if (request.url.encodedPath.endsWith("/session")) {
                 respond(identity)
@@ -267,7 +270,9 @@ class DiscoveryRecoveryTest {
         }
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
-            val walk = WalkController({ core }, { key }, scope, enablePrefetch = true)
+            val walk = WalkController({ core }, { key }, scope, enablePrefetch = true, preheatImages = { _, notes ->
+                if (notes.any { it.name == "memos/b" }) warmedNext.complete(Unit)
+            })
             withContext(dispatcher) {
                 val seed = CoreJson.decodeFromString<io.github.fermin214.moerise.domain.Note>(note("a")).copy(content = "Cached body")
                 walk.start(seed)
@@ -278,8 +283,9 @@ class DiscoveryRecoveryTest {
             }
             withTimeout(10_000) { walk.state.first { !it.loading && it.result?.item?.note?.name == "memos/a" } }
             withTimeout(10_000) { prefetchBStarted.await() }
-            withContext(dispatcher) { walk.next() }
             prefetchBReleased.complete(Unit)
+            withTimeout(10_000) { warmedNext.await() }
+            withContext(dispatcher) { walk.next() }
             withTimeout(10_000) { walk.state.first { !it.loading && it.result?.item?.note?.name == "memos/b" } }
             withTimeout(10_000) { prefetchCStarted.await() }
             assertEquals(3, calls.get())

@@ -94,6 +94,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -507,6 +508,8 @@ class AndroidUiRegressionTest {
         assertFalse('`' in codeText)
         assertTrue(code.getUnclippedBoundsInRoot().left > intro.left)
         assertEquals(intro.left, compose.onNodeWithText("正文").getUnclippedBoundsInRoot().left)
+        compose.runOnIdle { input.value = "1. 甲\n说明一\n2. 乙\n说明二\n3. 丙\n7. 跳号" }
+        for (marker in listOf("1.", "2.", "3.", "7.")) compose.onAllNodesWithText(marker).assertCountEquals(1)
     }
 
     @Test
@@ -584,6 +587,16 @@ class AndroidUiRegressionTest {
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             newPath.assertIsDisplayed()
             compose.onNodeWithTag("immersive_date").assertDoesNotExist()
+            reading.performTouchInput { click(Offset(width * .30f, height * .25f)) }
+            assertEquals(0, mobile.walk.state.value.cursor)
+            newPath.assertIsDisplayed()
+            reading.performTouchInput { click(Offset(width * .70f, height * .25f)) }
+            assertEquals(1, mobile.walk.state.value.cursor)
+            newPath.assertDoesNotExist()
+            reading.performTouchInput { click(Offset(width * .30f, height * .25f)) }
+            assertEquals(0, mobile.walk.state.value.cursor)
+            reading.performTouchInput { click(Offset(width * .50f, height * .25f)) }
+            newPath.assertIsDisplayed()
             newPath.performClick()
             waitForMainCondition("a new walk resets history") { mobile.walk.state.value.history.size == 1 }
         } finally {
@@ -1180,7 +1193,8 @@ class AndroidUiRegressionTest {
             reading.performTouchInput { swipe(Offset(width * .25f, center.y), Offset(width * .85f, center.y), 180) }
             compose.onNodeWithTag("nav_walk").performScrollTo().performClick()
             compose.onNodeWithTag("nav_walk").assertDoesNotExist()
-            compose.onNodeWithText("Third walk note").assertIsDisplayed().performTouchInput { click(center) }
+            compose.onNodeWithText("Third walk note").assertIsDisplayed()
+            reading.performTouchInput { click(Offset(width * .5f, height * .25f)) }
             compose.onNodeWithTag("open_menu").assertDoesNotExist()
             compose.onNodeWithTag("immersive_progress").assertTextEquals("Step 3").assertIsDisplayed()
             reading.performTouchInput { swipe(Offset(width * .25f, center.y), Offset(width * .85f, center.y), 180) }
@@ -1235,8 +1249,7 @@ class AndroidUiRegressionTest {
             reviewButton.assertIsDisplayed()
             reading.performTouchInput { click(Offset(width * .85f, height * .25f)) }
             waitForMainCondition("the right edge turns to the second note in navigation mode") { mobile.review.state.value.position == 1 }
-            reviewButton.assertIsDisplayed()
-            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            reviewButton.assertDoesNotExist()
             reading.performTouchInput {
                 down(Offset(width * .25f, center.y))
                 moveTo(Offset(width * .85f, center.y), delayMillis = 180)
@@ -1890,12 +1903,138 @@ class AndroidUiRegressionTest {
             compose.waitUntil(10_000) { expand.isDisplayed() }
             val image = compose.onNodeWithTag("decoded_attachment_image").getUnclippedBoundsInRoot()
             val bounds = body.getUnclippedBoundsInRoot()
-            assertTrue(kotlin.math.abs(((image.left + image.right) - (bounds.left + bounds.right)).value) <= 2f)
+            assertEquals(bounds.left, image.left)
             assertTrue(body.getUnclippedBoundsInRoot().height in 299.dp..301.dp)
             expand.performClick()
             compose.onNodeWithText("#end").performScrollTo().assertIsDisplayed()
             assertTrue(body.getUnclippedBoundsInRoot().height > 400.dp)
         } finally { release.complete(Unit); client.close() }
+    }
+
+    @Test
+    fun welcomeRemainsOptInWithAHorizontalSwitch() {
+        createHost()
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        val session = SessionController(MemorySecrets(), true, scope)
+        val privacy = PrivacyController(MemoryInstallPreferences(), session, scope)
+        try {
+            compose.runOnUiThread { host.get().setContent { MoeriseTheme { WelcomeDialog(privacy, strings) } } }
+            compose.onNodeWithText("Welcome to Moerise").assertIsDisplayed()
+            compose.onNodeWithTag("privacy_share").assertIsOff()
+            val track = compose.onNodeWithTag("privacy_switch_track", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue(track.width > track.height * 1.4f)
+            compose.onNodeWithTag("welcome_enter").performClick()
+            compose.onNodeWithText("Welcome to Moerise").assertDoesNotExist()
+            assertFalse(privacy.state.value.enabled)
+        } finally { compose.runOnUiThread { session.close(); job.cancel() } }
+    }
+
+    @Test
+    fun settingsDialogsRenderWarmRowsAndAlignTokenAndRollbackActions() {
+        createHost()
+        val origin = "https://settings-lists.example"
+        val tokenReads = java.util.concurrent.atomic.AtomicInteger()
+        val allowTokens = CompletableDeferred<Unit>()
+        val revisions = """{"revisions":[
+            {"id":2,"name":"memos/one","title":"Latest note","operation":"edit","reason":"Reason",
+             "actor_id":"agent","actor_name":"Agent","batch_id":"a-batch","created_at":"2026-11-01T00:00:00Z"},
+            {"id":1,"name":"memos/one","title":"Original note","operation":"create",
+             "actor_id":"agent","actor_name":"Agent","batch_id":"a-batch","created_at":"2026-11-01T00:00:00Z"}]}"""
+        val client = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/app/v1/session" -> respond("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                "/api/app/v1/ai/tokens" -> {
+                    if (tokenReads.incrementAndGet() > 1) allowTokens.await()
+                    respond("""{"tokens":[{"id":"one","name":"Client","scopes":["notes:read"]}]}""")
+                }
+                "/api/app/v1/ai/revisions" -> respond(revisions)
+                "/api/app/v1/ai/revisions/rollback" -> respond("""{"rolled_back":[],"skipped_deleted":[],"skipped_modified":[{"id":2,"name":"memos/one","source_hash":"new"}]}""")
+                "/api/app/v1/trash" -> respond("""{"notes":[]}""")
+                else -> error(request.url.encodedPath)
+            }
+        })
+        val lists = SettingsLists(client)
+        val target = mutableStateOf("ai-tokens")
+        try {
+            runBlocking { withTimeout(5_000) { lists.prewarm() } }
+            compose.runOnUiThread {
+                host.get().setContent { MoeriseTheme { LocalDataDialog(target.value, lists, strings, {}) {} } }
+            }
+            compose.onNodeWithTag("settings_data_loading").assertDoesNotExist()
+            val row = compose.onNodeWithTag("ai_token_row").getUnclippedBoundsInRoot()
+            val label = compose.onNodeWithText("Client").getUnclippedBoundsInRoot()
+            val button = compose.onNodeWithTag("ai_token_delete").getUnclippedBoundsInRoot()
+            assertEquals(row.right, button.right)
+            assertTrue(kotlin.math.abs((label.top + label.bottom - button.top - button.bottom).value) <= 2)
+            assertTrue(compose.onNodeWithText("Read notes").getUnclippedBoundsInRoot().top >= row.bottom)
+            allowTokens.complete(Unit)
+            compose.runOnIdle { target.value = "ai-revisions" }
+            compose.onNodeWithTag("settings_data_loading").assertDoesNotExist()
+            compose.onAllNodesWithTag("ai_batch_header").assertCountEquals(1)
+            compose.onAllNodesWithText("Roll back").assertCountEquals(1)
+            compose.onNodeWithText("Roll back batch").performClick()
+            val overwrite = compose.onNodeWithTag("ai_overwrite_conflicts")
+            compose.waitUntil(5_000) { overwrite.isDisplayed() }
+            assertEquals(compose.onNodeWithTag("ai_rollback_result").getUnclippedBoundsInRoot().right,
+                overwrite.getUnclippedBoundsInRoot().right)
+        } finally { allowTokens.complete(Unit); client.close() }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun preheatedImagesAppearInLeftAlignedSingleAndMultipleLayouts() {
+        createHost()
+        val context = host.get().applicationContext
+        val png = Bitmap.createBitmap(20, 30, Bitmap.Config.ARGB_8888).let { bitmap ->
+            ByteArrayOutputStream().use { output ->
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+                bitmap.recycle()
+                output.toByteArray()
+            }
+        }
+        val origin = "https://preheated-images.example"
+        val downloads = java.util.concurrent.atomic.AtomicInteger()
+        val client = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/session"))
+                respond("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+            else {
+                downloads.incrementAndGet()
+                respond(png)
+            }
+        })
+        val single = CoreJson.parseToJsonElement("""{"name":"attachments/one","filename":"one.png","type":"image/png"}""")
+            as kotlinx.serialization.json.JsonObject
+        val other = CoreJson.parseToJsonElement("""{"name":"attachments/two","filename":"two.png","type":"image/png"}""")
+            as kotlinx.serialization.json.JsonObject
+        val note = Note("instance", "memos/next", "Aligned", "NORMAL", "v1", attachments = listOf(single))
+        val multiple = note.copy(attachments = listOf(single, other))
+        val shown = mutableStateOf(note)
+        try {
+            runBlocking {
+                ProtectedImageCache.clear(context)
+                client.bindAccount("$origin\u0000instance\u0000users/owner")
+                withTimeout(5_000) { ProtectedImageCache.preheat(context, client, listOf(note, multiple)) }
+            }
+            assertEquals(2, downloads.get())
+            compose.runOnUiThread {
+                host.get().setContent {
+                    MoeriseTheme {
+                        Column(Modifier.fillMaxWidth().padding(start = 16.dp).testTag("attachment_column")) {
+                            Text(shown.value.content)
+                            NoteAttachments(shown.value, client, strings)
+                        }
+                    }
+                }
+            }
+            val left = compose.onNodeWithText("Aligned").getUnclippedBoundsInRoot().left
+            assertEquals(left, compose.onNodeWithTag("note_single_image").getUnclippedBoundsInRoot().left)
+            compose.onAllNodesWithTag("decoded_attachment_image", useUnmergedTree = true).assertCountEquals(1)
+            compose.runOnIdle { shown.value = multiple }
+            assertEquals(left, compose.onNodeWithTag("note_image_grid").getUnclippedBoundsInRoot().left)
+            compose.onAllNodesWithTag("decoded_attachment_image", useUnmergedTree = true).assertCountEquals(2)
+            assertEquals(2, downloads.get())
+        } finally { client.close(); runBlocking { ProtectedImageCache.clear(context) } }
     }
 
     @Test
