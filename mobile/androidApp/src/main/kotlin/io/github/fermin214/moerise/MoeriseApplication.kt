@@ -16,8 +16,19 @@ class MoeriseApplication : Application() {
         applyApplicationNightMode(this, runtime.session.theme.value)
         registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             private val started = mutableSetOf<Activity>()
+            private val startingOrStarted = mutableSetOf<Activity>()
+
+            private fun entering(activity: Activity) {
+                if (startingOrStarted.add(activity)) runtime.startupConnection.activityPresent(true)
+            }
+
+            private fun leaving(activity: Activity) {
+                if (startingOrStarted.remove(activity) && startingOrStarted.isEmpty())
+                    runtime.startupConnection.activityPresent(false)
+            }
 
             override fun onActivityStarted(activity: Activity) {
+                entering(activity)
                 if (started.add(activity) && started.size == 1) activity.window.decorView.doOnPreDraw {
                     activity.window.decorView.post {
                         if (activity in started) runtime.foreground(true)
@@ -27,13 +38,14 @@ class MoeriseApplication : Application() {
 
             override fun onActivityStopped(activity: Activity) {
                 if (started.remove(activity) && started.isEmpty()) runtime.foreground(false)
+                leaving(activity)
             }
 
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) { entering(activity) }
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
+            override fun onActivityDestroyed(activity: Activity) { leaving(activity) }
         })
     }
 }

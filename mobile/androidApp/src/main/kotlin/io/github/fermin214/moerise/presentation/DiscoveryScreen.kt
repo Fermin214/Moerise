@@ -75,7 +75,8 @@ private class ReadingTurn(private val scope: CoroutineScope) {
     val busy get() = cover != null || waiting != null
 
     fun begin(from: PageSnapshot, destination: PageDestination, direction: Int): Boolean {
-        if (busy || width == 0 || from.key == destination.page.key) return false
+        if (cover != null || width == 0 || from.key == destination.page.key) return false
+        if (waiting?.let { direction >= 0 || it.key != from.key } == true) return false
         cover = PageCover(from, destination, direction)
         return true
     }
@@ -172,8 +173,23 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
             else { mobile.review.select(index); true }
         }
     }
-    fun destination(direction: Int): PageDestination? {
+    fun destination(direction: Int, from: PageSnapshot): PageDestination? {
         if (isReview) return if (count < 2) null else reviewDestination((review.position + direction + count) % count)
+        if (direction < 0 && reading.waiting?.key == from.key) {
+            val source = walk.history.getOrNull(from.position) ?: return null
+            if (source.item?.note?.name != from.note?.name) return null
+            val index = from.position - 1
+            val previous = walk.history.getOrNull(index) ?: return null
+            val previousNote = previous.item?.note ?: return null
+            fun ownsHistory(): Boolean {
+                val latest = mobile.walk.state.value
+                return latest.cursor in from.position..(from.position + 1) &&
+                    latest.history.getOrNull(from.position)?.path == source.path && latest.history.getOrNull(index) == previous
+            }
+            return PageDestination(snapshot("$index:${previousNote.name}", previousNote, index), available = ::ownsHistory) {
+                (ownsHistory() && mobile.walk.commitHistory(index, previous)).also { if (it) reading.waiting = null }
+            }
+        }
         val next = mobile.walk.adjacent(direction) ?: return null
         val nextNote = next.item?.note ?: return null
         val position = walk.cursor + direction
@@ -190,28 +206,21 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
         if (immersive) finishHint()
     }
     fun settleTurn(complete: Boolean) {
-        if (complete) haptic()
+        if (complete) {
+            val cover = reading.cover
+            if (reading.waiting != null && cover?.direction == -1 && cover.destination.available()) mobile.walk.cancelAdvance()
+            haptic()
+        }
         reading.settle(complete, reduced, ::completeTurn)
     }
-    fun beginTurn(from: PageSnapshot, target: PageDestination, direction: Int): Boolean {
-        val pending = reading.waiting
-        if (pending != null && direction < 0 && !isReview && from.key == pending.key) {
-            if (!target.available()) return false
-            mobile.walk.cancelAdvance()
-            reading.waiting = null
-        }
-        return reading.begin(from, target, direction)
-    }
     fun requestAdvance(from: PageSnapshot, request: () -> Boolean) {
-        if (reading.busy) return
-        reading.waiting = from
-        if (!request()) reading.waiting = null
+        if (!reading.busy && request()) reading.waiting = from
     }
     fun turn(direction: Int) {
-        val from = current ?: return
-        val target = destination(direction)
+        val from = reading.waiting ?: current ?: return
+        val target = destination(direction, from)
         if (target != null) {
-            if (beginTurn(from, target, direction)) settleTurn(true)
+            if (reading.begin(from, target, direction)) settleTurn(true)
         } else if (!isReview && direction > 0 && !walk.loading && walk.result?.exhausted == false &&
             (walk.offline || walk.embeddingEnabled != false)) {
             if (reading.busy) return
@@ -219,18 +228,21 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
             requestAdvance(from, mobile.walk::next)
         }
     }
-    LaunchedEffect(reading, current?.key, walk.loading) {
+    LaunchedEffect(reading, current?.key, walk, reading.waiting, reading.cover) {
+        if (!isReview && walk != mobile.walk.state.value) return@LaunchedEffect
         val pending = reading.waiting
-        if (pending != null && (current?.key != pending.key || !walk.loading)) {
-            reading.waiting = null
-            if (current != null && current.key != pending.key && reading.begin(pending, PageDestination(current), 1))
-                reading.settle(true, reduced, ::completeTurn)
-        } else if (reading.cover?.destination?.commit != null) {
-            reading.synchronize(current)
-        }
         if (current == null) {
+            reading.waiting = null
             reading.synchronize(null)
             immersive = false
+        } else if (pending != null) {
+            if (reading.cover == null && (current.key != pending.key || !walk.loading)) {
+                reading.waiting = null
+                if (current.key != pending.key && reading.begin(pending, PageDestination(current), 1))
+                    reading.settle(true, reduced, ::completeTurn)
+            }
+        } else if (reading.cover?.destination?.commit != null) {
+            reading.synchronize(current)
         }
     }
     val error = if (isReview) review.error else walk.error
@@ -333,8 +345,9 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
     ) { bottomPadding ->
       Box(Modifier.fillMaxSize()) {
         if (current != null) {
-            ReadingPage(current, reading, immersive, !searchOpen, bottomPadding,
-                onDragStart = { direction -> destination(direction)?.let { beginTurn(current, it, direction) } == true },
+            val readingFrom = reading.waiting ?: current
+            ReadingPage(readingFrom, reading, immersive, !searchOpen, bottomPadding,
+                onDragStart = { direction -> destination(direction, readingFrom)?.let { reading.begin(readingFrom, it, direction) } == true },
                 onDragEnd = { direction, started, complete ->
                     if (complete) immersive = true
                     if (started) settleTurn(complete) else if (complete) turn(direction)

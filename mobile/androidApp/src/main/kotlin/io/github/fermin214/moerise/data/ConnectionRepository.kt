@@ -48,17 +48,20 @@ class ConnectionRepository(private val secrets: SecretStore, private val profile
 
     private suspend fun readSelection(): ConnectionProfile? {
         val store = profiles ?: return secrets.read(selectedProfile)?.let { CoreJson.decodeFromString(it) }
-        val saved = store.read()
-        if (store.migrated()) return saved?.let { CoreJson.decodeFromString(it) }
-        val encoded = saved ?: secrets.read(selectedProfile)
-        val profile = encoded?.let { CoreJson.decodeFromString<ConnectionProfile>(it) }
-        if (encoded != null) {
-            if (saved == null) store.write(encoded, migrated = false)
+        if (secrets.contains(selectedProfile)) {
+            val legacy = secrets.read(selectedProfile)
+            val profile = legacy?.let { CoreJson.decodeFromString<ConnectionProfile>(it) }
+            store.write(legacy)
             secrets.write(selectedProfile, null)
+            return profile
         }
-        store.write(encoded)
-        return profile
+        val saved = store.read()
+        if (!store.migrated()) store.write(saved)
+        return saved?.let { CoreJson.decodeFromString(it) }
     }
+
+    internal suspend fun hasRestoreCredential(profile: ConnectionProfile) =
+        profiles == null || secrets.contains(sessionCookieKey(profile.origin))
 
     private suspend fun writeSelection(profile: ConnectionProfile?) {
         val value = profile?.let { CoreJson.encodeToString(it) }

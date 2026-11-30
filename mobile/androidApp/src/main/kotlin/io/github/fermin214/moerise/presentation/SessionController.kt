@@ -182,13 +182,16 @@ class SessionController(
             val profile = restoreSelection(preload)
             if (stamp != generation) return
             val waitingForStartupFrame = preload && preloadedHome?.second?.let { it.confirmed || it.notes.isNotEmpty() } == true
-            startupFrameRequired = waitingForStartupFrame
             if (!waitingForStartupFrame && profile != null) core = client(profile.origin, stamp).also { it.bindAccount(profile.accountKey) }
-            mutableState.value = SessionUiState(loading = false, profile = profile)
+            startupFrameRequired = waitingForStartupFrame
+            try {
+                mutableState.value = SessionUiState(loading = false, profile = profile)
+                if (waitingForStartupFrame) beforeStartupConnection()
+            } finally {
+                startupFrameRequired = false
+            }
             if (profile == null) return
-            if (waitingForStartupFrame) beforeStartupConnection()
             if (stamp != generation) return
-            startupFrameRequired = false
             val active = core ?: client(profile.origin, stamp).also { it.bindAccount(profile.accountKey); core = it }
             refreshConnection(active, profile, stamp, timeStamp)
         } catch (error: Exception) {
@@ -206,11 +209,17 @@ class SessionController(
         val key = profile.accountKey
         try {
             val downloads = async { awaitInvalidation(key) }
+            val credential = async { repository.hasRestoreCredential(profile) }
             val notes = removalRepository?.invoke()
             val page = if (preload && notes != null) async(Dispatchers.IO) { readStartup { notes.firstLocalTimelinePage(key) } } else null
             val pendingLogout = notes?.hasPendingLogout(key) == true
             downloads.await()
             if (!pendingLogout) {
+                if (!credential.await()) {
+                    page?.cancelAndJoin()
+                    repository.clear()
+                    return@coroutineScope null
+                }
                 preloadedHome = page?.await()?.let { key to it }
                 return@coroutineScope profile
             }
@@ -417,7 +426,7 @@ class SessionController(
         }
     }
 
-    override fun close() { ++generation; core?.close() }
+    override fun close() { ++generation; operation?.cancel(); core?.close() }
 }
 
 fun errorCode(error: Exception): String = when (error) {

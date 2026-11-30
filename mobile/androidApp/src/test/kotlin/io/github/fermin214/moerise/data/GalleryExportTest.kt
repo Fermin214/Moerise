@@ -1,5 +1,6 @@
 package io.github.fermin214.moerise.data
 
+import android.app.Activity
 import android.content.ContentProvider
 import android.content.ContentUris
 import android.content.ContentValues
@@ -33,6 +34,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -74,6 +76,38 @@ class GalleryExportTest {
             assertTrue(photos.names().isEmpty())
         } finally {
             runtime.scope.cancel(); main.idle(); photos.closeFiles()
+        }
+    }
+
+    @Test
+    @Config(application = MoeriseApplication::class)
+    fun backgroundSyncSharesTheFirstDrawWaitButCanProceedIfTheActivityLeaves() = runBlocking<Unit> {
+        val runtime = ApplicationProvider.getApplicationContext<MoeriseApplication>().runtime
+        val main = shadowOf(Looper.getMainLooper())
+        val first = Robolectric.buildActivity(Activity::class.java).create()
+        try {
+            val background = async(start = CoroutineStart.UNDISPATCHED) { runtime.synchronizeInBackground() }
+            val probe = async(start = CoroutineStart.UNDISPATCHED) { runtime.startupConnection.await() }
+            main.idleFor(Duration.ofMillis(1500))
+            assertFalse(background.isCompleted)
+            assertFalse(probe.isCompleted)
+            first.start().stop().destroy()
+            withTimeout(10_000) {
+                while (!background.isCompleted) { main.idle(); delay(10) }
+                probe.await()
+            }
+            assertFalse(background.await())
+
+            val returning = Robolectric.buildActivity(Activity::class.java).create()
+            try {
+                val resumedJob = async(start = CoroutineStart.UNDISPATCHED) { runtime.synchronizeInBackground() }
+                assertFalse(resumedJob.isCompleted)
+                runtime.firstScreenDrawn()
+                assertFalse(withTimeout(10_000) { resumedJob.await() })
+            } finally { returning.destroy() }
+        } finally {
+            runtime.scope.cancel()
+            main.idle()
         }
     }
 

@@ -213,6 +213,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val capsuleEnabled = capsuleVisible && composerReady && !writing && !drawerVisible && conflictKey == null && logout == null
     val firstContent = canDraw && (account == null || connection.needsLogin || page == "connect" ||
         page == "home" && !filtered && (entries.isNotEmpty() || home.fresh))
+    val firstScreenReady = canDraw && (firstContent || page != "home" || filtered)
     var homeReported by remember(account) { mutableStateOf(false) }
     var initialListDrawn by remember(account) { mutableStateOf(false) }
     var savedEcho by remember(account, page) { mutableIntStateOf(0) }
@@ -353,8 +354,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                 }
             ) {
                 Surface(Modifier.fillMaxSize().platformTestTags(), color = MoeriseColors.Paper) {
-                    Box(Modifier.fillMaxSize().then(if (canDraw) Modifier.onGloballyPositioned {
-                        if (firstContent) onFirstScreenReady()
+                    Box(Modifier.fillMaxSize().then(if (firstScreenReady) Modifier.onGloballyPositioned {
+                        onFirstScreenReady()
+                    } else Modifier).then(if (canDraw) Modifier.onGloballyPositioned {
                         if (account != null && composerReady && page == "home") {
                             mobile.timelineFrameReady(account)
                             if (firstContent && !initialListDrawn) initialListDrawn = true

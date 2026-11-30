@@ -308,6 +308,9 @@ class WalkController(
         return true
     }
 
+    internal fun commitHistory(cursor: Int, expected: WalkResult): Boolean =
+        visible && state.value.history.getOrNull(cursor) == expected && replay(cursor)
+
     private fun replay(cursor: Int): Boolean {
         val result = state.value.history.getOrNull(cursor) ?: return false
         ++generation; request?.cancel(); invalidatePrefetch()

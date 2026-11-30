@@ -32,10 +32,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
@@ -55,7 +57,7 @@ class AndroidRuntime(application: MoeriseApplication) {
     private var scheduleRetryDelay = 30_000L
     private val requests = AtomicInteger()
     private val firstFrame = CompletableDeferred<Unit>()
-    private val startupConnection = CompletableDeferred<Unit>()
+    internal val startupConnection = StartupConnectionGate()
     private val database = scope.async(Dispatchers.IO) { androidDatabase(application) }
     private val repository = scope.async(Dispatchers.IO) {
         NoteRepository(database.await(), androidAttachmentFiles(application))
@@ -102,7 +104,7 @@ class AndroidRuntime(application: MoeriseApplication) {
 
     internal fun firstScreenDrawn() {
         firstFrame.complete(Unit)
-        startupConnection.complete(Unit)
+        startupConnection.screenDrawn()
     }
 
     init {
@@ -187,13 +189,13 @@ class AndroidRuntime(application: MoeriseApplication) {
     }
 
     internal suspend fun synchronizeInBackground(): Boolean = try {
-        startupConnection.complete(Unit)
-        syncPendingWrites()
+        startupConnection.withBackgroundSync { syncPendingWrites() }
     } finally {
         attachmentCleanup.join()
     }
 
     private suspend fun syncPendingWrites(): Boolean = withTimeoutOrNull(120_000L) sync@{
+        startupConnection.await()
         val ready = withTimeoutOrNull(30_000L) {
             combine(session.state, mobile.editor.state, mobile.clearing) { connection, editor, clearing ->
                 val key = connection.profile?.accountKey
@@ -239,6 +241,24 @@ class AndroidRuntime(application: MoeriseApplication) {
             if (!ready) mobile.sync.networkUnavailable()
             if (recovered) mobile.sync.request(SyncTrigger.NETWORK_RECOVERED)
         }
+    }
+}
+
+internal class StartupConnectionGate {
+    private data class State(val activityPresent: Boolean = false, val drawn: Boolean = false, val backgroundSyncs: Int = 0)
+    private val state = MutableStateFlow(State())
+
+    fun activityPresent(value: Boolean) { state.update { it.copy(activityPresent = value) } }
+
+    fun screenDrawn() { state.update { it.copy(drawn = true) } }
+
+    suspend fun await() {
+        state.first { it.drawn || !it.activityPresent && it.backgroundSyncs > 0 }
+    }
+
+    suspend fun <T> withBackgroundSync(sync: suspend () -> T): T {
+        state.update { it.copy(backgroundSyncs = it.backgroundSyncs + 1) }
+        return try { sync() } finally { state.update { it.copy(backgroundSyncs = it.backgroundSyncs - 1) } }
     }
 }
 

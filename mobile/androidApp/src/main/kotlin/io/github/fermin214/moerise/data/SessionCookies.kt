@@ -16,6 +16,7 @@ interface SecretStore {
     suspend fun write(key: String, value: String?)
 }
 
+internal fun sessionCookieKey(origin: String) = "session:$origin"
 
 @Serializable
 private data class StoredCookie(val cookie: Cookie, val deadline: Long)
@@ -26,7 +27,7 @@ class SessionCookies(private val origin: String, private val store: SecretStore)
     private val detached = MutableStateFlow(false)
     private var retiredCookie: Cookie? = null
     private var saved: StoredCookie? = null
-    private val key = "session:$origin"
+    private val key = sessionCookieKey(origin)
 
     private suspend fun load() {
         if (!loaded) {

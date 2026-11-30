@@ -51,6 +51,86 @@ class LocalDraftRecoveryTest {
     private suspend fun selectedConnection(origin: String) = MemorySecrets().apply {
         val key = "$origin\u0000instance\u0000users/owner"
         write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, key, "instance", "users/owner", "Owner", "UTC")))
+        SessionCookies(origin, this).addCookie(Url("$origin/api/app/v1/session"),
+            Cookie("moerise_local_session", "fixture", maxAge = 300, path = "/", httpOnly = true))
+    }
+
+    @Test
+    fun signingOutWithTheOldClientDoesNotRestoreRetainedNotesOnUpgrade() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val origin = "http://127.0.0.1:1"
+        val legacy = selectedConnection(origin)
+        val store = AndroidConnectionProfileStore(context)
+        val profile = assertNotNull(ConnectionRepository(legacy, store).selected())
+        val key = profile.accountKey
+        val legacyRepository = ConnectionRepository(legacy)
+        legacy.write("selected-profile", CoreJson.encodeToString(profile))
+        SessionCookies(origin, legacy).clear()
+        legacyRepository.clear()
+        assertNotNull(store.read())
+        val secrets = object : SecretStore by legacy {
+            override suspend fun read(key: String): String? = error("Unexpected decryption: $key")
+        }
+        val folder = Files.createTempDirectory("moerise-legacy-logout").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val notes = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val draft = notes.restore(key).draft.copy(content = "Retained draft")
+        notes.persist(draft)
+        notes.recordLocalNote(key, Note("instance", "memos/private", "Retained note", "NORMAL", "hash"))
+        var requests = 0
+        val session = SessionController(secrets, true, scope, removalRepository = { notes },
+            profileStore = AndroidConnectionProfileStore(context), onNetworkRequest = { requests++ })
+        try {
+            val mobile = MobileController(session, { notes }, scope, initialForeground = false)
+            val restored = withTimeout(10_000) { session.state.first { !it.loading } }
+            assertNull(restored.profile)
+            assertNull(restored.error)
+            assertNull(mobile.localScreen.value)
+            assertTrue(mobile.timeline.state.value.notes.isEmpty())
+            assertEquals(0, requests)
+            assertNull(AndroidConnectionProfileStore(context).read())
+            assertEquals("Retained draft", notes.restore(key).draft.content)
+            assertNotNull(notes.localNote(key, "memos/private"))
+        } finally {
+            session.close()
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancellingTheFirstFrameWaitAllowsTheNextSessionCheck() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-cancel-first-frame").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val notes = NoteRepository(db)
+        val server = MockWebServer().apply { enqueue(MockResponse().setBody(sessionIdentity)); start() }
+        val origin = server.url("/").toString().removeSuffix("/")
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val frame = CompletableDeferred<Unit>()
+        val waiting = CompletableDeferred<Unit>()
+        val secrets = selectedConnection(origin)
+        val key = requireNotNull(ConnectionRepository(secrets).selected()).accountKey
+        notes.recordLocalNote(key, Note("instance", "memos/one", "Cached note", "NORMAL", "hash"))
+        val session = SessionController(secrets, true, scope, removalRepository = { notes },
+            profileStore = AndroidConnectionProfileStore(ApplicationProvider.getApplicationContext<Context>()),
+            beforeStartupConnection = { waiting.complete(Unit); frame.await() })
+        try {
+            withTimeout(10_000) { waiting.await() }
+            assertFalse(session.checkConnection())
+            assertEquals(0, server.requestCount)
+            frame.cancel()
+            yield()
+            assertTrue(withTimeout(10_000) { session.checkConnection() })
+            assertEquals(1, server.requestCount)
+        } finally {
+            session.close()
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            server.shutdown()
+            db.close()
+            folder.deleteRecursively()
+        }
     }
 
     @Test
@@ -299,8 +379,7 @@ class LocalDraftRecoveryTest {
         server.start()
         val origin = server.url("/").toString().removeSuffix("/")
         val key = "$origin\u0000instance\u0000users/owner"
-        val secrets = MemorySecrets()
-        secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, key, "instance", "users/owner", "Owner", "UTC")))
+        val secrets = selectedConnection(origin)
         val profileStore = AndroidConnectionProfileStore(context)
         val firstScope = CoroutineScope(coroutineContext + SupervisorJob())
         val coldScope = CoroutineScope(coroutineContext + SupervisorJob())

@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
 import android.view.View
 import android.view.WindowInsets
@@ -874,9 +875,10 @@ class AndroidUiRegressionTest {
                 moveTo(Offset(width * .75f, center.y), delayMillis = 180)
             }
             cover.assertExists()
+            assertTrue(mobile.walk.state.value.loading)
+            reading.performTouchInput { up() }
             assertFalse(mobile.walk.state.value.loading)
             releaseAbandonedTurn.countDown()
-            reading.performTouchInput { up() }
             waitForMainCondition("backward drag takes over the pending walk") { mobile.walk.state.value.cursor == 0 }
             reading.performTouchInput { click(Offset(width * .85f, height * .25f)) }
             waitForMainCondition("the previous path can be replayed") { mobile.walk.state.value.cursor == 1 }
@@ -914,15 +916,27 @@ class AndroidUiRegressionTest {
             }
             cover.assertDoesNotExist()
             shortNote.assertIsDisplayed()
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            reading.performTouchInput {
+                down(Offset(width * .25f, center.y))
+                moveTo(Offset(width * .37f, center.y), delayMillis = 180)
+            }
+            cover.assertExists()
+            assertTrue(mobile.walk.state.value.loading)
             compose.mainClock.autoAdvance = false
             try {
+                val forwardPaper = compose.onNode(hasTestTag("reading_piece") and hasAnyAncestor(hasTestTag("reading_cover")),
+                    useUnmergedTree = true)
+                reading.performTouchInput { advanceEventTime(150); up() }
+                assertTrue(mobile.walk.state.value.loading)
                 releaseFreshTurn.countDown()
                 waitForMainCondition("the delayed turn provides the next page") { mobile.walk.state.value.cursor == 2 }
                 compose.mainClock.advanceTimeBy(96)
-                cover.assertExists()
+                forwardPaper.assertDoesNotExist()
+                compose.mainClock.advanceTimeBy(224)
+                forwardPaper.assertExists()
                 compose.mainClock.advanceTimeBy(320)
             } finally { compose.mainClock.autoAdvance = true }
-            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("immersive_hint").fetchSemanticsNodes().isEmpty() }
             waitForMainCondition("the following note is available for a drag") { mobile.walk.adjacent(1)?.item?.note == fourth }
             reading.performTouchInput {
@@ -1679,6 +1693,53 @@ class AndroidUiRegressionTest {
             release.countDown()
             compose.runOnUiThread { session.close(); job.cancel() }
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun aRestoredSettingsScreenReleasesTheStartupConnectionWithoutReportingHomeReady() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-restored-settings").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val origin = "http://127.0.0.1:1"
+        val account = "$origin\u0000instance\u0000users/owner"
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val firstDraw = CompletableDeferred<Unit>()
+        val secrets = MemorySecrets()
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
+            repository.recordLocalNote(account, Note("instance", "memos/one", "Cached note", "NORMAL", "hash"))
+        }
+        var requests = 0
+        var homeReported = false
+        val session = SessionController(secrets, true, scope, removalRepository = { repository },
+            beforeStartupConnection = { firstDraw.await() }, onNetworkRequest = { requests++ })
+        try {
+            val mobile = MobileController(session, { repository }, scope, initialForeground = false)
+            fun install(onFirstScreen: () -> Unit = {}) {
+                host.get().setContent { MoeriseApp(mobile, onFirstScreen, onHomeReady = { homeReported = true }) }
+            }
+            waitForMainCondition("the offline account is ready") { mobile.localScreen.value == account }
+            compose.runOnUiThread { install() }
+            compose.onNodeWithTag("open_menu").performClick()
+            compose.onNodeWithTag("nav_settings").performClick()
+            compose.onNodeWithTag("settings_page").assertIsDisplayed()
+            compose.runOnUiThread {
+                assertEquals(0, requests)
+                val saved = Bundle()
+                host.pause().saveInstanceState(saved).stop().destroy()
+                host = Robolectric.buildActivity(ComponentActivity::class.java).create(saved).start().restoreInstanceState(saved).resume().visible()
+                homeReported = false
+                install { firstDraw.complete(Unit) }
+            }
+            compose.onNodeWithTag("settings_page").assertIsDisplayed()
+            waitForMainCondition("the restored settings layout releases the connection") { requests > 0 }
+            assertFalse(homeReported)
+        } finally {
+            compose.runOnUiThread { session.close(); scope.cancel() }
+            database.close()
+            folder.deleteRecursively()
         }
     }
 

@@ -70,11 +70,34 @@ class SessionPreferencesTest {
         val store = AndroidConnectionProfileStore(context)
         store.write(CoreJson.encodeToString(profile), migrated = false)
         val secrets = object : SecretStore {
+            override suspend fun contains(key: String) = false
             override suspend fun read(key: String): String? = error("Staged profile should be authoritative")
             override suspend fun write(key: String, value: String?) { assertNull(value) }
         }
         assertEquals(profile, ConnectionRepository(secrets, store).selected())
         assertTrue(store.migrated())
+    }
+
+    @Test
+    fun profileRewrittenByOldClientWinsOnlyAfterItIsPersisted() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val preferences = context.getSharedPreferences("session-profile", Context.MODE_PRIVATE)
+        val disk = FailingProfilePreferences(preferences)
+        val store = AndroidConnectionProfileStore(disk)
+        val profile = ConnectionProfile("https://notes.example", "owner", "instance", "users/owner", "Owner", "UTC")
+        val selectedByOldClient = profile.copy(accountKey = "other", userName = "users/other", displayName = "Other")
+        val legacy = CoreJson.encodeToString(selectedByOldClient)
+        val secrets = MemorySecrets().apply { write("selected-profile", legacy) }
+        store.write(CoreJson.encodeToString(profile))
+        val repository = ConnectionRepository(secrets, store)
+        disk.fail = true
+        assertFailsWith<IllegalStateException> { repository.selected() }
+        assertEquals(CoreJson.encodeToString(profile), preferences.getString("selected-profile", null))
+        assertEquals(legacy, secrets.read("selected-profile"))
+        disk.fail = false
+        assertEquals(selectedByOldClient, repository.selected())
+        assertNull(secrets.read("selected-profile"))
+        assertEquals(selectedByOldClient, ConnectionRepository(secrets, AndroidConnectionProfileStore(context)).selected())
     }
 
     @Test
