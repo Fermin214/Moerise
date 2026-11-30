@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"image"
 	"image/png"
-	"io"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -114,7 +112,7 @@ func (p *feishuPlatform) lastPush() (string, string, string, int) {
 	return "", "", "", p.pushCalls
 }
 
-func TestFeishuProactiveReviewWithRealMemosAcceptance(t *testing.T) {
+func TestFeishuProactiveReviewAcceptance(t *testing.T) {
 	h := newHarness(t)
 	settings := h.settings
 	settings.StateDir, settings.IndexDir = filepath.Join(h.root, "push-state"), filepath.Join(h.root, "push-index")
@@ -131,14 +129,12 @@ func TestFeishuProactiveReviewWithRealMemosAcceptance(t *testing.T) {
 	if err := settings.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	source := moerise.NewMemosClient(settings.Memos)
-	defer source.Close()
-	store, err := moerise.NewStore(settings)
+	app, err := moerise.OpenApp(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
-	api, err := moerise.NewAPI(moerise.NewApp(settings, store, source))
+	defer app.Close()
+	api, err := moerise.NewAPI(app)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,20 +149,6 @@ func TestFeishuProactiveReviewWithRealMemosAcceptance(t *testing.T) {
 			moerise.CreateNote{Content: fmt.Sprintf("proactive review note %d", i)}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := store.Enqueue("full", true); err != nil {
-		t.Fatal(err)
-	}
-	job, err := store.Claim()
-	if err != nil || job == nil {
-		t.Fatalf("claim initial sync: %+v %v", job, err)
-	}
-	synced, err := api.Worker.Sync(ctx, *job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Complete(job.ID, synced); err != nil {
-		t.Fatal(err)
 	}
 	now := time.Now()
 	shared, err := api.Reviews.Daily(ctx, now)
@@ -186,21 +168,19 @@ func TestFeishuProactiveReviewWithRealMemosAcceptance(t *testing.T) {
 		t.Fatalf("scheduled batch: %+v %v", batch, err)
 	}
 	edited, deleted := batch.Items[0].Name, batch.Items[1].Name
-	h.call(h.memos, "/api/v1/"+edited+"?updateMask=content", "PATCH", h.upstream, map[string]string{"content": "edited before push"}, 200)
-	h.call(h.memos, "/api/v1/"+deleted, "DELETE", h.upstream, nil, 200)
-	if _, err := store.Enqueue("full", true); err != nil {
-		t.Fatal(err)
-	}
-	job, err = store.Claim()
-	if err != nil || job == nil {
-		t.Fatal(err)
-	}
-	synced, err = api.Worker.Sync(ctx, *job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Complete(job.ID, synced); err != nil {
-		t.Fatal(err)
+	for _, note := range []string{edited, deleted} {
+		stored, err := app.Notes.GetLocal(ctx, note)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if note == deleted {
+			err = app.Notes.Delete(ctx, note, stored.SourceHash)
+		} else {
+			_, err = app.Notes.Update(ctx, note, "feishu-update", moerise.UpdateNote{Content: new("edited before push"), SourceHash: stored.SourceHash})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if progress, err := api.Notifications.Deliver(ctx); err != nil || !progress {
 		t.Fatalf("proactive send: progress=%v err=%v", progress, err)
@@ -268,9 +248,10 @@ func TestFeishuProactiveReviewWithRealMemosAcceptance(t *testing.T) {
 	}
 }
 
-func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
+func TestFeishuEventsAcceptance(t *testing.T) {
 	h := newHarness(t)
 	settings := h.settings
+	settings.Web.PublicOrigin = "https://notes.example.com"
 	settings.StateDir, settings.IndexDir = filepath.Join(h.root, "feishu-state"), filepath.Join(h.root, "feishu-index")
 	settings.Review.MinAgeHours = 0
 	settings.AccessTokens[0].Scopes = append(settings.AccessTokens[0].Scopes, "reviews:read")
@@ -281,10 +262,8 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 	settings.Web.StateEncryptionKey = randomStateKey()
 	settings.Channel.AppID, settings.Channel.AppSecret = pointer("cli_acceptance"), pointer(strings.Repeat("s", 32))
 	settings.Channel.VerificationToken, settings.Channel.UserOpenID = pointer(strings.Repeat("v", 32)), pointer("ou_owner")
-	source := moerise.NewMemosClient(settings.Memos)
-	defer source.Close()
 	platform := &feishuPlatform{replies: map[string]string{}, uuids: map[string]string{}}
-	var store *moerise.Store
+	var app *moerise.App
 	var api *moerise.API
 	var server *httptest.Server
 	var cancel context.CancelFunc
@@ -292,11 +271,11 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 	start := func(run bool) {
 		t.Helper()
 		var err error
-		store, err = moerise.NewStore(settings)
+		app, err = moerise.OpenApp(settings)
 		if err != nil {
 			t.Fatal(err)
 		}
-		api, err = moerise.NewAPI(moerise.NewApp(settings, store, source))
+		api, err = moerise.NewAPI(app)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -321,8 +300,8 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 		if server != nil {
 			server.Close()
 		}
-		if store != nil {
-			store.Close()
+		if app != nil {
+			app.Close()
 		}
 	}
 	t.Cleanup(stop)
@@ -348,7 +327,7 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 	send(record)
 	send(event("om_foreign", "ou_other", "text", map[string]string{"text": "记录 foreign"}))
 	snapshot := filepath.Join(h.root, "queued-feishu")
-	if _, err := moerise.Backup(settings, snapshot); err != nil {
+	if _, err := app.Store.Backup(snapshot); err != nil {
 		t.Fatal(err)
 	}
 	stop()
@@ -356,15 +335,14 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 	wait(t, "durable incoming Feishu record", func() bool { return platform.reply("om_record") != "" })
 	reply := platform.reply("om_record")
 	lines := strings.Split(reply, "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[1], "memos/") || lines[2] != settings.Memos.PublicURL+"/"+lines[1] {
+	if len(lines) != 3 || !strings.HasPrefix(lines[1], "memos/") || lines[2] != settings.Web.PublicOrigin+"/notes/"+strings.TrimPrefix(lines[1], "memos/") {
 		t.Fatalf("missing saved resource and original URL: %s", reply)
 	}
 	name := lines[1]
-	note := h.call(h.memos, "/api/v1/"+name, "GET", h.upstream, nil, 200)
+	note := h.call(server.URL, "/api/ext/v1/notes/"+strings.TrimPrefix(name, "memos/"), "GET", h.reader, nil, 200)
 	if note["content"] != text || note["creator"] != settings.Memos.User {
-		t.Fatalf("Feishu text or tags were not saved in Memos: %v", note)
+		t.Fatalf("Feishu text or tags were not saved locally: %v", note)
 	}
-	h.requireSourceRecords(name)
 	if platform.reply("om_foreign") != "" {
 		t.Fatal("foreign Feishu identity received a private reply")
 	}
@@ -372,7 +350,7 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 	send(event("om_file", "ou_owner", "file", map[string]string{"file_key": "file_123", "file_name": "notes.txt"}))
 	wait(t, "Feishu attachment capture", func() bool { return platform.reply("om_file") != "" })
 	fileName := strings.Split(platform.reply("om_file"), "\n")[1]
-	fileNote := h.call(h.memos, "/api/v1/"+fileName, "GET", h.upstream, nil, 200)
+	fileNote := h.call(server.URL, "/api/ext/v1/notes/"+strings.TrimPrefix(fileName, "memos/"), "GET", h.reader, nil, 200)
 	if len(fileNote["attachments"].([]any)) != 1 || (fileNote["content"] != nil && fileNote["content"] != "") {
 		t.Fatal("Feishu file must be linked without placeholder content")
 	}
@@ -381,7 +359,7 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 	send(imageEvent)
 	wait(t, "Feishu image capture", func() bool { return platform.reply("om_image") != "" })
 	imageName := strings.Split(platform.reply("om_image"), "\n")[1]
-	imageNote := h.call(h.memos, "/api/v1/"+imageName, "GET", h.upstream, nil, 200)
+	imageNote := h.call(server.URL, "/api/ext/v1/notes/"+strings.TrimPrefix(imageName, "memos/"), "GET", h.reader, nil, 200)
 	attachments := imageNote["attachments"].([]any)
 	if len(attachments) != 1 || (imageNote["content"] != nil && imageNote["content"] != "") {
 		t.Fatal("Feishu image must be linked once without placeholder content")
@@ -390,18 +368,16 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 	if attachment["type"] != "image/png" || attachment["memo"] != imageName {
 		t.Fatalf("image metadata or parent changed: %v", attachment)
 	}
-	request, _ := http.NewRequest("GET", h.memos+"/file/"+attachment["name"].(string)+"/image.png", nil)
-	request.Header.Set("Authorization", "Bearer "+h.upstream)
-	response, err := h.client.Do(request)
+	downloader := app.Source.(interface {
+		DownloadAttachment(context.Context, map[string]any) (moerise.CreateAttachment, error)
+	})
+	file, err := downloader.DownloadAttachment(t.Context(), attachment)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := io.ReadAll(response.Body)
-	response.Body.Close()
-	if _, decodeErr := png.Decode(bytes.NewReader(data)); err != nil || response.StatusCode != 200 || decodeErr != nil {
-		t.Fatalf("saved image cannot be read: status=%d read=%v decode=%v", response.StatusCode, err, decodeErr)
+	if _, err := png.Decode(bytes.NewReader(file.Content)); err != nil {
+		t.Fatal(err)
 	}
-	names := []string{name, fileName, imageName}
 	send(event("om_bad_file", "ou_owner", "file", map[string]string{"file_key": "file_invalid", "file_name": "../notes.txt"}))
 	wait(t, "invalid attachment feedback", func() bool { return platform.reply("om_bad_file") != "" })
 	if reply := platform.reply("om_bad_file"); !strings.Contains(reply, "文件名") || !strings.Contains(reply, "8 MiB") {
@@ -415,11 +391,10 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 		if len(saved) != 3 || saved[0] != "已保存" {
 			t.Fatalf("former command intercepted text: %q", platform.reply(id))
 		}
-		note := h.call(h.memos, "/api/v1/"+saved[1], "GET", h.upstream, nil, 200)
+		note := h.call(server.URL, "/api/ext/v1/notes/"+strings.TrimPrefix(saved[1], "memos/"), "GET", h.reader, nil, 200)
 		if note["content"] != command {
 			t.Fatalf("former command changed text: got=%q want=%q", note["content"], command)
 		}
-		names = append(names, saved[1])
 	}
 	send(imageEvent)
 	stop()
@@ -448,5 +423,7 @@ func TestFeishuEventsWithRealMemosAcceptance(t *testing.T) {
 	if err := db.QueryRow(`SELECT phase='restored' AND body IS NULL AND error_code='STATE_RESTORED' FROM bot_inbox WHERE message_id='om_record'`).Scan(&skipped); err != nil || !skipped || platform.replyCount() != before+1 {
 		t.Fatalf("restored record was not skipped: skipped=%v replies=%d err=%v", skipped, platform.replyCount()-before, err)
 	}
-	h.requireSourceRecords(names...)
+	if notes := h.call(server.URL, "/api/ext/v1/notes", "GET", h.reader, nil, 200)["notes"].([]any); len(notes) != 0 {
+		t.Fatal("rollback did not restore the note snapshot")
+	}
 }

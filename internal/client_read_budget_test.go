@@ -26,7 +26,7 @@ func TestClientSourceReadBudgetIncludesAuthenticationAndRuntimeWait(t *testing.T
 			})
 			api.app.Notes.Source = source
 			var deadlines []time.Time
-			for _, client := range []*http.Client{api.app.Sessions.auth.client, source.client} {
+			for _, client := range []*http.Client{api.app.Sessions.(*SessionService).auth.client, source.client} {
 				client.Timeout = 0
 				transport := client.Transport
 				client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -45,7 +45,7 @@ func TestClientSourceReadBudgetIncludesAuthenticationAndRuntimeWait(t *testing.T
 			if w.Code != 200 || len(deadlines) != 0 {
 				t.Fatalf("warm local read failed or hit upstream: %d %s deadlines=%v", w.Code, w.Body.String(), deadlines)
 			}
-			api.app.Sessions.ClearCache()
+			api.app.Sessions.(*SessionService).ClearCache()
 			started := time.Now()
 			r2 := httptest.NewRequest(http.MethodGet, "/api/app/v1"+path, nil)
 			r2.AddCookie(cookie)

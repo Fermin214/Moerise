@@ -250,6 +250,10 @@ type WalkResponse struct {
 }
 
 func (m Memo) Note(settings Settings) Note {
+	noteURL := "/notes/" + strings.TrimPrefix(m.Name, "memos/")
+	if settings.Memos.PublicURL != "" {
+		noteURL = settings.Memos.PublicURL + "/" + m.Name
+	}
 	return Note{
 		InstanceID:  settings.Memos.InstanceID,
 		Name:        m.Name,
@@ -262,7 +266,7 @@ func (m Memo) Note(settings Settings) Note {
 		CreateTime:  m.CreateTime,
 		UpdateTime:  m.UpdateTime,
 		SourceHash:  m.SourceHash,
-		URL:         settings.Memos.PublicURL + "/" + m.Name,
+		URL:         noteURL,
 	}
 }
 

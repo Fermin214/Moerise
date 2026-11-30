@@ -277,12 +277,15 @@ func TestSearchQualityLiveAcceptance(t *testing.T) {
 	snapshotUsage := func() searchQualityModelUsage { mu.Lock(); defer mu.Unlock(); return usage }
 	h := newHarness(t)
 	h.client.Timeout = 120 * time.Second
+	h.withOfflineApp(func(app *moerise.App) {
+		for _, note := range notes {
+			record := h.recordUsingApp(app, strings.TrimPrefix(note.Name, "memos/"), map[string]string{"content": note.Content}, 201)
+			name := record["name"].(string)
+			refs[note.Ref], names[name] = name, note.Ref
+		}
+	})
 	h.stop()
-	for _, note := range notes {
-		h.call(h.memos, "/api/v1/memos?memoId="+strings.TrimPrefix(note.Name, "memos/"), "POST", h.upstream,
-			map[string]string{"content": note.Content, "visibility": "PRIVATE"}, 200)
-	}
-	h.settings.Embedding, h.settings.Memos.PageSize = config.Embedding, 100
+	h.settings.Embedding = config.Embedding
 	address := model.URL + "/api/v1"
 	h.settings.Embedding.BaseURL = &address
 	h.settings.Sync.PollSeconds, h.settings.Sync.FullSeconds = 3600, 86400
@@ -347,7 +350,6 @@ func TestSearchQualityLiveAcceptance(t *testing.T) {
 			if row.Rank == 0 || row.Error != "" {
 				t.Logf("question %d %s: rank=%d error=%s refs=%v", i+1, mode, row.Rank, row.Error, row.Refs)
 			}
-			// Keep aggregate live-source traffic below Memos' per-user request budget.
 			time.Sleep(1500 * time.Millisecond)
 		}
 		t.Logf("evaluated question %d/20", i+1)

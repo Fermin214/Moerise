@@ -59,13 +59,13 @@ jobs:
         with:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-      - name: Read 0.3.0 upgrade baseline
+      - name: Read 0.4.0 upgrade baseline
         id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.3.0 --pattern moerise-android-v0.3.0.apk --dir "$RUNNER_TEMP/upgrade"
-          baseline_apk="$RUNNER_TEMP/upgrade/moerise-android-v0.3.0.apk"
+          gh release download v0.4.0 --pattern moerise-android-v0.4.0.apk --dir "$RUNNER_TEMP/upgrade"
+          baseline_apk="$RUNNER_TEMP/upgrade/moerise-android-v0.4.0.apk"
           version_code=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$baseline_apk" |
             sed -n "s/^package: .* versionCode='\([0-9][0-9]*\)'.*/\1/p")
           [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
@@ -100,7 +100,7 @@ jobs:
       - name: Verify official signing certificate
         if: inputs.sign
         run: |
-          python3 scripts/android/verify-apk.py "${{ steps.build.outputs.apk }}" --release --package io.github.fermin214.moerise --same-signer-as "$RUNNER_TEMP/upgrade/moerise-android-v0.3.0.apk"
+          python3 scripts/android/verify-apk.py "${{ steps.build.outputs.apk }}" --release --package io.github.fermin214.moerise --same-signer-as "$RUNNER_TEMP/upgrade/moerise-android-v0.4.0.apk"
       - name: Remove signing file
         if: always()
         run: rm -f "$RUNNER_TEMP/moerise-release.jks"

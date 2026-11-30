@@ -125,7 +125,7 @@ func (a *App) prepareBotReply(ctx context.Context, task botTask) error {
 			_, err = store.state.ExecContext(ctx, `UPDATE bot_inbox SET phase='failed',body=NULL,error_code='INVALID_CIPHERTEXT' WHERE write_key=? AND phase='pending'`, task.key)
 			return err
 		}
-		_, _, err = a.Records.Create(ctx, task.key, CreateNote{Content: string(body)})
+		_, _, err = a.Records.createFromBot(ctx, task.key, CreateNote{Content: string(body)})
 		if err != nil {
 			var service *ServiceError
 			if !errors.As(err, &service) || service.Retryable {

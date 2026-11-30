@@ -1,28 +1,6 @@
 name: moerise-local
 
 services:
-  memos:
-    profiles: [memos, local]
-    image: neosmemo/memos:0.31.0@sha256:24c2707ddd8fbd2ceaa7a61ecab86a53cdcde640b24ce572b73da14b00b5785f
-    restart: unless-stopped
-    mem_limit: ${MEMOS_MEMORY_LIMIT:-256m}
-    cpus: ${MEMOS_CPU_LIMIT:-2.0}
-    ports:
-      - "127.0.0.1:${MEMOS_PORT:-5231}:5230"
-    volumes:
-      - memos-data:/var/opt/memos
-    networks: [local]
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5230/healthz"]
-      interval: 15s
-      timeout: 5s
-      start_period: 10s
-      retries: 3
-    logging:
-      options:
-        max-size: "5m"
-        max-file: "2"
-
   moerise:
     image: ghcr.io/fermin214/moerise:${MOERISE_IMAGE_TAG:-0.4.0}
     build: .
@@ -81,7 +59,6 @@ networks:
     driver: bridge
 
 volumes:
-  memos-data:
   state-data:
   index-data:
   backup-data:

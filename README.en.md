@@ -1,12 +1,12 @@
 # Moerise
 
-A single-user, self-hosted personal note system built on [Memos](https://usememos.com/).
+A single-user, self-hosted personal note system.
 
 [简体中文](README.md) · [Getting Started](docs/GETTING-STARTED.md) · [Operations](docs/OPERATIONS.md) · [API Documentation](docs/API-V1.md) · [Contributing](CONTRIBUTING.md)
 
-Moerise stores notes, tags, and attachments in Memos, and adds an embedded bilingual Web UI, a native Android app, hybrid full-text and semantic search, plus Review, Walk, and optional Stargazing. Private QQ, Telegram, and Feishu bots also support quick note capture and scheduled review delivery.
+Moerise stores notes, tags, and attachments locally and provides an embedded bilingual Web UI, a native Android app, hybrid full-text and semantic search, plus Review, Walk, and optional Stargazing. Private QQ, Telegram, and Feishu bots also support quick note capture and scheduled review delivery.
 
-All writes go through official Memos APIs without altering your Markdown or attachments; daily reads query a local synchronized index.
+Core commits each note write to the local database and refreshes its search index before responding.
 
 ## Features
 
@@ -16,7 +16,7 @@ All writes go through official Memos APIs without altering your Markdown or atta
 - **Stargazing**: Balanced UMAP projects note embeddings into 2D clusters with incremental updates (unchanged notes keep their positions), topic naming, pan/zoom, fullscreen, and click-to-read. A private Python service computes snapshots in the background; see the [Stargazing guide](docs/STARGAZING.md).
 - **Daily Review**: Randomly picks older notes using configurable maturity delay and recent-repeat filters into a fixed daily plan split across scheduled time slots. No unread badges or streaks. Optional delivery to a private QQ bot, Telegram, a Feishu app, or a Feishu group webhook.
 - **Read-Only REST & MCP**: Exposes `/api/ext/v1` and a read-only `/mcp` Server (Streamable HTTP) so tools like Claude Desktop and Cursor can search and read notes without write access.
-- **Single-Author Isolation & Dual SQLite Storage**: Each instance binds to one Memos author. `state.sqlite3` stores settings, sessions, and review plans; `index.sqlite3` stores rebuildable search, vector, and map indexes.
+- **Single-author storage**: `state.sqlite3` and the attachments directory hold notes, accounts, settings, and reviews. Core rebuilds `index.sqlite3` from that state.
 
 Basic writing, reading, keyword search, and daily reviews work without external models. Semantic search, Walk, and Stargazing require an embedding provider. When embeddings are enabled, relevant note text is sent to the model provider you configure.
 
@@ -29,69 +29,26 @@ flowchart LR
     Agent["External Agent / MCP Client"] -->|"Read-Only Bearer Token"| Core
     Bots["QQ / Telegram / Feishu Bots"] <-->|"Private Capture & Review Delivery"| Core
 
-    Core -->|"Official API Writes & Sync"| Memos["Official Memos (0.31.x)"]
     Core --> State["state.sqlite3 (Application State)"]
     Core --> Index["index.sqlite3 (Rebuildable Index)"]
     Core -->|"Vectors / Background Layout"| Layout["Private Python Layout Service"]
     Core -.-> Embedding["Embedding Provider (Optional)"]
 ```
 
-## Quick Start
+## Quick start
 
-Docker Compose is the recommended way to run Moerise. The default stack includes official Memos 0.31.x and can also connect to an existing Memos instance. Prebuilt Core images (with embedded Web) are published on GHCR for `amd64` and `arm64`.
-
-### 1. Initialize Memos and Environment Variables
+Copy the environment template and set independent keys for cursor signing and encrypted settings.
 
 ```bash
-git clone https://github.com/Fermin214/Moerise.git
-cd Moerise
 cp .env.example .env
-
-# Start Memos first to create your account
-docker compose up -d memos
-```
-
-1. Open `http://localhost:5231` and register your Memos account.
-2. In Memos **Settings → Access Tokens**, create a Personal Access Token (PAT).
-3. Query your author resource name with the PAT and copy `user.name` (e.g. `users/abc123`):
-
-   ```bash
-   curl -H "Authorization: Bearer <your-PAT>" http://localhost:5231/api/v1/auth/me
-   ```
-
-4. Fill in `.env`:
-
-| Variable | Value |
-| --- | --- |
-| `MOERISE_MEMOS_TOKEN` | Memos PAT |
-| `MOERISE_MEMOS_USER` | Full `user.name` returned above |
-| `MOERISE_MEMOS_INSTANCE_ID` | Unique, stable instance ID (e.g. `primary-memos`) |
-| `MOERISE_CURSOR_SECRET` | Random secret for cursor signing |
-| `MOERISE_STATE_ENCRYPTION_KEY` | Base64-encoded 32-byte key for encrypted credentials |
-| `MOERISE_ACCESS_TOKEN` | Bearer token for external REST/MCP (optional; leave blank to disable) |
-
-Generate independent secrets:
-
-```bash
 openssl rand -hex 32     # MOERISE_CURSOR_SECRET
 openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
-openssl rand -hex 32     # MOERISE_ACCESS_TOKEN (optional)
+docker compose up -d --build moerise
 ```
 
-### 2. Start Services
+Open `http://localhost:3000` and claim the instance using `MOERISE_SETUP_TOKEN` or the token in `/data/state/.setup-token`. Set your local username and password. Android uses the same account. Remote access requires HTTPS and a matching `MOERISE_PUBLIC_ORIGIN`.
 
-```bash
-docker compose pull moerise
-docker compose up -d
-```
-
-To build from source instead, run `docker compose up -d --build`.
-
-The default deployment starts bundled Memos and Core. For [optional Stargazing](docs/STARGAZING.md), append `,stargazing` to `COMPOSE_PROFILES` in `.env`, start `layout`, and configure Embedding. Then turn on **Enable stargazing** under **Settings → General**.
-
-Open `http://localhost:3000` and sign in with your Memos username and password. Signed Android APKs are published on [Releases](https://github.com/Fermin214/Moerise/releases); see [Android Install & Upgrade](docs/android/INSTALL.md).
-
-For existing Memos connections, HTTPS reverse proxy setup, backups, and resource profiles, see the [Operations Guide](docs/OPERATIONS.md).
+Use **Settings → General → Sync and data** to import or export ZIP files and manage Trash. See the [Operations Guide](docs/OPERATIONS.md) for backups, account commands, and migration from Memos.
 
 ## Documentation
 

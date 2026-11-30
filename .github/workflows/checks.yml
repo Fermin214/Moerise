@@ -110,16 +110,16 @@ jobs:
             moerise-layout:checks -B -m unittest test_semantic
           docker run -d --name moerise-layout --cpus=1 --memory=1g \
             -p 127.0.0.1:8766:8766 moerise-layout:checks
-      - name: Run Memos acceptance scenarios
+      - name: Run native and migration acceptance scenarios
         if: matrix.suite == 'integration'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/v030"
-          gh release download v0.3.0 --pattern moerise_0.3.0_linux_amd64.tar.gz --dir "$RUNNER_TEMP/v030"
-          tar -xzf "$RUNNER_TEMP/v030/moerise_0.3.0_linux_amd64.tar.gz" -C "$RUNNER_TEMP/v030"
-          export MOERISE_V030_BINARY="$RUNNER_TEMP/v030/moerise_0.3.0_linux_amd64/moerise"
-          test -x "$MOERISE_V030_BINARY"
+          mkdir -p "$RUNNER_TEMP/v040"
+          gh release download v0.4.0 --pattern moerise_0.4.0_linux_amd64.tar.gz --dir "$RUNNER_TEMP/v040"
+          tar -xzf "$RUNNER_TEMP/v040/moerise_0.4.0_linux_amd64.tar.gz" -C "$RUNNER_TEMP/v040"
+          export MOERISE_V040_BINARY="$RUNNER_TEMP/v040/moerise_0.4.0_linux_amd64/moerise"
+          test -x "$MOERISE_V040_BINARY"
           go test -tags=integration ./tests -v -count=1
   go:
     needs: [scope, go-suites]

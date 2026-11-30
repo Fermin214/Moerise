@@ -110,6 +110,8 @@ Core 同时提供静态网页、本人会话 API、只读 REST/MCP 和飞书回�
 
 SPA 页面回退仅接受 `/`、`/archived`、`/review`、`/walk`、`/map`、`/settings` 与 `/notes/{id}`。`/api/*`、`/mcp`、`/hooks/*` 和 `/health/*` 直接进入各自服务路由。附件 Range 由 Core 直接响应。
 
+未认领的实例在登录页显示认领表单。用户填写部署者提供的令牌、本地用户名与密码。账号设置提供在线改密，「同步与数据」提供导出、导入预览和回收站。
+
 ---
 
 ## 六、健康检查与存活探测
@@ -117,4 +119,4 @@ SPA 页面回退仅接受 `/`、`/archived`、`/review`、`/walk`、`/map`、`/s
 | 路径 | 方法 | 成功状态 | 检查逻辑 |
 | --- | --- | --- | --- |
 | `/health/live` | GET | 200 | Core HTTP 服务存活。 |
-| `/health/ready` | GET | 200 `{"status":"ready"}` | 来源健康、完整同步已完成且同步循环存活，否则返回 503。 |
+| `/health/ready` | GET | 200 `{"status":"ready"}` | 状态库和索引库可读，实例已就绪。迁移期间返回 503。 |

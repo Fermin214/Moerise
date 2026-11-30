@@ -15,13 +15,13 @@ const repo = fileURLToPath(new URL('../../', import.meta.url));
 const dockerUser = process.platform === 'linux' ? ['--user', `${process.getuid()}:${process.getgid()}`] : [];
 const id = randomBytes(8).toString('hex'), name = `moerise-models-${id}`;
 const root = resolve(repo, '.local', `models-acceptance-${id}`);
-const source = `${name}-source`, core = `${name}-core`;
+const core = `${name}-core`;
 const cancellation = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => cancellation.abort(new Error(signal)));
-const evidence = { checks: [], pageErrors: [], modelChecks: [], sourceFailures: [] };
-const sourceStop = new AbortController();
-let browser, page, web, mock, sourceProxy, cookie = '', csrf = '', url, coreURL, sourceURL, pat;
+const evidence = { checks: [], pageErrors: [], modelChecks: [] };
+let browser, page, web, mock, cookie = '', csrf = '', url, coreURL;
 const username = 'models-owner', password = randomBytes(24).toString('hex');
+const setupToken = randomBytes(32).toString('hex');
 const embeddingKey = randomBytes(24).toString('hex');
 const machineKey = randomBytes(24).toString('hex');
 const fixture = { failure: 0, remaining: 1, successes: new Map(), violations: [] };
@@ -109,58 +109,24 @@ try {
         'golang:1.27.3-bookworm', 'go', 'build', '-o', `/src/.local/${basename(root)}/moerise`, '.']);
     }
   });
-  const sourcePort = await port(), corePort = await port();
-  sourceURL = `http://127.0.0.1:${sourcePort}`; coreURL = `http://127.0.0.1:${corePort}`; url = coreURL;
-  await check('独立 Memos、官方账户与本人绑定', async () => {
+  const corePort = await port();
+  coreURL = `http://127.0.0.1:${corePort}`; url = coreURL;
+  await check('启动隔离 Core', async () => {
     network = true; await docker(['network', 'create', name]);
-    containers.add(source);
-    await docker(['run', '-d', '--name', source, '--network', name, '--mount', 'type=volume,target=/var/opt/memos',
-      '-p', `127.0.0.1:${sourcePort}:5230`,
-      'neosmemo/memos:0.31.0@sha256:24c2707ddd8fbd2ceaa7a61ecab86a53cdcde640b24ce572b73da14b00b5785f']);
-    await wait('Memos', async () => { try { await request(sourceURL, '/api/v1/instance/profile'); return true; } catch { return false; } });
-    await request(sourceURL, '/api/v1/users', { method: 'POST', body: { username, password, role: 'ADMIN' } });
-    const login = (await request(sourceURL, '/api/v1/auth/signin', {
-      method: 'POST', body: { passwordCredentials: { username, password } },
-    })).value;
-    pat = (await request(sourceURL, `/api/v1/${login.user.name}/personalAccessTokens`, {
-      method: 'POST', headers: { Authorization: `Bearer ${login.accessToken}` },
-      body: { description: 'Models acceptance', expiresInDays: 0 },
-    })).value.token;
-    let nextSourceRequest = 0;
-    sourceProxy = http.createServer(async (req, res) => {
-      // 为验收的并行轮询与来源复查统一限速，Memos 继续执行自己的限流规则。
-      const start = Math.max(Date.now(), nextSourceRequest); nextSourceRequest = start + 150;
-      try { await delay(Math.max(0, start - Date.now()), undefined, { signal: sourceStop.signal }); }
-      catch { res.destroy(); return; }
-      if (res.destroyed) return;
-      const upstream = http.request(sourceURL + req.url, { method: req.method,
-        headers: { ...req.headers, host: new URL(sourceURL).host } }, response => {
-        const creationProbe = response.statusCode === 404 && req.method === 'GET' &&
-          /^\/api\/v1\/memos\/[A-Za-z0-9_-]+$/.test(req.url);
-        if (response.statusCode >= 400 && !creationProbe) {
-          evidence.sourceFailures.push({ path: req.url.split('?')[0], status: response.statusCode });
-        }
-        res.writeHead(response.statusCode, response.headers); response.pipe(res);
-      });
-      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503); res.end(); });
-      req.pipe(upstream);
-    });
-    sourceProxy.listen(0, '0.0.0.0'); await once(sourceProxy, 'listening');
     const config = JSON.parse(await readFile(resolve(repo, 'config.example.json'), 'utf8'));
-    config.memos = { ...config.memos, instance_id: name, base_url: `http://host.docker.internal:${sourceProxy.address().port}`,
-      public_url: sourceURL, user: login.user.name, token: pat };
+    config.instance_id = name;
     config.web = { enabled: true, public_origin: url, state_encryption_key: randomBytes(32).toString('base64') };
     config.state_dir = '/data/state'; config.index_dir = '/data/index'; config.cursor_secret = randomBytes(32).toString('hex');
     config.access_tokens = [{ name: 'acceptance', token: machineKey, scopes: ['notes:read', 'sync:read'] }];
-    config.sync = { ...config.sync, poll_seconds: 5, full_seconds: 60, retry_seconds: 3 };
     config.embedding.enabled = config.notifications.enabled = false;
     await writeFile(resolve(root, 'config.json'), JSON.stringify(config));
     containers.add(core);
-    await docker(['run', ...dockerUser, '-dt', '--name', core, '--network', name, '--mount', `type=bind,source=${root},target=/data`,
+    await docker(['run', ...dockerUser, '-dt', '-e', `MOERISE_SETUP_TOKEN=${setupToken}`, '--name', core, '--network', name, '--mount', `type=bind,source=${root},target=/data`,
       '--add-host', 'host.docker.internal:host-gateway',
       '-p', `127.0.0.1:${corePort}:8787`, 'golang:1.27.3-bookworm',
       '/data/moerise', 'serve', '--config', '/data/config.json', '--host', '0.0.0.0', '--port', '8787']);
     await wait('Core', async () => { try { await request(coreURL, '/health/ready'); return true; } catch { return false; } });
+    await api('POST', '/setup', { username, password, setup_token: setupToken }, 204);
   });
   mock = http.createServer(async (req, res) => {
     const raw = await readRequestText(req);
@@ -189,7 +155,12 @@ try {
   browser = await chromium.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
   page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1360, height: 960 } });
   page.on('pageerror', error => evidence.pageErrors.push(error.message));
+  page.on('requestfailed', request => {
+    evidence.pageErrors.push(`${new URL(request.url()).pathname} ${request.failure()?.errorText}`);
+  });
   page.on('response', async response => {
+    const path = new URL(response.url()).pathname;
+    if (response.status() >= 400 && /\.(css|js)$/.test(path)) evidence.pageErrors.push(`${response.status()} ${path}`);
     if (!response.url().endsWith('/models/embedding/check')) return;
     try {
       const body = await response.json();
@@ -331,7 +302,7 @@ try {
     assert.equal((await models()).index_status, 'disabled');
     await api('POST', '/notes', { content: 'note after disabling models' }, 201);
     assert.equal((await api('GET', '/notes?query=disabling')).notes.length, 1);
-    assert.deepEqual(fixture.violations, []); assert.deepEqual(evidence.pageErrors, []); assert.deepEqual(evidence.sourceFailures, []);
+    assert.deepEqual(fixture.violations, []); assert.deepEqual(evidence.pageErrors, []);
     await api('DELETE', '/session', undefined, 204); await api('GET', '/models', undefined, 401);
     await page.locator('#navigation-toggle').click();
     await page.locator('#account-settings').click();
@@ -351,7 +322,7 @@ try {
   console.error(`${step}: ${error.message}`); process.exitCode = 1;
 } finally {
   await browser?.close();
-  await close(web); await close(mock); sourceStop.abort(); await close(sourceProxy);
+  await close(web); await close(mock);
   const cleanupErrors = [];
   for (const container of [...containers].reverse()) {
     try { await docker(['rm', '-f', '-v', container], true); } catch (error) { cleanupErrors.push(error.message); }

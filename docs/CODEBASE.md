@@ -9,9 +9,9 @@
 1. **进程入口**：`main.go` 解析命令、加载配置，再由 `internal/app.go` 创建服务并管理生命周期。
 2. **请求入口**：`internal/client_api.go` 接收 Web 与移动端本人会话请求；`internal/api.go` 和 `internal/mcp.go` 接收外部只读请求。
 3. **业务服务**：沿路由找到笔记、检索、回顾或地图服务。路由负责协议和权限，业务规则放在共享服务中。
-4. **数据边界**：`internal/memos*.go` 访问 Memos 官方 API；`internal/store.go` 管理本地双库、事务和同步状态。
+4. **数据边界**：`internal/native_notes.go` 管理笔记与附件；`internal/store.go` 管理双库和事务。`migrate_memos.go` 专用于历史数据迁移。
 
-从一次手机保存可以看清两种同步。`EditorController.enqueue` 将草稿和冻结请求写入 Room，`SyncController` 调用 `NoteWriteQueue` 发送请求。Core 的 `RecordService.Create` 通过 Memos 官方 API 写入原文。响应丢失时，手机用原幂等键重试。`internal/sync.go` 则从 Memos 拉取变化，完成正常与归档笔记的分页后才发布检索投影。
+从一次手机保存可以看清两种同步。`EditorController.enqueue` 将草稿和冻结请求写入 Room，`SyncController` 调用 `NoteWriteQueue` 发送请求。Core 的 `RecordService.Create` 在状态库里保存笔记和幂等记录，提交后刷新索引。响应丢失时，手机用原幂等键重试。
 
 ```mermaid
 flowchart TD
@@ -23,7 +23,7 @@ flowchart TD
     Client --> Services
     ReadOnly --> Services
     Capture --> Services
-    Services --> Source["Source：Memos 官方 API"]
+    Services --> Source["附件目录"]
     Services --> State[("state.sqlite3")]
     Services --> Index[("index.sqlite3")]
     Schedule["通知调度"] --> Delivery["review_delivery.go：分片与顺序"]
@@ -45,7 +45,7 @@ flowchart TD
 | `internal/migrations/index/` | 可重建索引库结构；`001.sql` 为首次安装基线 |
 | `web/src/` | 浏览器应用源码 |
 | `web/test/` | Node 单元测试与 Playwright 浏览器流程 |
-| `tests/` | 带 `integration` 构建标签的真实 Memos 集成测试 |
+| `tests/` | 带 `integration` 构建标签的原生与迁移集成测试 |
 | `tests/testdata/` | 检索问题标注与测试数据 |
 | `mobile/androidApp/` | Android 入口、生命周期、平台资源和设备流程；`src/benchmark/` 仅进入性能包 |
 | `mobile/androidApp/`、`mobile/core/` | 原生 Android 界面、平台存储与纯 Kotlin 模型、同步和 Markdown |
@@ -53,11 +53,11 @@ flowchart TD
 | `mobile/gradle/` | 工具链版本、Wrapper 和依赖完整性校验 |
 | `scripts/android/` | 构建、隔离服务、设备验收、性能与发行入口 |
 | `docs/android/` | 发版前真机检查、安装和第三方许可，工程说明见 [Android 开发](ANDROID.md) |
-| `scripts/acceptance/` | Compose、浏览器、Core 与真实 Memos 的联合验收 |
+| `scripts/acceptance/` | Compose、浏览器与 Core 的联合验收 |
 | `scripts/performance/` | CPU 配置基准与检索质量评测 |
 | `scripts/lib/` | 脚本共用的进程管理工具及测试 |
 | `deploy/resources/` | 按 CPU 核数和内存划分的 Compose 资源配置档位 |
-| `.github/workflows/` | Go、Web、Android、浏览器和真实 Memos 的 CI 检查及发行 |
+| `.github/workflows/` | Go、Web、Android、浏览器和迁移夹具 的 CI 检查及发行 |
 | `docs/` | 产品、开发、接口与运维文档 |
 
 根目录保留通用入口：`Dockerfile` 和 `compose.yaml` 定义部署，`.env.example` 与 `config.example.json` 提供配置模板，`go.mod`/`go.sum` 固定 Go 依赖。`.dockerignore`、`.gitignore`、`.gitattributes` 分别约束构建上下文、版本管理和文本格式。`LICENSE`、`CONTRIBUTING*` 与 `AGENTS.md` 说明许可证和贡献约定。
@@ -76,11 +76,11 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | 应用与配置 | `app.go` 装配与关闭；`config.go`、`config_environment.go` 校验部署配置；`resources.go` 识别 CPU/内存并计算后台预算 |
 | 接口与权限 | `api.go`、`external_policy.go` 管理外部只读白名单；`client_api.go` 管理本人会话路由；`mcp.go` 暴露只读工具 |
 | 数据契约 | `models.go`、`client_models.go` 定义请求与响应；`openapi_gen.go` 与 `openapi.go` 由 Go DTO 生成 OpenAPI 规范并嵌入 `docs.html` |
-| Memos 适配 | `memos.go` 处理官方 API 与数据规范化；`memos_live.go` 处理实时分页与筛选；`memos_stats.go` 聚合标签和日历；`memos_auth.go` 适配官方登录 |
-| 会话与设置 | `sessions.go` 管理加密会话与 CSRF。`App.startup` 保存启动时确定的 Web、Memos 和机器令牌配置。`settings_api.go` 接收产品设置，`settings.go` 加密持久化，`settings_runtime.go` 在写入成功后更新 `Store.Settings` 并替换受影响的服务 |
+| Memos 迁移 | `migrate_memos.go` 拉取并校验迁移数据；`native_transfer_formats.go` 读取 Memos ZIP 和 flomo。 |
+| 会话与设置 | `local_auth.go` 管理本地账号、会话和 CSRF。`settings.go` 加密持久设置，`settings_runtime.go` 热更新服务配置。 |
 | 笔记与附件 | `notes.go`、`notes_live.go` 读取原文和时间线；`records.go` 处理创建幂等；`notes_mutations.go` 处理编辑、归档和删除；`attachments.go` 管理附件写入 |
 | 客户端适配 | `client_notes.go`、`client_attachments.go`、`client_search.go`、`client_discovery.go`、`client_map.go` 将共享服务接到本人会话接口 |
-| 同步与存储 | `sync.go` 完整分页并发布投影；`store.go`、`store_local.go` 管理双库、绑定、局部查询、变更日志、任务与同步水位；`maintenance.go` 负责自动热备份、手动备份、恢复、回滚与索引重建 |
+| 同步与存储 | `native_index.go` 重建本地投影；`store_local.go` 提供查询与增量变更；`native_backup.go` 处理状态快照和附件恢复。 |
 | 检索与漫步 | `chunks.go` 分块并保留原文偏移；`search_index.go` 维护 FTS5；`search.go` 混合排序；`related.go` 查找相关笔记；`discovery.go` 选择漫步候选；`discovery_api.go` 适配只读接口 |
 | 向量与观星 | `embedding.go` 适配向量协议；`vector_index.go` 发布向量代次；`map_stars.go` 调用 `services/layout/` 计算星图与关键词主题；`map_stars_store.go` 保存快照；`map.go` 每日 03:00 调度与手动重建；`map_layout.go`、`map_store.go` 提供共享快照类型与索引增量对账 |
 | 每日回顾 | `reviews.go` 选择笔记并读取计划；`review_plans.go` 冻结规则与时段分配；`reviews_api.go` 提供只读查询 |
@@ -121,7 +121,7 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | 请求、响应或权限 | 路由、Go 模型、`openapi_gen.go`、[API 文档](API-V1.md)和相应接口测试 |
 | 部署或产品设置 | `config*.go`、`settings*.go`、配置模板、前端设置页与[运行指南](OPERATIONS.md) |
 | 数据表结构 | 新增编号 SQL、对应读写、备份恢复与集成测试 |
-| 同步、原文或附件 | Memos 适配、`sync.go`、笔记服务和真实 Memos 集成测试 |
+| 同步、原文或附件 | `native_notes.go`、`native_index.go`、`migrate_memos.go` 与原生及迁移验收 |
 | 推送渠道 | 通知队列、共享回顾分片、平台适配与[通知文档](NOTIFICATIONS.md) |
 | 界面文字 | 中文源文案、`en.js` 和对应浏览器流程 |
 

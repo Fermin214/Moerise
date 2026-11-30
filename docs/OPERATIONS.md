@@ -10,11 +10,10 @@ Moerise 支持 Linux 原生二进制运行以及 Docker 容器部署。本文档
 
 | 环境变量 | JSON 键名 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- |
-| `MOERISE_MEMOS_INSTANCE_ID` | `memos.instance_id` | 必填 | Memos 实例的唯一稳定标识（8 至 128 字符） |
-| `MOERISE_MEMOS_BASE_URL` | `memos.base_url` | 必填 | Core 服务直接访问 Memos 的 HTTP(S) 地址 |
-| `MOERISE_MEMOS_PUBLIC_URL` | `memos.public_url` | 必填 | 浏览器中打开 Memos 原文的外部可访问基地址 |
-| `MOERISE_MEMOS_USER` | `memos.user` | 必填 | 绑定的 Memos 作者资源名（格式如 `users/abc123`） |
-| `MOERISE_MEMOS_TOKEN` | `memos.token` | 必填 | 绑定账号的 Memos 个人访问令牌 (PAT) |
+| `MOERISE_INSTANCE_ID` | `instance_id` | 首次生成 | 单作者实例标识。已有实例沿用状态库中的值。 |
+| `MOERISE_SETUP_TOKEN` | — | 启动时生成 `.setup-token` | 部署者持有的首次认领令牌。 |
+| `MOERISE_ATTACHMENT_QUOTA_BYTES` | `attachment_quota_bytes` | 2 GiB | 附件总容量上限。 |
+| `MOERISE_MAX_IMPORT_BYTES` | `max_import_bytes` | 512 MiB | 导入 ZIP 的容量上限，单条目最多 64 MiB。 |
 | `MOERISE_ACCESS_TOKEN` | `access_tokens` | 可选 | 外部机器 REST API 与 MCP 调用的 Bearer 访问令牌；留空则禁用 `/api/ext/v1` 与 `/mcp` |
 | `MOERISE_CURSOR_SECRET` | `cursor_secret` | 必填 | 用于分页签名与资源安全哈希的独立随机密钥（至少 32 字符） |
 | `MOERISE_STATE_ENCRYPTION_KEY` | `web.state_encryption_key` | Web 或机器人私聊收件必填 | 加密存储凭据和待写入正文的 32 字节 Base64 编码主密钥 |
@@ -43,40 +42,17 @@ openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
 
 ## 二、Docker Compose 生产部署
 
-### 1. 一体化部署（包含内置 Memos 0.31.x）
+### 1. 部署与账号
 
-```bash
-git clone https://github.com/Fermin214/Moerise.git
-cd Moerise
-cp .env.example .env
+复制 `.env.example` 到 `.env`，填入游标密钥和状态加密密钥，再执行 `docker compose up -d --build moerise`。发布镜像可指定 `MOERISE_IMAGE_TAG` 后拉取。Compose 默认只启动 Core。
 
-# 启动 Memos 服务并注册管理员
-docker compose up -d memos
-```
+打开 Web 或 Android 登录页，使用部署端设置的 `MOERISE_SETUP_TOKEN` 认领实例。未设置时，用 `docker compose cp moerise:/data/state/.setup-token - | tar -xO` 读取令牌。认领后设置本地登录名和密码，认领入口关闭。
 
-在浏览器打开 `http://localhost:5231` 创建账户并获取 PAT 与资源名，配置到 `.env` 后拉取镜像并启动整套服务。内嵌 Web 的 Core 使用 GHCR 中 `MOERISE_IMAGE_TAG` 对应的版本镜像，自动匹配 AMD64 或 ARM64：
-
-```bash
-docker compose pull moerise
-docker compose up -d
-docker compose ps
-```
-
-### 2. 连接已有 Memos 实例
-
-在已有自托管 Memos 实例的场景下，在 `.env` 中关闭内置 Memos profile 并指定已有地址：
-
-```dotenv
-COMPOSE_PROFILES=
-MOERISE_MEMOS_BASE_URL=https://memos.example.com
-MOERISE_MEMOS_PUBLIC_URL=https://memos.example.com
-```
-
-已有实例需为 Memos 0.31.x，绑定账号与 PAT 须与 `.env` 中的资源名一致。容器内的 `localhost` 指容器自身。随后运行 `docker compose pull moerise` 和 `docker compose up -d` 完成对接。源码部署使用 `docker compose up -d --build`。
+停服后可运行 `docker compose run --rm --no-deps moerise init-account --username <登录名>`。改密使用设置页「修改密码」或停服执行 `docker compose run --rm --no-deps moerise reset-password`。自动化通过 `--password-stdin` 输入密码。更改密码后需要重新登录各端。
 
 ### 观星按需启用
 
-内置 Memos 默认使用 `COMPOSE_PROFILES=memos`，外接 Memos 时留空。启用观星时给内置 Memos 追加 `,stargazing`，外接 Memos 则设为 `stargazing`。执行 `docker compose pull layout` 和 `docker compose up -d layout`，配置 Embedding，再在「设置 → 通用」打开「启用观星」。
+启用观星时设置 `COMPOSE_PROFILES=stargazing`，启动 `layout` 后配置 Embedding，并在「设置 → 检索与观星」启用观星。
 
 停用观星时，在「设置 → 通用」关闭「启用观星」，停止布局服务，再从 `COMPOSE_PROFILES` 移除 `stargazing`：
 
@@ -88,14 +64,14 @@ docker compose stop layout
 
 ### 3. HTTPS 与运行检查
 
-Core 与 Memos 的端口默认绑定回环地址。Core 在 `http://localhost:3000` 同时提供网页与 API。远程访问时，在 Core 前配置 HTTPS 反向代理，将 `MOERISE_PUBLIC_ORIGIN` 设为浏览器访问的完整 origin（如 `https://notes.example.com`）；按需开放只读 REST/MCP 和飞书回调路径。
+Core 的端口默认绑定回环地址。Core 在 `http://localhost:3000` 同时提供网页与 API。远程访问时，在 Core 前配置 HTTPS 反向代理，将 `MOERISE_PUBLIC_ORIGIN` 设为浏览器访问的完整 origin（如 `https://notes.example.com`）；按需开放只读 REST/MCP 和飞书回调路径。
 
 ```bash
 curl --fail http://localhost:3000/health/ready
 docker compose logs --tail=100 moerise
 ```
 
-就绪检查需静态资源正常、来源健康、全量同步完成且后台循环存活；否则返回 503。同步状态可通过带 `sync:read` 凭据的 `GET /api/ext/v1/sync` 查看。
+就绪检查验证两份本地数据库及迁移状态。迁移期间返回 503。投影状态通过带 `sync:read` 凭据的 `GET /api/ext/v1/sync` 查看。
 
 ### 4. Linux 二进制运行
 
@@ -125,89 +101,47 @@ MOERISE_LAYOUT_STATE="$PWD/.local/layout-data" \
 
 Moerise Core 会自动根据 Linux cgroup 的内存限制与 CPU 配额动态计算任务并发度与分批预算。在 `deploy/resources/` 目录下提供了常见主机规格的预设配置，可直接合并入 `.env`：
 
-| 服务器规格 | 推荐配置文件 | Core / Memos 内存上限 | 基础服务合计上限 |
-| --- | --- | --- | --- |
-| 1 核 / 1 GiB | `deploy/resources/1c1g.env` | 256 / 192 MiB | 448 MiB |
-| 2 核 / 1 GiB | `deploy/resources/2c1g.env` | 384 / 192 MiB | 576 MiB |
-| 2 核 / 2–4 GiB | `deploy/resources/2c2g.env` | 512 / 256 MiB | 768 MiB |
-| 4 核 / 4–8 GiB | `deploy/resources/4c4g.env` | 768 / 256 MiB | 1,024 MiB |
+| 服务器规格 | 推荐配置文件 | Core 内存上限 |
+| --- | --- | --- |
+| 1 核 / 1 GiB | `deploy/resources/1c1g.env` | 256 MiB |
+| 2 核 / 1 GiB | `deploy/resources/2c1g.env` | 384 MiB |
+| 2 核 / 2–4 GiB | `deploy/resources/2c2g.env` | 512 MiB |
+| 4 核 / 4–8 GiB | `deploy/resources/4c4g.env` | 768 MiB |
 
 表中不含布局服务。启用观星应另计 `LAYOUT_MEMORY_LIMIT` 的 1 GiB 上限，建议整机至少 2 GiB；1 GiB 档仅用于基础服务预算。布局任务结束后科学计算子进程退出，父进程保持轻量。笔记长度、分块数量、向量维度和模型并发均影响开销；为操作系统及其他服务预留空间。2C4G 主机可使用 `2c2g.env` 作为初始配置。
 
-Core 读取 cgroup v1/v2 及父级限制，设置 Go 内存预算、来源分页与计算并发；显式 `GOMEMLIMIT` 优先。同步与向量构建共享后台名额，布局计算由独立服务执行，不占用该名额。观星读取只加载快照，每日服务时区 `03:00` 按需调度增量更新并支持手动重建。布局卷 `layout-data` 保存 UMAP 模型与计算缓存，可重建；保留该卷有助于延续增量坐标框架。
+Core 读取 cgroup v1/v2 及父级限制，设置 Go 内存预算与计算并发；显式 `GOMEMLIMIT` 优先。向量构建与地图发布共享后台名额，布局计算由独立服务执行。观星读取只加载快照，每日服务时区 `03:00` 按需调度增量更新并支持手动重建。布局卷 `layout-data` 保存 UMAP 模型与计算缓存，可重建；保留该卷有助于延续增量坐标框架。
 
 ---
 
-## 四、数据备份与容灾恢复
+## 四、备份、恢复和索引重建
 
-Moerise 采用双库分离存储：
+`state.sqlite3` 保存笔记、附件清单、账号、设置与投递记录，附件字节位于 `<state_dir>/attachments/`。`index.sqlite3` 可以从状态库重建，重建时会轮换同步代次。
 
-```
-/data/
-├── state/
-│   └── state.sqlite3    <-- 核心业务数据 (配置、会话、回顾) -> 必须备份！
-└── index/
-    └── index.sqlite3    <-- 索引与地图数据 -> 可完全重建，无需备份
-```
-
-### 1. 在线热备份
-
-Moerise 支持在线安全备份，无需停机：
-
-**Docker 容器环境：**
+停止 Core，再运行备份命令。使用新的输出目录，并将 `.env` 或 `config.json` 和状态加密密钥独立保管。备份目录包含 `format: 2` 的 `manifest.json`、一致的 SQLite 快照和 SHA-256 校验过的附件。原生 Core 的同进程备份在复制快照附件期间暂缓清理。
 
 ```bash
-docker compose exec -T moerise moerise backup --output /backups/state-snapshot
-mkdir -p .local/backups
-docker compose cp moerise:/backups/state-snapshot .local/backups/state-snapshot
+docker compose stop moerise
+docker compose run --rm --no-deps -T moerise backup --output /backups/state-snapshot
+docker compose up -d moerise
 ```
 
-每次选择新的输出目录；其中包含 `state.sqlite3` 与 `manifest.json`。备份使用 SQLite 一致快照，并校验完整性、外键、来源绑定、迁移摘要及 SHA-256。另行备份 Memos 的原文、附件与账户数据；Moerise 状态备份不包含这些内容。
-
-> [!IMPORTANT]
-> 必须将 `.env`（尤其是 `MOERISE_STATE_ENCRYPTION_KEY`）与备份文件一同安全异地归档。若密钥丢失，恢复后的数据库将无法解密模型与渠道配置。
-
-### 2. 数据恢复
-
-恢复时先使用兼容版本和相同的来源实例、地址、账号与主密钥，停止 Core 后执行恢复命令：
+恢复会校验备份的所有文件及数据库完整性，校验通过后才替换现用数据。`--safety-backup` 指定一个新目录，原样保全被替换的状态库、SQLite 日志和现存附件。恢复撤销旧会话，保留已送达通知的终态，启动后重建索引。
 
 ```bash
 docker compose stop moerise
 docker compose run --rm --no-deps -T moerise restore --source /backups/state-snapshot --safety-backup /backups/before-restore
-docker compose up -d --no-build moerise
+docker compose up -d moerise
 ```
 
-`--safety-backup` 使用新的目录，保存被替换的产品状态。恢复命令校验快照，清理派生索引与同步进度，并撤销旧浏览器会话；重启后重新全量同步，需要重新登录。普通服务重启保留有效会话。
+同版本 `rollback --backup <备份目录> --safety-backup <新目录>` 使用相同校验和替换流程。停服后可运行 `moerise rebuild-index` 立即重建。普通启动会自动修复缺失或落后的索引。
 
-### 3. 索引重建 (Reindex)
+## 五、从 Memos 迁移与回退
 
-重建索引需先停止 Core。同一产品目录只允许一个写入进程。操作清理派生索引及同步进度，重启后从 Memos 重新扫描与构建，保留回顾计划、设置及写入幂等记录：
+1. 在 `v0.4.0` 停写并备份 Core 状态、Memos 数据卷、旧配置与状态加密密钥。保留 Memos 服务供迁移读取。保持实例标识、公开 origin 和数据卷不变。
+2. 用原数据目录运行新 Core 或 `init-account`。状态库升级为 `011`，升级前快照写入 `<state_dir>/backups/`。初始化账号时继承原作者 ID，用户名可重新指定。
+3. 停止 Core，执行 `moerise migrate-memos --url <Memos 0.31.x 地址>`，交互输入绑定作者的 PAT。自动化可使用 `--token-stdin`。Compose 一次性容器必须能访问该地址。
+4. 迁移命令读取正常与归档笔记的全部分页，并核验附件和索引。中断后重新运行。迁移完成前，就绪检查与业务接口返回 503。迁移完成后启动 Core，确认笔记和附件，再下线 Memos。
+5. Android 使用新本地用户名重新登录。相同公开地址、实例 ID 和作者 ID 对应原来的 Room 草稿与待发队列。
 
-```bash
-docker compose stop moerise
-docker compose run --rm --no-deps -T moerise rebuild-index
-docker compose up -d --no-build moerise
-```
-
-原生部署停止服务后，分别使用 `backup --output`、`restore --source --safety-backup` 和 `rebuild-index` 命令，沿用原配置及数据目录。
-
-## 五、升级与回滚
-
-1. 升级前执行一次手工 `backup`，另存 Memos 数据、原 `config.json`、`.env` 和状态加密密钥，记录源码提交或镜像摘要。Core 启动时会在待执行迁移前使用 `VACUUM INTO` 热备 `state.sqlite3`，校验完整性和外键后保存到 `<state_dir>/backups/auto-pre-<version>-<timestamp>.sqlite3`，最多保留最近 5 份。`<version>` 取执行迁移的 Core 版本。
-2. 保持 Compose 项目名、来源绑定、数据卷和状态加密密钥一致，将 `.env` 中的 `MOERISE_IMAGE_TAG` 设为目标版本。启用观星时，确保 `COMPOSE_PROFILES` 包含 `stargazing`，执行 `docker compose pull moerise layout`；停用观星时只拉取 `moerise`。独立 Web 容器部署升级为内嵌 Web 时，将 `MOERISE_PORT` 改为原 `WEB_PORT`（默认 `3000`），将 `MOERISE_BIND_ADDRESS` 设为原 `WEB_BIND_ADDRESS`，删除旧 `WEB_*` 配置；`MOERISE_PUBLIC_ORIGIN` 沿用对外地址。执行 `docker compose down --remove-orphans` 清除旧 Web 容器，再运行 `docker compose up -d`。`down` 不加 `--volumes`，命名卷保留。
-3. 先升级 Core，检查就绪状态、原文、附件、设置版本与回顾，再强制刷新 Web 或升级 Android APK。过渡期 `0.3.0` Android 仍可读写和同步笔记、检索、回顾、漫步、观星与上报遥测。洞察端点返回 404，旧设置页须升级客户端后使用。
-
-启用观星的原生或独立部署，须将 Core 和布局服务更新到同一发行版本并重启两者。原生部署使用目标版本的 `services/layout/` 和对应 Python 依赖，独立容器部署更新 Core 与 `layout` 镜像。保留布局服务的数据目录或卷。`0.3.0` 布局服务即使 `/health` 返回 `200`，也不支持新 Core 的命名协议；版本不兼容时 Core 保留已发布星图，待兼容服务上线后恢复生成。
-
-升级应用迁移 `010` 后，`0.3.0` 无法直接打开状态库。Core 读取原部署文件时忽略退役的 `llm`、`insights`、`stargazing.llm_naming`，其余配置字段仍须通过严格校验。历史对话表及旧版加密设置保留在状态库。
-
-回退 `0.3.0` 时先停止服务。使用升级后的 Core 执行 `moerise rollback --backup <快照文件>`，明确填写升级生成的 `auto-pre-0.4.0-*.sqlite3` 文件，或手工备份目录下的 `state.sqlite3` 文件。`--backup` 参数要求路径指向文件，且应使用升级前记录的目标快照。命令先生成 `pre-rollback-*` 安全副本，再替换状态库并清理同步进度与派生索引。
-
-```bash
-docker compose stop moerise
-docker compose run --rm --no-deps -T moerise rollback --backup /backups/pre-upgrade/state.sqlite3
-# 然后恢复原配置并将 MOERISE_IMAGE_TAG 改回 0.3.0
-docker compose up -d --no-build moerise
-```
-
-原生部署同样先指定快照回滚，再恢复原 `config.json`、状态加密密钥和 `0.3.0` 二进制。重启后派生索引从 Memos 重建。
+回退 `v0.4.0` 前先导出迁移后新增的笔记。停止 Core，执行 `moerise rollback --backup <升级前的 010 裸快照> --safety-backup <新目录>`，恢复旧配置和密钥并换回 `v0.4.0` 二进制。旧 Core 会从保留的 Memos 服务重建索引。

@@ -134,7 +134,7 @@ func TestClientMapAuthenticationAndSourceShareDeadline(t *testing.T) {
 	cookie, _ := settingsSession(t, api)
 	clientMapIndex(t, api)
 	var deadlines []time.Time
-	for _, client := range []*http.Client{api.app.Sessions.auth.client, api.app.Source.(*MemosClient).client,
+	for _, client := range []*http.Client{api.app.Sessions.(*SessionService).auth.client, api.app.Source.(*MemosClient).client,
 		api.app.Notes.Source.(*MemosClient).client} {
 		client.Timeout = 0
 		transport := client.Transport
@@ -155,7 +155,7 @@ func TestClientMapAuthenticationAndSourceShareDeadline(t *testing.T) {
 	if cached.Code != 200 || len(deadlines) != 0 {
 		t.Fatalf("warm map read unexpectedly called upstream: %d %s %v", cached.Code, cached.Body, deadlines)
 	}
-	api.app.Sessions.ClearCache()
+	api.app.Sessions.(*SessionService).ClearCache()
 	response := clientCall(api, "GET", "/api/app/v1/map", "", cookie, "", "")
 	if response.Code != 200 || len(deadlines) < 2 {
 		t.Fatalf("uncached map auth did not use bounded deadline: %d %s %v", response.Code, response.Body, deadlines)
@@ -175,8 +175,8 @@ func TestClientMapDeadlineCoversAuthenticationAndLocks(t *testing.T) {
 			unlock := func() {}
 			switch stage {
 			case "authentication":
-				api.app.Sessions.ClearCache()
-				api.app.Sessions.auth.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				api.app.Sessions.(*SessionService).ClearCache()
+				api.app.Sessions.(*SessionService).auth.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					<-r.Context().Done()
 					return nil, r.Context().Err()
 				})
@@ -184,10 +184,10 @@ func TestClientMapDeadlineCoversAuthenticationAndLocks(t *testing.T) {
 				api.app.runtimeMu.Lock()
 				unlock = api.app.runtimeMu.Unlock
 			case "session_lock":
-				api.app.Sessions.ClearCache()
+				api.app.Sessions.(*SessionService).ClearCache()
 				hash, _ := sessionHash(cookie.Value)
 				var err error
-				unlock, err = api.app.Sessions.lock(t.Context(), hash)
+				unlock, err = api.app.Sessions.(*SessionService).lock(t.Context(), hash)
 				if err != nil {
 					t.Fatal(err)
 				}

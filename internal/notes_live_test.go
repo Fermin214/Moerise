@@ -82,7 +82,7 @@ func newNotesLiveHTTPFixture(t *testing.T) *notesLiveHTTPFixture {
 		return 404, map[string]any{}, nil
 	})
 	settings.Memos.BaseURL = client.config.BaseURL
-	f.service = NewNoteService(settings, testStore(t, settings), client)
+	f.service = newFixtureNoteService(settings, testStore(t, settings), client)
 	return f
 }
 
@@ -368,7 +368,7 @@ func TestNotesLiveCanceledHTTPPreservesSourceHealth(t *testing.T) {
 			})
 			settings.Memos.BaseURL = client.config.BaseURL
 			store := testStore(t, settings)
-			service := NewNoteService(settings, store, client)
+			service := newFixtureNoteService(settings, store, client)
 			var page NotePage
 			var err error
 			done := make(chan struct{})
@@ -540,7 +540,7 @@ func TestNotesLiveCursorSurvivesIndexRebuild(t *testing.T) {
 	if names, err := rebuilt.Names(); err != nil || len(names) != 0 {
 		t.Fatalf("rebuilt index not empty: %v %v", names, err)
 	}
-	service := NewNoteService(settings, rebuilt, f.service.Source)
+	service := newFixtureNoteService(settings, rebuilt, f.service.Source)
 	next, err := service.ListLive(ctx, NoteList{PageSize: 1, PageToken: first.NextPageToken})
 	if err != nil || !reflect.DeepEqual(notesLivePageNames(next), []string{"memos/a"}) || next.NextPageToken != "" {
 		t.Fatalf("live cursor invalidated by rebuild: %+v %v", next, err)

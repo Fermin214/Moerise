@@ -89,7 +89,7 @@ func TestVectorIndexAcceptance(t *testing.T) {
 		note := h.recordInProcess(fmt.Sprintf("vector-%d", i), map[string]string{"content": body}, 201)
 		names = append(names, note["name"].(string))
 	}
-	h.sync("full")
+
 	h.stop()
 	config := h.settings.Embedding
 	config.Enabled, config.Dimensions, config.BatchSize, config.MaxRetries = true, 256, 2, 0
@@ -135,8 +135,8 @@ func TestVectorIndexAcceptance(t *testing.T) {
 	mu.Unlock()
 	t.Log("PASS automatic chunk indexing, persisted batches, model failure, and process restart")
 
-	h.call(h.memos, "/api/v1/"+names[3]+"?updateMask=state", "PATCH", h.upstream, map[string]string{"state": "ARCHIVED"}, 200)
-	h.sync("incremental")
+	h.updateNote(names[3], "archive-acceptance", "ARCHIVED", nil)
+
 	active = h.vectorsReady()
 	mu.Lock()
 	if len(successes) != initialCount {
@@ -144,16 +144,16 @@ func TestVectorIndexAcceptance(t *testing.T) {
 	}
 	mu.Unlock()
 	edited := strings.Repeat("\u865a", 1100) + "\n\n" + strings.Repeat("\u65b0", 1100)
-	h.call(h.memos, "/api/v1/"+names[4]+"?updateMask=content", "PATCH", h.upstream, map[string]string{"content": edited}, 200)
-	h.sync("incremental")
+	h.updateNote(names[4], "edit-acceptance", "", new(edited))
+
 	active = h.vectorsReady()
 	mu.Lock()
 	if len(successes) != initialCount+1 {
 		t.Errorf("body edit did not reuse the unchanged paragraph: %d", len(successes))
 	}
 	mu.Unlock()
-	h.call(h.memos, "/api/v1/"+names[2], "DELETE", h.upstream, nil, 200)
-	h.sync("full")
+	h.deleteNote(names[2])
+
 	active = h.vectorsReady()
 	if active.Active.Notes != 4 || active.Active.Chunks != 5 {
 		t.Fatal("deleted source remains in the published vector index")
@@ -187,6 +187,7 @@ func TestVectorIndexAcceptance(t *testing.T) {
 	}
 	t.Log("PASS old index retention on failure and atomic vector-space replacement")
 
+	h.stop()
 	snapshot := filepath.Join(h.root, "vector-state-snapshot")
 	h.command(true, "backup", "--output", snapshot)
 	for _, operation := range []string{"rebuild-index", "restore"} {
@@ -200,7 +201,7 @@ func TestVectorIndexAcceptance(t *testing.T) {
 		h.ready()
 		rebuilt := h.vectorsReady()
 		if rebuilt.Active.ID == active.Active.ID || rebuilt.Active.Notes != 4 {
-			t.Fatal("derived index was not rebuilt from Memos")
+			t.Fatal("derived index was not rebuilt from state")
 		}
 		note := h.recordInProcess("vector-0", map[string]string{"content": bodies[0]}, 200)
 		if note["name"] != names[0] {

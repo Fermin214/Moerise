@@ -15,15 +15,13 @@ test('模型请求串行排队，队列满时拒绝，释放后可继续', async
   (await gate())();
 });
 
-test('部署限流保留模型空间、密钥和同步重叠窗口', () => {
-  const config = { memos: { token: 'fixture-token' }, sync: { overlap_seconds: 300 },
-    embedding: { base_url: 'http://127.0.0.1:12345/v1', api_key: 'fixture-key',
+test('模型限流保留模型空间和密钥', () => {
+  const config = { embedding: { base_url: 'http://127.0.0.1:12345/v1', api_key: 'fixture-key',
       model: 'fixture-1024', dimensions: 1024 } };
   const space = { ...config.embedding };
   tuneFixtureConfig(config);
   for (const [key, value] of Object.entries(space)) assert.equal(config.embedding[key], value);
-  assert.equal(config.sync.overlap_seconds, 300);
-  assert.equal(config.memos.token, 'fixture-token');
+  assert.equal(config.embedding.max_concurrency, 1);
 });
 
 test('持久模型设置冲突后重读版本，更新非秘密字段并注销临时会话', async t => {

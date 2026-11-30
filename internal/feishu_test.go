@@ -69,7 +69,7 @@ func TestFeishuCallbackAuthenticationAndEncryptedQueue(t *testing.T) {
 		return 500, nil, nil
 	})
 	reviews := NewReviewService(store, client)
-	service := NewFeishuService(store, client, NewRecordService(store, client), NewNotificationService(store, reviews, nil))
+	service := NewFeishuService(store, client, newFixtureRecordService(store, client), NewNotificationService(store, reviews, nil))
 	call := func(body []byte, sign bool) error {
 		t.Helper()
 		request := httptest.NewRequest("POST", "/hooks/feishu", bytes.NewReader(body))
@@ -306,7 +306,7 @@ func TestUnknownFeishuReplyIsHeldWithoutRepeatingBusiness(t *testing.T) {
 	})
 	reviews := NewReviewService(store, client)
 	notifications := NewNotificationService(store, reviews, nil)
-	service := NewFeishuService(store, client, NewRecordService(store, client), notifications)
+	service := NewFeishuService(store, client, newFixtureRecordService(store, client), notifications)
 	notifications.Transport = newFeishuDelivery(store.Settings.Channel, store, reviews, service)
 	platform := &unknownFeishuReply{}
 	service.Client = platform
@@ -407,7 +407,7 @@ func TestFeishuPrivateTextRecordsVerbatim(t *testing.T) {
 	})
 	reviews := NewReviewService(store, client)
 	notifications := NewNotificationService(store, reviews, nil)
-	service := NewFeishuService(store, client, NewRecordService(store, client), notifications)
+	service := NewFeishuService(store, client, newFixtureRecordService(store, client), notifications)
 	platform := &capturePlatform{messages: map[string]FeishuSentMessage{}}
 	service.Client = platform
 	notifications.Transport = newFeishuDelivery(store.Settings.Channel, store, reviews, service)
@@ -508,7 +508,7 @@ func TestFeishuAttachmentVerbatimAndRecovery(t *testing.T) {
 						f.memo["attachments"] = []map[string]any{raw}
 					}
 				}
-				service := &FeishuService{Store: f.store, Source: f.client, Records: NewRecordService(f.store, f.client),
+				service := &FeishuService{Store: f.store, Source: f.client, Records: newFixtureRecordService(f.store, f.client),
 					Client: &recordAttachmentPlatform{file: file}}
 				for range 2 {
 					kind, _, err := service.execute(context.Background(), message, time.Now())

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/url"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,14 +15,6 @@ import (
 
 type LiveSource interface {
 	ListLivePage(ctx context.Context, state string, size int, token string) ([]Memo, string, error)
-}
-
-type LiveFilter struct {
-	Query        string
-	Tags         []string
-	AnyTag       bool `json:",omitempty"`
-	CreatedFrom  time.Time
-	CreatedUntil time.Time
 }
 
 type FilteredLiveSource interface {
@@ -40,31 +31,6 @@ var _ AggregateSource = (*MemosClient)(nil)
 
 func (f LiveFilter) empty() bool {
 	return f.Query == "" && len(f.Tags) == 0 && f.CreatedFrom.IsZero() && f.CreatedUntil.IsZero()
-}
-
-func (f LiveFilter) matches(memo *Memo) bool {
-	if f.Query != "" && !strings.Contains(strings.ToLower(memo.Content), strings.ToLower(f.Query)) {
-		return false
-	}
-	matched := false
-	for _, tag := range f.Tags {
-		found := slices.Contains(memo.Tags, tag)
-		if !f.AnyTag && !found {
-			return false
-		}
-		matched = matched || found
-	}
-	if f.AnyTag && len(f.Tags) != 0 && !matched {
-		return false
-	}
-	if !f.CreatedFrom.IsZero() || !f.CreatedUntil.IsZero() {
-		created, err := time.Parse(time.RFC3339Nano, memo.CreateTime)
-		if err != nil || (!f.CreatedFrom.IsZero() && created.Before(f.CreatedFrom)) ||
-			(!f.CreatedUntil.IsZero() && !created.Before(f.CreatedUntil)) {
-			return false
-		}
-	}
-	return true
 }
 
 func (f LiveFilter) cel() string {

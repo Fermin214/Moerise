@@ -200,10 +200,12 @@ function monitorLoginAutofill() {
     loginAutofillTimer = setInterval(updateLoginButton, 150);
   }
 }
-function authControls({ busy = false, login = true } = {}) {
+function authControls({ busy = false, login = true, setup = false } = {}) {
   authBusy = busy;
   $('auth').setAttribute('aria-busy', String(busy));
-  $('login-form').hidden = !login;
+  $('login-form').hidden = !login || setup;
+  $('setup-form').hidden = !setup;
+  for (const input of $('setup-form').elements) input.disabled = busy;
   $('retry-logout').hidden = !logoutCSRF || busy;
   for (const id of ['username', 'password']) $(id).disabled = busy;
   $('auth').querySelector('[data-language]').disabled = busy;
@@ -363,10 +365,52 @@ async function restore() {
     await enter(value, true);
   } catch (err) {
     if (generation !== epoch || err.name === 'AbortError') return;
+    let capabilities;
+    try { capabilities = await readCapabilities(); }
+    catch (error) { if (error.name === 'AbortError') return; }
+    if (generation !== epoch) return;
+    if (capabilities?.setup_required) {
+      authControls({ setup: true });
+      return;
+    }
+    if (capabilities?.notes === 'migrating_from_memos') {
+      authControls({ login: false });
+      showError($('auth-error'), { code: 'MIGRATING_FROM_MEMOS' });
+      return;
+    }
     authControls();
     showError($('auth-error'), err.status === 401 ? null : err);
   }
 }
+$('setup-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (authBusy) return;
+  const body = Object.fromEntries(new FormData(event.currentTarget));
+  const generation = invalidate();
+  authControls({ busy: true, setup: true }); showError($('auth-error'), null);
+  let claimed = false;
+  try {
+    await request('/setup', { method: 'POST', body });
+    claimed = true;
+    $('setup-form').reset();
+    $('username').value = body.username;
+    const capabilities = await readCapabilities();
+    if (capabilities.notes === 'ready') {
+      const value = await request('/session', { method: 'POST', body: { username: body.username, password: body.password } });
+      stale(generation); authControls();
+      await enter(value);
+    } else {
+      authControls({ login: false });
+      showError($('auth-error'), { code: 'MIGRATING_FROM_MEMOS' });
+    }
+  } catch (err) {
+    if (generation !== epoch || err.name === 'AbortError') return;
+    authControls({ setup: !claimed });
+    showError($('auth-error'), err);
+  } finally {
+    body.password = body.setup_token = '';
+  }
+});
 $('login-form').addEventListener('input', updateLoginButton);
 $('login-form').addEventListener('change', updateLoginButton);
 $('login-form').addEventListener('keydown', event => {
@@ -1060,6 +1104,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
     settingsPage = sessionSettings ||= module.createSettingsPage({
       sessionRequest, handleFailure, onDirtyChange: () => leaveGuard.update(),
       confirmDiscard: dirty => leaveGuard.confirm(dirty),
+      onPasswordChanged: () => expire({ code: 'PASSWORD_CHANGED' }),
       sync: synchronize, lastSync: () => lastSyncAt,
       onSaved: (data, previous, body) => {
         const before = previous.settings;

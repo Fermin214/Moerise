@@ -1,5 +1,12 @@
 import { t } from './i18n.js';
 const messages = {
+  INVALID_CREDENTIALS: '用户名或密码不正确。',
+  SETUP_TOKEN_REJECTED: '认领令牌无效。',
+  MIGRATING_FROM_MEMOS: '请完成 Memos 数据迁移后登录。',
+  PASSWORD_CHANGED: '密码已更新，请重新登录。',
+  ATTACHMENT_QUOTA: '附件存储空间已满。',
+  IMPORT_INVALID: '导入文件格式不正确或内容不完整。',
+  IMPORT_TOO_LARGE: '导入文件超过容量上限。',
   SESSION_UNAUTHORIZED: '账户信息无效或登录已失效，请检查账户后重新登录。',
   ACCOUNT_NOT_BOUND: '此账户不是该实例绑定的作者。',
   PASSWORD_LOGIN_UNSUPPORTED: '此 Memos 实例不支持密码登录，请检查 Memos 的登录设置。',

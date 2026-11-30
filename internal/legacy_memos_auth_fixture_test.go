@@ -39,16 +39,8 @@ func newMemosAuthClient(config MemosConfig) *memosAuthClient {
 	}
 }
 
-func sessionUnauthorized() error {
-	return failure("SESSION_UNAUTHORIZED", "Please sign in again", http.StatusUnauthorized, false)
-}
-
 func accountNotBound() error {
 	return failure("ACCOUNT_NOT_BOUND", "This account is not bound to this instance", http.StatusForbidden, false)
-}
-
-func sessionUnavailable() error {
-	return upstreamError("SESSION_UNAVAILABLE", "The session service is unavailable")
 }
 
 func (m *memosAuthClient) request(ctx context.Context, path string, body any, credentials memosCredentials) ([]byte, *http.Response, error) {

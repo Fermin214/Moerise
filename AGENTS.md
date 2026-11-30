@@ -1,6 +1,6 @@
 # Moerise 开发指引
 
-Moerise 是基于 Memos 的单用户自托管笔记系统。`internal/` 是按业务前缀组织的单个 Go 包，使用 SQLite；`web/` 使用原生 JavaScript、HTML 和 CSS，由 Node.js 构建、Go 内嵌提供服务。工具链版本以 [go.mod](go.mod) 和 [web/package.json](web/package.json) 为准。
+Moerise 是单用户自托管笔记系统。`internal/` 是按业务前缀组织的单个 Go 包，使用 SQLite；`web/` 使用原生 JavaScript、HTML 和 CSS，由 Node.js 构建、Go 内嵌提供服务。工具链版本以 [go.mod](go.mod) 和 [web/package.json](web/package.json) 为准。
 
 ## 按任务定位
 
@@ -21,10 +21,10 @@ Moerise 是基于 Memos 的单用户自托管笔记系统。`internal/` 是按�
 
 ## 关键约束
 
-- Memos 保存笔记原文、标签和附件，只通过官方 API 写入与同步；客户端日常读取走本地同步索引，写前核验作者身份并与写入直通保持一致。一个实例绑定一名作者，管理员 PAT 同样受作者范围限制。
+- `state.sqlite3` 保存权威笔记、作者身份、会话与幂等记录，文件正文保存在 `attachments/`。每笔写入提交状态库后同步刷新索引。
 - `/api/app/v1` 使用本人会话，可执行笔记写入和产品设置操作，保持同源、Cookie 和 CSRF 校验。`/api/ext/v1` 与 `/mcp` 只读，配置仅接受 `notes:read`、`sync:read`、`reviews:read`。
 - `state.sqlite3` 保存需备份的产品状态，包括设置、会话与回顾计划；`index.sqlite3` 保存可重建的检索、向量和地图索引。重建索引保留产品状态。
-- 正常与归档笔记的全部分页成功后，才能发布投影并推进同步水位。
+- Memos 迁移须完成正常与归档笔记的分页、附件核验和索引重建后才能开放服务。
 - `internal/migrations/state/`、`internal/migrations/index/` 分别管理双库迁移，按编号和摘要记账。结构变化新增迁移，保持已应用 SQL 不变。
 - 地图使用后台快照，点选详情读取本地笔记投影。业务规则放在共享服务中，客户端与外部路由负责协议和权限。
 
@@ -52,7 +52,7 @@ Moerise 是基于 Memos 的单用户自托管笔记系统。`internal/` 是按�
 | 共用脚本与策略 | `node --test scripts/lib/*.test.mjs scripts/android/fixture-policy.test.mjs` |
 | CI 路径与门禁 | 安装 `scripts/android/requirements.txt`，运行 `python3 -B scripts/android/ci-scope.test.py` 与 `bash .agents/skills/moerise-ci/inspect.sh workflow main` |
 | 发布守护 | `python3 -B -m unittest discover -s scripts/release -p 'test_*.py'` |
-| 同步、Memos 协议、迁移、备份恢复或通知推送 | `MOERISE_V030_BINARY=<发行包内的 moerise 路径> go test -tags=integration ./tests -v -count=1`，基线和布局服务见[开发指南](docs/DEVELOPMENT.md#五真实-memos-集成测试) |
+| 同步、Memos 协议、迁移、备份恢复或通知推送 | `MOERISE_V040_BINARY=<发行包内的 moerise 路径> go test -tags=integration ./tests -v -count=1`，基线和布局服务见[开发指南](docs/DEVELOPMENT.md#五原生与迁移集成测试) |
 | Compose、Core、Web 联合验收 | `node scripts/acceptance/check-compose.mjs --browser`，其他功能脚本见[脚本说明](scripts/README.md) |
 
 Web 依赖通过 `npm --prefix web ci` 安装。浏览器流程需要 Playwright 浏览器；真实 Memos 集成与联合验收需要 Docker。具体功能的联合验收脚本及参数见[脚本说明](scripts/README.md)。

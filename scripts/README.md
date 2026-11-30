@@ -6,7 +6,7 @@
 
 ## 一、联合验收
 
-`acceptance/` 将真实 Memos、Core、Web 与浏览器串起来，验证跨服务行为。需要 Docker Engine、Compose 2.24+、Go 1.27+、Node.js 24+ 以及已安装的 Playwright 浏览器。
+`acceptance/` 将 Core、Web 与浏览器串起来，验证跨服务行为。需要 Docker Engine、Compose 2.24+、Go 1.27+、Node.js 24+ 以及已安装的 Playwright 浏览器。
 
 ```bash
 npm --prefix web ci
@@ -18,7 +18,7 @@ node scripts/acceptance/check-compose.mjs --browser
 | 脚本 | 覆盖内容 |
 | --- | --- |
 | `check-telemetry.mjs <接收端二进制>` | 在隔离目录启动真实接收端，验证 HTTP 入库与周报 CSV，退出后清理数据库 |
-| `check-compose.mjs` | Compose 构建、启动、健康检查、代理、会话、观星开关与可选布局服务、持久化与备份恢复；`--browser` 增加浏览器流程 |
+| `check-compose.mjs` | Compose 构建、启动、健康检查、账号认领、会话、附件、回收站和备份恢复；`--browser` 增加浏览器流程 |
 | `check-discovery.mjs` | Web 每日回顾、语义漫步、只读机器接口和模型异常 |
 | `check-models.mjs` | 设置热更新、模型诊断、Embedding 协议与失败响应 |
 | `check-stars.mjs` | 既有真实向量、UMAP 快照、浏览器星图、API/绘制延迟、内存、增量与主动重建 |
@@ -32,7 +32,7 @@ node scripts/acceptance/check-stars.mjs \
   --vectors .local/corpus/vectors.f32 --dimensions 1024
 ```
 
-脚本使用独立容器与测试账号。观星导入指定语料并复用已有向量；其他脚本使用虚构笔记。模型服务由本地替身提供，不需要真实模型凭据。报告和截图写入 `.local/` 下各自的随机目录。观星脚本失败时保留来源容器，使用相同语料参数加 `--resume .local/stars-acceptance-<id>` 可复用已导入的笔记、状态与索引。成功退出后清理来源容器，`--keep` 可保留它。Compose 脚本支持 `--help`；`--keep` 在成功后保留测试环境，`--skip-build` 复用已构建镜像。
+脚本使用独立容器与测试账号。观星导入指定语料并复用已有向量；其他脚本使用虚构笔记。模型服务由本地替身提供，不需要真实模型凭据。报告和截图写入 `.local/` 下各自的随机目录。观星脚本失败时保留本地数据，使用相同语料参数加 `--resume .local/stars-acceptance-<id>` 可复用已导入的笔记、状态与索引。成功退出后清理数据，`--keep` 可保留它。Compose 脚本支持 `--help`；`--keep` 在成功后保留测试环境，`--skip-build` 复用已构建镜像。
 
 ## 二、性能与检索质量
 
@@ -54,7 +54,7 @@ python3 scripts/performance/evaluate-search.py \
   --output .local/search-evaluation.json
 ```
 
-Core 需完成同步；语义检索还需启用并完成向量构建。问题文件为 JSON 数组，每项包含 `query`、`expected`，可附 `state` 和 `tags`。`expected` 保存预期笔记资源名数组。两个脚本都使用新的输出文件名。
+Core 需完成本地投影初始化；语义检索还需启用并完成向量构建。问题文件为 JSON 数组，每项包含 `query`、`expected`，可附 `state` 和 `tags`。`expected` 保存预期笔记资源名数组。两个脚本都使用新的输出文件名。
 
 ---
 
@@ -79,7 +79,7 @@ GitHub Actions 运行 JVM 测试、Lint、APK 构建和真实 Core API 联调。
 | 入口 | 用途 |
 | --- | --- |
 | `android/environment.sh`、`android/check.sh` | 配置工具链，运行 JVM 测试、Lint 和 Debug APK 构建 |
-| `android/live-check.sh`、`android/stars-check.sh` | 对隔离 Core/Memos 运行 JVM API 或观星专项联调 |
+| `android/live-check.sh`、`android/stars-check.sh` | 对隔离 Core 运行 JVM API 或观星专项联调 |
 | `android/start-fixture.sh` | 启动隔离服务，生成设备可用的连接信息 |
 | `android/ci-scope.py`、`android/ci-pr-gate.py` | 按 Git 路径判定 Android `none` 或 `build`，汇总适用的 PR 检查 |
 | `android/benchmark.sh` | 在 Linux 或 WSL2 的 USB 真机上采集 Profile，测量启动与观星 |

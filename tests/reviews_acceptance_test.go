@@ -49,9 +49,6 @@ func TestReviewsAcrossRESTAndMCPAcceptance(t *testing.T) {
 		h.recordInProcess(fmt.Sprintf("review-%d", i), map[string]string{"content": fmt.Sprintf("review %d", i)}, 201)
 	}
 	h.stop()
-	// Prepare source notes before starting the daily review's product state.
-	h.settings.StateDir = filepath.Join(h.root, "review-state")
-	h.settings.IndexDir = filepath.Join(h.root, "review-index")
 	h.settings.Review.MinAgeHours = 0
 	h.settings.AccessTokens[0].Scopes = append(h.settings.AccessTokens[0].Scopes, "reviews:read")
 	h.settings.AccessTokens[1].Scopes = append(h.settings.AccessTokens[1].Scopes, "reviews:read")
@@ -122,6 +119,7 @@ func TestReviewsAcrossRESTAndMCPAcceptance(t *testing.T) {
 	if got := h.reviewTool("read_daily_review", map[string]any{}); got["id"] != id {
 		t.Fatal("MCP changed the fixed daily plan")
 	}
+	h.stop()
 	snapshot := filepath.Join(h.root, "reviews")
 	h.command(true, "backup", "--output", snapshot)
 	for _, operation := range []string{"restart", "rebuild-index", "restore"} {
@@ -142,7 +140,7 @@ func TestReviewsAcrossRESTAndMCPAcceptance(t *testing.T) {
 			t.Fatalf("%s lost review history", operation)
 		}
 	}
-	h.call(h.memos, "/api/v1/"+name, "DELETE", h.upstream, nil, 200)
+	h.deleteNote(name)
 	got := h.reviewTool("get_review_batch", map[string]string{"batch_id": id})["items"].([]any)[0].(map[string]any)
 	if got["unavailable"] != true || got["note"] != nil {
 		t.Fatal("deleted memo remained available through review MCP")

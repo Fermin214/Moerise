@@ -29,7 +29,7 @@ func TestDeletedPartialRecordIsNotRecreated(t *testing.T) {
 		}
 		return 404, nil, nil
 	})
-	note, _, err := NewRecordService(store, client).Create(context.Background(), "partial", input)
+	note, _, err := newFixtureRecordService(store, client).Create(context.Background(), "partial", input)
 	if errorCode(err) != "SOURCE_NOT_FOUND" || note.Content != "" {
 		t.Fatalf("deleted partial result: %+v %v", note, err)
 	}
@@ -42,11 +42,11 @@ func TestRecordAttachmentOnlyCreationAndLostUploadReplay(t *testing.T) {
 			f.memo = nil
 			f.lost = "POST"
 			input := CreateNote{Attachments: []CreateAttachment{{"file.bin", mediaType, []byte("bytes")}}}
-			records := NewRecordService(f.store, f.client)
+			records := newFixtureRecordService(f.store, f.client)
 			if _, _, err := records.Create(context.Background(), "file-only", input); errorCode(err) != "WRITE_OUTCOME_UNKNOWN" {
 				t.Fatalf("lost upload response: %v", err)
 			}
-			note, _, err := NewRecordService(f.store, f.client).Create(context.Background(), "file-only", input)
+			note, _, err := newFixtureRecordService(f.store, f.client).Create(context.Background(), "file-only", input)
 			if err != nil || note.Content != "" || len(note.Attachments) != 1 || f.memoPosts != 1 || len(f.posts) != 1 {
 				t.Fatalf("attachment-only creation: %+v posts=%v memos=%d err=%v", note, f.posts, f.memoPosts, err)
 			}

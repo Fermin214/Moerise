@@ -1,22 +1,21 @@
 # Moerise 产品与架构
 
-Moerise 是基于 Memos 的单用户自托管笔记系统。Moerise Core 负责数据同步、本地索引、每日回顾调度、检索与模型适配，通过内嵌 Web 界面、Android 客户端、只读 REST/MCP 接口以及 QQ、Telegram、飞书机器人提供服务。
+Moerise 是单用户自托管笔记系统。Moerise Core 负责数据同步、本地索引、每日回顾调度、检索与模型适配，通过内嵌 Web 界面、Android 客户端、只读 REST/MCP 接口以及 QQ、Telegram、飞书机器人提供服务。
 
 ## 一、架构设计原则
 
-1. **Memos 权威存储**：Memos 保存原始 Markdown 正文、原生 `#标签`、图片附件与用户账户。Moerise 仅通过 Memos 官方 API 读写和同步，按用户输入原样保存内容。
-2. **单实例单作者绑定**：每个 Moerise 实例绑定 Memos 中的一名作者。即使配置了管理员 PAT，所有读写、同步与检索也只作用于该绑定作者的数据。
+1. **本地真源**：状态库保存 Markdown、标签、附件元数据和写入幂等记录，附件字节存放在状态目录。
+2. **单实例单作者**：账号登录名与作者 ID 单独保存。历史迁移继承原 `users/<id>` 资源名。
 3. **状态与索引分离（双 SQLite 架构）**：
    - `state.sqlite3`：保存需要备份的产品状态（加密凭据、用户设置、会话、每日回顾计划与通知发送记录）。
-   - `index.sqlite3`：保存可随时从 Memos 完整重建的派生数据（本地笔记投影、变更日志、FTS5 全文索引、向量语义索引与观星快照）。
+   - `index.sqlite3`：保存可从状态库完整重建的派生数据（本地笔记投影、变更日志、FTS5 全文索引、向量语义索引与观星快照）。
 4. **外部接口只读**：面向外部 AI 工具与脚本的 REST API（`/api/ext/v1`）和 MCP Server（`/mcp`）在服务端限制为只读白名单，不开放写入或修改接口。
 
 ## 二、系统组件与职责
 
 | 组件 | 职责 | 存储与运行形态 |
 | --- | --- | --- |
-| **官方 Memos (0.31.x)** | 笔记原文、标签、附件与账户认证底座。 | 独立服务与数据库 |
-| **Moerise Core（含内嵌 Web）** | 轮询同步 Memos，提供内嵌 Web 静态资源、客户端 `/api/app/v1`、只读 `/api/ext/v1` 与 `/mcp`、本地索引检索、回顾调度与机器人收发。 | Go 单体二进制、`state.sqlite3`、`index.sqlite3` |
+| **Moerise Core（含内嵌 Web）** | 保存真源并维护索引，提供内嵌 Web 静态资源、客户端 `/api/app/v1`、只读 `/api/ext/v1` 与 `/mcp`、本地索引检索、回顾调度与机器人收发。 | Go 单体二进制、`state.sqlite3`、`index.sqlite3` |
 | **Android 客户端** | 原生 Jetpack Compose 应用，支持离线写入队列、增量同步、本地索引直读、漫步与观星。 | Android APK、Room（系统 SQLite）、Keystore |
 | **布局服务** | 基于已有笔记向量计算均衡 UMAP、语义主题、增量坐标与星体属性。 | 私有 Python HTTP 服务、`layout-data` 缓存卷 |
 | **消息渠道适配器** | QQ 私人机器人、Telegram 机器人、飞书应用机器人（私聊速记、查询回顾与定时推送）及飞书群 Webhook（定时推送）。 | Core 内部常驻协程驱动 |
@@ -33,11 +32,11 @@ flowchart LR
     end
     subgraph Runtime["Moerise Core（内嵌 Web，默认对外 3000）"]
         Core["HTTP 服务与共享业务层"]
-        Worker["同步、向量、回顾与观星后台任务"]
+        Worker["向量、回顾、观星与回收站清理"]
         Core --> Worker
     end
     subgraph Storage["数据存储"]
-        Memos["官方 Memos (0.31.x)"]
+        Attachments[("附件目录")]
         State[("state.sqlite3")]
         Index[("index.sqlite3")]
     end
@@ -45,10 +44,9 @@ flowchart LR
     Android -->|"HTTPS /api/app/v1 + 增量同步"| Core
     Agent -->|"只读 Bearer Token"| Core
     Bots <-->|"私聊收发与定时推送"| Core
-    Core -->|"官方 API：认证与写入"| Memos
+    Core --> Attachments
     Core --> State
     Core --> Index
-    Worker -->|"轮询同步"| Memos
     Worker --> Index
     Worker -->|"已有笔记向量"| Layout["私有 Python 布局服务"]
     Core -.->|"查询向量"| Embedding["Embedding（可选）"]
@@ -59,22 +57,22 @@ flowchart LR
 
 ### 1. 认证与会话安全体系
 
-- **作者身份校验**：登录表单复用 Memos 官方账户认证。登录成功后，Core 核对登录用户与实例绑定的 `user.name`（`users/{id}`），不匹配则拒绝。
+- **账号认领和登录**：部署者通过停服 CLI 或同源 Setup 令牌创建唯一账号。密码使用 Argon2id，登录使用 IP 与账号阶梯限流。
 - **客户端会话**：
   - Web 与 Android 统一访问 `/api/app/v1`，通过服务端签发的会话 Cookie 鉴权。
   - HTTPS 环境使用 `__Host-moerise_session` Cookie（`HttpOnly`、`SameSite=Lax`、`Secure`）；本地回环调试使用 `moerise_local_session`。
   - 登录校验 `Origin`；登录后的非只读请求（POST / PATCH / DELETE）同时校验 `Origin` 与 `X-CSRF-Token`。
-  - 刷新凭据使用基于 AES-256-GCM 的 `MOERISE_STATE_ENCRYPTION_KEY` 加密保存在 `state.sqlite3`，短期访问令牌保存在内存，服务重启可恢复有效会话。
+  - 会话 ID 摘要、CSRF 令牌、有效期与密码代次保存于 `local_sessions`。改密递增密码代次并吊销会话。
 - **外部机器接口**：
   - `/api/ext/v1` 与 `/mcp` 仅接受 `MOERISE_ACCESS_TOKEN` Bearer 鉴权；未配置令牌时关闭入口并返回 404。
   - 仅开放 `notes:read`、`sync:read`、`reviews:read` 只读权限。
 
 ### 2. 笔记读写与幂等保障
 
-- **本地直读与写直通**：客户端时间线、详情、标签、日历、检索、回顾、漫步及观星直接读取 `index.sqlite3`，并通过 `/api/app/v1/sync/notes` 按游标拉取增量变更与删除墓碑。笔记创建、编辑、归档与删除直通 Memos 官方 API，写成功后即时刷新本地投影并返回 `attachment_receipts`。
+- **本地直读与写直通**：客户端时间线、详情、标签、日历、检索、回顾、漫步及观星直接读取 `index.sqlite3`，并通过 `/api/app/v1/sync/notes` 按游标拉取增量变更与删除墓碑。笔记与附件元数据在同一个状态库事务落盘，提交后刷新本地投影。
 - **防重复创建（幂等键）**：
   - 创建和编辑请求提交 `Idempotency-Key`，Core 将幂等键、内容摘要和已分配的 `memoId` 持久化在 `state.sqlite3`。
-  - 网络超时或连接中断后，客户端沿用相同幂等键和请求体重试，避免在 Memos 中生成重复笔记；编辑与删除同时校验 `source_hash` 防止覆盖外部改动。
+  - 网络超时或连接中断后，客户端沿用相同幂等键和请求体重试，避免生成重复笔记；编辑与删除同时校验 `source_hash` 防止覆盖外部改动。
 
 ### 3. 检索与观星
 
@@ -90,7 +88,7 @@ flowchart LR
 ### 4. 每日回顾与消息渠道
 
 - **固定日计划与时段分配**：
-  - 首次全量同步完成后，后台在当天首次运行时按时区生成全天回顾计划（客户端读取也可触发）。
+  - 索引就绪后，后台在当天首次运行时按时区生成全天回顾计划（客户端读取也可触发）。
   - 候选笔记需满足成熟等待期（默认 72 小时）并排除近期已选笔记（默认 7 天）。
   - 各时段分配互不重叠的笔记，候选不足时优先填满较早时段；计划生成后当天保持固定。
 - **无压力阅读**：不显示未读角标、不要求标记已读、不设打卡连击。
@@ -106,11 +104,11 @@ flowchart LR
 | --- | --- |
 | `main.go` | CLI 入口、配置校验、备份/恢复/回滚、模型诊断与服务启动 |
 | `internal/app.go` | 应用装配、生命周期管理与后台任务池 |
-| `internal/memos*.go` | Memos 官方 API 客户端、认证适配与实时读取 |
-| `internal/client_*.go`、`sessions.go` | 本人会话 API、加密 Session、CSRF 与客户端适配 |
+| `internal/migrate_memos.go` | 历史 Memos 数据迁移、原作者与附件校验 |
+| `internal/client_*.go`、`local_auth.go` | 本人会话 API、Argon2id 账号与会话、CSRF 与客户端适配 |
 | `internal/api.go`、`mcp.go`、`openapi_gen.go` | 外部只读 REST、MCP Server 与内嵌 OpenAPI 生成 |
 | `internal/records.go`、`notes*.go`、`attachments.go` | 笔记读写、创建幂等、冲突校验与附件流 |
-| `internal/sync.go`、`store*.go`、`migrations/` | 双库管理、增量同步、本地直读查询与版本化迁移 |
+| `internal/native_index.go`、`store*.go`、`migrations/` | 双库管理、增量同步、本地直读查询与版本化迁移 |
 | `internal/search*.go`、`discovery*.go`、`related.go` | FTS5、向量检索、RRF 融合与随机漫步 |
 | `internal/embedding.go`、`vector_index.go` | 分块、Embedding 适配与增量向量维护 |
 | `internal/map*.go`、`services/layout/` | 观星调度、UMAP 布局服务与快照管理 |

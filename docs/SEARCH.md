@@ -2,7 +2,7 @@
 
 Moerise 内置检索服务（`SearchService`），为 Web、Android 客户端以及外部只读 REST/MCP 接口提供关键词检索、向量语义检索与混合检索。
 
-Web 与 Android（`/api/app/v1/search`）默认使用 `keyword` 模式，所有检索模式均直接查询本地 `index.sqlite3`；外部机器 REST 与 MCP 默认使用 `hybrid` 模式，并在返回前核验 Memos 来源。
+Web 与 Android（`/api/app/v1/search`）默认使用 `keyword` 模式，所有检索模式均直接查询本地 `index.sqlite3`；外部机器 REST 与 MCP 默认使用 `hybrid` 模式，并在返回前核验本地笔记状态。
 
 ## 一、三种检索模式
 
@@ -34,8 +34,8 @@ Web 与 Android（`/api/app/v1/search`）默认使用 `keyword` 模式，所有�
 
 ## 三、来源复查保障 (Source Verification)
 
-- **客户端接口（`/api/app/v1`）**：直接读取本地同步索引 `index.sqlite3`（写操作直通 Memos 后即时刷新本地投影，后台按轮询周期同步外部改动），减少高频检索对 Memos 的回源开销。
-- **外部机器接口（`/api/ext/v1` 与 `/mcp`）**：召回候选后通过 Memos 官方 API 核验笔记是否存在、归属绑定作者及状态是否符合过滤条件；已删除或归属变化的条目会被剔除并异步修正本地投影，来源不可用时返回错误。
+- **客户端接口（`/api/app/v1`）**：直接读取 `index.sqlite3`，写入真源后同步刷新投影。
+- **外部机器接口（`/api/ext/v1` 与 `/mcp`）**：召回后核验本地笔记的作者 ID、状态和版本，按令牌权限返回。
 
 ## 四、随机漫步 (Random Walk)
 

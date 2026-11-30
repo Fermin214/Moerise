@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -119,6 +120,9 @@ func configured(value *string) string {
 
 type Settings struct {
 	Memos               MemosConfig        `json:"memos"`
+	InstanceID          string             `json:"instance_id"`
+	AttachmentQuota     int64              `json:"attachment_quota_bytes"`
+	MaxImportBytes      int64              `json:"max_import_bytes"`
 	Web                 WebConfig          `json:"web"`
 	TelemetryForwarding bool               `json:"telemetry_forwarding"`
 	AccessTokens        []AccessToken      `json:"access_tokens"`
@@ -143,6 +147,8 @@ func DefaultSettings() Settings {
 	embeddingModel := "qwen3.7-text-embedding"
 	return Settings{
 		Memos:               MemosConfig{TimeoutSeconds: 10, PageSize: 0, MaxPages: 10000},
+		AttachmentQuota:     2 << 30,
+		MaxImportBytes:      512 << 20,
 		TelemetryForwarding: true,
 		Timezone:            "Asia/Hong_Kong", StateDir: "/data/state", IndexDir: "/data/index",
 		Sync:          SyncConfig{60, 21600, 300, 5, 300},
@@ -226,9 +232,24 @@ func rejectNull(value any, kind reflect.Type) error {
 }
 
 func LoadSettings(path string) (Settings, error) {
+	settings, err := LoadDeploymentSettings(path)
+	if err != nil {
+		return settings, err
+	}
+	if err := settings.loadBinding(); err != nil {
+		return settings, err
+	}
+	settings, err = loadPersistedProduct(settings)
+	if err != nil {
+		return settings, err
+	}
+	return settings, settings.Validate()
+}
+
+func LoadDeploymentSettings(path string) (Settings, error) {
 	settings := DefaultSettings()
 	content, err := os.ReadFile(path)
-	if err != nil && !(errors.Is(err, os.ErrNotExist) && os.Getenv("MOERISE_MEMOS_BASE_URL") != "") {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return settings, errors.New("cannot read the configuration file")
 	}
 	if len(content) != 0 {
@@ -239,11 +260,7 @@ func LoadSettings(path string) (Settings, error) {
 	if err := settings.loadEnvironment(); err != nil {
 		return settings, err
 	}
-	settings, err = loadPersistedProduct(settings)
-	if err != nil {
-		return settings, err
-	}
-	return settings, settings.Validate()
+	return settings, nil
 }
 
 func decodeDeploymentSettings(content []byte, settings *Settings) error {
@@ -349,21 +366,12 @@ func (s *Settings) Validate() error {
 			return err
 		}
 	}
-	if !instancePattern.MatchString(s.Memos.InstanceID) {
-		return bad("memos.instance_id")
+	if (s.InstanceID != "" && !instancePattern.MatchString(s.InstanceID)) ||
+		(s.Memos.InstanceID != "" && !instancePattern.MatchString(s.Memos.InstanceID)) {
+		return bad("instance_id")
 	}
-	if !validOrigin(s.Memos.BaseURL) || !validOrigin(s.Memos.PublicURL) {
-		return bad("memos URL")
-	}
-	s.Memos.BaseURL = strings.TrimRight(s.Memos.BaseURL, "/")
-	s.Memos.PublicURL = strings.TrimRight(s.Memos.PublicURL, "/")
-	if !userPattern.MatchString(s.Memos.User) || len(s.Memos.Token) < 16 {
-		return bad("memos identity")
-	}
-	if s.Memos.TimeoutSeconds < 1 || s.Memos.TimeoutSeconds > 120 ||
-		s.Memos.PageSize < 0 || s.Memos.PageSize > 1000 ||
-		s.Memos.MaxPages < 1 || s.Memos.MaxPages > 100000 {
-		return bad("memos limits")
+	if s.AttachmentQuota < 1 || s.MaxImportBytes < 1 || s.AttachmentQuota == math.MaxInt64 || s.MaxImportBytes == math.MaxInt64 {
+		return bad("attachment_quota_bytes or max_import_bytes")
 	}
 	if len(s.CursorSecret) < 32 {
 		return bad("access credentials")
@@ -473,4 +481,20 @@ func (s *Settings) Validate() error {
 		}
 	}
 	return s.Embedding.Validate()
+}
+
+func sameURLOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if value := u.Port(); value != "" {
+			return value
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			return "80"
+		case "https":
+			return "443"
+		}
+		return ""
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
 }

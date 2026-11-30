@@ -14,10 +14,7 @@ export function observeFixtureApi(req, res, log = console.info) {
   res.once('finish', () => record('api_response'));
 }
 
-// 合并导入、分页、增量检查的压力，给 Memos 原文复查留出请求余量。
 export function tuneFixtureConfig(config) {
-  config.memos = { ...config.memos, page_size: 100 };
-  config.sync = { ...config.sync, poll_seconds: 30, full_seconds: 21600, retry_seconds: 10 };
   config.embedding = { ...config.embedding, batch_size: 20, max_concurrency: 1,
     max_retries: 3, timeout_seconds: 60 };
   return config;

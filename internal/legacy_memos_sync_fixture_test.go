@@ -29,7 +29,9 @@ func (s *SyncService) scan(ctx context.Context, run, job string, since *int64) e
 			if page >= s.Store.Settings.Memos.MaxPages {
 				return upstreamError("PAGINATION_LIMIT", "Memos pagination exceeded the configured limit")
 			}
-			memos, next, err := s.Source.ListPage(ctx, state, since, token)
+			memos, next, err := s.Source.(interface {
+				ListPage(context.Context, string, *int64, string) ([]Memo, string, error)
+			}).ListPage(ctx, state, since, token)
 			if err != nil {
 				return err
 			}

@@ -136,7 +136,7 @@ func (f *recordMutationFixture) add(name string) {
 }
 
 func (f *recordMutationFixture) noteService() *NoteService {
-	return NewNoteService(f.store.Settings, f.store, f.client)
+	return newFixtureNoteService(f.store.Settings, f.store, f.client)
 }
 
 func (f *recordMutationFixture) sourceHash() string {

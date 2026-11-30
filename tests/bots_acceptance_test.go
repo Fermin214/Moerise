@@ -242,9 +242,6 @@ func TestKnownPrivateBotAddressesAcceptance(t *testing.T) {
 	if _, _, err := app.Records.Create(ctx, "acceptance-invite", moerise.CreateNote{Content: "开始私聊验收 #验收"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.Worker.Sync(ctx, moerise.Job{Mode: "full"}); err != nil {
-		t.Fatal(err)
-	}
 	tomorrow := time.Now().UTC().AddDate(0, 0, 1)
 	slot := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 9, 0, 0, 0, time.UTC)
 	if count, err := app.Notifications.Schedule(ctx, slot); err != nil || count != 1 {
@@ -274,9 +271,8 @@ func TestKnownPrivateBotAddressesAcceptance(t *testing.T) {
 	})
 }
 
-func TestPrivateBotsWithMemosAcceptance(t *testing.T) {
-	fault := &recordFaultProxy{mode: "drop-response"}
-	h := newHarnessWithUpstream(t, func(address string) string { return fault.decorate(t, address) })
+func TestPrivateBotsAcceptance(t *testing.T) {
+	h := newHarness(t)
 	h.stop()
 	fixture := privatePlatforms(t)
 	settings := h.settings
@@ -287,6 +283,9 @@ func TestPrivateBotsWithMemosAcceptance(t *testing.T) {
 	settings.Web = moerise.WebConfig{Enabled: true, StateEncryptionKey: randomStateKey(), PublicOrigin: h.base}
 	settings.Channel.QQAppID, settings.Channel.QQAppSecret = new("41009"), new(randomToken())
 	settings.Channel.BotToken = new(acceptanceTelegramID + ":" + randomToken())
+	if err := moerise.ConfigureLocalAccount(t.Context(), settings, "acceptance-owner", "", h.password, false); err != nil {
+		t.Fatal(err)
+	}
 	app, client := (*moerise.App)(nil), (*clientHarness)(nil)
 	var shutdown func()
 	open := func() {
@@ -338,23 +337,14 @@ func TestPrivateBotsWithMemosAcceptance(t *testing.T) {
 	}
 	const qqText = "  QQ 文字\n#验收  "
 	const tgText = "  Telegram 文字\n#验收  "
-	fault.mu.Lock()
-	fault.armed = true
-	fault.mu.Unlock()
 	fixture.qq("GROUP_AT_MESSAGE_CREATE", "group", "group", "ignored group")
 	fixture.qq("C2C_MESSAGE_CREATE", "owner", "first", qqText)
 	fixture.qq("C2C_MESSAGE_CREATE", "owner", "first", qqText)
-	wait(t, "successful Memos POST with dropped HTTP response", func() bool {
-		fault.mu.Lock()
-		defer fault.mu.Unlock()
-		return fault.droppedStatus == 200 && fault.dropError == nil
+	wait(t, "durable QQ note", func() bool {
+		items := client.call("GET", "/api/app/v1/notes", nil, 200)["notes"].([]any)
+		return len(items) == 1
 	})
 	shutdown()
-	posts := recordPosts(fault.snapshot())
-	if len(posts) != 1 {
-		t.Fatalf("QQ first message generated %d Memos writes", len(posts))
-	}
-	h.requireSourceRecords("memos/" + posts[0].memoID)
 	open()
 	botLink()
 	fixture.qq("C2C_MESSAGE_CREATE", "owner", "first", qqText)
@@ -370,33 +360,19 @@ func TestPrivateBotsWithMemosAcceptance(t *testing.T) {
 		defer fixture.mu.Unlock()
 		return slices.Equal(fixture.qqReplies["first"], []string{"已保存"}) && slices.Equal(fixture.tgReplies, []string{"已保存"})
 	})
-	notes := h.call(h.memos, "/api/v1/memos?pageSize=30", "GET", h.upstream, nil, 200)["memos"].([]any)
-	if len(notes) != 2 || len(recordPosts(fault.snapshot())) != 2 {
-		t.Fatalf("duplicate private note: %d Memos notes", len(notes))
+	notes := client.call("GET", "/api/app/v1/notes?page_size=30", nil, 200)["notes"].([]any)
+	if len(notes) != 2 {
+		t.Fatalf("duplicate private note: %d notes", len(notes))
 	}
 	for _, value := range notes {
 		note := value.(map[string]any)
 		if note["content"] != tgText && note["content"] != qqText || note["visibility"] != "PRIVATE" && note["visibility"] != nil ||
 			note["creator"] != settings.Memos.User || fmt.Sprint(note["tags"]) != "[验收]" {
-			t.Fatalf("private Memos text, tags or author changed: %v", note)
+			t.Fatalf("private note text, tags or author changed: %v", note)
 		}
 	}
 	client.key = "bot-acceptance-seed"
 	client.call("POST", "/api/app/v1/notes", map[string]string{"content": "Web 笔记 #验收"}, 201)
-	if _, err := app.Store.Enqueue("full", true); err != nil {
-		t.Fatal(err)
-	}
-	job, err := app.Store.Claim()
-	if err != nil || job == nil {
-		t.Fatalf("failed to claim initial full sync: %v", err)
-	}
-	result, err := app.Worker.Sync(t.Context(), *job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := app.Store.Complete(job.ID, result); err != nil {
-		t.Fatal(err)
-	}
 	for step, command := range []string{"/review", "/回顾"} {
 		if step == 1 {
 			client.call("PATCH", "/api/app/v1/settings", map[string]any{"version": 1,
@@ -426,7 +402,7 @@ func TestPrivateBotsWithMemosAcceptance(t *testing.T) {
 			t.Fatalf("missing Web daily item in %q", summary)
 		}
 	}
-	if notifications, err := app.Notifications.List(""); err != nil || len(notifications) != 0 || len(recordPosts(fault.snapshot())) != 3 {
+	if notifications, err := app.Notifications.List(""); err != nil || len(notifications) != 0 || len(client.call("GET", "/api/app/v1/notes", nil, 200)["notes"].([]any)) != 3 {
 		t.Fatalf("commands created notes or scheduled deliveries: %v %v", notifications, err)
 	}
 	for idx, text := range []string{"//review", "//回顾"} {
@@ -439,7 +415,7 @@ func TestPrivateBotsWithMemosAcceptance(t *testing.T) {
 		return len(fixture.qqReplies["//review"]) == 1 && len(fixture.qqReplies["//回顾"]) == 1 && len(fixture.tgReplies) == 5
 	})
 	counts := map[string]int{}
-	for _, value := range h.call(h.memos, "/api/v1/memos?pageSize=30", "GET", h.upstream, nil, 200)["memos"].([]any) {
+	for _, value := range client.call("GET", "/api/app/v1/notes?page_size=30", nil, 200)["notes"].([]any) {
 		counts[value.(map[string]any)["content"].(string)]++
 	}
 	if counts["/review"] != 2 || counts["/回顾"] != 2 || len(counts) != 5 {

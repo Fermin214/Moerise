@@ -1,12 +1,12 @@
 # Moerise
 
-基于 [Memos](https://usememos.com/) 的单用户自托管个人笔记系统。
+单用户自托管个人笔记系统。
 
 [English](README.en.md) · [快速上手](docs/GETTING-STARTED.md) · [运行与恢复](docs/OPERATIONS.md) · [API 文档](docs/API-V1.md) · [参与贡献](CONTRIBUTING.md)
 
-Moerise 使用 Memos 保存笔记原文、标签和附件，提供内嵌于服务端的双语 Web 界面、原生 Android 客户端、全文与语义混合检索，以及「回顾」「漫步」和可选的「观星」，并支持通过 QQ、Telegram 和飞书机器人私聊速记与定时接收回顾。
+Moerise 提供内嵌于服务端的双语 Web 界面、原生 Android 客户端、全文与语义混合检索，以及「回顾」「漫步」和可选的「观星」，并支持通过 QQ、Telegram 和飞书机器人私聊速记与定时接收回顾。
 
-所有写入都通过 Memos 官方 API 完成，原文、原生 `#标签` 和附件保持原样；日常读取走本地同步索引。
+Core 保存在本地的 Markdown 正文、标签与附件，提交写入时同步刷新检索索引。
 
 ## 核心功能
 
@@ -16,7 +16,7 @@ Moerise 使用 Memos 保存笔记原文、标签和附件，提供内嵌于服�
 - **观星 (Stargazing)**：使用均衡 UMAP 将笔记向量投影为二维星群，支持增量定位（未变笔记坐标固定）、主题聚类命名、平移缩放、全屏及点星阅读原文。布局由独立 Python 服务后台计算，页面直接读取快照，详见[观星指南](docs/STARGAZING.md)。
 - **每日回顾 (Review)**：按成熟等待期与近期去重规则随机抽取历史笔记，生成固定的全天回顾计划并按时段分配。不设未读红点或打卡计数，可按需推送至 QQ 私聊、Telegram、飞书应用私聊或飞书群 Webhook。
 - **只读外部接口与 MCP**：提供 `/api/ext/v1` 机器 REST API 与 `/mcp` 只读 MCP Server，供 Claude Desktop、Cursor 等外部工具检索和阅读笔记，服务端仅开放只读权限。
-- **单作者隔离与双库存储**：单个实例绑定一名 Memos 作者。`state.sqlite3` 保存设置、会话与回顾计划；`index.sqlite3` 保存可随时从 Memos 重建的检索、向量与星图索引。
+- **单作者隔离与双库存储**：`state.sqlite3` 与附件目录保存笔记、账号、设置和回顾计划。`index.sqlite3` 保存可重建的检索、向量与星图索引。
 
 基础记录、阅读、关键词检索和每日回顾不依赖外部模型。语义检索、漫步与观星需要 Embedding 模型。启用向量功能后，相关笔记正文会发往你配置的模型服务。
 
@@ -29,7 +29,6 @@ flowchart LR
     Agent["外部 Agent / MCP 客户端"] -->|"只读 Bearer Token"| Core
     Bots["QQ / Telegram / 飞书机器人"] <-->|"私聊速记与定时回顾"| Core
 
-    Core -->|"官方 API 读写与轮询同步"| Memos["官方 Memos (0.31.x)"]
     Core --> State["state.sqlite3（业务状态）"]
     Core --> Index["index.sqlite3（可重建索引）"]
     Core -.->|"已有向量 / 后台布局"| Layout["私有 Python 布局服务（可选）"]
@@ -38,60 +37,18 @@ flowchart LR
 
 ## 快速开始
 
-推荐使用 Docker Compose 部署（默认内置官方 Memos 0.31.x，也支持对接已有 Memos 实例）。内嵌 Web 的 Core 镜像发布在 GHCR，提供 `amd64` 与 `arm64` 架构。
-
-### 1. 初始化 Memos 与环境变量
+复制环境变量模板，配置两个独立随机密钥。
 
 ```bash
-git clone https://github.com/Fermin214/Moerise.git
-cd Moerise
 cp .env.example .env
-
-# 先启动 Memos 创建账户
-docker compose up -d memos
-```
-
-1. 打开 `http://localhost:5231` 注册 Memos 账户。
-2. 在 Memos「设置 → 访问令牌」生成个人访问令牌（PAT）。
-3. 用 PAT 查询作者资源名，记下响应中的 `user.name`（如 `users/abc123`）：
-
-   ```bash
-   curl -H "Authorization: Bearer <你的-PAT>" http://localhost:5231/api/v1/auth/me
-   ```
-
-4. 在 `.env` 中填入以下必填项：
-
-| 变量 | 说明 |
-| --- | --- |
-| `MOERISE_MEMOS_TOKEN` | Memos PAT |
-| `MOERISE_MEMOS_USER` | 上一步返回的完整 `user.name` |
-| `MOERISE_MEMOS_INSTANCE_ID` | 唯一且稳定的实例标识，如 `primary-memos` |
-| `MOERISE_CURSOR_SECRET` | 分页签名的独立随机密钥 |
-| `MOERISE_STATE_ENCRYPTION_KEY` | 加密持久凭据的 32 字节 Base64 密钥 |
-| `MOERISE_ACCESS_TOKEN` | 外部 REST/MCP 访问密钥（可选，留空关闭外部接口） |
-
-生成随机密钥：
-
-```bash
 openssl rand -hex 32     # MOERISE_CURSOR_SECRET
 openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
-openssl rand -hex 32     # MOERISE_ACCESS_TOKEN（可选）
+docker compose up -d --build moerise
 ```
 
-### 2. 启动完整服务
+在 `http://localhost:3000` 使用 `MOERISE_SETUP_TOKEN` 或 `/data/state/.setup-token` 中的令牌认领实例，设置本地用户名和密码。也可停服后运行 `moerise init-account`。Android 使用同一账号，远程部署请配置 HTTPS 与匹配的 `MOERISE_PUBLIC_ORIGIN`。
 
-```bash
-docker compose pull moerise
-docker compose up -d
-```
-
-从源码构建运行可使用 `docker compose up -d --build`。
-
-默认部署启动内置 Memos 与 Core。观星是[可选扩展](docs/STARGAZING.md#部署与运行)。在 `.env` 的 `COMPOSE_PROFILES` 追加 `,stargazing`，启动 `layout` 服务并配置 Embedding，再在「设置 → 通用」打开「启用观星」。
-
-启动后访问 `http://localhost:3000`，使用绑定的 Memos 用户名和密码登录。Android 客户端可从 [Releases](https://github.com/Fermin214/Moerise/releases) 下载对应版本的签名 APK，安装步骤见 [Android 安装与升级](docs/android/INSTALL.md)。
-
-更多配置、对接已有 Memos、HTTPS 反向代理和资源规格档位见[运行与恢复指南](docs/OPERATIONS.md)。
+在「设置 → 通用 → 同步与数据」可以导出 ZIP、预览并导入存档、恢复或永久清除回收站笔记。历史 Memos 实例的迁移步骤见[运行与恢复](docs/OPERATIONS.md#五从-memos-迁移与回退)。
 
 ## 文档导航
 

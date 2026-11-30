@@ -15,16 +15,21 @@ import (
 )
 
 type NoteService struct {
-	Settings Settings
-	Store    *Store
-	Source   Source
+	Settings      Settings
+	Store         *Store
+	Source        Source
+	fixtureUpdate func(context.Context, string, string, UpdateNote, []CreateAttachment) (Note, error)
+	fixtureDelete func(context.Context, string, string) error
 }
 
 func NewNoteService(settings Settings, store *Store, source Source) *NoteService {
-	return &NoteService{settings, store, source}
+	return &NoteService{Settings: settings, Store: store, Source: source}
 }
 
 func (s *NoteService) Verify(ctx context.Context) error {
+	if source, ok := s.Source.(nativeSource); ok {
+		return source.store.requireReady(ctx)
+	}
 	version, err := s.Source.Identity(ctx)
 	if err != nil {
 		if healthErr := s.Store.SourceHealthContext(ctx, false, errorCode(err), ""); healthErr != nil {
@@ -36,6 +41,9 @@ func (s *NoteService) Verify(ctx context.Context) error {
 }
 
 func (s *NoteService) fresh(ctx context.Context, name string) (*Memo, error) {
+	if source, ok := s.Source.(nativeSource); ok {
+		return source.Get(ctx, name)
+	}
 	memo, err := s.Source.Get(ctx, name)
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {

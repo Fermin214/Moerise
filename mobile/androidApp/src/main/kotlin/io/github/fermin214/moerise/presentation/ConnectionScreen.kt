@@ -30,18 +30,21 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
     var origin by rememberSaveable(state.profile?.origin) { mutableStateOf(state.profile?.origin ?: "") }
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var setupToken by remember(origin) { mutableStateOf("") }
     var passwordShown by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
     var changingServer by remember(state.profile?.origin) { mutableStateOf(state.profile == null) }
     var languageMenu by remember { mutableStateOf(false) }
-    val canLogin = !state.busy && origin.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+    val setup = state.setupOrigin == origin
+    val canLogin = !state.busy && origin.isNotBlank() && username.isNotBlank() && password.isNotBlank() &&
+        (!setup || setupToken.isNotBlank())
     fun submitLogin() {
         if (canLogin) {
             focusManager.clearFocus()
             keyboard?.hide()
             submitted = true
             passwordShown = false
-            controller.login(origin, username.trim(), password)
+            controller.login(origin, username.trim(), password, setupToken)
         }
     }
     LaunchedEffect(state.connected, state.busy, state.error) {
@@ -49,6 +52,7 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
             submitted = false
             if (state.connected) {
                 password = ""
+                setupToken = ""
                 onConnected()
             }
         }
@@ -72,6 +76,11 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                     ) else TextButton(onClick = { changingServer = true }, enabled = !state.busy, modifier = Modifier.testTag("server_change")) {
                         Text(strings.text("更换服务器", "Change server"))
                     }
+                    if (setup) PaperTextField(
+                        setupToken, { setupToken = it }, strings.text("认领令牌", "Setup token"),
+                        "server_setup_token", !state.busy, visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    )
                     PaperTextField(
                         username, { username = it }, strings.text("用户名", "Username"),
                         "server_username", !state.busy,
@@ -96,7 +105,11 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
                 WebAction(
-                    if (state.busy) strings.text("连接中…", "Connecting…") else strings.text("登录", "Sign in"),
+                    when {
+                        state.busy -> strings.text("连接中…", "Connecting…")
+                        setup -> strings.text("认领实例", "Claim instance")
+                        else -> strings.text("登录", "Sign in")
+                    },
                     onClick = ::submitLogin,
                     enabled = canLogin,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("server_login"),
@@ -125,6 +138,8 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
 }
 
 fun connectionError(code: String, strings: Strings): String = when (code) {
+    "SETUP_TOKEN_REJECTED" -> strings.text("认领令牌无效。", "The setup token is invalid.")
+    "MIGRATING_FROM_MEMOS" -> strings.text("请完成 Memos 数据迁移后登录。", "Complete the Memos migration to sign in.")
     "LOCAL_REMOVE_FAILED" -> strings.text("本机数据清理未完成，请重试。", "Local cleanup is incomplete. Try again.")
     "HTTPS_REQUIRED" -> strings.text("服务地址需要使用 HTTPS。", "Use an HTTPS server address.")
     "INVALID_ORIGIN" -> strings.text("请填写不含路径的服务地址。", "Enter a server address without a path.")

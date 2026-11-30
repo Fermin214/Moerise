@@ -11,8 +11,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,7 +18,7 @@ import (
 	"testing"
 )
 
-func TestClientDiscoveryMemosAcceptance(t *testing.T) {
+func TestClientDiscoveryAcceptance(t *testing.T) {
 	var modelCalls atomic.Int64
 	modelKey := randomToken()
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +87,7 @@ func TestClientDiscoveryMemosAcceptance(t *testing.T) {
 	}
 	image := createAttachment("discovery-image", "private.png", "image/png", png)
 	file := createAttachment("discovery-file", "private.txt", "text/plain", []byte("file without body"))
-	h.sync("full")
+
 	t.Run("machine-reads-keep-existing-plan", func(t *testing.T) {
 		existing := c.call("GET", "/api/app/v1/reviews/daily", nil, 200)
 		state := h.database("state")
@@ -113,20 +111,6 @@ func TestClientDiscoveryMemosAcceptance(t *testing.T) {
 			t.Fatalf("machine read changed daily plans: before=%d after=%d err=%v", before, after, err)
 		}
 	})
-	// 来源预置后用独立产品库覆盖恢复启动路径，避免预置期的计划影响其余检查。
-	h.stop()
-	h.settings.StateDir, h.settings.IndexDir = filepath.Join(h.root, "discovery-state"), filepath.Join(h.root, "discovery-index")
-	config, err := json.Marshal(h.settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(h.config, config, 0600); err != nil {
-		t.Fatal(err)
-	}
-	h.start()
-	h.ready()
-	c.cookie, c.csrf = nil, ""
-	c.call("POST", "/api/app/v1/session", map[string]string{"username": "acceptance-owner", "password": h.password}, 200)
 	db := h.database("state")
 	defer db.Close()
 	count := func(query string, want int) {
@@ -183,7 +167,7 @@ func TestClientDiscoveryMemosAcceptance(t *testing.T) {
 	response.Body.Close()
 	if readErr != nil || response.StatusCode != 200 || !bytes.Equal(content, png) ||
 		!strings.HasPrefix(response.Header.Get("Content-Type"), "image/png") ||
-		response.Header.Get("Cache-Control") != "no-store" {
+		response.Header.Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("protected image failed: status=%d err=%v headers=%v", response.StatusCode, readErr, response.Header)
 	}
 	assertPlan := func() {
@@ -194,7 +178,7 @@ func TestClientDiscoveryMemosAcceptance(t *testing.T) {
 	}
 	c.key = "discovery-after-plan"
 	c.call("POST", "/api/app/v1/notes", map[string]string{"content": "late note outside fixed plan"}, 201)
-	h.sync("full")
+
 	assertPlan()
 	h.stop()
 	h.start()
@@ -286,5 +270,5 @@ func TestClientDiscoveryMemosAcceptance(t *testing.T) {
 	c.call("DELETE", "/api/app/v1/session", nil, 204)
 	(&clientHarness{h: h, cookie: oldCookie}).call("GET", "/api/app/v1/reviews/daily", nil, 401)
 	(&clientHarness{h: h, cookie: oldCookie}).call("GET", protected, nil, 401)
-	t.Log("PASS real Memos/Core browser security, fixed six-item plan, protected image, restart, semantic walks and model-independent reviews")
+	t.Log("PASS Core browser security, fixed six-item plan, protected image, restart, semantic walks and model-independent reviews")
 }

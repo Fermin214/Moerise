@@ -4,7 +4,6 @@ package acceptance
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
@@ -18,7 +17,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -154,28 +152,6 @@ func (h *harness) command(expectSuccess bool, args ...string) string {
 	return string(output)
 }
 
-func (h *harness) sync(mode string) {
-	h.t.Helper()
-	id := h.enqueueSync(mode).ID
-	wait(h.t, "sync job", func() bool {
-		result, status, err := h.request(h.base, "/api/ext/v1/jobs/"+id, "GET", h.operator, nil)
-		if err != nil || status != 200 {
-			return false
-		}
-		current := result["job"].(map[string]any)
-		if current["status"] != "succeeded" {
-			return false
-		}
-		if values, ok := current["result"].(map[string]any); ok {
-			if merged, ok := values["merged_into"].(string); ok {
-				id = merged
-				return false
-			}
-		}
-		return true
-	})
-}
-
 func (h *harness) ready() {
 	h.t.Helper()
 	wait(h.t, "ready", func() bool {
@@ -254,15 +230,49 @@ func (h *harness) allNotes(state string) []map[string]any {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	return newHarnessWithUpstream(t, nil)
+	root := t.TempDir()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + listener.Addr().String()
+	listener.Close()
+	logFile, err := os.Create(filepath.Join(root, "service.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, root: root, base: base, password: randomToken(), reader: randomToken(), operator: randomToken(),
+		config: filepath.Join(root, "config.json"), log: logFile,
+		client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}}
+	h.binary = buildHarnessBinary(t, filepath.Join(root, "moerise"))
+	h.settings = moerise.DefaultSettings()
+	h.settings.InstanceID = "acceptance-instance"
+	h.settings.Memos.InstanceID, h.settings.Memos.User = h.settings.InstanceID, "users/acceptance-author"
+	h.settings.StateDir, h.settings.IndexDir = filepath.Join(root, "state"), filepath.Join(root, "index")
+	h.settings.AccessTokens = []moerise.AccessToken{
+		{Name: "reader", Token: h.reader, Scopes: []string{"notes:read"}},
+		{Name: "operator", Token: h.operator, Scopes: []string{"notes:read", "sync:read"}},
+	}
+	h.settings.CursorSecret = randomToken()
+	h.saveConfig(false)
+	h.commandWithInput(true, h.password, "init-account", "--username", "acceptance-owner", "--password-stdin")
+	t.Cleanup(func() {
+		h.stop()
+		h.log.Close()
+		if t.Failed() {
+			data, _ := os.ReadFile(filepath.Join(root, "service.log"))
+			if len(data) > 6000 {
+				data = data[len(data)-6000:]
+			}
+			t.Logf("service diagnostics:\n%s", data)
+		}
+	})
+	h.start()
+	h.ready()
+	return h
 }
 
-func newHarnessWithUpstream(t *testing.T, decorate func(string) string) *harness {
-	t.Helper()
-	return newHarnessWithBinary(t, decorate, "")
-}
-
-func newHarnessWithBinary(t *testing.T, decorate func(string) string, binary string) *harness {
+func newMemosMigrationHarness(t *testing.T, binary string, proxyURL func(string) string) *harness {
 	t.Helper()
 	root := t.TempDir()
 	name := "moerise-acceptance-" + randomToken()[:12]
@@ -287,38 +297,24 @@ func newHarnessWithBinary(t *testing.T, decorate func(string) string, binary str
 	pat := h.call(h.memos, "/api/v1/"+user+"/personalAccessTokens", "POST", session["accessToken"].(string), map[string]any{"description": "Moerise acceptance", "expiresInDays": 0}, 200)["token"].(string)
 	s := moerise.DefaultSettings()
 	s.Memos.InstanceID, s.Memos.BaseURL, s.Memos.PublicURL = "acceptance-instance", h.memos, h.memos
-	if decorate != nil {
-		s.Memos.BaseURL = decorate(h.memos)
-	}
+	s.Memos.BaseURL = proxyURL(h.memos)
 	s.Memos.User, s.Memos.Token, s.Memos.PageSize = user, pat, 2
 	s.StateDir, s.IndexDir = filepath.Join(root, "state"), filepath.Join(root, "index")
 	s.Sync.PollSeconds, s.Sync.FullSeconds = 60, 300
-	if binary != "" {
-		s.Sync.PollSeconds, s.Sync.FullSeconds = 1, 5
-	}
+	s.Sync.PollSeconds, s.Sync.FullSeconds = 1, 5
 	h.reader, h.operator = randomToken(), randomToken()
 	s.AccessTokens = []moerise.AccessToken{{Name: "reader", Token: h.reader, Scopes: []string{"notes:read"}}, {Name: "operator", Token: h.operator, Scopes: []string{"notes:read", "sync:read"}}}
 	s.CursorSecret = randomToken()
 	h.settings, h.upstream = s, pat
 	h.config = filepath.Join(root, "config.json")
-	data, _ := json.Marshal(s)
-	if err := os.WriteFile(h.config, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	h.saveConfig(binary != "")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.base = "http://" + listener.Addr().String()
 	listener.Close()
-	executable := "moerise"
-	if runtime.GOOS == "windows" {
-		executable += ".exe"
-	}
 	h.binary = binary
-	if h.binary == "" {
-		h.binary = buildHarnessBinary(t, filepath.Join(root, executable))
-	}
 	h.log, err = os.Create(filepath.Join(root, "service.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +336,30 @@ func newHarnessWithBinary(t *testing.T, decorate func(string) string, binary str
 	return h
 }
 
+func (h *harness) saveConfig(baseline bool) {
+	h.t.Helper()
+	data, err := json.Marshal(h.settings)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if baseline {
+		var config map[string]json.RawMessage
+		if err := json.Unmarshal(data, &config); err != nil {
+			h.t.Fatal(err)
+		}
+		for _, key := range []string{"instance_id", "attachment_quota_bytes", "max_import_bytes"} {
+			delete(config, key)
+		}
+		data, err = json.Marshal(config)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(h.config, data, 0600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func buildHarnessBinary(t *testing.T, output string) string {
 	t.Helper()
 	goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
@@ -354,169 +374,74 @@ func buildHarnessBinary(t *testing.T, output string) string {
 	return output
 }
 
-func TestMemosAcceptance(t *testing.T) {
+func TestNativeStorageAcceptance(t *testing.T) {
 	h := newHarness(t)
+	reader := h.reader
 	h.call(h.base, "/api/ext/v1/notes", "GET", "", nil, 401)
-	h.call(h.base, "/api/ext/v1/notes", "GET", "invalid", nil, 401)
-	h.call(h.base, "/api/ext/v1/sync", "GET", h.reader, nil, 403)
-	h.call(h.base, "/api/ext/v1/sync", "POST", h.reader, map[string]string{"mode": "full"}, 403)
-	h.call(h.base, "/api/ext/v1/sync", "POST", h.operator, map[string]string{"mode": "other"}, 403)
-	t.Log("PASS authentication and read scopes")
-
+	h.call(h.base, "/api/ext/v1/sync", "GET", reader, nil, 403)
+	h.call(h.base, "/api/ext/v1/sync", "POST", h.operator, map[string]string{"mode": "full"}, 403)
+	c := managedClient(t, h)
 	names := []string{}
-	for i := 0; i < 7; i++ {
-		memo := h.call(h.memos, "/api/v1/memos", "POST", h.upstream, map[string]string{"content": fmt.Sprintf("acceptance note %d #acceptance", i), "visibility": "PRIVATE"}, 200)
-		names = append(names, memo["name"].(string))
-	}
-	h.sync("full")
-	projection := h.projection()
-	for _, name := range names {
-		if projection[name] == nil {
-			t.Fatal("missing synchronized note")
+	for index := range 7 {
+		c.key = fmt.Sprintf("native-%d", index)
+		body := map[string]any{"content": fmt.Sprintf("本地验收 %d #测试", index)}
+		if index == 0 {
+			body["attachments"] = []map[string]string{{"filename": "restore.txt", "type": "text/plain", "content": "YXR0YWNobWVudA=="}}
 		}
+		note := c.call("POST", "/api/app/v1/notes", body, 201)
+		names = append(names, note["name"].(string))
 	}
-	listed := h.allNotes("NORMAL")
-	seen := map[string]bool{}
-	for _, memo := range listed {
-		name := memo["name"].(string)
-		if seen[name] || memo["creator"] != h.settings.Memos.User {
-			t.Fatal("duplicate or wrong author")
-		}
-		seen[name] = true
+	if len(h.allNotes("NORMAL")) != len(names) {
+		t.Fatal("signed pagination missed local notes")
 	}
-	if len(seen) != len(names) {
-		t.Fatal("incomplete pagination")
-	}
-	first := h.call(h.base, "/api/ext/v1/notes?page_size=1", "GET", h.reader, nil, 200)
+	first := h.call(h.base, "/api/ext/v1/notes?page_size=1", "GET", reader, nil, 200)
 	cursor := first["next_page_token"].(string)
-	if cursor == "" {
-		t.Fatal("missing cursor")
+	h.call(h.base, "/api/ext/v1/notes?state=ARCHIVED&page_token="+cursor, "GET", reader, nil, 422)
+	h.call(h.base, "/api/ext/v1/notes?page_token="+cursor+"x", "GET", reader, nil, 422)
+	h.updateNote(names[0], "native-archive", "ARCHIVED", nil)
+	h.updateNote(names[1], "native-edit", "", new("edited"))
+	h.deleteNote(names[2])
+	if len(h.allNotes("ARCHIVED")) != 1 || len(h.allNotes("NORMAL")) != 5 {
+		t.Fatal("projection did not reflect the writes")
 	}
-	h.call(h.base, "/api/ext/v1/notes?state=ARCHIVED&page_token="+cursor, "GET", h.reader, nil, 422)
-	h.call(h.base, "/api/ext/v1/notes?page_token="+cursor+"x", "GET", h.reader, nil, 422)
-	t.Log("PASS real Memos initial sync and signed pagination")
-
-	h.call(h.memos, "/api/v1/"+names[0]+"?updateMask=content", "PATCH", h.upstream, map[string]string{"content": "edited"}, 200)
-	h.call(h.memos, "/api/v1/"+names[1]+"?updateMask=state", "PATCH", h.upstream, map[string]string{"state": "ARCHIVED"}, 200)
-	h.call(h.memos, "/api/v1/"+names[2], "DELETE", h.upstream, nil, 200)
-	h.call(h.memos, "/api/v1/"+names[3]+"?updateMask=content,update_time", "PATCH", h.upstream, map[string]string{"content": "backdated", "updateTime": "2018-01-01T00:00:00Z"}, 200)
-	h.withOfflineApp(func(app *moerise.App) {
-		if _, err := app.Store.Enqueue("incremental", true); err != nil {
-			t.Fatal(err)
-		}
-		job, err := app.Store.Claim()
-		if err != nil || job == nil {
-			t.Fatalf("claim incremental sync: %v", err)
-		}
-		result, err := app.Worker.Sync(context.Background(), *job)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := app.Store.Complete(job.ID, result); err != nil {
-			t.Fatal(err)
-		}
-		projection = h.projection()
-		if result["mode"] != "incremental" || projection[names[0]]["content"] != "edited" ||
-			projection[names[1]]["state"] != "ARCHIVED" || projection[names[3]]["content"] == "backdated" {
-			t.Fatal("incorrect incremental sync")
-		}
-	})
-	h.call(h.base, "/api/ext/v1/notes/"+strings.TrimPrefix(names[2], "memos/"), "GET", h.reader, nil, 404)
-	h.sync("full")
-	projection = h.projection()
-	if projection[names[2]] != nil || projection[names[3]]["content"] != "backdated" || len(h.allNotes("ARCHIVED")) != 1 {
-		t.Fatal("incorrect full repair")
-	}
-	t.Log("PASS edit, archive, delete, and backdated repair")
-
-	h.call(h.memos, "/api/v1/"+names[0]+"?updateMask=content", "PATCH", h.upstream, map[string]string{"content": "live source"}, 200)
-	if h.call(h.base, "/api/ext/v1/notes/"+strings.TrimPrefix(names[0], "memos/"), "GET", h.reader, nil, 200)["content"] != "live source" {
-		t.Fatal("stale content returned")
-	}
-	otherPassword := randomToken()
-	h.call(h.memos, "/api/v1/users", "POST", h.upstream, map[string]string{"username": "other-author", "password": otherPassword, "role": "USER"}, 200)
-	otherSession := h.call(h.memos, "/api/v1/auth/signin", "POST", "", map[string]any{"passwordCredentials": map[string]string{"username": "other-author", "password": otherPassword}}, 200)
-	otherMemo := h.call(h.memos, "/api/v1/memos", "POST", otherSession["accessToken"].(string), map[string]string{"content": "another author", "visibility": "PRIVATE"}, 200)["name"].(string)
-	h.sync("full")
-	if h.projection()[otherMemo] != nil {
-		t.Fatal("administrator token expanded author scope")
-	}
-	h.call(h.base, "/api/ext/v1/notes/"+strings.TrimPrefix(otherMemo, "memos/"), "GET", h.reader, nil, 404)
-	t.Log("PASS live reads and author isolation")
-
-	docker(t, "stop", h.container)
-	h.call(h.base, "/api/ext/v1/notes", "GET", h.reader, nil, 503)
-	id := h.enqueueSync("full").ID
-	wait(t, "retry persisted", func() bool {
-		result, code, err := h.request(h.base, "/api/ext/v1/jobs/"+id, "GET", h.operator, nil)
-		return err == nil && code == 200 && result["job"].(map[string]any)["last_error"] != nil
-	})
+	snapshot := filepath.Join(h.root, "native-backup")
 	h.stop()
-	h.start()
-	persisted := h.call(h.base, "/api/ext/v1/jobs/"+id, "GET", h.operator, nil, 200)["job"].(map[string]any)
-	if persisted["id"] != id || (persisted["status"] != "pending" && persisted["status"] != "running") {
-		t.Fatal("task did not survive restart")
-	}
-	docker(t, "start", h.container)
-	h.sync("full")
-	h.ready()
-	t.Log("PASS source outage and process restart recovery")
-
-	db := h.database("state")
-	if _, err := db.Exec("INSERT INTO bot_restore VALUES (?,1)", h.settings.Memos.InstanceID); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	snapshot := filepath.Join(h.root, "snapshot")
 	h.command(true, "backup", "--output", snapshot)
-	refused := h.command(false, "restore", "--source", snapshot, "--safety-backup", filepath.Join(h.root, "blocked"))
-	if !strings.Contains(refused, "Another Moerise writer") {
-		t.Fatal("live restore was not blocked")
+	state := filepath.Join(h.settings.StateDir, "state.sqlite3")
+	damaged := map[string]string{"": "damaged SQLite database", "-wal": "unrecovered WAL"}
+	for suffix, data := range damaged {
+		if err := os.WriteFile(state+suffix, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	db = h.database("state")
-	if _, err := db.Exec("UPDATE bot_restore SET restored_at=2"); err != nil {
+	safety := filepath.Join(h.root, "native-safety")
+	h.command(true, "restore", "--source", snapshot, "--safety-backup", safety)
+	for suffix, data := range damaged {
+		saved, err := os.ReadFile(filepath.Join(safety, "state.sqlite3"+suffix))
+		if err != nil || string(saved) != data {
+			t.Fatalf("damaged file %q was not kept in safety backup: %v", suffix, err)
+		}
+	}
+	dir := filepath.Join(h.settings.StateDir, "attachments")
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected a restored attachment: %v %v", files, err)
+	}
+	attachment := files[0].Name()
+	if err := os.Remove(filepath.Join(dir, attachment)); err != nil {
 		t.Fatal(err)
 	}
-	db.Close()
-	h.stop()
-	h.command(true, "rebuild-index")
+	h.command(true, "rollback", "--backup", snapshot, "--safety-backup", filepath.Join(h.root, "missing-attachment-safety"))
+	file, err := os.ReadFile(filepath.Join(dir, attachment))
+	if err != nil || string(file) != "attachment" {
+		t.Fatalf("restore did not replace the missing attachment: %v", err)
+	}
 	h.start()
 	h.ready()
-	db = h.database("state")
-	var value string
-	if err := db.QueryRow("SELECT CAST(restored_at AS INTEGER) FROM bot_restore").Scan(&value); err != nil {
-		t.Fatal(err)
+	c.call("GET", "/api/app/v1/session", nil, 401)
+	c.call("POST", "/api/app/v1/session", map[string]string{"username": "acceptance-owner", "password": h.password}, 200)
+	deleted := c.call("GET", "/api/app/v1/trash", nil, 200)["notes"].([]any)
+	if len(deleted) != 1 || deleted[0].(map[string]any)["name"] != names[2] {
+		t.Fatal("native backup lost the trash")
 	}
-	db.Close()
-	if value != "2" || h.projection()[names[0]] == nil {
-		t.Fatal("index rebuild changed product state")
-	}
-	h.call(h.base, "/api/ext/v1/notes?page_token="+cursor, "GET", h.reader, nil, 422)
-	h.stop()
-	h.command(true, "restore", "--source", snapshot, "--safety-backup", filepath.Join(h.root, "before-restore"))
-	h.start()
-	h.ready()
-	db = h.database("state")
-	if err := db.QueryRow("SELECT CAST(restored_at AS INTEGER) FROM bot_restore").Scan(&value); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	if value == "1" || value == "2" || h.projection()[names[0]] == nil {
-		t.Fatal("restore did not recover product state")
-	}
-	h.command(true, "healthcheck", "--host", "127.0.0.1", "--port", strconv.Itoa(mustPort(t, h.base)))
-	t.Log("PASS online backup, writer lock, index rebuild, and state restore")
-}
-
-func mustPort(t *testing.T, address string) int {
-	t.Helper()
-	_, port, err := net.SplitHostPort(strings.TrimPrefix(address, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	value, err := strconv.Atoi(port)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return value
 }

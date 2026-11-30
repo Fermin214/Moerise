@@ -299,6 +299,8 @@ button.inline-tag:hover { text-decoration:underline; }
 .settings-edit-form > p { margin:0; }
 .settings-edit-form > button { justify-self:start; }
 .settings-edit-actions { justify-content:flex-end; }
+.settings-data-group h3 { margin:24px 0 6px; color:var(--muted); font-size:var(--t4); }
+.settings-danger.ghost { color:var(--danger); }
 .settings-advanced summary { display:flex; align-items:center; justify-content:space-between; min-block-size:44px; cursor:pointer; }
 .settings-advanced summary::-webkit-details-marker { display:none; }
 .settings-advanced summary .i { width:16px; height:16px; color:var(--muted); }

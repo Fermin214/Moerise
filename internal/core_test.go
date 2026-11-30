@@ -265,7 +265,6 @@ func TestConcurrentWorkerReadsAndSyncRequests(t *testing.T) {
 	})
 	worker := NewSyncService(store, client)
 	app := NewApp(settings, store, client)
-	app.Worker = worker
 	api, err := NewAPI(app)
 	if err != nil {
 		t.Fatal(err)
@@ -415,10 +414,9 @@ func TestAPIContractAndSourceIsolation(t *testing.T) {
 func TestConfigRejectsUnknownAndInvalidValues(t *testing.T) {
 	s := testSettings(t)
 	for _, mutate := range []func(*Settings){
-		func(s *Settings) { s.Memos.BaseURL = "https://user:password@example.com" },
-		func(s *Settings) { s.Memos.User = "users/../other" },
-		func(s *Settings) { s.Memos.PageSize = -1 },
-		func(s *Settings) { s.Memos.PageSize = 1001 },
+		func(s *Settings) { s.InstanceID = "../other" },
+		func(s *Settings) { s.MaxImportBytes = -1 },
+		func(s *Settings) { s.AttachmentQuota = -1 },
 		func(s *Settings) { s.StateDir = s.IndexDir },
 		func(s *Settings) { s.AccessTokens[0].Scopes = []string{"notes:delete"} },
 		func(s *Settings) { s.Sync.PollSeconds = 0 },

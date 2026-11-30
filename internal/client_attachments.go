@@ -5,7 +5,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,52 +42,15 @@ func validByteRange(value string) bool {
 	return true
 }
 
-func (m *MemosClient) OpenAttachment(ctx context.Context, file map[string]any, method, byteRange string) (*http.Response, error) {
-	name, _ := file["name"].(string)
-	filename, _ := file["filename"].(string)
-	if !attachmentPattern.MatchString(name) || filename == "" ||
-		(method != http.MethodGet && method != http.MethodHead) || !validByteRange(byteRange) {
-		return nil, failure("INVALID_ARGUMENT", "Invalid attachment request", 422, false)
-	}
-	// Memos 0.31 的文件路由只注册 GET；HEAD 复用该响应头并立即关闭正文。
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		m.config.BaseURL+"/file/"+name+"/"+url.PathEscape(filename), nil)
-	if err != nil {
-		return nil, upstreamError("UPSTREAM_PROTOCOL", "Invalid Memos attachment path")
-	}
-	request.Header.Set("Authorization", "Bearer "+m.config.Token)
-	request.Header.Set("Accept-Encoding", "identity")
-	if byteRange != "" {
-		request.Header.Set("Range", byteRange)
-	}
-	response, err := m.client.Do(request)
-	if err != nil {
-		return nil, upstreamError("UPSTREAM_UNAVAILABLE", "Memos attachment is unavailable")
-	}
-	switch response.StatusCode {
-	case http.StatusOK, http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
-		if response.ContentLength > browserAttachmentLimit {
-			response.Body.Close()
-			return nil, failure("ATTACHMENT_SIZE", "Attachment exceeds the 128 MiB download limit", 422, false)
-		}
-		return response, nil
-	}
-	response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return nil, failure("SOURCE_NOT_FOUND", "Attachment is unavailable", 404, false)
-	}
-	if response.StatusCode == 401 || response.StatusCode == 403 {
-		return nil, upstreamError("UPSTREAM_AUTH", "Memos rejected the configured credential")
-	}
-	return nil, upstreamError("UPSTREAM_UNAVAILABLE", "Memos attachment is unavailable")
-}
-
 func (a *ClientAPI) serveAttachment(w http.ResponseWriter, r *http.Request, name, attachmentName string) error {
 	if !memoPattern.MatchString(name) || !attachmentPattern.MatchString(attachmentName) {
 		return failure("INVALID_RESOURCE", "Invalid attachment resource", 422, false)
 	}
 	if len(r.Header.Values("Range")) > 1 || !validByteRange(r.Header.Get("Range")) {
 		return failure("INVALID_RANGE", "Only one valid byte range is supported", 416, false)
+	}
+	if source, ok := a.app.Source.(nativeSource); ok {
+		return source.store.serveNativeAttachment(w, r, name, attachmentName)
 	}
 	notes := a.app.Notes
 	if err := notes.Verify(r.Context()); err != nil {
