@@ -120,11 +120,21 @@ type revisionSnapshot struct {
 	RolledBack                  bool
 }
 
+type rollbackNoteState struct {
+	note           storedNote
+	initialHash    string
+	historicalHash string
+}
+
 func (s *Store) rollbackSnapshots(ctx context.Context, tx *sql.Tx, input rollbackNotesRequest) ([]revisionSnapshot, error) {
 	condition := "id=?"
 	args := []any{s.Settings.Memos.InstanceID, s.Settings.Memos.User, input.RevisionID}
 	if input.RevisionID == 0 {
 		condition, args = "actor_id=? AND batch_id=?", append(args[:2], input.ActorID, input.BatchID)
+	}
+	if input.ForceConflicts {
+		condition += " AND id IN (SELECT json_extract(j.value,'$.id') FROM json_each(?) j WHERE j.type='object')"
+		args = append(args, string(canonicalJSON(input.ConfirmedConflicts)))
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,memo_name,op_kind,coalesce(before_source_hash,''),after_source_hash,
 		coalesce(before_content,''),coalesce(before_state,''),coalesce(before_update_time,''),
@@ -178,18 +188,21 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 	if err := s.requireReady(ctx); err != nil {
 		return result, err
 	}
-	changed := map[string]storedNote{}
+	changed := map[string]rollbackNoteState{}
 	err := transactionContext(ctx, s.state, func(tx *sql.Tx) error {
 		snapshots, err := s.rollbackSnapshots(ctx, tx, input)
 		if err != nil {
 			return err
 		}
 		known := slices.Clone(input.KnownIDs)
+		if input.ForceConflicts {
+			known = make([]int64, 0, len(confirmed))
+			for id := range confirmed {
+				known = append(known, id)
+			}
+		}
 		if input.RevisionID > 0 {
 			known = append(known, input.RevisionID)
-		}
-		for id := range confirmed {
-			known = append(known, id)
 		}
 		slices.Sort(known)
 		for _, id := range slices.Backward(slices.Compact(known)) {
@@ -209,7 +222,7 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 				continue
 			}
 			item := rollbackNoteResult{ID: snapshot.ID, Name: snapshot.Name}
-			note, exists := changed[snapshot.Name]
+			state, exists := changed[snapshot.Name]
 			if !exists {
 				notes, err := s.readNativeNotesFrom(ctx, tx, "name=?", []any{snapshot.Name})
 				if err != nil {
@@ -219,16 +232,21 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 					result.SkippedDeleted = append(result.SkippedDeleted, item)
 					continue
 				}
-				note = notes[0]
+				state = rollbackNoteState{note: notes[0], initialHash: notes[0].SourceHash, historicalHash: notes[0].SourceHash}
 			}
-			conflict := note.SourceHash != snapshot.AfterHash
-			if conflict && confirmed[snapshot.ID] != note.SourceHash {
+			note := state.note
+			conflict := state.historicalHash != snapshot.AfterHash
+			allowed := !conflict
+			if input.ForceConflicts {
+				allowed = confirmed[snapshot.ID] == state.initialHash && (!exists || !conflict)
+			}
+			if !allowed {
 				item.SourceHash = note.SourceHash
 				result.SkippedModified = append(result.SkippedModified, item)
 				continue
 			}
 			before := note
-			restoreRevisionNote(&note, snapshot, conflict)
+			restoreRevisionNote(&note, snapshot, note.SourceHash != snapshot.AfterHash)
 			if err := s.writeNativeNote(ctx, tx, note); err != nil {
 				return err
 			}
@@ -240,7 +258,8 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 			if _, err := tx.ExecContext(ctx, `UPDATE note_revisions SET rolled_back_at=? WHERE id=?`, nowText(), snapshot.ID); err != nil {
 				return err
 			}
-			changed[snapshot.Name] = note
+			state.note, state.historicalHash = note, snapshot.SourceHash
+			changed[snapshot.Name] = state
 			result.RolledBack = append(result.RolledBack, item)
 		}
 		return nil
@@ -249,8 +268,8 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 		return result, err
 	}
 	updates := make([]storedNote, 0, len(changed))
-	for _, note := range changed {
-		updates = append(updates, note)
+	for _, state := range changed {
+		updates = append(updates, state.note)
 	}
 	return result, s.publishNativeNotes(ctx, updates)
 }

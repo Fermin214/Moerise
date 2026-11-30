@@ -174,10 +174,12 @@ try {
       await page.getByText('已回滚 0 条，已删除 0 条，有冲突 1 条。').waitFor();
       await revisions.getByRole('button', { name: '覆盖冲突' }).click();
       const newConflict = await createConflict('new-conflict', '后来加入的笔记');
+      const newUnchanged = await mcp(aiToken, 'create_note', { idempotency_key: 'new-unchanged', content: '后来创建的笔记', batch_id: 'conflicts' });
       await page.getByRole('dialog', { name: '覆盖笔记之后的修改？' }).getByRole('button', { name: '覆盖冲突' }).click();
-      await page.getByText('已回滚 1 条，已删除 0 条，有冲突 1 条。').waitFor();
+      await page.getByText('已回滚 1 条，已删除 0 条，有冲突 0 条。').waitFor();
       assert.ok((await api('GET', '/api/app/v1/trash')).notes.some(note => note.name === firstConflict));
       assert.equal((await api('GET', '/api/app/v1/notes/' + newConflict.split('/').at(-1))).content, '本人修改 后来加入的笔记');
+      assert.equal((await api('GET', '/api/app/v1/notes/' + newUnchanged.name.split('/').at(-1))).source_hash, newUnchanged.source_hash);
       await revisions.getByRole('button', { name: '关闭' }).click();
       await page.getByRole('button', { name: '访问令牌' }).click();
       await tokens.getByText('最近使用：', { exact: false }).waitFor();

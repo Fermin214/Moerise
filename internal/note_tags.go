@@ -119,12 +119,21 @@ func applyOrganizeTags(note *storedNote, add, remove []string) error {
 		return nil
 	}
 	var body strings.Builder
-	last := 0
+	last, leadingStart := 0, 0
 	beforeSpans := noteTagSpans(note.Content)
 	for _, span := range beforeSpans {
 		if slices.Contains(remove, span.tag) {
+			if newline := strings.LastIndexByte(note.Content[last:span.start], '\n'); newline >= 0 {
+				leadingStart = last + newline + 1
+			}
 			body.WriteString(note.Content[last:span.start])
 			last = span.end
+			if strings.TrimLeft(note.Content[leadingStart:span.start], " \t") == "" {
+				for last < len(note.Content) && (note.Content[last] == ' ' || note.Content[last] == '\t') {
+					last++
+				}
+				leadingStart = last
+			}
 		}
 	}
 	body.WriteString(note.Content[last:])

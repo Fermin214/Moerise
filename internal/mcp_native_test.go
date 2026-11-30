@@ -212,18 +212,113 @@ func TestNativeMCPWritesAndRollback(t *testing.T) {
 	if _, err := api.Notes.Update(ctx, laterName, "human-later", UpdateNote{Content: &newContent, SourceHash: later["source_hash"].(string)}); err != nil {
 		t.Fatal(err)
 	}
+	untouched := mcpReadResult(t, api, token, "create_note", map[string]any{"content": "later without conflict", "idempotency_key": "untouched", "batch_id": "work"})
+	untouchedName := untouched["name"].(string)
 	report, err = store.rollbackNotes(ctx, request)
-	if err != nil || len(report.RolledBack) != 1 || report.RolledBack[0].Name != conflictName || len(report.SkippedModified) != 1 || report.SkippedModified[0].Name != laterName {
+	if err != nil || len(report.RolledBack) != 1 || report.RolledBack[0].Name != conflictName || len(report.SkippedModified) != 0 || len(report.SkippedDeleted) != 0 {
 		t.Fatalf("explicit conflict rollback: %+v %v", report, err)
+	}
+	if note, err := api.Notes.GetLocal(ctx, untouchedName); err != nil || note.Content != "later without conflict" || note.SourceHash != untouched["source_hash"] {
+		t.Fatalf("unconfirmed conflict-free revision was rolled back: %+v %v", note, err)
+	}
+	modified, err := api.Notes.GetLocal(ctx, laterName)
+	if err != nil || modified.Content != newContent {
+		t.Fatalf("unconfirmed conflicting revision was rolled back: %+v %v", modified, err)
+	}
+	var laterID int64
+	if err := store.state.QueryRowContext(ctx, `SELECT id FROM note_revisions WHERE memo_name=? AND op_kind='create'`, laterName).Scan(&laterID); err != nil {
+		t.Fatal(err)
+	}
+	selection := rollbackNotesRequest{RevisionID: laterID}
+	report, err = store.rollbackNotes(ctx, selection)
+	if err != nil || len(report.SkippedModified) != 1 {
+		t.Fatalf("later conflict report: %+v %v", report, err)
 	}
 	confirmed := report.SkippedModified[0]
 	if _, err := api.Notes.Update(ctx, laterName, "human-new-version", UpdateNote{Content: new("确认后又修改"), SourceHash: confirmed.SourceHash}); err != nil {
 		t.Fatal(err)
 	}
-	request.ConfirmedConflicts = []rollbackConflict{{confirmed.ID, confirmed.SourceHash}}
-	report, err = store.rollbackNotes(ctx, request)
+	selection.ForceConflicts = true
+	selection.ConfirmedConflicts = []rollbackConflict{{confirmed.ID, confirmed.SourceHash}}
+	report, err = store.rollbackNotes(ctx, selection)
 	if err != nil || len(report.RolledBack) != 0 || len(report.SkippedModified) != 1 || report.SkippedModified[0].SourceHash == confirmed.SourceHash {
 		t.Fatalf("changed conflict was not reported again: %+v %v", report, err)
+	}
+}
+
+func TestNativeMCPForceRollbackFollowsConfirmedHistory(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:edit")
+	for _, scenario := range []struct {
+		name          string
+		want          string
+		rollbackCount int
+	}{{"entire chain", "A", 2}, {"only newest confirmed", "B", 1}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := t.Context()
+			key := strings.ReplaceAll(scenario.name, " ", "-")
+			original, _, err := api.Records.Create(ctx, key, CreateNote{Content: "A"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit := map[string]any{"name": original.Name, "source_hash": original.SourceHash, "content": "B", "batch_id": key}
+			middle := mcpReadResult(t, api, token, "edit_note", edit)
+			edit["source_hash"], edit["content"] = middle["source_hash"], "C"
+			latest := mcpReadResult(t, api, token, "edit_note", edit)
+			manual, err := api.Notes.Update(ctx, original.Name, key+"-human", UpdateNote{Content: new("D"), SourceHash: latest["source_hash"].(string)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			history, err := api.Store.listNoteRevisions(ctx, 0)
+			if err != nil || len(history.Revisions) < 2 {
+				t.Fatalf("history: %+v %v", history, err)
+			}
+			request := rollbackNotesRequest{ActorID: history.Revisions[0].ActorID, BatchID: key}
+			report, err := api.Store.rollbackNotes(ctx, request)
+			if err != nil || len(report.RolledBack) != 0 || len(report.SkippedModified) != 2 {
+				t.Fatalf("expected two conflicts: %+v %v", report, err)
+			}
+			request.ForceConflicts = true
+			for _, item := range report.SkippedModified[:scenario.rollbackCount] {
+				if item.SourceHash != manual.SourceHash {
+					t.Fatalf("unexpected confirmation version: %+v", item)
+				}
+				request.ConfirmedConflicts = append(request.ConfirmedConflicts, rollbackConflict{item.ID, item.SourceHash})
+			}
+			report, err = api.Store.rollbackNotes(ctx, request)
+			if err != nil || len(report.RolledBack) != scenario.rollbackCount || len(report.SkippedModified) != 0 {
+				t.Fatalf("forced chain: %+v %v", report, err)
+			}
+			for index, item := range report.RolledBack {
+				if item.ID != request.ConfirmedConflicts[index].ID {
+					t.Fatalf("revision order: %+v", report)
+				}
+			}
+			note, err := api.Notes.GetLocal(ctx, original.Name)
+			if err != nil || note.Content != scenario.want || note.SourceHash == original.SourceHash || note.SourceHash == middle["source_hash"] || note.SourceHash == manual.SourceHash {
+				t.Fatalf("expected %s under a fresh version: %+v %v", scenario.want, note, err)
+			}
+		})
+	}
+}
+
+func TestNativeMCPOrganizeLeadingTagsKeepsParagraph(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:organize")
+	ctx := t.Context()
+	const body = "开头\n\n  #旧    #另一个\t正文 #保留\n\n    #代码"
+	original, _, err := api.Records.Create(ctx, "leading-tags", CreateNote{Content: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpReadResult(t, api, token, "organize_note", map[string]any{"name": original.Name, "source_hash": original.SourceHash,
+		"remove_tags": []string{"旧", "另一个", "代码"}})
+	note, err := api.Notes.GetLocal(ctx, original.Name)
+	if err != nil || note.Content != "开头\n\n  正文 #保留\n\n    #代码" || !slices.Equal(note.Tags, []string{"保留"}) {
+		t.Fatalf("organize changed the paragraph or the preserved tags: %+v %v", note, err)
+	}
+	var html strings.Builder
+	if err := tagMarkdown.Convert([]byte(note.Content), &html); err != nil || !strings.Contains(html.String(), "<p>正文 #保留</p>") ||
+		!strings.Contains(html.String(), "<pre><code>#代码") {
+		t.Fatalf("rendered paragraph or original code block changed: %q %v", html.String(), err)
 	}
 }
 

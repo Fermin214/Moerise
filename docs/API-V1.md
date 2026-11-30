@@ -145,7 +145,7 @@ Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使�
 | `GET` | `/ai/revisions` | 按新增倒序列出 AI 修改，支持 `before` 游标。 |
 | `POST` | `/ai/revisions/rollback` | 用 `revision_id` 回滚一条，或 `actor_id` + `batch_id` 倒序回滚一批。 |
 
-回滚创建会将笔记移入回收站，其他修订恢复写前快照。结果按 `rolled_back`、`skipped_deleted` 和 `skipped_modified` 列出修订。批量请求可附上界面已知的 `known_revision_ids`，用于识别查看记录后被永久删除的项目；服务端不保留已清除的修订。覆盖后续修改须显式传入 `force_conflicts: true`，并在 `confirmed_conflicts` 中提交用户已确认的 `{id, source_hash}`（取自 `skipped_modified`）。未确认或确认后再次修改的冲突仍会跳过。
+回滚创建会将笔记移入回收站，其他修订恢复写前快照。结果按 `rolled_back`、`skipped_deleted` 和 `skipped_modified` 列出修订。批量请求可附上界面已知的 `known_revision_ids`，用于识别查看记录后被永久删除的项目；服务端不保留已清除的修订。覆盖后续修改须显式传入 `force_conflicts: true`，并在 `confirmed_conflicts` 中提交用户已确认的 `{id, source_hash}`（取自 `skipped_modified`）。强制重试只处理确认清单里的修订，校验笔记在请求开始时仍是确认的版本，再按历史哈希衔接同一笔记的连续修订。
 
 ## 四、请求与失败处理
 
