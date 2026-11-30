@@ -451,6 +451,35 @@ test('legacy line endings keep heading offsets, original clipboard text and writ
   assert.equal(state.notes.get('n00').content, `首${raw}\r尾\r\n端`);
 });
 
+test('dropping text preserves legacy line endings, heading preview and the submitted source', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const field = page.locator('#content');
+  const initial = '上方\n\n下方';
+  const dropped = '首行\r# 标题\r末行\r\n混合\n末尾';
+  const expected = `上方\n${dropped}\n下方`;
+  await replaceEditorText(field, initial);
+  await field.locator('.cm-line').nth(1).evaluate((line, source) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('text/plain', source);
+    const { left, top, height } = line.getBoundingClientRect();
+    line.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer,
+      clientX: left + 1, clientY: top + height / 2 }));
+  }, dropped);
+  assert.equal(await editorValue(field), expected);
+  assert.equal(await field.locator('.cm-line.cm-md-h1').textContent(), '# 标题');
+  assert.equal(await copyEditor(field), dropped);
+  await field.press('ControlOrMeta+z');
+  assert.equal(await editorValue(field), initial);
+  await field.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y');
+  assert.equal(await editorValue(field), expected);
+  await field.press('Control+End');
+  assert.equal(await field.locator('.cm-md-h1').textContent(), '标题');
+  await field.press('Control+Enter');
+  await page.locator('[data-name="memos/created-1"] h1').waitFor();
+  assert.equal(state.notes.get('created-1').content, expected);
+});
+
 test('narrow composer keeps Save in view with long writing and ten attachments', async t => {
   const { page, url } = await fixture(t, 'zh-CN', { viewport: { width: 360, height: 590 }, isMobile: true, hasTouch: true });
   await page.goto(url); await login(page);

@@ -37,6 +37,15 @@ test('ordered lists keep their source numbers across paragraphs and explicit jum
   assert.deepEqual(lists[2].children.map(item => item.value), [undefined, 7, undefined]);
 });
 
+test('reading matches the whole tag name before checking Core tags', () => {
+  const content = '正文 #开发-新功能| 和 #开发，以及 #开发-新功能。';
+  const preview = [...createMarkdownPreview(content)()].filter(token => token.kind === 'tag');
+  assert.deepEqual(preview.map(({ from, to }) => content.slice(from, to)), ['#开发', '#开发-新功能']);
+  assert.deepEqual(elements(renderMarkdown(content, { tags: ['开发'] }), 'span').map(node => node.textContent), ['#开发']);
+  assert.deepEqual(elements(renderMarkdown(content, { tags: ['开发', '开发-新功能'] }), 'span')
+    .map(node => node.textContent), ['#开发', '#开发-新功能']);
+});
+
 test('live preview shares reading syntax and retains source offsets in CRLF notes', () => {
   const text = [
     '# 标题 #普通', '> 引用 `跨行', '> 代码 #字面`', '- __粗__', '+ *斜*', '1. ~~删~~', '5. `code`',

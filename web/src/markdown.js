@@ -149,7 +149,7 @@ function tagSeparator(char) {
 }
 
 function tagSpans(text, tags, preceding = '') {
-  if (tags?.length === 0 || !text.includes('#') || protectedLine.test(text)) return [];
+  if (tags?.size === 0 || !text.includes('#') || protectedLine.test(text)) return [];
   const protectedOffsets = new Uint8Array(text.length);
   for (const match of text.matchAll(protectedText)) protectedOffsets.fill(1, match.index, match.index + match[0].length);
   const spans = [];
@@ -158,19 +158,17 @@ function tagSpans(text, tags, preceding = '') {
       (/[\uDC00-\uDFFF]/.test(text[start - 1]) && /[\uD800-\uDBFF]/.test(text[start - 2] || '') ? 2 : 1))) : preceding;
     if (protectedOffsets[start] || left && !tagSeparator(left)) continue;
     tagName.lastIndex = start + 1;
-    const candidates = tags ?? [tagName.exec(text)?.[0]].filter(Boolean);
-    const tag = candidates.find(name => {
-      const end = start + name.length + 1;
-      return text.startsWith(name, start + 1) && (end === text.length || tagSeparator(String.fromCodePoint(text.codePointAt(end)))) &&
-        !protectedOffsets.subarray(start, end).includes(1);
-    });
-    if (tag) spans.push({ start, end: start + tag.length + 1, tag });
+    const tag = tagName.exec(text)?.[0];
+    if (!tag || tags && !tags.has(tag)) continue;
+    const end = tagName.lastIndex;
+    if ((end === text.length || tagSeparator(String.fromCodePoint(text.codePointAt(end)))) &&
+        !protectedOffsets.subarray(start, end).includes(1)) spans.push({ start, end, tag });
   }
   return spans;
 }
 
 function removeTagLines(lines, tags, summaryCode) {
-  if (!tags.length) return lines;
+  if (!tags.size) return lines;
   const kept = lines.slice();
   for (let start = 0; start < lines.length;) {
     if (summaryCode?.has(start)) { start++; continue; }
@@ -223,7 +221,7 @@ function removeTagLines(lines, tags, summaryCode) {
 export function walkSummaryBody(content, tags) {
   const source = content.replace(/\r\n?/g, '\n').split('\n');
   const code = summaryFenceLines(source);
-  const lines = removeTagLines(source, tags, code);
+  const lines = removeTagLines(source, new Set(tags || []), code);
   const parts = [], prose = [];
   function finishProse() {
     if (prose.length) parts.push(cleanSummaryProse(prose.join('\n')));
@@ -371,7 +369,7 @@ function codeSpans(text) {
 }
 
 function inlineSpans(text, tags, code, precedingAt) {
-  if (tags?.length === 0 || !text.includes('#')) return [];
+  if (tags?.size === 0 || !text.includes('#')) return [];
   code ??= codeSpans(text);
   const spans = [];
   let offset = 0;
@@ -485,8 +483,7 @@ function blockLines(lines, { from, to, prefixes }) {
 
 export function renderMarkdown(text, note, { onTag, renderedTags = new Set() } = {}) {
   const attachments = attachmentLinks(note);
-  const tags = [...new Set(note?.tags || [])].filter(tag => typeof tag === 'string' && tag && !tag.startsWith('#') && !/\s/u.test(tag))
-    .sort((left, right) => right.length - left.length);
+  const tags = new Set(note?.tags || []);
   const fragment = document.createDocumentFragment();
   const lines = removeTagLines(text.replace(/\r\n?/g, '\n').split('\n'), tags);
   for (const block of markdownBlocks(lines)) {
@@ -512,7 +509,8 @@ export function renderMarkdown(text, note, { onTag, renderedTags = new Set() } =
       const value = blockLines(lines, block).join('\n');
       if (!value.trim()) continue;
       const preceding = block.prefixes && (row => lines[from + row][block.prefixes[row] - 1]);
-      inline(node, value, attachments, inlineSpans(value, type.startsWith('h') ? [] : tags, undefined, preceding), onTag, renderedTags);
+      const spans = type.startsWith('h') ? [] : inlineSpans(value, tags, undefined, preceding);
+      inline(node, value, attachments, spans, onTag, renderedTags);
     }
     fragment.append(node);
   }
@@ -621,7 +619,7 @@ export function markdownPreviewScanner(note) {
       lineCache.delete(key); lineCache.set(key, cached);
       return cached;
     }
-    const tags = inlineSpans(text, heading ? [] : undefined, context?.protected, () => preceding);
+    const tags = heading ? [] : inlineSpans(text, undefined, context?.protected, () => preceding);
     const tokens = [...previewInline(text, tags, attachments, 0, 0, context)];
     if (key !== null) {
       lineCache.set(key, tokens);

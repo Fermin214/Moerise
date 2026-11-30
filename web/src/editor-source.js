@@ -1,4 +1,4 @@
-import { EditorView, MapMode, StateEffect, StateField, Text, invertedEffects } from './cm-editor.js';
+import { EditorState, EditorView, MapMode, StateEffect, StateField, Text, invertedEffects } from './cm-editor.js';
 
 function splitSource(value) {
   const lines = value.split(/\r\n?|\n/), breaks = [];
@@ -46,6 +46,23 @@ export function sourceText(state, from = 0, to = state.doc.length) {
   return parts.join('');
 }
 
+function preserveTransferredBreaks(transaction) {
+  if (!transaction.docChanged || !['input.paste', 'input.drop', 'move.drop'].some(event => transaction.isUserEvent(event))) {
+    return transaction;
+  }
+  const changes = [], restored = [];
+  let removed = 0;
+  transaction.changes.iterChanges((_from, _to, from, to, inserted) => {
+    const value = inserted.toString();
+    if (!value.includes('\r')) return;
+    const { doc, breaks } = splitSource(value);
+    changes.push({ from, to, insert: doc });
+    for (const { offset, separator } of breaks) restored.push({ offset: from + offset - removed, separator });
+    removed += inserted.length - doc.length;
+  }, true);
+  return changes.length ? [transaction, { changes, effects: restoreBreaks.of(restored), sequential: true }] : transaction;
+}
+
 export function editorSource(value) {
   const { doc, breaks } = splitSource(value);
   return { doc, extensions: [
@@ -59,19 +76,6 @@ export function editorSource(value) {
       const selected = state.selection.ranges.filter(range => !range.empty);
       return selected.length ? selected.map(({ from, to }) => sourceText(state, from, to)).join('\n') : text;
     }),
-    EditorView.domEventHandlers({
-      paste(event, view) {
-        const value = event.clipboardData?.getData('text/plain');
-        if (view.state.readOnly || !value?.includes('\r')) return false;
-        const { doc, breaks } = splitSource(value);
-        const change = view.state.replaceSelection(doc);
-        const restored = [];
-        change.changes.iterChanges((_from, _to, from) => {
-          for (const { offset, separator } of breaks) restored.push({ offset: from + offset, separator });
-        });
-        view.dispatch(change, { effects: restoreBreaks.of(restored), userEvent: 'input.paste', scrollIntoView: true });
-        return true;
-      },
-    }),
+    EditorState.transactionFilter.of(preserveTransferredBreaks),
   ] };
 }
