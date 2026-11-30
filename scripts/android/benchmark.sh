@@ -138,7 +138,7 @@ metadata = dict(commit=subprocess.check_output(["git", "rev-parse", "HEAD"], tex
     memory=adb("dumpsys", "meminfo", "io.github.fermin214.moerise.benchmark"),
     fixture_notes=100, cached_notes=0 if mode == "stars" else 20,
     cached_long_note_bytes=0 if mode == "stars" else 65536,
-    cached_long_note_attachments=0 if mode == "stars" else 10, network="adb reverse to isolated Core/Memos")
+    cached_long_note_attachments=0 if mode == "stars" else 10, network="adb reverse to isolated Core")
 runner_directory = build / "outputs/apk" / variant
 runner_output = json.loads((runner_directory / "output-metadata.json").read_text())
 assert len(runner_output["elements"]) == 1, "性能 runner 必须输出单个 APK"

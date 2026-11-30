@@ -3,382 +3,306 @@
 package acceptance
 
 import (
+	"archive/zip"
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/hkdf"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	moerise "moerise/internal"
 )
 
-func upgradeClient(h *harness) *clientHarness {
-	client := &clientHarness{h: h}
-	client.call("POST", "/api/app/v1/session", map[string]string{"username": "acceptance-owner", "password": h.password}, 200)
-	return client
-}
-
-func upgradeSettings(t *testing.T, h *harness, edit func(map[string]any)) map[string]any {
-	t.Helper()
-	key, err := base64.StdEncoding.DecodeString(h.settings.Web.StateEncryptionKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	derived, err := hkdf.Key(sha256.New, key, nil, "moerise/state/product_settings/v1", 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := aes.NewCipher(derived)
-	if err != nil {
-		t.Fatal(err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := h.database("state")
-	defer state.Close()
-	var version int64
-	var ciphertext []byte
-	if err := state.QueryRow("SELECT version, ciphertext FROM product_settings").Scan(&version, &ciphertext); err != nil {
-		t.Fatal(err)
-	}
-	aad := fmt.Appendf(nil, "%s\x00%s\x00%d", h.settings.Memos.InstanceID, h.settings.Memos.User, version)
-	nonceSize := aead.NonceSize()
-	plain, err := aead.Open(nil, ciphertext[:nonceSize], ciphertext[nonceSize:], aad)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var product map[string]any
-	if err := json.Unmarshal(plain, &product); err != nil {
-		t.Fatal(err)
-	}
-	if edit != nil {
-		edit(product)
-		plain, err = json.Marshal(product)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nonce := make([]byte, nonceSize)
-		if _, err := rand.Read(nonce); err != nil {
-			t.Fatal(err)
-		}
-		ciphertext = aead.Seal(nonce, nonce, plain, aad)
-		if _, err := state.Exec("UPDATE product_settings SET ciphertext=?", ciphertext); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return product
-}
-
-func TestUpgradeV030RollbackAcceptance(t *testing.T) {
-	baseline := os.Getenv("MOERISE_V030_BINARY")
+func TestUpgradeV040RollbackAcceptance(t *testing.T) {
+	baseline := os.Getenv("MOERISE_V040_BINARY")
 	if baseline == "" {
-		t.Fatal("MOERISE_V030_BINARY must point to the released v0.3.0 binary")
+		t.Fatal("MOERISE_V040_BINARY must point to the released v0.4.0 binary")
 	}
 	baseline, err := filepath.Abs(baseline)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version, err := exec.Command(baseline, "version").Output(); err != nil || strings.TrimSpace(string(version)) != "0.3.0" {
-		t.Fatalf("invalid baseline: %s %v", version, err)
+	if version, err := exec.Command(baseline, "version").Output(); err != nil || strings.TrimSpace(string(version)) != "0.4.0" {
+		t.Fatalf("invalid v0.4.0 binary: %q %v", version, err)
 	}
-	h := newHarnessWithBinary(t, nil, baseline)
-	h.stop()
-	unkeyedBackup := filepath.Join(h.root, "v030-unkeyed")
-	h.command(true, "backup", "--output", unkeyedBackup)
-	template, err := os.ReadFile(filepath.Join(filepath.Dir(baseline), "config.example.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var config map[string]any
-	if err := json.Unmarshal(template, &config); err != nil {
-		t.Fatal(err)
-	}
-	h.settings.Web = moerise.WebConfig{Enabled: true, PublicOrigin: h.base, StateEncryptionKey: randomStateKey()}
-	config["memos"], config["web"], config["sync"] = h.settings.Memos, h.settings.Web, h.settings.Sync
-	config["state_dir"], config["index_dir"] = h.settings.StateDir, h.settings.IndexDir
-	config["access_tokens"], config["cursor_secret"] = h.settings.AccessTokens, h.settings.CursorSecret
-	config["review"] = moerise.ReviewConfig{Count: 3, RecentDays: 0}
-	config["llm"].(map[string]any)["api_key"] = "v030-private-llm-key"
-	config["insights"].(map[string]any)["default_prompt"] = "保留旧提示词"
-	releasedConfig, err := json.Marshal(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(h.config, releasedConfig, 0600); err != nil {
-		t.Fatal(err)
-	}
-	h.command(true, "check-config")
-	h.start()
-	client := upgradeClient(h)
-	originalSettings := client.call("GET", "/api/app/v1/settings", nil, 200)
-	note := h.call(h.memos, "/api/v1/memos", "POST", h.upstream,
-		map[string]string{"content": "upgrade source #升级", "visibility": "PRIVATE"}, 200)
-	name := note["name"].(string)
-	projected := func() {
-		t.Helper()
-		wait(t, "note projected by the running binary", func() bool {
-			return h.projection()[name]["content"] == "upgrade source #升级"
-		})
-	}
-	projected()
-	chat := client.call("POST", "/api/app/v1/chats", map[string]any{
-		"request_id": "v030-upgrade-chat", "title": "升级前的洞察", "names": []string{name},
-	}, 201)
-	chatPath := "/api/app/v1/chats/" + chat["id"].(string)
-	h.stop()
-	state := h.database("state")
-	if _, err := state.Exec(`INSERT INTO chat_turns
-		(id, chat_id, position, request_id, request_hash, kind, user_content, assistant_content, status,
-		 settings_version, prompt, model, materials_json, created_at, updated_at)
-		VALUES ('upgrade-turn', ?, 0, 'v030-question', 'upgrade-hash', 'question', '问题正文', '升级前的完整回答',
-		        'completed', 1, '', 'old-model', '[]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, chat["id"]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := state.Exec(`INSERT INTO review_batches (id, instance_id, user_name, local_date, timezone, created_at)
-		VALUES ('upgrade-history', ?, ?, '2026-01-01', 'UTC', '2026-01-01T00:00:00Z')`,
-		h.settings.Memos.InstanceID, h.settings.Memos.User); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := state.Exec(`INSERT INTO review_items VALUES ('upgrade-history', 0, ?, 'upgrade-source-hash', '2026-01-01T00:00:00Z')`, name); err != nil {
-		t.Fatal(err)
-	}
-	state.Close()
-	h.start()
-	history := client.call("GET", chatPath, nil, 200)
-	h.stop()
-	oldProduct := upgradeSettings(t, h, func(product map[string]any) {
-		delete(product["stargazing"].(map[string]any), "enabled")
-	})
-	preservedHistory := func() {
-		t.Helper()
-		state := h.database("state")
-		defer state.Close()
-		var memoName, sourceHash string
-		if err := state.QueryRow("SELECT memo_name, source_hash FROM review_items WHERE batch_id='upgrade-history'").Scan(&memoName, &sourceHash); err != nil || memoName != name || sourceHash != "upgrade-source-hash" {
-			t.Fatalf("product review history changed: %s %s %v", memoName, sourceHash, err)
-		}
-		var answer string
-		if err := state.QueryRow("SELECT assistant_content FROM chat_turns WHERE id='upgrade-turn'").Scan(&answer); err != nil || answer != "升级前的完整回答" {
-			t.Fatalf("legacy chat history changed: %s %v", answer, err)
-		}
-	}
-	backup := filepath.Join(h.root, "v030-backup")
-	h.command(true, "backup", "--output", backup)
-	if _, err := os.Stat(filepath.Join(backup, "manifest.json")); err != nil {
-		t.Fatal(err)
-	}
-	before := h.database("state")
-	var oldMigration string
-	if err := before.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&oldMigration); err != nil || oldMigration != "009" {
-		t.Fatalf("expected released migration 009, got %s: %v", oldMigration, err)
-	}
-	before.Close()
-	latest := buildHarnessBinary(t, filepath.Join(h.root, "moerise-new"))
-	h.binary = latest
-	h.start()
-	h.ready()
-	projected()
-	preservedHistory()
-	if identity := client.call("GET", "/api/app/v1/session", nil, 200); identity["stargazing_enabled"] != true {
-		t.Fatal("legacy ciphertext without stargazing.enabled should keep stargazing enabled")
-	}
-	client.call("GET", chatPath, nil, 404)
-	client.call("GET", "/api/app/v1/chats?page_size=20", nil, 404)
-	client.call("GET", "/api/app/v1/chat-materials?page_size=20", nil, 404)
-	if capabilities := client.call("GET", "/api/app/v1/capabilities", nil, 200); capabilities["chat"] != nil {
-		t.Fatal("capabilities expose chat")
-	}
-	view := client.call("GET", "/api/app/v1/settings", nil, 200)
-	updated := client.call("PATCH", "/api/app/v1/settings",
-		map[string]any{"version": view["version"], "settings": map[string]any{"timezone": "UTC"}}, 200)
-	public, _ := json.Marshal(updated)
-	for _, field := range []string{`"llm"`, `"insights"`, `"llm_naming"`, `"llm_api_key"`, `"default_insight_prompt"`, `v030-private-llm-key`} {
-		if bytes.Contains(public, []byte(field)) {
-			t.Fatalf("settings response exposes retired field %s", field)
-		}
-	}
-	compatibilityNote := client.call("POST", "/api/app/v1/notes", map[string]string{"content": "upgrade keyword note"}, 201)
-	client.call("GET", clientNotePath(compatibilityNote), nil, 200)
-	client.call("GET", "/api/app/v1/sync/notes", nil, 200)
-	if search := client.call("POST", "/api/app/v1/search", map[string]string{"query": "keyword", "mode": "keyword"}, 200); len(search["notes"].([]any)) == 0 {
-		t.Fatal("legacy client keyword search did not find the new note")
-	}
-	client.call("GET", "/api/app/v1/reviews/daily", nil, 200)
-	if stars := client.call("GET", "/api/app/v1/map", nil, 200); stars["disabled_reason"] != "embedding" {
-		t.Fatal("legacy client could not read stargazing state")
-	}
-	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct{ Input []string }
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			http.Error(w, "invalid fixture request", 400)
-			return
-		}
-		vectors := make([]map[string]any, len(request.Input))
-		for index, input := range request.Input {
-			vectors[index] = map[string]any{"index": index, "embedding": []float32{1, float32(len(input)) / 100, 0.1}}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": vectors})
-	}))
-	t.Cleanup(model.Close)
-	client.call("PATCH", "/api/app/v1/settings", map[string]any{
-		"version": updated["version"],
-		"settings": map[string]any{"embedding": map[string]any{
-			"enabled": true, "provider": "openai-compatible", "protocol": "openai-compatible",
-			"base_url": model.URL + "/v1", "model": "upgrade-fixture", "dimensions": 3,
-		}},
-		"secrets": map[string]any{"embedding_api_key": map[string]string{"action": "replace", "value": "upgrade-fixture-key"}},
-	}, 200)
-	h.vectorsReady()
-	client.call("POST", "/api/app/v1/walks/start", map[string]any{"name": name}, 200)
-	acceptanceMap(t, client)
-	h.stop()
-	after := upgradeSettings(t, h, nil)
-	for _, key := range []string{"llm", "insights"} {
-		if !reflect.DeepEqual(after[key], oldProduct[key]) {
-			t.Fatalf("encrypted %s changed after an unrelated patch", key)
-		}
-	}
-	if after["llm"].(map[string]any)["api_key"] != "v030-private-llm-key" ||
-		after["stargazing"].(map[string]any)["llm_naming"] != oldProduct["stargazing"].(map[string]any)["llm_naming"] {
-		t.Fatal("encrypted legacy credential or naming preference was lost")
-	}
-	backups, err := filepath.Glob(filepath.Join(h.settings.StateDir, "backups", "auto-pre-"+moerise.Version+"-*.sqlite3"))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one automatic pre-upgrade backup: %v %v", backups, err)
-	}
-	state = h.database("state")
-	var newMigration string
-	if err := state.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&newMigration); err != nil {
-		t.Fatal(err)
-	}
-	state.Close()
-	if newMigration != "010" {
-		t.Fatal("upgrade did not apply new state migrations")
-	}
-	state = h.database("state")
-	if _, err := state.Exec("UPDATE review_items SET source_hash='post-upgrade-revision' WHERE batch_id='upgrade-history'"); err != nil {
-		t.Fatal(err)
-	}
-	state.Close()
-	h.binary = baseline
-	h.command(false, "backup", "--output", filepath.Join(h.root, "incompatible-v030"))
-	h.binary = latest
-	h.command(false, "rollback", "--backup", backup)
-	for _, snapshot := range []string{backups[0], filepath.Join(backup, "state.sqlite3")} {
-		h.binary = latest
-		t.Logf("rollback using %s", snapshot)
-		h.command(true, "rollback", "--backup", snapshot)
-		if _, err := os.Stat(filepath.Join(h.settings.IndexDir, "index.sqlite3")); !os.IsNotExist(err) {
-			t.Fatalf("rollback did not discard the rebuildable index: %v", err)
-		}
-		h.binary = baseline
-		h.start()
-		h.ready()
-		projected()
-		preservedHistory()
-		restored := upgradeClient(h)
-		if !reflect.DeepEqual(restored.call("GET", "/api/app/v1/settings", nil, 200), originalSettings) ||
-			!reflect.DeepEqual(restored.call("GET", chatPath, nil, 200), history) {
-			t.Fatal("released v0.3.0 did not recover original settings and complete chat history")
-		}
-		h.stop()
-		h.binary = latest
-		h.start()
-		h.ready()
-		preservedHistory()
-		h.stop()
-	}
-	data, err := os.ReadFile(filepath.Join(backup, "manifest.json"))
-	var manifest map[string]any
-	if err != nil || json.Unmarshal(data, &manifest) != nil {
-		t.Fatal("original v0.3.0 backup is unreadable", err)
-	}
-	if onDisk, err := os.ReadFile(h.config); err != nil || !bytes.Equal(onDisk, releasedConfig) {
-		t.Fatal("upgrade rewrote the released deployment configuration", err)
-	}
-	t.Run("deployment precedence", func(t *testing.T) {
-		config["web"] = moerise.WebConfig{}
-		delete(config["stargazing"].(map[string]any), "enabled")
-		h.settings.StateDir = filepath.Join(h.root, "unkeyed-state")
-		h.settings.IndexDir = filepath.Join(h.root, "unkeyed-index")
-		config["state_dir"], config["index_dir"] = h.settings.StateDir, h.settings.IndexDir
-		writeConfig := func() {
-			data, err := json.Marshal(config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(h.config, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		checkBoot := func(enabled bool) {
-			check := func() {
-				t.Helper()
-				settings, err := moerise.LoadSettings(h.config)
-				if err != nil || settings.Stargazing.Enabled != enabled {
-					t.Fatalf("expected stargazing.enabled=%t, got %v: %v", enabled, settings.Stargazing.Enabled, err)
-				}
-			}
-			check()
-			h.start()
-			defer h.stop()
-			check()
-		}
-		writeConfig()
-		checkBoot(false)
-		checkBoot(false)
-		snapshot, err := os.ReadFile(filepath.Join(unkeyedBackup, "state.sqlite3"))
+	var interrupt, uploads atomic.Int32
+	var patched atomic.Bool
+	h := newMemosMigrationHarness(t, baseline, func(upstream string) string {
+		target, err := url.Parse(upstream)
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.settings.StateDir = filepath.Join(h.root, "legacy-unkeyed-state")
-		h.settings.IndexDir = filepath.Join(h.root, "legacy-unkeyed-index")
-		config["state_dir"], config["index_dir"] = h.settings.StateDir, h.settings.IndexDir
-		if err := os.Mkdir(h.settings.StateDir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(h.settings.StateDir, "state.sqlite3"), snapshot, 0600); err != nil {
-			t.Fatal(err)
-		}
-		config["stargazing"].(map[string]any)["Enabled"] = nil
-		writeConfig()
-		checkBoot(true)
-		checkBoot(true)
-		config["stargazing"].(map[string]any)["enabled"] = false
-		writeConfig()
-		checkBoot(false)
-		t.Setenv("MOERISE_STARGAZING_ENABLED", "true")
-		checkBoot(true)
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			switch interrupt.Load() {
+			case 1:
+				if request.Method == http.MethodPost && request.URL.Path == "/api/v1/attachments" && uploads.Add(1) == 2 {
+					http.Error(w, "upload interrupted", http.StatusServiceUnavailable)
+					return
+				}
+			case 2:
+				if request.Method == http.MethodPatch && strings.HasPrefix(request.URL.Path, "/api/v1/memos/") {
+					applied := httptest.NewRecorder()
+					proxy.ServeHTTP(applied, request)
+					if applied.Code == 200 {
+						patched.Store(true)
+						http.Error(w, "response interrupted", http.StatusServiceUnavailable)
+					} else {
+						w.WriteHeader(applied.Code)
+						_, _ = w.Write(applied.Body.Bytes())
+					}
+					return
+				}
+			}
+			proxy.ServeHTTP(w, request)
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
 	})
-	t.Run("persisted disabled outranks deployment", func(t *testing.T) {
-		h.settings.StateDir = filepath.Join(h.root, "state")
-		h.settings.IndexDir = filepath.Join(h.root, "index")
-		if err := os.WriteFile(h.config, releasedConfig, 0600); err != nil {
-			t.Fatal(err)
+	h.stop()
+	h.settings.Web = moerise.WebConfig{Enabled: true, PublicOrigin: h.base, StateEncryptionKey: randomStateKey()}
+	h.saveConfig(true)
+	h.start()
+	old := &clientHarness{h: h}
+	before := old.call(http.MethodPost, "/api/app/v1/session",
+		map[string]string{"username": "acceptance-owner", "password": h.password}, 200)
+	note := old.call(http.MethodPost, "/api/app/v1/notes", map[string]any{"content": "升级保留 #中文",
+		"attachments": []map[string]string{{"filename": "升级.txt", "type": "text/plain", "content": "bm90ZQ=="}}}, 201)
+	legacyOrigin := "https://legacy-notes.example"
+	attachmentName := note["attachments"].([]any)[0].(map[string]any)["name"].(string)
+	legacyLink := legacyOrigin + "/file/" + attachmentName + "/" + url.PathEscape("升级.txt")
+	old.key = "migration-legacy-link"
+	note = old.call(http.MethodPatch, clientNotePath(note), map[string]any{
+		"content": "升级保留 #中文\n\n[附件](" + legacyLink + ")", "source_hash": note["source_hash"],
+	}, 200)
+	archived := &clientHarness{h: h, cookie: old.cookie, csrf: old.csrf, key: "archive-upgrade"}
+	second := archived.call(http.MethodPost, "/api/app/v1/notes", map[string]string{"content": "归档正文"}, 201)
+	archived.key = "archive-change"
+	archived.call(http.MethodPatch, "/api/app/v1/notes/"+strings.TrimPrefix(second["name"].(string), "memos/"),
+		map[string]any{"state": "ARCHIVED", "source_hash": second["source_hash"]}, 200)
+	partial := &clientHarness{h: h, cookie: old.cookie, csrf: old.csrf, key: "partial-create-upgrade"}
+	partialCreate := map[string]any{"content": "待发笔记", "attachments": []map[string]string{
+		{"filename": "first.txt", "type": "text/plain", "content": "Zmlyc3Q="},
+		{"filename": "second.txt", "type": "text/plain", "content": "c2Vjb25k"},
+	}}
+	interrupt.Store(1)
+	if failed := partial.call(http.MethodPost, "/api/app/v1/notes", partialCreate, 503); failed["error"].(map[string]any)["code"] != "WRITE_OUTCOME_UNKNOWN" {
+		t.Fatalf("unexpected partial create: %v", failed)
+	}
+	interrupt.Store(0)
+	partial.key = "partial-edit-target"
+	editTarget := partial.call(http.MethodPost, "/api/app/v1/notes", map[string]any{"content": "旧正文", "attachments": []map[string]string{
+		{"filename": "old.txt", "type": "text/plain", "content": "b2xk"},
+	}}, 201)
+	editPath := "/api/app/v1/notes/" + strings.TrimPrefix(editTarget["name"].(string), "memos/")
+	removed := editTarget["attachments"].([]any)[0].(map[string]any)["name"]
+	partialEdit := map[string]any{"content": "已应用的新正文 #待发", "source_hash": editTarget["source_hash"],
+		"attachments":        []map[string]string{{"filename": "edited.txt", "type": "text/plain", "content": "bmV3"}},
+		"remove_attachments": []any{removed},
+	}
+	partial.key = "partial-edit-upgrade"
+	interrupt.Store(2)
+	editFailure := partial.call(http.MethodPatch, editPath, partialEdit, 503)
+	interrupt.Store(0)
+	oldEdit := h.call(h.memos, "/api/v1/"+editTarget["name"].(string), http.MethodGet, h.upstream, nil, 200)
+	if !patched.Load() || oldEdit["content"] != partialEdit["content"] || len(oldEdit["attachments"].([]any)) != 2 {
+		t.Fatalf("fixture did not interrupt an applied edit before removal: error=%v patched=%t memo=%v", editFailure, patched.Load(), oldEdit)
+	}
+	ledger := h.database("state")
+	var partialName, firstName, secondName string
+	if err := ledger.QueryRow(`SELECT memo_name FROM note_writes WHERE idempotency_key='partial-create-upgrade' AND status='unknown'`).Scan(&partialName); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.QueryRow(`SELECT
+		max(CASE WHEN position=0 THEN attachment_name END),
+		max(CASE WHEN position=1 THEN attachment_name END)
+		FROM attachment_writes WHERE idempotency_key='partial-create-upgrade'`).Scan(&firstName, &secondName); err != nil {
+		t.Fatal(err)
+	}
+	ledger.Close()
+	h.stop()
+
+	h.binary = buildHarnessBinary(t, filepath.Join(h.root, "native-moerise"))
+	t.Setenv("MOERISE_SETUP_TOKEN", randomToken())
+	h.start()
+	old.call(http.MethodGet, "/api/app/v1/notes", nil, 503)
+	h.call(h.base, "/health/ready", http.MethodGet, "", nil, 503)
+	claim := &clientHarness{h: h}
+	claim.call(http.MethodPost, "/api/app/v1/setup", map[string]string{"username": "NewOwner", "password": h.password}, 403)
+	claim.call(http.MethodPost, "/api/app/v1/setup", map[string]string{
+		"setup_token": os.Getenv("MOERISE_SETUP_TOKEN"), "username": "NewOwner", "password": h.password,
+	}, 204)
+	claim.call(http.MethodPost, "/api/app/v1/setup", nil, 404)
+	h.stop()
+	h.commandWithInput(false, h.upstream, "migrate-memos", "--url", "http://127.0.0.1:1", "--token-stdin")
+	target, err := url.Parse(h.memos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range []string{"last-page", "attachment"} {
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			if broken == "attachment" && strings.HasPrefix(request.URL.Path, "/file/attachments/") {
+				http.NotFound(w, request)
+				return
+			}
+			if broken == "last-page" && request.URL.Path == "/api/v1/memos" {
+				if request.URL.Query().Get("pageToken") != "" {
+					http.Error(w, "page unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				page := httptest.NewRecorder()
+				proxy.ServeHTTP(page, request)
+				var data map[string]any
+				if page.Code != 200 || json.NewDecoder(page.Body).Decode(&data) != nil {
+					http.Error(w, "fixture page unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				data["nextPageToken"] = "interrupt-last-page"
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(data)
+				return
+			}
+			proxy.ServeHTTP(w, request)
+		}))
+		h.commandWithInput(false, h.upstream, "migrate-memos", "--url", server.URL, "--token-stdin")
+		server.Close()
+		db := h.database("state")
+		var mode string
+		var imported int
+		if err := db.QueryRow(`SELECT mode,(SELECT count(*) FROM notes) FROM instance_state`).Scan(&mode, &imported); err != nil ||
+			mode != "migrating_from_memos" || imported != 0 {
+			t.Fatalf("%s published partial migration: %s %d %v", broken, mode, imported, err)
 		}
-		h.binary = latest
-		upgradeSettings(t, h, func(product map[string]any) {
-			product["stargazing"].(map[string]any)["enabled"] = false
-		})
-		h.start()
-		defer h.stop()
-		if identity := upgradeClient(h).call("GET", "/api/app/v1/session", nil, 200); identity["stargazing_enabled"] != false {
-			t.Fatal("persisted false was replaced by the deployment setting")
+		db.Close()
+	}
+	h.commandWithInput(true, h.upstream, "migrate-memos", "--url", h.memos, "--public-url", legacyOrigin, "--token-stdin")
+	h.start()
+	h.ready()
+	old.call(http.MethodGet, "/api/app/v1/session", nil, 401)
+	after := claim.call(http.MethodPost, "/api/app/v1/session", map[string]string{"username": "newowner", "password": h.password}, 200)
+	if before["instance_id"] != after["instance_id"] ||
+		before["user"].(map[string]any)["name"] != after["user"].(map[string]any)["name"] {
+		t.Fatal("upgraded login did not preserve the Android account key")
+	}
+	name := "/api/app/v1/notes/" + strings.TrimPrefix(note["name"].(string), "memos/")
+	migrated := claim.call(http.MethodGet, name, nil, 200)
+	if migrated["source_hash"] != note["source_hash"] || migrated["content"] != note["content"] {
+		t.Fatal("migration changed the note body or weak-network source hash")
+	}
+	if notes := h.allNotes("ARCHIVED"); len(notes) != 1 || notes[0]["name"] != second["name"] {
+		t.Fatalf("archived notes not migrated: %v", notes)
+	}
+	file := migrated["attachments"].([]any)[0].(map[string]any)
+	download, err := http.NewRequest(http.MethodGet, h.base+file["content_url"].(string), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	download.AddCookie(claim.cookie)
+	response, err := h.client.Do(download)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 200 || response.ContentLength != 4 {
+		t.Fatalf("migrated attachment: %d, %d bytes", response.StatusCode, response.ContentLength)
+	}
+	assertMigratedExport(t, claim, legacyLink, attachmentName)
+	partialPath := "/api/app/v1/notes/" + strings.TrimPrefix(partialName, "memos/")
+	if staged := claim.call(http.MethodGet, partialPath, nil, 200); len(staged["attachments"].([]any)) != 1 {
+		t.Fatalf("fixture did not migrate a partially uploaded note: %v", staged)
+	}
+	claim.key = "partial-create-upgrade"
+	for range 2 {
+		created := claim.call(http.MethodPost, "/api/app/v1/notes", partialCreate, 200)
+		receipts := created["attachment_receipts"].([]any)
+		if created["name"] != partialName || len(created["attachments"].([]any)) != 2 || len(receipts) != 2 ||
+			receipts[0].(map[string]any)["name"] != firstName || receipts[1].(map[string]any)["name"] != secondName {
+			t.Fatalf("same-key creation changed the reserved resources: %v", created)
 		}
-	})
-	t.Log("PASS released v0.3.0 state and config upgrade, retired ciphertext round-trip, automatic and manual rollback")
+	}
+	claim.key = "partial-edit-upgrade"
+	for range 2 {
+		edited := claim.call(http.MethodPatch, editPath, partialEdit, 200)
+		files, receipts := edited["attachments"].([]any), edited["attachment_receipts"].([]any)
+		if edited["content"] != partialEdit["content"] || len(files) != 1 || len(receipts) != 1 ||
+			files[0].(map[string]any)["name"] == removed ||
+			files[0].(map[string]any)["name"] != receipts[0].(map[string]any)["name"] {
+			t.Fatalf("same-key edit did not finish the pending removal: %v", edited)
+		}
+	}
+	h.stop()
+	safety := filepath.Join(h.root, "native-safety")
+	result := h.command(true, "rollback", "--safety-backup", safety)
+	if !strings.Contains(result, "switch binary/image back to 0.4.0") {
+		t.Fatalf("rollback missed v0.4.0 target: %s", result)
+	}
+	h.binary = baseline
+	h.start()
+	h.ready()
+	old.call(http.MethodPost, "/api/app/v1/session", map[string]string{"username": "acceptance-owner", "password": h.password}, 200)
+	old.call(http.MethodGet, name, nil, 200)
+}
+
+func assertMigratedExport(t *testing.T, client *clientHarness, legacyLink, attachment string) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, client.h.base+"/api/app/v1/export", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.AddCookie(client.cookie)
+	response, err := client.h.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("exporting migrated notes: %d %v", response.StatusCode, err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body, member string
+	for _, entry := range archive.File {
+		if strings.HasSuffix(entry.Name, ".md") {
+			raw, err := archive.Open(entry.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content, err := io.ReadAll(raw)
+			raw.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(content, []byte("升级保留")) {
+				body = string(content)
+			}
+		}
+		if strings.HasPrefix(entry.Name, "attachments/"+strings.TrimPrefix(attachment, "attachments/")+"-") {
+			member = entry.Name
+		}
+	}
+	if member == "" || strings.Contains(body, legacyLink) || !strings.Contains(body, "[附件](../../"+(&url.URL{Path: member}).EscapedPath()+")") {
+		t.Fatalf("export did not link the archived attachment: %q %q", body, member)
+	}
+}
+
+func (h *harness) commandWithInput(expectSuccess bool, input string, args ...string) {
+	h.t.Helper()
+	command := exec.Command(h.binary, append(args, "--config", h.config)...)
+	command.Stdin = strings.NewReader(input + "\n")
+	data, err := command.CombinedOutput()
+	if (err == nil) != expectSuccess {
+		h.t.Fatalf("moerise %s: %v %s", args[0], err, data)
+	}
 }

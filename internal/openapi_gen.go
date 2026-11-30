@@ -55,11 +55,12 @@ type openAPIIdentity struct {
 }
 
 type openAPICapabilities struct {
-	Version      string         `json:"version"`
-	Telemetry    map[string]any `json:"telemetry"`
-	Sync         map[string]any `json:"sync"`
-	LoginMethods []string       `json:"login_methods"`
-	Notes        string         `json:"notes"`
+	Version       string         `json:"version"`
+	Telemetry     map[string]any `json:"telemetry"`
+	Sync          map[string]any `json:"sync"`
+	LoginMethods  []string       `json:"login_methods"`
+	Notes         string         `json:"notes"`
+	SetupRequired bool           `json:"setup_required"`
 }
 
 type openAPIClientTags struct {
@@ -185,6 +186,11 @@ func buildOpenAPISchemas() map[string]json.RawMessage {
 		"ClientSearchPage":          schemaFrom[ClientSearchPage](),
 		"ClientSearchRequest":       schemaFrom[ClientSearchRequest](),
 		"ClientSession":             schemaFrom[SessionIdentity](),
+		"ClientSetup":               schemaFrom[accountSetup](),
+		"ClientPasswordUpdate":      schemaFrom[changePasswordRequest](),
+		"ClientTrashPage":           schemaFrom[trashPage](),
+		"ClientImportSummary":       schemaFrom[importSummary](),
+		"ClientImportFinish":        schemaFrom[finishImportRequest](),
 		"ClientSettingsPatch":       json.RawMessage(`{"type":"object","additionalProperties":true}`),
 		"ClientTagCount":            schemaFrom[TagCount](),
 		"ClientTags":                schemaFrom[openAPIClientTags](),
@@ -321,6 +327,10 @@ func buildOpenAPISpec() []byte {
 		"required":             []string{"status"},
 		"additionalProperties": false,
 	})
+	appWrite := []openAPIParam{headerParam("Origin", true), headerParam("X-CSRF-Token", true)}
+	trashWrite := append([]openAPIParam{pathParam("memo_id")}, appWrite...)
+	exportResponse := stdResponses("200", "", "401", "403", "404", "500", "503")
+	exportResponse["200"] = schemaResp("ZIP archive", "application/zip", map[string]any{"type": "string", "format": "binary"})
 
 	ops := []openAPIOp{
 		{"GET", "/health/live", "live_health_live_get", nil, nil, "", stdResponses("200", "#/components/schemas/Liveness", "500")},
@@ -357,6 +367,16 @@ func buildOpenAPISpec() []byte {
 			"422": descResp("Invalid event"), "500": descResp("Event could not be persisted"),
 		}},
 		{"POST", "/api/app/v1/session", "client_login", publicSec, []openAPIParam{headerParam("Origin", true)}, "#/components/schemas/ClientLogin", stdResponses("200", "#/components/schemas/ClientSession", "401", "403", "404", "409", "415", "422", "429", "500", "501", "503")},
+		{"POST", "/api/app/v1/setup", "client_setup", publicSec, appWrite[:1], "#/components/schemas/ClientSetup", stdResponses("204", "", "403", "404", "415", "422", "500")},
+		{"POST", "/api/app/v1/account/password", "client_change_password", appSec, appWrite, "#/components/schemas/ClientPasswordUpdate", stdResponses("204", "", "401", "403", "404", "415", "422", "429", "500", "503")},
+		{"GET", "/api/app/v1/export", "client_export_notes", appSec, nil, "", exportResponse},
+		{"POST", "/api/app/v1/import/preview", "client_import_preview", appSec, append([]openAPIParam{queryParam("format", "string", "auto")}, appWrite...), "archive", stdResponses("200", "#/components/schemas/ClientImportSummary", "401", "403", "404", "413", "422", "500", "503")},
+		{"POST", "/api/app/v1/import/commit", "client_import_commit", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("200", "#/components/schemas/ClientImportSummary", "401", "403", "404", "413", "415", "422", "500", "503")},
+		{"POST", "/api/app/v1/import/cancel", "client_import_cancel", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("204", "", "401", "403", "404", "415", "422", "500", "503")},
+		{"GET", "/api/app/v1/trash", "client_trash", appSec, nil, "", stdResponses("200", "#/components/schemas/ClientTrashPage", "401", "403", "404", "500", "503")},
+		{"DELETE", "/api/app/v1/trash", "client_empty_trash", appSec, appWrite, "", stdResponses("204", "", "401", "403", "404", "500", "503")},
+		{"DELETE", "/api/app/v1/trash/{memo_id}", "client_purge_note", appSec, trashWrite, "", stdResponses("204", "", "401", "403", "404", "500", "503")},
+		{"POST", "/api/app/v1/trash/{memo_id}/restore", "client_restore_note", appSec, trashWrite, "", stdResponses("204", "", "401", "403", "404", "500", "503")},
 		{"GET", "/api/app/v1/session", "client_session", appSec, nil, "", stdResponses("200", "#/components/schemas/ClientSession", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
 		{"DELETE", "/api/app/v1/session", "client_logout", appSec, []openAPIParam{headerParam("Origin", true), headerParam("X-CSRF-Token", true)}, "", stdResponses("204", "", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
 		{"POST", "/api/app/v1/telemetry", "client_telemetry_batch", appSec, []openAPIParam{headerParam("X-CSRF-Token", true)}, "/telemetry/schema-v1.json", map[string]any{
@@ -445,14 +465,18 @@ func buildOpenAPISpec() []byte {
 		}
 		if op.RequestRef != "" {
 			var schema map[string]any
-			if op.RequestRef == "object" {
+			media := "application/json"
+			if op.RequestRef == "archive" {
+				schema = map[string]any{"type": "string", "format": "binary"}
+				media = "application/octet-stream"
+			} else if op.RequestRef == "object" {
 				schema = map[string]any{"type": "object"}
 			} else {
 				schema = map[string]any{"$ref": op.RequestRef}
 			}
 			method["requestBody"] = map[string]any{
 				"required": true,
-				"content":  map[string]any{"application/json": map[string]any{"schema": schema}},
+				"content":  map[string]any{media: map[string]any{"schema": schema}},
 			}
 		}
 		method["responses"] = op.Responses

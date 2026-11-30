@@ -102,6 +102,13 @@ func (a *API) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 
 func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int, error) {
 	path, method := request.URL.Path, request.Method
+	_, native := a.Source.(nativeSource)
+	if native && (path == "/mcp" || path == "/hooks/feishu" ||
+		(strings.HasPrefix(path, "/api/ext/v1") && path != "/api/ext/v1/sync")) {
+		if err := a.Store.requireReady(request.Context()); err != nil {
+			return nil, 0, err
+		}
+	}
 	if path == "/hooks/feishu" && a.Feishu != nil {
 		return a.Feishu.Receive(request)
 	}
@@ -159,11 +166,19 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 		if method != "GET" {
 			return badMethod()
 		}
+		if native {
+			ctx := request.Context()
+			if a.Store.requireReady(ctx) == nil && a.Store.state.PingContext(ctx) == nil &&
+				a.Store.indexReader().PingContext(ctx) == nil {
+				return map[string]string{"status": "ready"}, 200, nil
+			}
+			return map[string]string{"status": "degraded"}, 503, nil
+		}
 		state, err := a.Store.Status()
 		if err != nil {
 			return nil, 0, err
 		}
-		if state.SourceOK && state.LastFull != nil && a.Worker.alive.Load() {
+		if state.SourceOK && state.LastFull != nil {
 			return map[string]string{"status": "ready"}, 200, nil
 		}
 		return map[string]string{"status": "degraded"}, 503, nil

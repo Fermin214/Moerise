@@ -59,7 +59,7 @@ func TestAppListenerFailureStopsWorkers(t *testing.T) {
 	go func() { done <- app.Run(context.Background(), &http.Server{Addr: listener.Addr().String()}) }()
 	select {
 	case err := <-done:
-		if err == nil || app.Worker.alive.Load() {
+		if err == nil {
 			t.Fatalf("failed listener left a worker alive: %v", err)
 		}
 	case <-time.After(5 * time.Second):

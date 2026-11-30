@@ -37,9 +37,18 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/notes` | 从本地索引分页拉取时间线笔记，支持按标签、日期、归档状态筛选，按创建时间倒序。 |
 | `GET` | `/api/app/v1/notes/{memo_id}` | 读取本地同步的单篇笔记详细内容与附件列表。 |
 | `GET` | `/api/app/v1/sync/notes` | 按固定同步游标与日志序增量同步本地笔记变更与删除墓碑（支持 `full` / `delta` / `reset` 模式）。 |
-| `POST` | `/api/app/v1/notes` | 创建笔记，接收正文与附件，强制要求 `Idempotency-Key` 请求头；直写 Memos 并即时落库索引，返回轻量化 `attachment_receipts` 摘要回执。 |
-| `PATCH` | `/api/app/v1/notes/{memo_id}` | 编辑笔记正文、更新标签、归档或恢复笔记，要求 `Idempotency-Key`；直写 Memos 后即时刷新本地索引与变更日志。 |
-| `DELETE` | `/api/app/v1/notes/{memo_id}` | 删除指定笔记，JSON 请求体需携带 `source_hash`；直写 Memos 并写入删除墓碑。 |
+| `POST` | `/api/app/v1/setup` | 同源认领，提交 `username`、`password` 和 `setup_token`。认领后返回 404。 |
+| `POST` | `/api/app/v1/account/password` | 提交 `current_password` 和 `new_password`，成功后会话失效。 |
+| `GET` | `/api/app/v1/export` | 流式下载 Markdown 和附件 ZIP。 |
+| `POST` | `/api/app/v1/import/preview` | 请求体为 ZIP 或 flomo HTML。使用 `format=auto` 探测 ZIP，或显式指定 `moerise-zip`、`memos-zip`、`flomo`、`markdown-zip`。返回 `preview_id`、条数、提示和冲突。 |
+| `POST` | `/api/app/v1/import/commit` | 用 `preview_id` 确认导入。可传 `keep_both=true` 将同源不同内容保存为新笔记。 |
+| `POST` | `/api/app/v1/import/cancel` | 用 `preview_id` 取消，清除暂存文件。 |
+| `GET/DELETE` | `/api/app/v1/trash` | 列出回收站或清空。 |
+| `POST` | `/api/app/v1/trash/{memo_id}/restore` | 恢复为删除前的正常或归档状态。 |
+| `DELETE` | `/api/app/v1/trash/{memo_id}` | 永久删除一条回收站笔记。 |
+| `POST` | `/api/app/v1/notes` | 创建笔记，接收正文与附件，强制要求 `Idempotency-Key` 请求头；写入本地真源并刷新索引，返回轻量化 `attachment_receipts` 摘要回执。 |
+| `PATCH` | `/api/app/v1/notes/{memo_id}` | 编辑笔记正文、更新标签、归档或恢复笔记，要求 `Idempotency-Key`；写入本地真源后同步刷新本地索引与变更日志。 |
+| `DELETE` | `/api/app/v1/notes/{memo_id}` | 删除指定笔记，JSON 请求体需携带 `source_hash`；将笔记移入回收站并发布删除墓碑，重复删除返回 204。 |
 | `GET` | `/api/app/v1/tags` | 获取所有使用中的 `#标签` 及其关联笔记统计计数。 |
 | `GET` | `/api/app/v1/calendar` | 获取指定月份每天的笔记数量分布。 |
 | `GET`, `HEAD` | `/api/app/v1/notes/{memo_id}/attachments/{attachment_id}/content` | 受保护的媒体附件内容流，支持分段 Range 请求。 |
@@ -88,13 +97,16 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/ext/v1/notes/{memo_id}/related` | `notes:read` | 结合关键词、标签及已有文档向量寻找相关笔记，不额外调用模型。 |
 | `GET` | `/api/ext/v1/reviews/daily` | `reviews:read` | 读取当天已生成的每日回顾结果（不主动触发生成）。 |
 | `GET` | `/api/ext/v1/reviews/{batch_id}` | `reviews:read` | 读取已有回顾批次，复查来源。 |
-| `GET` | `/api/ext/v1/sync` | `sync:read` | 查看 Memos 同步水位与向量索引状态。 |
+| `GET` | `/api/ext/v1/sync` | `sync:read` | 查看本地投影与向量索引状态。 |
 | `GET` | `/api/ext/v1/search/index` | `notes:read` | 查看向量构建与发布代次。 |
 | `GET` | `/api/ext/v1/me` | `notes:read` | 查看实例绑定、凭据名称与 Scope。 |
 | `GET` | `/api/ext/v1/jobs/{job_id}` | `sync:read` | 查看已有同步任务。 |
 | `POST` | `/api/ext/v1/discovery/walk` | `notes:read` | 提交起点及路径，执行只读语义漫步。 |
 
 ---
+
+
+导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是相对路径，单条目最多 64 MiB，默认总上限 512 MiB。导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
 
 ## 三、Model Context Protocol (`/mcp`)
 
@@ -113,7 +125,7 @@ Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使�
 
 ## 四、请求与失败处理
 
-- 创建笔记接收 `content` 和可选 `attachments`，正文最多 65,536 UTF-8 字节；标签写在正文中，由 Memos 原生解析。编辑需提交最新 `source_hash`，可更新 `content`、`state`、`attachments` 和 `remove_attachments`。
+- 创建笔记接收 `content` 和可选 `attachments`，正文最多 65,536 UTF-8 字节；标签写在正文中，由 Core 解析。编辑需提交最新 `source_hash`，可更新 `content`、`state`、`attachments` 和 `remove_attachments`。
 - 创建或编辑结果不明时，保留相同 `Idempotency-Key` 和完整请求体重试；同键不同内容返回冲突。删除要求来源摘要匹配。
 - 聊天创建需 `request_id`；生成需 `request_id`、`version`、`kind`，以及适用的 `content` 和 `language`。同一请求 ID 的重试复用原 turn；保存回复需携带助手消息的 `version`。
 - 模型连接检查需提交设置 `version`；设置修改后先重新读取版本。

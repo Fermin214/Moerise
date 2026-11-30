@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -402,4 +403,37 @@ func (s *Store) SyncNotes(ctx context.Context, signer *NoteService, rawCursor st
 		Phase: "delta", BaseSeq: maxSeq, MaxSeq: maxSeq, AfterSeq: maxSeq,
 	})
 	return result, nil
+}
+
+type LiveFilter struct {
+	Query        string
+	Tags         []string
+	AnyTag       bool `json:",omitempty"`
+	CreatedFrom  time.Time
+	CreatedUntil time.Time
+}
+
+func (f LiveFilter) matches(memo *Memo) bool {
+	if f.Query != "" && !strings.Contains(strings.ToLower(memo.Content), strings.ToLower(f.Query)) {
+		return false
+	}
+	matched := false
+	for _, tag := range f.Tags {
+		found := slices.Contains(memo.Tags, tag)
+		if !f.AnyTag && !found {
+			return false
+		}
+		matched = matched || found
+	}
+	if f.AnyTag && len(f.Tags) != 0 && !matched {
+		return false
+	}
+	if !f.CreatedFrom.IsZero() || !f.CreatedUntil.IsZero() {
+		created, err := time.Parse(time.RFC3339Nano, memo.CreateTime)
+		if err != nil || (!f.CreatedFrom.IsZero() && created.Before(f.CreatedFrom)) ||
+			(!f.CreatedUntil.IsZero() && !created.Before(f.CreatedUntil)) {
+			return false
+		}
+	}
+	return true
 }

@@ -46,7 +46,7 @@ func TestDiscoveryAcrossEntrypointsAcceptance(t *testing.T) {
 	near := record("walk-near", "nearbody", "study/recall")
 	angle := record("walk-angle", "anglebody", "creativity")
 	other := record("walk-other", "otherbody", "sport")
-	h.sync("full")
+
 	h.stop()
 	settings := h.settings
 	settings.AccessTokens[1].Scopes = append(settings.AccessTokens[1].Scopes, "sync:read")
@@ -56,20 +56,12 @@ func TestDiscoveryAcrossEntrypointsAcceptance(t *testing.T) {
 	if err := settings.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	source := moerise.NewMemosClient(settings.Memos)
-	defer source.Close()
-	store, err := moerise.NewStore(settings)
+	app, err := moerise.OpenApp(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
-	version, err := source.Identity(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SourceHealth(true, "", version); err != nil {
-		t.Fatal(err)
-	}
+	defer app.Close()
+	store, source := app.Store, app.Source
 	provider := &discoveryEmbeddings{}
 	index := moerise.NewVectorIndexService(store, source, provider)
 	for range 20 {
@@ -84,7 +76,7 @@ func TestDiscoveryAcrossEntrypointsAcceptance(t *testing.T) {
 			break
 		}
 	}
-	api, err := moerise.NewAPI(moerise.NewApp(settings, store, source))
+	api, err := moerise.NewAPI(app)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +131,13 @@ func TestDiscoveryAcrossEntrypointsAcceptance(t *testing.T) {
 	}
 	h.call(server.URL, "/api/ext/v1/discovery/walk", "GET", h.reader, nil, 403)
 	h.call(server.URL, "/api/ext/v1/discovery/walk", "POST", "", map[string]string{"mode": "random"}, 401)
-	h.call(h.memos, "/api/v1/"+seed, "DELETE", h.upstream, nil, 200)
+	note, err := app.Notes.GetLocal(t.Context(), seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Notes.Delete(t.Context(), seed, note.SourceHash); err != nil {
+		t.Fatal(err)
+	}
 	requireRecordError(t, h.call(server.URL, "/api/ext/v1/discovery/walk", "POST", h.reader,
 		moerise.WalkRequest{Name: seed}, 404), "SOURCE_NOT_FOUND")
 	if provider.queryCalls != 0 {

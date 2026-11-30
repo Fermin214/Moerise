@@ -189,7 +189,7 @@ func TestClientModelCheckSharedDeadline(t *testing.T) {
 	api, fixture := clientFixture(t)
 	cookie, identity := settingsSession(t, api)
 	var deadlines []time.Time
-	for _, client := range []*http.Client{api.app.Sessions.auth.client, api.app.Source.(*MemosClient).client} {
+	for _, client := range []*http.Client{api.app.Sessions.(*SessionService).auth.client, api.app.Source.(*MemosClient).client} {
 		client.Timeout = 0
 		transport := client.Transport
 		client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -218,7 +218,7 @@ func TestClientModelCheckSharedDeadline(t *testing.T) {
 	}
 	deadlines = nil
 	started = time.Now()
-	api.app.Sessions.ClearCache()
+	api.app.Sessions.(*SessionService).ClearCache()
 	response := clientCall(api, "POST", "/api/app/v1/models/embedding/check", `{"version":1}`,
 		cookie, fixture.settings.Web.PublicOrigin, identity.CSRFToken)
 	if response.Code != 200 || len(deadlines) < 3 {
@@ -249,8 +249,8 @@ func TestClientModelCheckDeadlineDuringAuthenticationAndLocks(t *testing.T) {
 			unlock := func() {}
 			switch stage {
 			case "authentication":
-				api.app.Sessions.ClearCache()
-				api.app.Sessions.auth.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				api.app.Sessions.(*SessionService).ClearCache()
+				api.app.Sessions.(*SessionService).auth.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					<-r.Context().Done()
 					return nil, r.Context().Err()
 				})
@@ -258,10 +258,10 @@ func TestClientModelCheckDeadlineDuringAuthenticationAndLocks(t *testing.T) {
 				api.app.runtimeMu.Lock()
 				unlock = api.app.runtimeMu.Unlock
 			case "session_lock":
-				api.app.Sessions.ClearCache()
+				api.app.Sessions.(*SessionService).ClearCache()
 				hash, _ := sessionHash(cookie.Value)
 				var err error
-				unlock, err = api.app.Sessions.lock(t.Context(), hash)
+				unlock, err = api.app.Sessions.(*SessionService).lock(t.Context(), hash)
 				if err != nil {
 					t.Fatal(err)
 				}

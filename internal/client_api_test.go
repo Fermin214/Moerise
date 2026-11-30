@@ -257,7 +257,7 @@ func TestClientOriginCredentialsAndOfflineLogout(t *testing.T) {
 	fixture.mu.Lock()
 	fixture.userStatus, fixture.patStatus, fixture.signoutStatus = 503, 503, 503
 	fixture.mu.Unlock()
-	api.app.Sessions.ExpireCache()
+	api.app.Sessions.(*SessionService).ExpireCache()
 	response = clientCall(api, "GET", "/api/app/v1/session", "", cookie, "", "")
 	if response.Code != 503 {
 		t.Fatalf("uncached upstream identity: %d %s", response.Code, response.Body.String())
@@ -330,35 +330,6 @@ func TestClientStrictRequestsAndIdentityIsolation(t *testing.T) {
 		if reply.Code != item.code || reply.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("identity isolation: %d %s", reply.Code, reply.Body.String())
 		}
-	}
-}
-
-func TestClientRenewalKeepsCookieAndLoginDeadline(t *testing.T) {
-	api, fixture := clientFixture(t)
-	rawID, _, err := api.app.Sessions.Login(t.Context(), "owner", "correct")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash, _ := sessionHash(rawID)
-	deadline := time.Now().Add(time.Hour).Truncate(time.Second)
-	if _, err := api.app.Store.state.Exec("UPDATE client_sessions SET refresh_expires_at = ? WHERE session_hash = ?", deadline.Unix(), hash); err != nil {
-		t.Fatal(err)
-	}
-	api.app.Sessions.ClearCache()
-	cookie := &http.Cookie{Name: api.cookieName(), Value: rawID}
-	response := clientCall(api, "GET", "/api/app/v1/session", "", cookie, "", "")
-	var identity SessionIdentity
-	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &identity) != nil || !identity.ExpiresAt.Equal(deadline) {
-		t.Fatalf("renewal changed the login deadline: %d %s", response.Code, response.Body.String())
-	}
-	if response.Header().Get("Set-Cookie") != "" {
-		t.Fatal("session renewal rewrote the browser cookie")
-	}
-	fixture.mu.Lock()
-	refreshes := fixture.refreshes
-	fixture.mu.Unlock()
-	if refreshes != 2 {
-		t.Fatalf("expected login and renewal refreshes, got %d", refreshes)
 	}
 }
 

@@ -32,8 +32,7 @@ const runtimeRoot = resolve(root, `runtime-${randomBytes(4).toString('hex')}`);
 const report = { notes: corpus.length, dimensions, checks: [], errors: [], mapRequests: [], frames: [] };
 const username = 'stars-owner', password = resumed?.password || randomBytes(24).toString('hex');
 const modelKey = resumed?.modelKey || randomBytes(24).toString('hex');
-let sourceURL, coreURL, url, core, coreExit, web, model, browser, page, log, pat, owner, cookie = '', csrf = '', success = false;
-let created = false;
+let coreURL, url, core, coreExit, web, model, browser, page, log, cookie = '', csrf = '', success = false;
 
 async function freePort() {
   const server = http.createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -49,23 +48,12 @@ async function request(base, path, options = {}, expected = 200) {
   const text = await response.text();
   let value;
   try { value = text ? JSON.parse(text) : null; } catch { value = { invalid: true }; }
-  assert.equal(response.status, expected, `${path}: ${JSON.stringify(value).slice(0, 300)}`);
+  assert.ok([expected].flat().includes(response.status), `${path}: ${response.status} ${JSON.stringify(value).slice(0, 300)}`);
   return { value, response, ms: performance.now() - started, bytes: Buffer.byteLength(text) };
 }
-async function source(method, path, body) {
-  if (method === 'POST') await delay(550);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return (await request(sourceURL, '/api/v1' + path, { method, body, headers: { Authorization: `Bearer ${pat}` } })).value;
-    } catch (error) {
-      if (!error.message.includes('429') || attempt >= 8) throw error;
-      await delay(1100 * (attempt + 1));
-    }
-  }
-}
-async function api(method, path, body, expected = 200) {
+async function api(method, path, body, expected = 200, key = randomUUID()) {
   const result = await request(url, '/api/app/v1' + path, {
-    method, body, headers: { Cookie: cookie, Origin: url, 'X-CSRF-Token': csrf, 'Idempotency-Key': randomUUID() },
+    method, body, headers: { Cookie: cookie, Origin: url, 'X-CSRF-Token': csrf, 'Idempotency-Key': key },
   }, expected);
   for (const item of result.response.headers.getSetCookie()) if (item.startsWith('moerise_local_session=')) cookie = item.split(';')[0];
   if (result.value?.csrf_token) csrf = result.value.csrf_token;
@@ -120,31 +108,9 @@ try {
     await runProcess(process.execPath, ['web/build.mjs'], { cwd: repo });
     await runProcess('go', ['build', '-o', resolve(root, 'moerise'), '.'], { cwd: repo });
   });
-  sourceURL = resumed?.sourceURL || `http://127.0.0.1:${await freePort()}`; coreURL = `http://127.0.0.1:${await freePort()}`;
+  coreURL = `http://127.0.0.1:${await freePort()}`;
   url = resumedConfig?.web.public_origin || coreURL;
   coreURL = url;
-  await check('独立 Memos 与既有笔记、向量语料', async () => {
-    if (resumed) {
-      pat = resumed.pat; owner = resumed.owner; created = true;
-      await request(sourceURL, '/api/v1/instance/profile'); return;
-    }
-    await runProcess('docker', ['run', '-d', '--name', name, '--mount', 'type=volume,target=/var/opt/memos',
-      '-p', `127.0.0.1:${new URL(sourceURL).port}:5230`,
-      'neosmemo/memos:0.31.0@sha256:24c2707ddd8fbd2ceaa7a61ecab86a53cdcde640b24ce572b73da14b00b5785f'], { cwd: repo });
-    created = true;
-    await wait('Memos', async () => { try { await request(sourceURL, '/api/v1/instance/profile'); return true; } catch { return false; } }, 60_000);
-    await request(sourceURL, '/api/v1/users', { method: 'POST', body: { username, password, role: 'ADMIN' } });
-    const login = (await request(sourceURL, '/api/v1/auth/signin', { method: 'POST',
-      body: { passwordCredentials: { username, password } } })).value;
-    owner = login.user.name;
-    pat = (await request(sourceURL, `/api/v1/${owner}/personalAccessTokens`, { method: 'POST',
-      headers: { Authorization: `Bearer ${login.accessToken}` }, body: { description: 'Stars acceptance', expiresInDays: 0 } })).value.token;
-    for (let i = 0; i < corpus.length; i++) {
-      await source('POST', '/memos', { content: corpus[i].content, visibility: 'PRIVATE' });
-      if ((i + 1) % 100 === 0) console.log(`已导入 ${i + 1} / ${corpus.length}`);
-    }
-    await writeFile(resolve(root, 'fixture.json'), JSON.stringify({ sourceURL, password, modelKey, pat, owner }), { mode: 0o600 });
-  });
   await check('正式向量索引与后台 UMAP 快照', async () => {
     model = http.createServer(async (req, res) => {
       let raw = ''; for await (const chunk of req) raw += chunk;
@@ -162,22 +128,30 @@ try {
     model.listen(resumedConfig ? Number(new URL(resumedConfig.embedding.base_url).port) : 0, '127.0.0.1');
     await once(model, 'listening');
     const config = JSON.parse(await readFile(resolve(repo, 'config.example.json'), 'utf8'));
-    config.memos = { ...config.memos, instance_id: name, base_url: sourceURL, public_url: sourceURL, user: owner, token: pat, page_size: 100 };
+    config.instance_id = name;
     config.web = { enabled: true, public_origin: url,
       state_encryption_key: resumedConfig?.web.state_encryption_key || randomBytes(32).toString('base64') };
     config.state_dir = resumedConfig?.state_dir || resolve(runtimeRoot, 'state');
     config.index_dir = resumedConfig?.index_dir || resolve(runtimeRoot, 'index');
     config.cursor_secret = resumedConfig?.cursor_secret || randomBytes(32).toString('hex');
     config.access_tokens = [{ name: 'read', token: randomBytes(32).toString('hex'), scopes: ['notes:read'] }];
-    config.sync = { ...config.sync, poll_seconds: 15, full_seconds: 600, retry_seconds: 5 };
     config.notifications.enabled = false;
     config.stargazing.enabled = true;
     config.embedding = { ...config.embedding, enabled: true, provider: 'openai-compatible', protocol: 'openai-compatible',
       base_url: `http://127.0.0.1:${model.address().port}/v1`, api_key: modelKey, model: 'qwen3-local-fixture',
       dimensions, max_retries: 0, batch_size: 20 };
     await writeFile(resolve(root, 'config.json'), JSON.stringify(config), { mode: 0o600 });
+    if (!resumed) {
+      await runProcess(resolve(root, 'moerise'), ['init-account', '--config', resolve(root, 'config.json'),
+        '--username', username, '--password-stdin'], { cwd: repo, input: password + '\n' });
+      await writeFile(resolve(root, 'fixture.json'), JSON.stringify({ password, modelKey }), { mode: 0o600 });
+    }
     await startCore();
     await api('POST', '/session', { username, password });
+    for (let index = 0; index < corpus.length; index++) {
+      await api('POST', '/notes', { content: corpus[index].content }, [200, 201], `stars-fixture-${index}`);
+      if (!resumed && (index + 1) % 100 === 0) console.log(`已导入 ${index + 1} / ${corpus.length}`);
+    }
     const first = await readyMap(corpus.length);
     assert.equal(new Set(first.points.map(point => point.name)).size, corpus.length);
     assert.ok(first.points.every(point => point.semantic && point.stellar));
@@ -228,7 +202,7 @@ try {
   await check('新增真实笔记后旧坐标与星体属性保持', async () => {
     const before = await api('GET', '/map');
     // Reuse an existing body and its actual vector; the source resource is new.
-    const added = await source('POST', '/memos', { content: corpus[0].content, visibility: 'PRIVATE' });
+    const added = await api('POST', '/notes', { content: corpus[0].content }, 201);
     const after = await readyMap(corpus.length + 1, before.layout_version);
     assert.equal(after.layout_frame, before.layout_frame);
     const old = new Map(before.points.map(point => [point.name, point]));
@@ -256,5 +230,4 @@ try {
   await browser?.close(); await stopCore();
   for (const server of [web, model]) if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
   await log?.close();
-  if (created && !values.keep && success) await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repo });
 }

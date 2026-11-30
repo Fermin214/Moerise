@@ -95,7 +95,7 @@ func TestClientSettingsSessionAndMachineIsolation(t *testing.T) {
 	if cached.Code != 200 {
 		t.Fatalf("warm cache should not hit Memos per read: %d %s", cached.Code, cached.Body.String())
 	}
-	api.app.Sessions.ExpireCache()
+	api.app.Sessions.(*SessionService).ExpireCache()
 	response := clientCall(api, "GET", clientSettingsPath, "", cookie, "", "")
 	assertSettingsError(t, response, 403, "ACCOUNT_NOT_BOUND")
 	if api.app.Store.productVersion != 1 {
@@ -292,7 +292,7 @@ func TestClientSettingsRuntimeLockCoversAuthentication(t *testing.T) {
 	api, fixture := clientFixture(t)
 	cookie, identity := settingsSession(t, api)
 	for _, method := range []string{"GET", "PATCH"} {
-		api.app.Sessions.ClearCache()
+		api.app.Sessions.(*SessionService).ClearCache()
 		observed := make(chan bool, 1)
 		fixture.mu.Lock()
 		fixture.refreshHook = func() {

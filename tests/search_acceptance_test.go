@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -23,7 +21,7 @@ import (
 func TestSearchAcceptance(t *testing.T) {
 	const semanticQuery = "怎样舒缓焦虑"
 	const semanticBody = "暮色沿湖慢跑，呼吸逐渐平稳。"
-	var documentsEnabled, queryFailure, sourceFailure atomic.Bool
+	var documentsEnabled, queryFailure atomic.Bool
 	var documentCalls, queryCalls atomic.Int64
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -76,23 +74,7 @@ func TestSearchAcceptance(t *testing.T) {
 		})
 	}))
 	defer model.Close()
-	var sourceProxy *httptest.Server
-	h := newHarnessWithUpstream(t, func(address string) string {
-		target, err := url.Parse(address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		proxy := httputil.NewSingleHostReverseProxy(target)
-		sourceProxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if sourceFailure.Load() {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			proxy.ServeHTTP(w, r)
-		}))
-		t.Cleanup(sourceProxy.Close)
-		return sourceProxy.URL
-	})
+	h := newHarness(t)
 	decode := func(raw map[string]any) moerise.SearchResponse {
 		t.Helper()
 		data, err := json.Marshal(raw)
@@ -111,7 +93,7 @@ func TestSearchAcceptance(t *testing.T) {
 			note := hit.Note
 			if seen[note.Name] || hit.Score <= 0 || len(hit.Matches) < 1 || len(hit.Matches) > 3 ||
 				note.Creator != h.settings.Memos.User || note.InstanceID != h.settings.Memos.InstanceID ||
-				note.URL != h.settings.Memos.PublicURL+"/"+note.Name {
+				note.URL != "/notes/"+strings.TrimPrefix(note.Name, "memos/") {
 				t.Fatalf("invalid or duplicate search hit: %+v", hit)
 			}
 			seen[note.Name] = true
@@ -203,7 +185,6 @@ func TestSearchAcceptance(t *testing.T) {
 		deleted = record("search-delete", "琥珀撤稿放在抽屉里。")
 		archived = record("search-archive", "琥珀封箱写着旧航线。")
 	})
-	h.sync("full")
 
 	h.call(h.base, "/api/ext/v1/search", "POST", "", moerise.SearchRequest{Query: "月"}, 401)
 	defaults := search(h.base, moerise.SearchRequest{Query: "  月  "})
@@ -235,12 +216,10 @@ func TestSearchAcceptance(t *testing.T) {
 	t.Log("PASS Chinese short queries, exact AND tags, default limit, and original chunk byte/line positions")
 
 	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀"}), edited, deleted, archived)
-	h.call(h.memos, "/api/v1/"+edited+"?updateMask=content", "PATCH", h.upstream,
-		map[string]string{"content": "红帆新稿已搬到书架。"}, 200)
-	h.call(h.memos, "/api/v1/"+deleted, "DELETE", h.upstream, nil, 200)
-	h.call(h.memos, "/api/v1/"+archived+"?updateMask=state", "PATCH", h.upstream,
-		map[string]string{"state": "ARCHIVED"}, 200)
-	// No sync intervenes: search must reject stale candidates using the live source.
+	h.updateNote(edited, "edit-acceptance", "", new("红帆新稿已搬到书架。"))
+	h.deleteNote(deleted)
+	h.updateNote(archived, "archive-acceptance", "ARCHIVED", nil)
+
 	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀"}))
 	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀", State: "ARCHIVED"}), archived)
 	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀", State: "ALL"}), archived)
@@ -249,7 +228,7 @@ func TestSearchAcceptance(t *testing.T) {
 	if fresh.Results[0].Note.Content != "红帆新稿已搬到书架。" {
 		t.Fatal("source refresh did not repair the keyword index")
 	}
-	t.Log("PASS unsynchronized source edit, deletion, archive, and repaired keyword retrieval")
+	t.Log("PASS edit, deletion, archive, and synchronous keyword index refresh")
 
 	h.stop()
 	h.settings.Embedding.Enabled = true
@@ -289,15 +268,8 @@ func TestSearchAcceptance(t *testing.T) {
 	requireSemantic(fallback, false, "EMBEDDING_UNAVAILABLE")
 	requireNames(search(h.base, moerise.SearchRequest{Query: semanticQuery}))
 	queryFailure.Store(false)
-	sourceFailure.Store(true)
-	unavailable := h.call(h.base, "/api/ext/v1/search", "POST", h.reader, moerise.SearchRequest{Query: "月"}, 503)
-	requireRecordError(t, unavailable, "UPSTREAM_UNAVAILABLE")
-	if unavailable["results"] != nil {
-		t.Fatal("source outage exposed cached search results")
-	}
-	sourceFailure.Store(false)
 	requireNames(search(h.base, moerise.SearchRequest{Query: semanticQuery}), semanticName)
-	t.Log("PASS vector-only paraphrase, unready index, model degradation, and source outage")
+	t.Log("PASS vector-only paraphrase, unready index, and model degradation")
 
 	beforeDocuments := documentCalls.Load()
 	h.stop()
@@ -375,11 +347,9 @@ func TestSearchAcceptance(t *testing.T) {
 		if items := archive["notes"].([]any); len(items) != 1 || items[0].(map[string]any)["name"] != archived {
 			t.Fatal("native enhanced search ignored archive scope", archive)
 		}
-		sourceFailure.Store(true)
 		available := c.call("POST", "/api/app/v1/search", input, 200)
-		sourceFailure.Store(false)
 		if len(available["notes"].([]any)) == 0 {
-			t.Fatal("local native search failed during source outage")
+			t.Fatal("local native search returned no matches")
 		}
 		settings := c.call("GET", "/api/app/v1/settings", nil, 200)
 		c.call("PATCH", "/api/app/v1/settings", map[string]any{

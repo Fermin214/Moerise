@@ -145,7 +145,7 @@ func newNotesFilterFixture(t *testing.T) (*NoteService, *notesFilterSource) {
 		}
 		source.rows = append(source.rows, memo)
 	}
-	return NewNoteService(settings, testStore(t, settings), source), source
+	return newFixtureNoteService(settings, testStore(t, settings), source), source
 }
 
 func TestNotesFilteredFallbackAcrossPagesAndCursorBinding(t *testing.T) {
@@ -410,7 +410,7 @@ func TestNotesAggregatesMemosAdapterUsesLinearOfficialPagination(t *testing.T) {
 					}
 					return 200, map[string]any{"memos": rows, "nextPageToken": next}, nil
 				})
-				service := NewNoteService(settings, testStore(t, settings), pagedAggregateSource{source, source, source})
+				service := newFixtureNoteService(settings, testStore(t, settings), pagedAggregateSource{source, source, source})
 				tags, err := service.Tags(t.Context(), "NORMAL")
 				if err != nil || !reflect.DeepEqual(tags, []TagCount{{"all", total}}) || lists != 2*((total+pageSize-1)/pageSize) || gets != 0 {
 					t.Fatalf("same-time collection rescanned: tags=%v lists=%d gets=%d err=%v", tags, lists, gets, err)
@@ -464,7 +464,7 @@ func TestNotesAggregatesMemosAdapterRejectsPartialOrChangingPages(t *testing.T) 
 					}
 					return 200, map[string]any{"memos": []any{raw}, "nextPageToken": next}, nil
 				})
-				service := NewNoteService(settings, testStore(t, settings), pagedAggregateSource{source, source, source})
+				service := newFixtureNoteService(settings, testStore(t, settings), pagedAggregateSource{source, source, source})
 				var err error
 				if operation == "tags" {
 					var tags []TagCount

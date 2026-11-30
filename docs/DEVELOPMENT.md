@@ -10,7 +10,7 @@
 
 - **Go 1.27.4+**：服务端编译、运行测试与静态检查。构建无需 C 编译器（`modernc.org/sqlite` 纯 Go 驱动）；运行 `go test -race` 需 C 工具链。
 - **Node.js 24+ 与 npm**：构建和测试 Web 前端。
-- **Docker Engine 与 Compose 2.24+**：运行真实 Memos 容器进行集成端到端验收。日常单元测试无需 Docker。
+- **Docker Engine 与 Compose 2.24+**：运行迁移夹具及 Compose 联合验收。日常单元测试无需 Docker。
 - **Git**：版本控制。
 - **Python 3.12**：原生运行布局服务；使用布局容器时无需在宿主安装科学计算依赖。
 
@@ -26,7 +26,7 @@ go mod verify
 
 ### 2. 本地 Core 服务调试
 1. 复制配置文件模板：`cp config.example.json .local/config.json`；
-2. 在 `.local/config.json` 中配置测试用 Memos 地址、PAT、绑定作者及独立的 `access_tokens`、`cursor_secret`；
+2. 在 `.local/config.json` 中配置本地数据目录、独立的 `access_tokens` 与 `cursor_secret`，并通过 `moerise init-account` 创建测试账号；
 3. 将 `state_dir` 和 `index_dir` 分别设为 `.local/state` 和 `.local/index`；
 4. 启用 `web.enabled`，将 `web.public_origin` 设为 `http://localhost:3000`，用 `openssl rand -base64 32` 生成独立的 `web.state_encryption_key`；
 5. 校验并启动核心服务：
@@ -87,7 +87,7 @@ go test -race ./...
 
 ## 四、Playwright 浏览器自动化测试
 
-发往 `main` 的 PR 按变更路径运行检查。Go 或 Layout 改动并行运行构建与单元测试、竞态检测和 Memos 集成测试。Web 或其共用脚本改动运行 Web 检查。Android 客户端、Core 或隔离联调输入改动运行 Android JVM 测试、Lint、APK 构建与真实 Core API 联调。发布守护测试由 `scope` 按路径执行。手动运行 `Checks` 覆盖全部组及 Linux 发布预演。同一 PR 推送新提交会取消旧检查，`PR gate` 要求新提交的全部适用检查通过。失败步骤、耗时和产物的查询方法见 [CI 排查技能](../.agents/skills/moerise-ci/SKILL.md)。
+发往 `main` 的 PR 按变更路径运行检查。Go 或 Layout 改动并行运行构建与单元测试、竞态检测和原生及迁移集成测试。Web 或其共用脚本改动运行 Web 检查。Android 客户端、Core 或隔离联调输入改动运行 Android JVM 测试、Lint、APK 构建与真实 Core API 联调。发布守护测试由 `scope` 按路径执行。手动运行 `Checks` 覆盖全部组及 Linux 发布预演。同一 PR 推送新提交会取消旧检查，`PR gate` 要求新提交的全部适用检查通过。失败步骤、耗时和产物的查询方法见 [CI 排查技能](../.agents/skills/moerise-ci/SKILL.md)。
 
 Moerise Web 前端使用 Playwright 覆盖真实的端到端浏览器交互：
 
@@ -110,17 +110,17 @@ npm run test:browser
 
 ---
 
-## 五、真实 Memos 集成测试
+## 五、原生与迁移集成测试
 
-当涉及 Memos 协议同步、数据库迁移、备份恢复或通知推送改动时，必须通过真实容器集成测试：
+存储、迁移、备份恢复和通知改动使用隔离实例验收。
 
-先解压正式 `v0.3.0` Linux 发行包，保留包内的 `moerise` 与同目录的 `config.example.json`。观星集成场景需要运行布局服务，默认地址为 `http://127.0.0.1:8766`，也可通过 `MOERISE_LAYOUT_URL` 指定。
+先解压正式 `v0.4.0` Linux 发行包，保留包内的 `moerise` 与同目录的 `config.example.json`。观星集成场景需要运行布局服务，默认地址为 `http://127.0.0.1:8766`，也可通过 `MOERISE_LAYOUT_URL` 指定。
 
 ```bash
-MOERISE_V030_BINARY=/path/to/moerise_0.3.0_linux_amd64/moerise go test -tags=integration ./tests -v -count=1
+MOERISE_V040_BINARY=/path/to/moerise_0.4.0_linux_amd64/moerise go test -tags=integration ./tests -v -count=1
 ```
 
-测试流程会自动拉取 Memos 0.31.x 官方镜像，启动临时独立容器并完成初始化注册、PAT 签发、双向数据读写与断流容灾校验，并在测试结束后自动清理容器与匿名数据卷。
+原生场景使用隔离 Core。迁移场景启动固定摘要的 Memos 0.31.x 容器，验证正式二进制升级、附件与作者 ID 保留、重新登录和回退，并清理容器与匿名数据卷。
 
 需要同时验证 Compose 部署、内嵌 Web 和真实浏览器时，使用[联合验收脚本](../scripts/README.md#一联合验收)。
 
@@ -132,7 +132,7 @@ MOERISE_V030_BINARY=/path/to/moerise_0.3.0_linux_amd64/moerise go test -tags=int
 | --- | --- | --- |
 | `TestSearchQualityLiveAcceptance` | `MOERISE_SEARCH_QUALITY_CONFIG`、`MOERISE_SEARCH_QUALITY_OUTPUT` | Linux 下以仓库文档为材料调用真实 Embedding，测量检索质量、延迟与资源占用；可能产生模型费用 |
 | `TestFeishuLiveReviewAcceptance` | `MOERISE_FEISHU_LIVE_CONFIG` | 向配置的真实飞书接收方发送虚构笔记与图片；可用 `MOERISE_FEISHU_LIVE_WEBHOOK` 提供含 `url`、`secret` 的 JSON 文件，追加群 Webhook 测试 |
-| `TestFourLiveBotDestinations` | `MOERISE_BOTS_LIVE_CONFIG` | 在独立 Memos 中核对三种私聊的笔记、回执和回顾，按真实时钟依次向四种目的地投递 |
+| `TestFourLiveBotDestinations` | `MOERISE_BOTS_LIVE_CONFIG` | 在隔离 Core 中核对三种私聊的笔记、回执和回顾，按真实时钟依次向四种目的地投递 |
 
 四渠道测试配置为 JSON。`channel` 使用配置模板中的字段，填写专用 QQ、Telegram、飞书应用凭据和飞书群 Webhook。`timezone` 填实例时区。首次接入时，在约 8 分钟内向三个机器人各发一句带 `#验收` 的笔记，再发 `/回顾`。Telegram 启动链接保存在配置文件旁的私有临时文件中，按日志给出的路径打开链接并点「开始」。
 
@@ -191,7 +191,7 @@ python3 scripts/performance/evaluate-search.py --config .local/config.json --cre
 
 PR 按改动范围运行 Linux 发布预演。AMD64 和 ARM64 各自构建安装包和 Core、Layout 镜像，并验证镜像启动与服务探测。AMD64 还验证打包与外部布局服务两种 Compose 部署。手动运行 `Android release` 使用临时密钥，验证 APK 构建、签名、16 KiB 对齐和发布附件。
 
-合并后，`Main CI` 并行运行两个 Linux 架构任务和一个 Android 任务。Linux 任务保存安装包和镜像摘要。Android 任务使用生产密钥签名，校验签名证书与 `v0.3.0` 一致、`versionCode` 高于 `v0.3.0`，并保存 APK、校验和及构建附件。发布前用该次运行的正式签名 APK 完成[发版前真机检查](android/RELEASE-CHECKLIST.md)。
+合并后，`Main CI` 并行运行两个 Linux 架构任务和一个 Android 任务。Linux 任务保存安装包和镜像摘要。Android 任务使用生产密钥签名，校验签名证书与 `v0.4.0` 一致、`versionCode` 高于 `v0.4.0`，并保存 APK、校验和及构建附件。发布前用该次运行的正式签名 APK 完成[发版前真机检查](android/RELEASE-CHECKLIST.md)。
 
 准备联合发版时，通过一个 PR 对齐 Core、Web 和 Android 的版本号，同时更新 OpenAPI、npm 锁文件、Compose 和 `.env.example` 中的版本。Core 与 Web 的版本以 `internal/config.go` 和 `web/package.json` 为准。Android 在 `mobile/androidApp/build.gradle.kts` 中更新 `versionName` 并递增 `versionCode`。
 

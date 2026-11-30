@@ -60,6 +60,7 @@ fun SettingsScreen(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var editor by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
+    var dataDialog by remember { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
     val haptic = rememberMoeriseHaptic()
     fun edit(target: String) { controller.discardDraft(); editor = target }
@@ -121,13 +122,19 @@ fun SettingsScreen(
                     if (themeError != null) SettingsMessage(strings.text(
                         "外观设置未能保存，请重新选择。", "Could not save the appearance setting. Select it again."), error = true)
                 }
-                if (tab == 0) SettingsSection(strings.text("笔记同步", "Note sync")) {
+                if (tab == 0) SettingsSection(strings.text("同步与数据", "Sync and data")) {
                     val lastSync = sync.lastSyncAt?.let { displayServiceTime(java.time.Instant.ofEpochMilli(it).toString(),
                         connection.profile?.timezone ?: "UTC") }
                     val action = LocalWebSyncAction.current ?: mobile::synchronize
                     SettingsStatusAction(strings.text("上次同步", "Last sync"), lastSync ?: strings.text("尚未同步", "No sync yet")) {
                         SettingsGhost(strings.text("立即同步", "Sync now"), action, Modifier.testTag("settings_sync"))
                     }
+                    HorizontalDivider(color = MoeriseColors.Line)
+                    SettingsBookRow(strings.text("导入与导出", "Import and export"), "", { dataDialog = "transfer" },
+                        Modifier.testTag("settings_transfer"))
+                    HorizontalDivider(color = MoeriseColors.Line)
+                    SettingsBookRow(strings.text("回收站", "Trash"), "", { dataDialog = "trash" },
+                        Modifier.testTag("settings_trash"))
                 }
                 when {
                     tab == 3 -> PrivacySettings(mobile.privacy, strings)
@@ -174,6 +181,8 @@ fun SettingsScreen(
                         Text(profile.displayName.trim().ifBlank { profile.userName.removePrefix("users/") },
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
                         SettingsHint(profile.origin, Modifier.padding(bottom = 12.dp))
+                        SettingsBookRow(strings.text("修改密码", "Change password"), "", { dataDialog = "password" },
+                            Modifier.testTag("settings_password"))
                         HorizontalDivider(color = MoeriseColors.Line)
                         TextButton(mobile::askLogout, Modifier.fillMaxWidth().testTag("account_logout"),
                             colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger), contentPadding = PaddingValues(0.dp)) {
@@ -183,6 +192,10 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+    val active = mobile.session.core
+    if (active != null) dataDialog?.let { target ->
+        LocalDataDialog(target, active, strings, mobile::synchronize) { dataDialog = null }
     }
     editor?.let { target ->
         val title = when (target) {

@@ -19,6 +19,7 @@ data class SessionUiState(
     val needsLogin: Boolean = false,
     val busy: Boolean = false,
     val error: String? = null,
+    val setupOrigin: String? = null,
 )
 
 class SessionController(
@@ -240,7 +241,7 @@ class SessionController(
         null
     }
 
-    fun login(originText: String, username: String, password: String) {
+    fun login(originText: String, username: String, password: String, setupToken: String = "") {
         if (state.value.busy) return
         val stamp = ++generation
         preloadedHome = null
@@ -259,6 +260,15 @@ class SessionController(
                 val origin = normalizeOrigin(originText, allowLoopbackHttp)
                 active = client(origin, stamp)
                 val capabilities = active.capabilities()
+                if (capabilities.setupRequired) {
+                    if (setupToken.isBlank()) {
+                        if (stamp == generation) mutableState.update { it.copy(busy = false, setupOrigin = originText) }
+                        return@launch
+                    }
+                    active.claim(username, password, setupToken)
+                    if (stamp == generation) mutableState.update { it.copy(setupOrigin = null) }
+                }
+                require(capabilities.notes != "migrating_from_memos") { "MIGRATING_FROM_MEMOS" }
                 require("password" in capabilities.loginMethods && capabilities.notes == "ready") { "INCOMPATIBLE_CORE" }
                 val identity = active.login(username, password)
                 if (stamp != generation) return@launch

@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestClientSettingsMemosAcceptance(t *testing.T) {
+func TestClientSettingsAcceptance(t *testing.T) {
 	var documentCalls atomic.Int64
 	embedding := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

@@ -42,7 +42,7 @@ func TestConcurrentRecordsUseOneResource(t *testing.T) {
 		}
 		return 200, created, nil
 	})
-	records := NewRecordService(store, client)
+	records := newFixtureRecordService(store, client)
 	var group sync.WaitGroup
 	type outcome struct {
 		status int
@@ -90,7 +90,7 @@ func TestRecordRejectsInvalidRequestsBeforeSourceAccess(t *testing.T) {
 		t.Error("invalid record reached Memos")
 		return 500, nil, nil
 	})
-	records := NewRecordService(store, client)
+	records := newFixtureRecordService(store, client)
 	for _, test := range []struct {
 		key   string
 		input CreateNote
@@ -141,7 +141,7 @@ func TestRecordIdentityChangeCannotPublish(t *testing.T) {
 				}
 				return 200, created, nil
 			})
-			note, _, err := NewRecordService(store, client).Create(context.Background(), "identity", CreateNote{Content: "private"})
+			note, _, err := newFixtureRecordService(store, client).Create(context.Background(), "identity", CreateNote{Content: "private"})
 			if errorCode(err) != "IDENTITY_MISMATCH" || note.Content != "" {
 				t.Fatalf("identity change returned content: %+v %v", note, err)
 			}
@@ -181,7 +181,7 @@ func TestRecordUntrustedResponseRecoversWithoutAnotherWrite(t *testing.T) {
 		}
 		return 200, created, nil
 	})
-	records := NewRecordService(store, client)
+	records := newFixtureRecordService(store, client)
 	note, _, err := records.Create(context.Background(), "unknown", CreateNote{Content: "private"})
 	if errorCode(err) != "WRITE_OUTCOME_UNKNOWN" || note.Content != "" {
 		t.Fatalf("untrusted write response accepted: %+v %v", note, err)
@@ -215,7 +215,7 @@ func TestRecordConflictDoesNotAdoptAnotherAuthorsResource(t *testing.T) {
 		raw["creator"] = "users/other"
 		return 200, raw, nil
 	})
-	note, _, err := NewRecordService(store, client).Create(context.Background(), "collision", CreateNote{Content: "private"})
+	note, _, err := newFixtureRecordService(store, client).Create(context.Background(), "collision", CreateNote{Content: "private"})
 	if errorCode(err) != "WRITE_CONFLICT" || note.Content != "" {
 		t.Fatalf("another author's resource was accepted: %+v %v", note, err)
 	}

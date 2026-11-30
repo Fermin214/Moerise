@@ -89,7 +89,8 @@ func TestEnvironmentOnlyConfiguration(t *testing.T) {
 		"MOERISE_MEMOS_USER":        settings.Memos.User,
 		"MOERISE_MEMOS_TOKEN":       settings.Memos.Token,
 		"MOERISE_MEMOS_PAGE_SIZE":   "500",
-		"MOERISE_SYNC_POLL_SECONDS": "120",
+		"MOERISE_INSTANCE_ID":       "native-env-instance",
+		"MOERISE_MAX_IMPORT_BYTES":  "104857600",
 		"MOERISE_ACCESS_TOKEN":      settings.AccessTokens[0].Token,
 		"MOERISE_CURSOR_SECRET":     settings.CursorSecret,
 		"MOERISE_STATE_DIR":         settings.StateDir,
@@ -99,7 +100,7 @@ func TestEnvironmentOnlyConfiguration(t *testing.T) {
 	}
 	loaded, err := LoadSettings(filepath.Join(t.TempDir(), "absent.json"))
 	if err != nil || loaded.Review.MinAgeHours != 72 || loaded.Review.RecentDays != 7 ||
-		loaded.Memos.PageSize != 500 || loaded.Sync.PollSeconds != 120 || !loaded.TelemetryForwarding {
+		loaded.InstanceID != "native-env-instance" || loaded.MaxImportBytes != 104857600 || !loaded.TelemetryForwarding {
 		t.Fatalf("environment-only defaults: %+v %v", loaded.Review, err)
 	}
 	t.Setenv("MOERISE_TELEMETRY_FORWARDING", "false")

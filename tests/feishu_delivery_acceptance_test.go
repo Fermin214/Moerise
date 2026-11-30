@@ -60,7 +60,7 @@ func (p *fullReviewPlatform) SendText(ctx context.Context, recipient, uuid, text
 	return p.feishuPlatform.SendText(ctx, recipient, uuid, text)
 }
 
-func TestFeishuFullReviewDeliveryWithRealMemosAcceptance(t *testing.T) {
+func TestFeishuFullReviewDeliveryAcceptance(t *testing.T) {
 	h := newHarness(t)
 	settings := h.settings
 	settings.StateDir, settings.IndexDir = filepath.Join(h.root, "full-review-state"), filepath.Join(h.root, "full-review-index")
@@ -72,18 +72,15 @@ func TestFeishuFullReviewDeliveryWithRealMemosAcceptance(t *testing.T) {
 	settings.Web.StateEncryptionKey = randomStateKey()
 	settings.Channel.AppID, settings.Channel.AppSecret = pointer("cli_acceptance"), pointer(strings.Repeat("s", 32))
 	settings.Channel.VerificationToken, settings.Channel.UserOpenID = pointer(strings.Repeat("v", 32)), pointer("ou_owner")
-	source := moerise.NewMemosClient(settings.Memos)
-	defer source.Close()
-	store, err := moerise.NewStore(settings)
+	app, err := moerise.OpenApp(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { store.Close() }()
+	defer func() { app.Close() }()
 	platform := &fullReviewPlatform{feishuPlatform: feishuPlatform{
 		replies: map[string]string{}, uuids: map[string]string{}}, sendCounts: map[string]int{}, loseImage: true}
 	// Use the same queue and transport as production, with only Feishu replaced.
 	makeQueue := func() (*moerise.NotificationService, *moerise.ReviewService) {
-		app := moerise.NewApp(store.Settings, store, source)
 		app.Feishu.Client = platform
 		return app.Notifications, app.Reviews
 	}
@@ -96,7 +93,7 @@ func TestFeishuFullReviewDeliveryWithRealMemosAcceptance(t *testing.T) {
 	if err := png.Encode(&pngBytes, picture); err != nil {
 		t.Fatal(err)
 	}
-	note, _, err := moerise.NewRecordService(store, source).Create(ctx, "full-review-text", moerise.CreateNote{
+	_, _, err = app.Records.Create(ctx, "full-review-text", moerise.CreateNote{
 		Content: content, Attachments: []moerise.CreateAttachment{
 			{Filename: "first.png", Type: "image/png", Content: pngBytes.Bytes()},
 			{Filename: "second.png", Type: "image/png", Content: pngBytes.Bytes()},
@@ -105,41 +102,9 @@ func TestFeishuFullReviewDeliveryWithRealMemosAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var imageAttachment map[string]any
-	for _, attachment := range note.Attachments {
-		if attachment["type"] == "image/png" {
-			imageAttachment = attachment
-			break
-		}
-	}
-	if imageAttachment == nil {
-		t.Fatal("created Memos note has no original image")
-	}
-	expectedImage, err := source.DownloadAttachment(ctx, imageAttachment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	imageOnly, _, err := moerise.NewRecordService(store, source).Create(ctx, "full-review-image", moerise.CreateNote{
-		Content: "image placeholder", Attachments: []moerise.CreateAttachment{
-			{Filename: "only.png", Type: "image/png", Content: pngBytes.Bytes()},
-		}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.call(h.memos, "/api/v1/"+imageOnly.Name+"?updateMask=content", "PATCH", h.upstream,
-		map[string]string{"content": ""}, 200)
-	if _, err := store.Enqueue("full", true); err != nil {
-		t.Fatal(err)
-	}
-	job, err := store.Claim()
-	if err != nil || job == nil {
-		t.Fatalf("claim initial synchronization: %v", err)
-	}
-	synced, err := moerise.NewSyncService(store, source).Sync(ctx, *job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Complete(job.ID, synced); err != nil {
+	if _, _, err := app.Records.Create(ctx, "full-review-image", moerise.CreateNote{
+		Attachments: []moerise.CreateAttachment{{Filename: "only.png", Type: "image/png", Content: pngBytes.Bytes()}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now()
@@ -163,10 +128,8 @@ func TestFeishuFullReviewDeliveryWithRealMemosAcceptance(t *testing.T) {
 	if err != nil || len(unknown) != 1 {
 		t.Fatalf("missing isolated unknown fragment: %+v %v", unknown, err)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store, err = moerise.NewStore(settings)
+	app.Close()
+	app, err = moerise.OpenApp(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,14 +165,14 @@ func TestFeishuFullReviewDeliveryWithRealMemosAcceptance(t *testing.T) {
 		}
 	}
 	if len(platform.texts) < 6 || joined.String() != content || titles != 1 || footers != 2 {
-		t.Fatal("full Memos body was truncated, repeated or reordered")
+		t.Fatal("full body was truncated, repeated or reordered")
 	}
 	if len(platform.images) != 3 || len(platform.uploads) != 3 {
 		t.Fatalf("missing or repeated image upload: sent=%d uploads=%d", len(platform.images), len(platform.uploads))
 	}
 	for _, data := range platform.uploads {
-		if !bytes.Equal(data, expectedImage.Content) {
-			t.Fatal("uploaded bytes differ from the original Memos image")
+		if !bytes.Equal(data, pngBytes.Bytes()) {
+			t.Fatal("uploaded bytes differ from the original image")
 		}
 	}
 	for uuid, count := range platform.sendCounts {
@@ -226,5 +189,5 @@ func TestFeishuFullReviewDeliveryWithRealMemosAcceptance(t *testing.T) {
 	if len(pending) != 0 || len(unknown) != 0 {
 		t.Fatalf("unfinished delivery: pending=%d unknown=%d", len(pending), len(unknown))
 	}
-	t.Logf("PASS one title, full Memos body, two creation-date footers, three original images including an image-only note, image response-loss confirmation and reopened-state continuation")
+	t.Logf("PASS one title, full body, two creation-date footers, three original images including an image-only note, image response-loss confirmation and reopened-state continuation")
 }

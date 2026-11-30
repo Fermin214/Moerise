@@ -15,15 +15,16 @@ const repo = fileURLToPath(new URL('../../', import.meta.url));
 const dockerUser = process.platform === 'linux' ? ['--user', `${process.getuid()}:${process.getgid()}`] : [];
 const id = randomBytes(8).toString('hex'), name = `moerise-discovery-${id}`;
 const root = resolve(repo, '.local', `discovery-acceptance-${id}`);
-const source = `${name}-source`, core = `${name}-core`, containers = new Set();
-const cancellation = new AbortController(), sourceStop = new AbortController();
+const core = `${name}-core`, containers = new Set();
+const cancellation = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => cancellation.abort(new Error(signal)));
 const username = 'discovery-owner', password = randomBytes(24).toString('hex');
+const setupToken = randomBytes(32).toString('hex');
 const modelKey = randomBytes(24).toString('hex'), machineKey = randomBytes(24).toString('hex');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=', 'base64');
-const evidence = { checks: [], pageErrors: [], sourceFailures: [], browserRequests: [], embeddingCalls: 0 };
+const evidence = { checks: [], pageErrors: [], browserRequests: [], embeddingCalls: 0 };
 const fixtures = [];
-let browser, page, web, mock, sourceProxy, cookie = '', csrf = '', url, coreURL, sourceURL, pat;
+let browser, page, web, mock, cookie = '', csrf = '', url, coreURL;
 let network = false, step = '初始化', success = false;
 
 async function docker(args, cleanup = false) {
@@ -64,7 +65,7 @@ async function api(method, path, body, expected = 200) {
   if (value?.csrf_token) csrf = value.csrf_token;
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const encoded = JSON.stringify(value);
-  for (const secret of [pat, modelKey, password]) assert.equal(encoded?.includes(secret), false);
+  for (const secret of [modelKey, setupToken, password]) assert.equal(encoded?.includes(secret), false);
   return value;
 }
 async function check(label, action) {
@@ -105,51 +106,10 @@ try {
         'golang:1.27.3-bookworm', 'go', 'build', '-o', `/src/.local/${basename(root)}/moerise`, '.']);
     }
   });
-  const sourcePort = await port(), corePort = await port();
-  sourceURL = `http://127.0.0.1:${sourcePort}`; coreURL = `http://127.0.0.1:${corePort}`; url = coreURL;
-  await check('真实 Memos 原文、纯图和纯文件来源', async () => {
+  const corePort = await port();
+  coreURL = `http://127.0.0.1:${corePort}`; url = coreURL;
+  await check('启动隔离 Core', async () => {
     network = true; await docker(['network', 'create', name]);
-    containers.add(source);
-    await docker(['run', '-d', '--name', source, '--network', name, '--mount', 'type=volume,target=/var/opt/memos',
-      '-p', `127.0.0.1:${sourcePort}:5230`,
-      'neosmemo/memos:0.31.0@sha256:24c2707ddd8fbd2ceaa7a61ecab86a53cdcde640b24ce572b73da14b00b5785f']);
-    await wait('Memos', async () => { try { await request(sourceURL, '/api/v1/instance/profile'); return true; } catch { return false; } });
-    await request(sourceURL, '/api/v1/users', { method: 'POST', body: { username, password, role: 'ADMIN' } });
-    const login = (await request(sourceURL, '/api/v1/auth/signin', {
-      method: 'POST', body: { passwordCredentials: { username, password } },
-    })).value;
-    pat = (await request(sourceURL, `/api/v1/${login.user.name}/personalAccessTokens`, {
-      method: 'POST', headers: { Authorization: `Bearer ${login.accessToken}` },
-      body: { description: 'Discovery acceptance', expiresInDays: 0 },
-    })).value.token;
-    const sourceAPI = async (path, body) => (await request(sourceURL, `/api/v1${path}`, {
-      method: 'POST', headers: { Authorization: `Bearer ${pat}` }, body,
-    })).value;
-    for (let index = 0; index < 5; index++) fixtures.push(await sourceAPI('/memos', {
-      content: `discovery note ${index}\n\n${index === 0 ? '完整正文'.repeat(120) : '第二段原文'}\n\n末尾文字 ${index} #原始标签`,
-      visibility: 'PRIVATE',
-    }));
-    await sourceAPI('/attachments', { memo: fixtures[0].name, filename: 'walk.png', type: 'image/png', content: png.toString('base64') });
-    image = await sourceAPI('/memos', { content: '', visibility: 'PRIVATE' });
-    await sourceAPI('/attachments', { memo: image.name, filename: 'private.png', type: 'image/png', content: png.toString('base64') });
-    file = await sourceAPI('/memos', { content: '', visibility: 'PRIVATE' });
-    await sourceAPI('/attachments', { memo: file.name, filename: 'private.txt', type: 'text/plain',
-      content: Buffer.from('file without a body').toString('base64') });
-    let nextSourceRequest = 0;
-    sourceProxy = http.createServer(async (req, res) => {
-      const start = Math.max(Date.now(), nextSourceRequest); nextSourceRequest = start + 150;
-      try { await delay(Math.max(0, start - Date.now()), undefined, { signal: sourceStop.signal }); }
-      catch { res.destroy(); return; }
-      if (res.destroyed) return;
-      const upstream = http.request(sourceURL + req.url, { method: req.method,
-        headers: { ...req.headers, host: new URL(sourceURL).host } }, response => {
-        if (response.statusCode >= 400) evidence.sourceFailures.push({ path: req.url.split('?')[0], status: response.statusCode });
-        res.writeHead(response.statusCode, response.headers); response.pipe(res);
-      });
-      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503); res.end(); });
-      req.pipe(upstream);
-    });
-    sourceProxy.listen(0, '0.0.0.0'); await once(sourceProxy, 'listening');
     mock = http.createServer(async (req, res) => {
       const raw = await readRequestText(req);
       try {
@@ -169,12 +129,10 @@ try {
     });
     mock.listen(0, '0.0.0.0'); await once(mock, 'listening');
     const config = JSON.parse(await readFile(resolve(repo, 'config.example.json'), 'utf8'));
-    config.memos = { ...config.memos, instance_id: name, base_url: `http://host.docker.internal:${sourceProxy.address().port}`,
-      public_url: sourceURL, user: login.user.name, token: pat };
+    config.instance_id = name;
     config.web = { enabled: true, public_origin: url, state_encryption_key: randomBytes(32).toString('base64') };
     config.state_dir = '/data/state'; config.index_dir = '/data/index'; config.cursor_secret = randomBytes(32).toString('hex');
     config.access_tokens = [{ name: 'acceptance', token: machineKey, scopes: ['notes:read', 'reviews:read', 'sync:read'] }];
-    config.sync = { ...config.sync, poll_seconds: 5, full_seconds: 60, retry_seconds: 3 };
     config.review = { ...config.review, count: 3, min_age_hours: 0, recent_days: 0 };
     config.notifications = { enabled: false, times: ['08:00', '20:00'] };
     config.embedding = { ...config.embedding, enabled: true, provider: 'openai-compatible', protocol: 'openai-compatible',
@@ -184,13 +142,22 @@ try {
   });
   await check('真实 Linux Core、Cookie/CSRF 与语义就绪', async () => {
     containers.add(core);
-    await docker(['run', ...dockerUser, '-dt', '--name', core, '--network', name, '--mount', `type=bind,source=${root},target=/data`,
+    await docker(['run', ...dockerUser, '-dt', '-e', `MOERISE_SETUP_TOKEN=${setupToken}`, '--name', core, '--network', name, '--mount', `type=bind,source=${root},target=/data`,
       '--add-host', 'host.docker.internal:host-gateway', '-p', `127.0.0.1:${corePort}:8787`,
       'golang:1.27.3-bookworm', '/data/moerise', 'serve', '--config', '/data/config.json', '--host', '0.0.0.0', '--port', '8787']);
     await wait('Core', async () => { try { await request(coreURL, '/health/ready'); return true; } catch { return false; } });
+    await api('POST', '/setup', { username, password, setup_token: setupToken }, 204);
     await request(url, '/api/app/v1/reviews/daily', {}, 401);
     await request(url, '/api/app/v1/reviews/daily', { headers: { Authorization: `Bearer ${machineKey}` } }, 403);
     await api('POST', '/session', { username, password });
+    const pngFile = filename => ({ filename, type: 'image/png', content: png.toString('base64') });
+    for (let index = 0; index < 5; index++) fixtures.push(await api('POST', '/notes', {
+      content: `discovery note ${index}\n\n${index === 0 ? '完整正文'.repeat(120) : '第二段原文'}\n\n末尾文字 ${index} #原始标签`,
+      ...(index === 0 ? { attachments: [pngFile('walk.png')] } : {}),
+    }, 201));
+    image = await api('POST', '/notes', { attachments: [pngFile('private.png')] }, 201);
+    file = await api('POST', '/notes', { attachments: [{ filename: 'private.txt', type: 'text/plain',
+      content: Buffer.from('file without a body').toString('base64') }] }, 201);
     await request(url, '/api/app/v1/walks/start', { method: 'POST', body: {}, headers: { Origin: url, Cookie: cookie } }, 403);
     await wait('完整文档向量', async () => {
       const result = await api('GET', '/models');
@@ -323,7 +290,7 @@ try {
         headers: { Authorization: `Bearer ${machineKey}` }, body: {} }, 403);
     }
     assert.equal(evidence.providerFailure, undefined); assert.ok(evidence.embeddingCalls > 0);
-    assert.deepEqual(evidence.pageErrors, []); assert.deepEqual(evidence.sourceFailures, []);
+    assert.deepEqual(evidence.pageErrors, []);
     const oldCookie = cookie;
     await api('DELETE', '/session', undefined, 204);
     await request(url, '/api/app/v1/reviews/daily', { headers: { Cookie: oldCookie } }, 401);
@@ -344,8 +311,7 @@ try {
   console.error(`${step}: ${error.message}`); process.exitCode = 1;
 } finally {
   const cleanupErrors = [];
-  for (const action of [() => browser?.close(), () => close(web), () => close(mock),
-    async () => { sourceStop.abort(); await close(sourceProxy); }]) {
+  for (const action of [() => browser?.close(), () => close(web), () => close(mock)]) {
     try { await action(); } catch (error) { cleanupErrors.push(error.message); }
   }
   for (const container of [...containers].reverse()) {

@@ -1,22 +1,27 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	moerise "moerise/internal"
 	"moerise/web"
+
+	"golang.org/x/term"
 )
 
 func main() {
@@ -28,7 +33,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: moerise serve|check-config|check-embedding|backup|restore|rollback|rebuild-index|healthcheck|version")
+		return errors.New("usage: moerise serve|init-account|reset-password|migrate-memos|check-config|check-embedding|backup|restore|rollback|rebuild-index|healthcheck|version")
 	}
 	if args[0] == "version" {
 		fmt.Println(moerise.Version)
@@ -42,7 +47,14 @@ func run(args []string) error {
 	output := options.String("output", "", "New backup directory")
 	source := options.String("source", "", "Backup directory")
 	safety := options.String("safety-backup", "", "New directory for the replaced state")
+	confirmUnreadable := options.Bool("confirm-unreadable-state", false, "Allow restoring a backup directory when the existing instance binding cannot be read")
 	backup := options.String("backup", "", "State SQLite snapshot file to roll back to")
+	username := options.String("username", "", "Local login name")
+	displayName := options.String("display-name", "", "Account display name")
+	passwordStdin := options.Bool("password-stdin", false, "Read the new password from stdin")
+	memosURL := options.String("url", "", "Memos instance URL for migration")
+	memosPublicURL := options.String("public-url", "", "Old public Memos origin when different from the migration URL")
+	tokenStdin := options.Bool("token-stdin", false, "Read the Memos personal access token from stdin")
 	if err := options.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -73,12 +85,38 @@ func run(args []string) error {
 	if *config == "" {
 		*config = ".local/config.json"
 	}
-	settings, err := moerise.LoadSettings(*config)
+	loadSettings := moerise.LoadSettings
+	if args[0] == "restore" {
+		loadSettings = moerise.LoadDeploymentSettings
+	} else if args[0] == "rollback" && *backup != "" {
+		if info, err := os.Stat(*backup); err == nil && info.IsDir() {
+			loadSettings = moerise.LoadDeploymentSettings
+		}
+	}
+	settings, err := loadSettings(*config)
 	if err != nil {
 		return err
 	}
 	encode := func(value any) error { return json.NewEncoder(os.Stdout).Encode(value) }
 	switch args[0] {
+	case "init-account", "reset-password":
+		password, err := readSecret("New password", *passwordStdin)
+		if err != nil {
+			return err
+		}
+		return moerise.ConfigureLocalAccount(context.Background(), settings, *username, *displayName, password, args[0] == "reset-password")
+	case "migrate-memos":
+		token, err := readSecret("Memos personal access token", *tokenStdin)
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		result, err := moerise.MigrateMemos(ctx, settings, *memosURL, token, *memosPublicURL)
+		if err != nil {
+			return err
+		}
+		return encode(result)
 	case "check-config":
 		return encode(map[string]string{"status": "valid", "instance_id": settings.Memos.InstanceID, "user": settings.Memos.User, "timezone": settings.Timezone})
 	case "check-embedding":
@@ -108,19 +146,19 @@ func run(args []string) error {
 		if *source == "" || *safety == "" {
 			return errors.New("restore requires --source and --safety-backup")
 		}
-		if err := moerise.Restore(settings, *source, *safety); err != nil {
+		if err := moerise.Restore(settings, *source, *safety, moerise.RestoreOptions{ConfirmUnreadableState: *confirmUnreadable}); err != nil {
 			return err
 		}
-		fmt.Println("State restored; the next startup performs a full sync.")
+		fmt.Println("State restored. The next startup rebuilds the note index.")
 		return nil
 	case "rebuild-index":
 		if err := moerise.RebuildIndex(settings); err != nil {
 			return err
 		}
-		fmt.Println("Projection cleared; product state retained. Start the service to sync.")
+		fmt.Println("Note index rebuilt from the local state.")
 		return nil
 	case "rollback":
-		result, err := moerise.Rollback(settings, *backup)
+		result, err := moerise.Rollback(settings, *backup, *safety, moerise.RestoreOptions{ConfirmUnreadableState: *confirmUnreadable})
 		if err != nil {
 			return err
 		}
@@ -139,6 +177,25 @@ func run(args []string) error {
 	default:
 		return errors.New("unknown command")
 	}
+}
+
+func readSecret(label string, stdin bool) (string, error) {
+	if stdin {
+		input := bufio.NewReaderSize(os.Stdin, 8192)
+		data, err := input.ReadSlice('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		return strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), nil
+	}
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return "", errors.New("reading secrets from a pipe requires the corresponding stdin flag")
+	}
+	fmt.Fprint(os.Stderr, label+": ")
+	data, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	return string(data), err
 }
 
 func serve(settings moerise.Settings, address, webDir string) error {

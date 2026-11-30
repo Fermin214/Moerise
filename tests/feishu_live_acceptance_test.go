@@ -37,13 +37,6 @@ func TestFeishuLiveReviewAcceptance(t *testing.T) {
 	settings.Web.StateEncryptionKey = randomStateKey()
 	settings.Review.Count, settings.Review.MinAgeHours = 1, 0
 	settings.Notifications = moerise.NotificationConfig{Enabled: true, Times: []string{"00:00"}}
-	source := moerise.NewMemosClient(settings.Memos)
-	defer source.Close()
-	store, err := moerise.NewStore(settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
 	body := "今天整理了一点想法：先把事情记下来，再留些时间回看。\n文字保持原样，图片直接呈现。🙂\n#回顾"
 	picture := image.NewRGBA(image.Rect(0, 0, 320, 180))
 	draw.Draw(picture, picture.Bounds(), image.NewUniform(color.RGBA{R: 40, G: 130, B: 170, A: 255}), image.Point{}, draw.Src)
@@ -51,15 +44,12 @@ func TestFeishuLiveReviewAcceptance(t *testing.T) {
 	if err := png.Encode(&pictureData, picture); err != nil {
 		t.Fatal(err)
 	}
-	note, _, err := moerise.NewRecordService(store, source).Create(ctx, "feishu-live-review", moerise.CreateNote{
+	input := moerise.CreateNote{
 		Content: body, Attachments: []moerise.CreateAttachment{
 			{Filename: "first.png", Type: "image/png", Content: pictureData.Bytes()},
 			{Filename: "second.png", Type: "image/png", Content: pictureData.Bytes()},
 			{Filename: "file.txt", Type: "text/plain", Content: []byte("ordinary attachment")},
-		}})
-	if err != nil {
-		t.Fatal(err)
-	}
+		}}
 	channelKinds := []string{"feishu-app"}
 	var webhook struct {
 		URL    string `json:"url"`
@@ -88,24 +78,20 @@ func TestFeishuLiveReviewAcceptance(t *testing.T) {
 			if err := settings.Validate(); err != nil {
 				t.Fatal(err)
 			}
-			store, err := moerise.NewStore(settings)
+			app, err := moerise.OpenApp(settings)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer func() { store.Close() }()
-			if _, err := moerise.NewSyncService(store, source).Sync(ctx, moerise.Job{Mode: "full"}); err != nil {
+			defer func() { app.Close() }()
+			note, _, err := app.Records.Create(ctx, "feishu-live-review", input)
+			if err != nil {
 				t.Fatal(err)
 			}
-			batch, err := moerise.NewReviewService(store, source).Daily(ctx, time.Now())
+			batch, err := app.Reviews.Daily(ctx, time.Now())
 			if err != nil || len(batch.Items) != 1 || batch.Items[0].Name != note.Name {
 				t.Fatalf("synthetic daily review: %v", err)
 			}
-			makeQueue := func() *moerise.NotificationService {
-				app := moerise.NewApp(store.Settings, store, source)
-				t.Cleanup(app.Close)
-				return app.Notifications
-			}
-			queue := makeQueue()
+			queue := app.Notifications
 			if count, err := queue.Schedule(ctx, time.Now()); err != nil || count != 1 {
 				t.Fatalf("%s schedule: count=%d err=%v", kind, count, err)
 			}
@@ -116,15 +102,12 @@ func TestFeishuLiveReviewAcceptance(t *testing.T) {
 			if err != nil || len(first) != 1 {
 				t.Fatalf("%s first send was not confirmed: %v", kind, err)
 			}
-			if err := store.Close(); err != nil {
-				t.Fatal(err)
-			}
-			reopened, err := moerise.NewStore(settings)
+			app.Close()
+			app, err = moerise.OpenApp(settings)
 			if err != nil {
 				t.Fatal(err)
 			}
-			store = reopened
-			queue = makeQueue()
+			queue = app.Notifications
 			if count, err := queue.Schedule(ctx, time.Now()); err != nil || count != 0 {
 				t.Fatalf("%s restart duplicated its slot: count=%d err=%v", kind, count, err)
 			}

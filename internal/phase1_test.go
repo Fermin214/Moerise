@@ -42,8 +42,8 @@ func TestPhase1ZeroHTTPClientReadsAndAuthEvictionOn401(t *testing.T) {
 		}
 		return 503, map[string]string{"message": "offline"}, nil
 	})
-	origAuthTransport := api.app.Sessions.auth.client.Transport
-	api.app.Sessions.auth.client.Transport = blocker.client.Transport
+	origAuthTransport := api.app.Sessions.(*SessionService).auth.client.Transport
+	api.app.Sessions.(*SessionService).auth.client.Transport = blocker.client.Transport
 	api.app.Source = blocker
 	api.app.Notes.Source = blocker
 	api.app.Records.Source = blocker
@@ -109,7 +109,7 @@ func TestPhase1ZeroHTTPClientReadsAndAuthEvictionOn401(t *testing.T) {
 	}
 
 	authFail.Store(false)
-	api.app.Sessions.auth.client.Transport = origAuthTransport
+	api.app.Sessions.(*SessionService).auth.client.Transport = origAuthTransport
 	cookie2, identity2 := settingsSession(t, api)
 	if _, release, err := api.app.Sessions.BindRequest(t.Context(), identity2); err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestPhase1WriteThroughReceiptsAndScanSafetyGates(t *testing.T) {
 	if _, err := reviews.DailyLocal(t.Context(), time.Now()); errorCode(err) != "INDEX_NOT_READY" {
 		t.Fatalf("expected first-sync completeness gate on daily review, got %v", err)
 	}
-	records := NewRecordService(store, source)
+	records := newFixtureRecordService(store, source)
 	payload := []byte("hello")
 	note, status, err := records.Create(t.Context(), "receipt-key-1", CreateNote{
 		Content:     "with attachment",
@@ -522,7 +522,7 @@ func runPhase1AutoBackupAndRollback(t *testing.T) {
 		t.Fatalf("expected max %d auto backups retained, got %d (%v)", maxAutoMigrationBackups, len(entries), err)
 	}
 
-	res, err := Rollback(settings, originalBackup)
+	res, err := Rollback(settings, originalBackup, filepath.Join(t.TempDir(), "safety"))
 	if err != nil || !res.CrossVersion || res.DowngradeVersion != "0.2.0" || res.MaxSnapshotMigration != "007" {
 		t.Fatalf("rollback result unexpected: %+v err=%v", res, err)
 	}
@@ -656,7 +656,7 @@ func TestPhase1Index004TagBackfillAndKeywordPaginationPast300(t *testing.T) {
 		t.Fatal(err)
 	}
 	search := NewSearchService(store, fakeClient(settings, nil), nil)
-	notes := NewNoteService(settings, store, search.Source)
+	notes := newFixtureNoteService(settings, store, search.Source)
 	var seen []string
 	var firstToken string
 	req := ClientSearchRequest{Query: "kwneedle", Mode: "keyword", State: "NORMAL", PageSize: 100}

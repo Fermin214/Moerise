@@ -11,8 +11,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -50,53 +48,8 @@ func acceptanceMap(t *testing.T, c *clientHarness) moerise.MapResponse {
 	return result
 }
 
-func TestClientMapMemosAcceptance(t *testing.T) {
-	var faultName atomic.Value
-	faultName.Store("")
-	var faultStatus atomic.Int32
-	h := newHarnessWithUpstream(t, func(upstream string) string {
-		target, _ := url.Parse(upstream)
-		proxy := httputil.NewSingleHostReverseProxy(target)
-		proxy.ModifyResponse = func(response *http.Response) error {
-			name := faultName.Load().(string)
-			if name != "" && response.Request.Method == "GET" && response.Request.URL.Path == "/api/v1/"+name && response.StatusCode == 200 {
-				if status := int(faultStatus.Load()); status != 0 {
-					response.Body.Close()
-					response.StatusCode, response.ContentLength = status, -1
-					response.Body = io.NopCloser(strings.NewReader(`{"message":"controlled source failure"}`))
-					response.Header.Del("Content-Length")
-					return nil
-				}
-			}
-			if name == "" || response.Request.Method != "GET" || response.Request.URL.Path != "/api/v1/memos" || response.StatusCode != 200 {
-				return nil
-			}
-			var page map[string]any
-			if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
-				return err
-			}
-			response.Body.Close()
-			found := false
-			for _, value := range page["memos"].([]any) {
-				memo := value.(map[string]any)
-				if memo["name"] == name {
-					found = true
-				}
-			}
-			if status := int(faultStatus.Load()); found && status != 0 {
-				response.StatusCode, response.ContentLength = status, -1
-				response.Body = io.NopCloser(strings.NewReader(`{"message":"controlled source failure"}`))
-			} else {
-				data, _ := json.Marshal(page)
-				response.Body, response.ContentLength = io.NopCloser(bytes.NewReader(data)), int64(len(data))
-			}
-			response.Header.Del("Content-Length")
-			return nil
-		}
-		server := httptest.NewServer(proxy)
-		t.Cleanup(server.Close)
-		return server.URL
-	})
+func TestClientMapAcceptance(t *testing.T) {
+	h := newHarness(t)
 	h.settings.Sync.PollSeconds, h.settings.Sync.FullSeconds, h.settings.Sync.RetrySeconds = 60, 600, 5
 	c := managedClient(t, h)
 	if disabled := c.call("GET", "/api/app/v1/map", nil, 200); disabled["status"] != "disabled" || len(disabled["points"].([]any)) != 0 {
@@ -162,7 +115,7 @@ func TestClientMapMemosAcceptance(t *testing.T) {
 		c.key = fmt.Sprintf("map-note-%d", i)
 		notes = append(notes, c.call("POST", "/api/app/v1/notes", map[string]string{"content": content}, 201))
 	}
-	h.call(h.memos, "/api/v1/"+notes[1]["name"].(string)+"?updateMask=state", "PATCH", h.upstream, map[string]string{"state": "ARCHIVED"}, 200)
+	h.updateNote(notes[1]["name"].(string), "map-archive", "ARCHIVED", nil)
 	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=")
 	for i, file := range []struct {
 		name, kind string
@@ -173,7 +126,6 @@ func TestClientMapMemosAcceptance(t *testing.T) {
 			"filename": file.name, "type": file.kind, "content": base64.StdEncoding.EncodeToString(file.data),
 		}}}, 201))
 	}
-	h.sync("full")
 	settings := c.call("GET", "/api/app/v1/settings", nil, 200)
 	patch := func(changes map[string]any) {
 		t.Helper()
@@ -247,20 +199,8 @@ func TestClientMapMemosAcceptance(t *testing.T) {
 	}
 	t.Log("PASS real paginated normal/archive/duplicate/pure-attachment projection, full reading, semantic neighbors and stable restart")
 
-	// Trend snapshots remain readable when individual source reads fail.
-	faultName.Store(first.Points[len(first.Points)-1].Name)
-	for _, status := range []int32{503, 403} {
-		faultStatus.Store(status)
-		if snapshot := acceptanceMap(t, c); !reflect.DeepEqual(first, snapshot) {
-			t.Fatal("source list fault changed published snapshot")
-		}
-		c.call("GET", "/api/app/v1/notes/"+strings.TrimPrefix(faultName.Load().(string), "memos/"), nil, 200)
-	}
-	faultStatus.Store(0)
-	faultName.Store("")
-	h.call(h.memos, "/api/v1/"+notes[2]["name"].(string)+"?updateMask=content", "PATCH", h.upstream, map[string]string{"content": "reading changed subject #原生"}, 200)
-	h.call(h.memos, "/api/v1/"+notes[4]["name"].(string), "DELETE", h.upstream, nil, 200)
-	h.sync("full")
+	h.updateNote(notes[2]["name"].(string), "map-edit", "", new("reading changed subject #原生"))
+	h.deleteNote(notes[4]["name"].(string))
 	detail := c.call("GET", clientNotePath(notes[2]), nil, 200)
 	if detail["content"] != "reading changed subject #原生" || detail["source_hash"] == initial[notes[2]["name"].(string)].SourceHash {
 		t.Fatal("snapshot reader did not reflect synced original")
@@ -268,7 +208,6 @@ func TestClientMapMemosAcceptance(t *testing.T) {
 	c.call("GET", clientNotePath(notes[4]), nil, 404)
 	c.key = "map-added"
 	added := c.call("POST", "/api/app/v1/notes", map[string]string{"content": "balcony herbs new observation"}, 201)
-	h.sync("full")
 	h.vectorsReady()
 	stable := acceptanceMap(t, c)
 	if stable.LayoutVersion != first.LayoutVersion || stable.LayoutFrame != first.LayoutFrame {
@@ -303,14 +242,8 @@ func TestClientMapMemosAcceptance(t *testing.T) {
 			t.Fatalf("incremental update moved unchanged point: %s", name)
 		}
 	}
-	docker(t, "stop", h.container)
-	if offlineMap := acceptanceMap(t, c); !reflect.DeepEqual(offlineMap, incremental) {
-		t.Fatal("local map read failed during Memos outage")
-	}
-	c.key = "map-offline-write"
-	c.call("POST", "/api/app/v1/notes", map[string]string{"content": "offline"}, 503)
-	docker(t, "start", h.container)
-	h.sync("full")
+	h.stop()
+	h.start()
 	h.ready()
 	h.vectorsReady()
 	if recovered := acceptanceMap(t, c); !reflect.DeepEqual(recovered, incremental) {
@@ -335,6 +268,7 @@ func TestClientMapMemosAcceptance(t *testing.T) {
 		t.Fatal("model-space replacement retained old coordinates/frame")
 	}
 	backup := filepath.Join(h.root, "map-product-backup")
+	h.stop()
 	h.command(true, "backup", "--output", backup)
 	for _, operation := range []string{"rebuild-index", "restore"} {
 		h.stop()

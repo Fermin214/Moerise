@@ -1,6 +1,6 @@
 # 观星
 
-观星将有文本向量的真实笔记呈现为星体，用语义邻近关系组织星群。笔记原文、标签与附件由 Memos 保存，点位直接携带摘要 `excerpt` 与创建时间 `create_time` 用于悬停与近景预览，点星后优先读取本地索引并在需要时请求实时原文。
+观星将有文本向量的真实笔记呈现为星体，用语义邻近关系组织星群。笔记原文、标签与附件由 Core 保存在本地，点位直接携带摘要 `excerpt` 与创建时间 `create_time` 用于悬停与近景预览，点星后优先读取本地索引并在需要时请求实时原文。
 
 ## 布局与语义
 
@@ -43,7 +43,7 @@ Canvas 按真实点位密度绘制星体和辉光。
 
 `services/layout/` 是独立 Python 布局服务，Compose 使用内部地址 `http://layout:8766`，不发布外部端口。Core 通过 `MOERISE_LAYOUT_URL` 配置地址，原生部署默认 `http://127.0.0.1:8766`。
 
-新装只启动 Memos 与 Core。要使用观星，先在 `.env` 的 `COMPOSE_PROFILES` 追加 `,stargazing`（外接 Memos 时设为 `stargazing`），再执行：
+新装只启动 Core。要使用观星，先在 `.env` 中设置 `COMPOSE_PROFILES=stargazing`，再执行：
 
 ```bash
 docker compose pull layout

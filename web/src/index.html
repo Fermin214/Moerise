@@ -36,6 +36,12 @@
         <div class="paper-field"><label for="password" data-i18n="密码">密码</label><input id="password" name="password" type="password" placeholder="密码" autocomplete="current-password" enterkeyhint="go" required data-i18n-placeholder="密码"></div>
         <button id="login" type="submit" data-i18n="登录" disabled>登录</button>
       </form>
+      <form id="setup-form" class="paper-form-stack" method="post" action="/api/app/v1/setup" aria-label="认领实例" data-i18n-aria-label="认领实例" hidden>
+        <div class="paper-field"><label for="setup-token" data-i18n="认领令牌">认领令牌</label><input id="setup-token" name="setup_token" type="password" autocomplete="off" required></div>
+        <div class="paper-field"><label for="setup-username" data-i18n="用户名">用户名</label><input id="setup-username" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>
+        <div class="paper-field"><label for="setup-password" data-i18n="密码">密码</label><input id="setup-password" name="password" type="password" autocomplete="new-password" required></div>
+        <button type="submit" data-i18n="认领实例">认领实例</button>
+      </form>
       <button id="retry-logout" class="ghost" type="button" data-i18n="重试退出登录" hidden>重试退出登录</button>
     </div>
   </section>

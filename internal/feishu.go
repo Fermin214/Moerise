@@ -179,7 +179,7 @@ func (s *FeishuService) execute(ctx context.Context, message feishuMessage, at t
 			return "", "", err
 		}
 		input := CreateNote{Attachments: []CreateAttachment{file}}
-		note, _, err := s.Records.Create(ctx, key, input)
+		note, _, err := s.Records.createFromBot(ctx, key, input)
 		return "saved", note.Name, err
 	}
 	if message.Type != "text" {
@@ -196,7 +196,7 @@ func (s *FeishuService) execute(ctx context.Context, message feishuMessage, at t
 	if command == "invalid" {
 		return "", "", failure("INVALID_ARGUMENT", "Send 1 to 65536 bytes of text", 422, false)
 	}
-	note, _, err := s.Records.Create(ctx, key, CreateNote{Content: body})
+	note, _, err := s.Records.createFromBot(ctx, key, CreateNote{Content: body})
 	return "saved", note.Name, err
 }
 
@@ -226,7 +226,14 @@ func (s *FeishuService) render(ctx context.Context, kind, resource string) (stri
 		if err != nil {
 			return "", err
 		}
-		return "已保存\n" + note.Name + "\n" + note.URL, nil
+		if !s.Store.Settings.Web.Enabled {
+			return "已保存\n" + note.Name, nil
+		}
+		origin, err := canonicalWebOrigin(s.Store.Settings.Web.PublicOrigin)
+		if err != nil {
+			return "已保存\n" + note.Name, nil
+		}
+		return "已保存\n" + note.Name + "\n" + origin + "/notes/" + note.Name[len("memos/"):], nil
 	default:
 		return "", fmt.Errorf("invalid Feishu event result")
 	}

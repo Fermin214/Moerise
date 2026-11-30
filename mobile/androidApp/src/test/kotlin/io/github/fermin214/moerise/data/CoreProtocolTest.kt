@@ -8,7 +8,16 @@ import io.github.fermin214.moerise.domain.IdentityChangedException
 import io.github.fermin214.moerise.domain.CoreException
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
+import io.ktor.http.content.OutgoingContent
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.writeFully
+import java.io.InputStream
+import java.io.OutputStream
 import kotlin.test.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 class MemorySecrets : SecretStore {
@@ -22,6 +31,79 @@ class MemorySecrets : SecretStore {
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
 class CoreProtocolTest {
+    @Test
+    fun noteArchivesStreamThroughChannelsBeyondComposeTmpfs() = runBlocking<Unit> {
+        val origin = "https://notes.example"
+        val archiveSize = 18 * 1024 * 1024
+        var uploadClosed = false
+        var uploaded = 0
+        var downloaded = 0
+        val exportChannel = ByteChannel(autoFlush = true)
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond("""{"instance_id":"instance","user":{"name":"users/author"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                "/import/preview" -> {
+                    assertEquals(origin, request.headers[HttpHeaders.Origin])
+                    assertEquals("token", request.headers["X-CSRF-Token"])
+                    val body = assertIs<OutgoingContent.WriteChannelContent>(request.body)
+                    coroutineScope {
+                        val channel = ByteChannel(autoFlush = true)
+                        launch(Dispatchers.IO) {
+                            try { body.writeTo(channel) } finally { channel.flushAndClose() }
+                        }
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val count = channel.readAvailable(buffer, 0, buffer.size)
+                            if (count < 0) break
+                            uploaded += count
+                        }
+                    }
+                    respond("""{"preview_id":"import-one","notes":1}""")
+                }
+                "/export" -> respond(exportChannel)
+                else -> error(request.url.encodedPath)
+            }
+        }
+        CoreClient(origin, SessionCookies(origin, MemorySecrets()), engine).use { client ->
+            val report = client.previewDataImport(open = {
+                object : InputStream() {
+                    var remaining = archiveSize
+                    override fun read(): Int = error("expected buffer reads")
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                        if (remaining == 0) return -1
+                        val count = minOf(remaining, length)
+                        buffer.fill(7, offset, offset + count)
+                        remaining -= count
+                        return count
+                    }
+                    override fun close() { uploadClosed = true }
+                }
+            }, flomo = false)
+            assertEquals("import-one", report.previewId)
+            assertTrue(uploadClosed)
+            assertEquals(archiveSize, uploaded)
+            coroutineScope {
+                launch(Dispatchers.IO) {
+                    try {
+                        val buffer = ByteArray(64 * 1024) { 7 }
+                        repeat(archiveSize / buffer.size) { exportChannel.writeFully(buffer) }
+                    } finally { exportChannel.flushAndClose() }
+                }
+                client.exportData {
+                    object : OutputStream() {
+                        override fun write(byte: Int) = error("expected buffer writes")
+                        override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                            assertEquals(7, buffer[offset].toInt())
+                            assertTrue(length <= 64 * 1024)
+                            downloaded += length
+                        }
+                    }
+                }
+            }
+            assertEquals(archiveSize, downloaded)
+        }
+    }
+
     @Test
     fun originRejectsPathsCredentialsAndInsecureNonLoopback() {
         assertEquals("https://example.org", normalizeOrigin(" HTTPS://EXAMPLE.ORG:443/ "))

@@ -1,6 +1,7 @@
 package moerise
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -34,13 +35,14 @@ func AcquireWriter(directory string) (*flock.Flock, error) {
 }
 
 type Manifest struct {
-	Format      int    `json:"format"`
-	AppVersion  string `json:"app_version"`
-	CreatedAt   string `json:"created_at"`
-	InstanceID  string `json:"instance_id"`
-	User        string `json:"user"`
-	StateSHA256 string `json:"state_sha256"`
-	Projection  string `json:"projection"`
+	Format      int               `json:"format"`
+	AppVersion  string            `json:"app_version"`
+	CreatedAt   string            `json:"created_at"`
+	InstanceID  string            `json:"instance_id"`
+	User        string            `json:"user"`
+	StateSHA256 string            `json:"state_sha256"`
+	Projection  string            `json:"projection"`
+	Attachments map[string]string `json:"attachments"`
 }
 
 func fileHash(path string) (string, error) {
@@ -89,12 +91,13 @@ func verifySnapshot(settings Settings, snapshot string) error {
 		return err
 	}
 	defer db.Close()
-	var address, user string
-	if err := db.QueryRow("SELECT base_url, user_name FROM bindings WHERE instance_id = ?", settings.Memos.InstanceID).Scan(&address, &user); err != nil {
-		return errors.New("backup has no matching Memos binding")
+	var instance, user string
+	if err := db.QueryRow("SELECT instance_id,user_name FROM bindings").Scan(&instance, &user); err != nil {
+		return errors.New("backup has no instance binding")
 	}
-	if address != settings.Memos.BaseURL || user != settings.Memos.User {
-		return errors.New("backup source URL or account differs from the configured binding")
+	if (settings.Memos.InstanceID != "" && instance != settings.Memos.InstanceID) ||
+		(settings.Memos.User != "" && user != settings.Memos.User) {
+		return errors.New("backup belongs to another instance or author")
 	}
 	applied, err := appliedMigrations(db)
 	if err != nil {
@@ -110,11 +113,38 @@ func verifySnapshot(settings Settings, snapshot string) error {
 }
 
 func Backup(settings Settings, output string) (Manifest, error) {
-	var manifest Manifest
+	lock, err := AcquireWriter(settings.StateDir)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer lock.Close()
+	return backupOffline(settings, output)
+}
+
+func backupOffline(settings Settings, output string) (Manifest, error) {
+	if err := settings.loadBinding(); err != nil {
+		return Manifest{}, err
+	}
 	source := filepath.Join(settings.StateDir, "state.sqlite3")
 	if _, err := os.Stat(source); err != nil {
-		return manifest, errors.New("no state database exists")
+		return Manifest{}, errors.New("no state database exists")
 	}
+	db, err := openDB(source, false)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer db.Close()
+	return backupSnapshot(settings, db, output)
+}
+
+func (s *Store) Backup(output string) (Manifest, error) {
+	s.attachmentMu.RLock()
+	defer s.attachmentMu.RUnlock()
+	return backupSnapshot(s.Settings, s.state, output)
+}
+
+func backupSnapshot(settings Settings, db *sql.DB, output string) (Manifest, error) {
+	var manifest Manifest
 	destination, err := filepath.Abs(output)
 	if err != nil {
 		return manifest, err
@@ -131,13 +161,7 @@ func Backup(settings Settings, output string) (Manifest, error) {
 	}
 	defer os.RemoveAll(temp)
 	snapshot := filepath.Join(temp, "state.sqlite3")
-	db, err := openDB(source, false)
-	if err != nil {
-		return manifest, err
-	}
-	_, vacuumErr := db.Exec("VACUUM INTO ?", snapshot)
-	closeErr := db.Close()
-	if err := errors.Join(vacuumErr, closeErr); err != nil {
+	if _, err := db.Exec("VACUUM INTO ?", snapshot); err != nil {
 		return manifest, err
 	}
 	if err := os.Chmod(snapshot, 0600); err != nil {
@@ -150,7 +174,16 @@ func Backup(settings Settings, output string) (Manifest, error) {
 	if err != nil {
 		return manifest, err
 	}
-	manifest = Manifest{1, Version, nowText(), settings.Memos.InstanceID, settings.Memos.User, checksum, "rebuild-from-memos"}
+	attachments, err := snapshotAttachmentHashes(snapshot)
+	if err != nil {
+		return manifest, err
+	}
+	if err := copySnapshotAttachments(settings.StateDir, temp, attachments); err != nil {
+		return manifest, err
+	}
+	manifest = Manifest{Format: 2, AppVersion: Version, CreatedAt: nowText(),
+		InstanceID: settings.Memos.InstanceID, User: settings.Memos.User, StateSHA256: checksum,
+		Projection: "rebuild-from-state", Attachments: attachments}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return manifest, err
@@ -201,6 +234,13 @@ const (
 
 func resetRestoredState(db *sql.DB, full bool) error {
 	query := "BEGIN IMMEDIATE;\n" + restoreCoreResetSQL + "\n"
+	var native bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_sessions')`).Scan(&native); err != nil {
+		return err
+	}
+	if native {
+		query += "DELETE FROM local_sessions;\n"
+	}
 	if full {
 		var compact bool
 		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_logs')`).Scan(&compact); err != nil {
@@ -220,101 +260,36 @@ func resetRestoredState(db *sql.DB, full bool) error {
 	return err
 }
 
-func Restore(settings Settings, source, safety string) error {
-	data, err := os.ReadFile(filepath.Join(source, "manifest.json"))
-	if err != nil {
-		return err
-	}
-	var manifest Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return errors.New("invalid backup manifest")
-	}
-	snapshot := filepath.Join(source, "state.sqlite3")
-	checksum, err := fileHash(snapshot)
-	if err != nil || manifest.Format != 1 || checksum != manifest.StateSHA256 {
-		return errors.New("backup manifest or checksum is invalid")
-	}
-	if manifest.InstanceID != settings.Memos.InstanceID || manifest.User != settings.Memos.User {
-		return errors.New("backup belongs to a different Memos binding")
-	}
-	if err := verifySnapshot(settings, snapshot); err != nil {
-		return err
-	}
-	lock, err := AcquireWriter(settings.StateDir)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	state := filepath.Join(settings.StateDir, "state.sqlite3")
-	if _, err := os.Stat(state); err == nil {
-		if _, err := Backup(settings, safety); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	input, err := os.Open(snapshot)
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	file, err := os.CreateTemp(settings.StateDir, "state.restore-*.sqlite3")
-	if err != nil {
-		return err
-	}
-	temp := file.Name()
-	defer removeDatabase(temp)
-	_, copyErr := io.Copy(file, input)
-	if err := errors.Join(copyErr, file.Sync(), file.Close()); err != nil {
-		return err
-	}
-	db, err := openDB(temp, false)
-	if err != nil {
-		return err
-	}
-	if err := migrate(db, "state"); err != nil {
-		db.Close()
-		return err
-	}
-	updateErr := resetRestoredState(db, true)
-	closeErr := db.Close()
-	if err := errors.Join(updateErr, closeErr); err != nil {
-		return err
-	}
-	if err := checkDatabase(temp); err != nil {
-		return err
-	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if err := os.Remove(state + suffix); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	if err := os.Rename(temp, state); err != nil {
-		return err
-	}
-	return removeDatabase(filepath.Join(settings.IndexDir, "index.sqlite3"))
-}
-
 func RebuildIndex(settings Settings) error {
 	lock, err := AcquireWriter(settings.StateDir)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	state := filepath.Join(settings.StateDir, "state.sqlite3")
-	if _, err := os.Stat(state); err == nil {
-		db, err := openDB(state, false)
-		if err != nil {
-			return err
-		}
-		_, updateErr := db.Exec("UPDATE sync_state SET watermark = NULL, last_full = NULL, source_ok = 0, index_generation = NULL WHERE instance_id = ?", settings.Memos.InstanceID)
-		if err := errors.Join(updateErr, db.Close()); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
+	if err := settings.loadBinding(); err != nil {
 		return err
 	}
-	return removeDatabase(filepath.Join(settings.IndexDir, "index.sqlite3"))
+	state, err := openDBWithOptions(filepath.Join(settings.StateDir, "state.sqlite3"), "FULL", true, false, 1)
+	if err != nil {
+		return err
+	}
+	var mode string
+	modeErr := state.QueryRow(`SELECT mode FROM instance_state WHERE instance_id=?`, settings.Memos.InstanceID).Scan(&mode)
+	if err := errors.Join(modeErr, state.Close()); err != nil {
+		return err
+	}
+	if mode != "ready" {
+		return errors.New("the local state is awaiting Memos migration")
+	}
+	if err := removeDatabase(filepath.Join(settings.IndexDir, "index.sqlite3")); err != nil {
+		return err
+	}
+	store, err := NewStore(settings)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	return store.recoverNativeProjection(context.Background())
 }
 
 const maxAutoMigrationBackups = 5
@@ -515,8 +490,24 @@ func reserveRollbackSafetyCopy(settings Settings, liveState string) (string, err
 	return dest, nil
 }
 
-func Rollback(settings Settings, backup string) (RollbackResult, error) {
+func Rollback(settings Settings, backup, safety string, options ...RestoreOptions) (RollbackResult, error) {
 	var result RollbackResult
+	if backup != "" {
+		info, err := os.Stat(backup)
+		if err != nil {
+			return result, err
+		}
+		if info.IsDir() {
+			if safety == "" {
+				return result, errors.New("rollback of a backup directory requires --safety-backup")
+			}
+			if err := Restore(settings, backup, safety, options...); err != nil {
+				return result, err
+			}
+			return RollbackResult{BackupPath: backup, SafetyPath: safety,
+				MaxSnapshotMigration: "011", CurrentKnownMigration: "011"}, nil
+		}
+	}
 	lock, err := AcquireWriter(settings.StateDir)
 	if err != nil {
 		return result, err
@@ -564,13 +555,26 @@ func Rollback(settings Settings, backup string) (RollbackResult, error) {
 			}
 			_ = curDB.Close()
 		}
-		safetyPath, err := reserveRollbackSafetyCopy(settings, statePath)
-		if err != nil {
-			return result, err
+		if result.MaxCurrentMigration >= "011" {
+			if safety == "" {
+				return result, errors.New("rollback requires --safety-backup to save the native state and attachments")
+			}
+			if _, err := backupOffline(settings, safety); err != nil {
+				return result, err
+			}
+			result.SafetyPath = safety
+		} else {
+			safetyPath, err := reserveRollbackSafetyCopy(settings, statePath)
+			if err != nil {
+				return result, err
+			}
+			result.SafetyPath = safetyPath
 		}
-		result.SafetyPath = safetyPath
 	} else if !os.IsNotExist(statErr) {
 		return result, statErr
+	}
+	if result.MaxSnapshotMigration >= "011" {
+		return result, errors.New("native rollback requires the complete backup directory")
 	}
 	if result.MaxSnapshotMigration < result.CurrentKnownMigration ||
 		(result.MaxCurrentMigration != "" && result.MaxSnapshotMigration < result.MaxCurrentMigration) {
@@ -579,6 +583,8 @@ func Rollback(settings Settings, backup string) (RollbackResult, error) {
 			result.DowngradeVersion = "0.2.0"
 		} else if result.MaxSnapshotMigration == "009" {
 			result.DowngradeVersion = "0.3.0"
+		} else if result.MaxSnapshotMigration == "010" {
+			result.DowngradeVersion = "0.4.0"
 		}
 	}
 

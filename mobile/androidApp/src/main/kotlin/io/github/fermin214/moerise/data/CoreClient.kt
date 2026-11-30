@@ -10,7 +10,10 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.*
+import io.ktor.http.content.OutgoingContent
+import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +27,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicReference
+import java.io.InputStream
+import java.io.OutputStream
 import kotlin.time.TimeSource
 
 
@@ -118,6 +123,115 @@ class CoreClient(
         private set
     suspend fun capabilities(): Capabilities = CoreJson.decodeFromString<Capabilities>(send(HttpMethod.Get, "/capabilities"))
         .also { lastCapabilities = it }
+
+    suspend fun claim(username: String, password: String, token: String) {
+        val body = buildJsonObject {
+            put("username", username)
+            put("password", password)
+            put("setup_token", token)
+        }.toString()
+        send(HttpMethod.Post, "/setup", body)
+    }
+
+    suspend fun changePassword(current: String, next: String) {
+        val body = buildJsonObject { put("current_password", current); put("new_password", next) }.toString()
+        authenticated(HttpMethod.Post, "/account/password", body, null)
+        invalidateSession()
+    }
+
+    suspend fun trash(): List<Note> {
+        val body = authenticated(HttpMethod.Get, "/trash", null, null)
+        return CoreJson.decodeFromString<NotePage>(body).notes
+    }
+
+    suspend fun restoreTrash(name: String) {
+        authenticated(HttpMethod.Post, "/trash/${trashNoteId(name)}/restore", null, null)
+    }
+
+    suspend fun purgeTrash(name: String? = null) {
+        val path = if (name == null) "/trash" else "/trash/${trashNoteId(name)}"
+        authenticated(HttpMethod.Delete, path, null, null)
+    }
+
+    private fun trashNoteId(name: String): String = name.removePrefix("memos/").also {
+        require(name.startsWith("memos/") && it.matches(Regex("[A-Za-z0-9_-]+")))
+    }
+
+    suspend fun previewDataImport(open: () -> InputStream, flomo: Boolean): DataImportReport {
+        val identity = sessionLock.withLock { sessionState.get().identity ?: refreshSession() }
+        val format = if (flomo) "flomo" else "auto"
+        onRequest()
+        val response = client.preparePost("$origin/api/app/v1/import/preview?format=$format") {
+            timeout { requestTimeoutMillis = Long.MAX_VALUE }
+            header(HttpHeaders.Origin, origin)
+            header("X-CSRF-Token", identity.csrfToken)
+            setBody(object : OutgoingContent.WriteChannelContent() {
+                override val contentType = ContentType.Application.OctetStream
+                override suspend fun writeTo(channel: ByteWriteChannel) = withContext(Dispatchers.IO) {
+                    open().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            channel.writeFully(buffer, 0, count)
+                        }
+                    }
+                }
+            })
+        }.execute { checkedTransferReply(it) }
+        return CoreJson.decodeFromString(response)
+    }
+
+    suspend fun finishDataImport(id: String, keepBoth: Boolean, cancel: Boolean = false): DataImportReport? {
+        val identity = sessionLock.withLock { sessionState.get().identity ?: refreshSession() }
+        val action = if (cancel) "cancel" else "commit"
+        val body = buildJsonObject { put("preview_id", id); put("keep_both", keepBoth) }.toString()
+        onRequest()
+        val response = client.preparePost("$origin/api/app/v1/import/$action") {
+            timeout { requestTimeoutMillis = Long.MAX_VALUE }
+            header(HttpHeaders.Origin, origin)
+            header("X-CSRF-Token", identity.csrfToken)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }.execute { checkedTransferReply(it) }
+        return if (cancel) null else CoreJson.decodeFromString<DataImportReport>(response)
+    }
+
+    suspend fun exportData(open: () -> OutputStream) {
+        sessionLock.withLock { sessionState.get().identity ?: refreshSession() }
+        val generation = sessionGeneration
+        onRequest()
+        client.prepareGet("$origin/api/app/v1/export") {
+            timeout { requestTimeoutMillis = Long.MAX_VALUE }
+        }.execute { response ->
+            if (!response.status.isSuccess()) checkedTransferReply(response)
+            val stream = response.bodyAsChannel()
+            withContext(Dispatchers.IO) {
+                open().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        if (!isSessionCurrent(generation)) throw CancellationException("Session changed")
+                        val count = stream.readAvailable(buffer, 0, buffer.size)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun checkedTransferReply(response: io.ktor.client.statement.HttpResponse): String {
+        if (response.status.value == 401) invalidateSession()
+        val text = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            val detail = runCatching { CoreJson.decodeFromString<ErrorEnvelope>(text).error }
+                .getOrElse { ApiError("HTTP_${response.status.value}") }
+            throw CoreException(response.status.value, detail)
+        }
+        return text
+    }
 
     suspend fun login(username: String, password: String): SessionIdentity = sessionLock.withLock {
         val before = sessionState.get()

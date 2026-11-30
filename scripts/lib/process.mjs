@@ -1,11 +1,16 @@
 import { spawn } from 'node:child_process';
 
-export async function runProcess(file, args, { signal, timeout = 180_000, ...options } = {}) {
+export async function runProcess(file, args, { signal, timeout = 180_000, input, onStderr, ...options } = {}) {
   const deadline = AbortSignal.timeout(timeout);
   const cancellation = signal ? AbortSignal.any([signal, deadline]) : deadline;
   cancellation.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { ...options, signal: cancellation, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { ...options, signal: cancellation, windowsHide: true,
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    if (child.stdin) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
     const output = [];
     let bytes = 0;
     let failure;
@@ -21,6 +26,7 @@ export async function runProcess(file, args, { signal, timeout = 180_000, ...opt
           child.kill('SIGTERM');
           forceExit();
         } else if (stream === child.stdout) output.push(chunk);
+        else onStderr?.(chunk);
       });
     }
     child.once('error', error => {

@@ -19,15 +19,10 @@ func (s *Settings) loadEnvironment() error {
 		name   string
 		target any
 	}{
+		{"INSTANCE_ID", &s.InstanceID},
+		{"ATTACHMENT_QUOTA_BYTES", &s.AttachmentQuota},
+		{"MAX_IMPORT_BYTES", &s.MaxImportBytes},
 		{"MEMOS_INSTANCE_ID", &s.Memos.InstanceID},
-		{"MEMOS_BASE_URL", &s.Memos.BaseURL},
-		{"MEMOS_PUBLIC_URL", &s.Memos.PublicURL},
-		{"MEMOS_USER", &s.Memos.User},
-		{"MEMOS_TOKEN", &s.Memos.Token},
-		{"MEMOS_PAGE_SIZE", &s.Memos.PageSize},
-		{"SYNC_POLL_SECONDS", &s.Sync.PollSeconds},
-		{"SYNC_FULL_SECONDS", &s.Sync.FullSeconds},
-		{"SYNC_OVERLAP_SECONDS", &s.Sync.OverlapSeconds},
 		{"WEB_ENABLED", &s.Web.Enabled},
 		{"TELEMETRY_FORWARDING", &s.TelemetryForwarding},
 		{"PUBLIC_ORIGIN", &s.Web.PublicOrigin},
@@ -76,6 +71,8 @@ func (s *Settings) loadEnvironment() error {
 			*target, err = strconv.ParseBool(value)
 		case *int:
 			*target, err = strconv.Atoi(value)
+		case *int64:
+			*target, err = strconv.ParseInt(value, 10, 64)
 		case *[]string:
 			*target = strings.Split(value, ",")
 			for i := range *target {

@@ -22,7 +22,22 @@ data class SessionIdentity(
 @Serializable
 data class Capabilities(@SerialName("login_methods") val loginMethods: List<String>, val notes: String,
     val version: String = "unknown",
-    val telemetry: TelemetryCapability = TelemetryCapability())
+    val telemetry: TelemetryCapability = TelemetryCapability(),
+    @SerialName("setup_required") val setupRequired: Boolean = false)
+
+@Serializable
+data class DataImportConflict(val name: String, val reason: String)
+
+@Serializable
+data class DataImportReport(
+    @SerialName("preview_id") val previewId: String = "",
+    val notes: Int = 0,
+    val attachments: Int = 0,
+    val created: Int = 0,
+    val skipped: Int = 0,
+    val conflicts: List<DataImportConflict> = emptyList(),
+    val warnings: List<String> = emptyList(),
+)
 
 @Serializable data class TelemetryCapability(val schema: Int = 0, val allowed: Boolean = false)
 

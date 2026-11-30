@@ -16,21 +16,39 @@ func (h *harness) withOfflineApp(call func(*moerise.App)) {
 	h.t.Helper()
 	h.stop()
 	defer h.start()
-	lock, err := moerise.AcquireWriter(h.settings.StateDir)
+	app, err := moerise.OpenApp(h.settings)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	defer lock.Close()
-	store, err := moerise.NewStore(h.settings)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	defer store.Close()
-	source := moerise.NewMemosClient(h.settings.Memos)
-	defer source.Close()
-	app := moerise.NewApp(h.settings, store, source)
 	defer app.Close()
 	call(app)
+}
+
+func (h *harness) updateNote(name, key, state string, content *string) {
+	h.t.Helper()
+	h.withOfflineApp(func(app *moerise.App) {
+		note, err := app.Notes.GetLocal(h.t.Context(), name)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if _, err := app.Notes.Update(h.t.Context(), name, key,
+			moerise.UpdateNote{Content: content, State: state, SourceHash: note.SourceHash}); err != nil {
+			h.t.Fatal(err)
+		}
+	})
+}
+
+func (h *harness) deleteNote(name string) {
+	h.t.Helper()
+	h.withOfflineApp(func(app *moerise.App) {
+		note, err := app.Notes.GetLocal(h.t.Context(), name)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if err := app.Notes.Delete(h.t.Context(), name, note.SourceHash); err != nil {
+			h.t.Fatal(err)
+		}
+	})
 }
 
 func businessResult(h *harness, value any, status int, err error, expected int) map[string]any {
@@ -57,19 +75,6 @@ func businessResult(h *harness, value any, status int, err error, expected int) 
 		h.t.Fatal(err)
 	}
 	return result
-}
-
-func (h *harness) enqueueSync(mode string) moerise.Job {
-	h.t.Helper()
-	var job moerise.Job
-	h.withOfflineApp(func(app *moerise.App) {
-		var err error
-		job, err = app.Store.Enqueue(mode, true)
-		if err != nil {
-			h.t.Fatal(err)
-		}
-	})
-	return job
 }
 
 func (h *harness) recordInProcess(key string, input any, expected int) map[string]any {

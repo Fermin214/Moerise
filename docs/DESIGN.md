@@ -6,12 +6,12 @@
 
 ## 一、集成方案与系统拓扑
 
-Moerise 由 **Memos、内嵌 Web 的 Moerise Core** 与独立布局服务组成：
+Moerise 由 **内嵌 Web 的 Moerise Core** 与独立布局服务组成：
 
 ```mermaid
 flowchart LR
     Browser["用户浏览器"] -->|"同源 HTTPS / Cookie"| Core["Moerise Core (内嵌网页与 API)"]
-    Core -->|"官方 Connect / REST API"| Memos["官方 Memos (底座: 5231)"]
+    Core --> State["本地 SQLite 与附件"]
     Core --> State[("state.sqlite3 (业务状态)")]
     Core --> Index[("index.sqlite3 (可重建索引)")]
     Core -->|"后台向量布局"| Layout["私有 Python 布局服务 (8766)"]
@@ -24,7 +24,7 @@ flowchart LR
    - Core 内嵌静态资源与 HTML，直接处理 `/api/app/v1/*`，附件与 SSE 无需经过额外代理。
 2. **多层鉴权凭据隔离**：
    - 浏览器持有 Moerise 颁发的不透明会话 Cookie（`HttpOnly`、`SameSite=Lax`、`Secure`）。
-   - Memos 长期管理员 PAT 仅保存在 Core 服务端，不暴露给前端浏览器。
+   - Core 保存本地密码摘要，浏览器访问只使用会话 Cookie。
    - 外部自动化与 AI 工具通过独立的只读 Bearer Token 访问 Core 的 `/api/ext/v1` 和 `/mcp`。
 3. **原生模块与职责边界**：
    - Web 前端使用原生 JavaScript、HTML 和 CSS，没有第三方运行时依赖。浏览器负责输入、呈现、导航与视口；静态分发、身份、写前作者核验、业务规则和持久状态由 Core 管理。
@@ -35,10 +35,7 @@ flowchart LR
 
 ### 1. 认证与会话生命周期
 
-- **Memos 身份认证适配**：
-  - 用户在 Web 登录页输入 Memos 用户名和密码。
-  - Core 调用 Memos 官方认证协议验证凭据，获取访问令牌与刷新 Cookie，并校验账号是否属于实例绑定的作者。
-  - 校验通过后，Core 在 `state.sqlite3` 中加密记录持久化会话，并通过响应头向浏览器设置会话 Cookie。
+- **本地账号**：首次使用时用部署端令牌认领。登录使用本地用户名和密码，会话由 Core 签发。
 - **Cookie 安全策略**：
   - 生产 HTTPS 环境使用前缀安全 Cookie：`__Host-moerise_session`；本地回环调试使用 `moerise_local_session`。
   - 设置 `HttpOnly` 防止 XSS 窃取，设置 `SameSite=Lax` 防止跨站伪造，设置 `Path=/`。
@@ -51,7 +48,7 @@ flowchart LR
 - **保存防重复**：
   - 创建笔记必须附带客户端生成的 `Idempotency-Key`（UUID 或唯一随机串）。
   - Core 将该幂等键与请求摘要保存在 `state.sqlite3` 中。
-  - 遇到弱网超时或连接中断时，重试复用相同幂等键，避免在 Memos 中产生重复条目。
+  - 遇到弱网超时或连接中断时，重试复用相同幂等键，避免产生重复条目。
 
 ---
 
@@ -82,7 +79,7 @@ flowchart LR
   - 主页和归档使用无盒手卷。折叠区域包含正文、附件和末尾标签，独立落款行不折叠。页面级服务日期驱动落款，零点、前台恢复和服务时区变更只重算已挂载落款，不重挂表单或请求笔记列表。
 - **卡片内即时编辑**：
    - 从卡片的「更多操作」菜单进入编辑，支持 `Ctrl+Enter` 快速保存、`Esc` 取消。
-  - 编辑只修改 Memos 中的正文或标签，创建时间不变，不影响时间线排序。
+  - 编辑保存正文和标签，创建时间不变，不影响时间线排序。
   - 请求层保留会话代次、Cookie、内存 CSRF、超时与取消；CSRF 续取后仅重放一次原请求。编辑与删除携带 `source_hash`，结果不明的写入保持同一幂等键与冻结请求体。
   - 卡片正文、元信息、原生标签和附件共用呈现模块，编辑器继续管理独立草稿。屏外卡片按真实测量值建立尺寸占位，聚焦或编辑时恢复完整布局。
 
@@ -114,13 +111,6 @@ flowchart LR
 
 ```yaml
 services:
-  memos:
-    profiles: [memos, local]
-    image: neosmemo/memos:0.31.0
-    restart: unless-stopped
-    volumes:
-      - memos-data:/var/opt/memos
-
   moerise:
     build: .
     ports:
@@ -131,7 +121,6 @@ services:
       - index-data:/data/index
       - backup-data:/backups
     environment:
-      - MOERISE_MEMOS_BASE_URL=http://memos:5230
       - MOERISE_WEB_ENABLED=true
       - MOERISE_LAYOUT_URL=http://layout:8766
 

@@ -4,6 +4,7 @@ import { setTheme, themePreference } from './theme.js';
 import { createModal } from './modal.js';
 import { privacySettings } from './privacy.js';
 import { snackbar } from './snackbar.js';
+import { openDataDialog, openPasswordDialog, openTrashDialog } from './settings-data.js';
 
 const fields = {
   review: ['count', 'min_age_hours', 'recent_days', 'include_archived'],
@@ -153,8 +154,9 @@ function checksCandidate(snapshot, body, target) {
 }
 
 export function createSettingsPage({ sessionRequest, handleFailure, onSaved = () => {}, onDirtyChange = () => {},
-  confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null }) {
+  confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null, onPasswordChanged = () => {} }) {
   let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
+  let dataDialog;
   let currentTab = 'general', queue = Promise.resolve(), pending = 0, conflict = false, reloading = null, disposed = false;
   let refreshView = () => {};
   let tabs = new Map(), panels = new Map(), summaries = new Map();
@@ -813,6 +815,14 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     row(general, l("外观"), theme);
     const timezone = summary(general, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
     const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
+    const data = el('div', 'settings-data-group');
+    data.append(el('h3', '', l("同步与数据")));
+    general.append(data);
+    const openData = open => {
+      if (dataDialog) return;
+      dataDialog = open({ root, sessionRequest, onClose: () => { dataDialog = null; },
+        onPasswordChanged, onDataChanged: sync, handleFailure });
+    };
     const syncButton = button(l("立即同步"), 'ghost settings-text-action settings-sync', async () => {
       const page = lifecycle;
       syncButton.disabled = true;
@@ -820,9 +830,12 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         if (!page.signal.aborted) syncButton.disabled = false;
       }
     });
-    const synced = statusAction(general, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
+    const synced = statusAction(data, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
     summaries.set(synced, () => lastSync() ? new Date(lastSync()).toLocaleString() : l("尚未同步"));
     window.addEventListener('moerisesync', () => { if (synced.isConnected) setText(synced, summaries.get(synced)()); }, { signal: lifecycle.signal });
+    summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
+    summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
+    summary(general, l("修改密码"), () => '', () => openData(openPasswordDialog));
 
     const search = section('search', l("检索与观星"));
     const embeddingStatus = summary(search, l("向量模型"), () => snapshot.settings.embedding.enabled ?
@@ -960,6 +973,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     },
     destroy() {
       lifecycle?.abort(); reloading = null; stopPoll(); editor?.modal.destroy(); timezonePicker?.destroy(); unbindPrivacy?.();
+      dataDialog?.destroy();
       root?.remove(); root = form = pageError = reload = history = indexText = indexProgress = unbindPrivacy = account = null;
       tabs.clear(); panels.clear(); summaries.clear();
       refreshView = () => {};

@@ -40,7 +40,7 @@ func TestMemosNativeAggregatesScopeCalendarAndSourceChecks(t *testing.T) {
 					}
 					return 200, map[string]any{"stats": []SourceStats{stats}}, nil
 				})
-				service := NewNoteService(settings, testStore(t, settings), source)
+				service := newFixtureNoteService(settings, testStore(t, settings), source)
 				if operation == "tags" {
 					tags, err := service.Tags(t.Context(), state)
 					if err != nil || !reflect.DeepEqual(tags, []TagCount{{"Work", 1}, {"all", 2}}) {
@@ -106,7 +106,7 @@ func TestMemosNativeAggregatesRejectPartialAndChangingStats(t *testing.T) {
 				}
 				return 200, map[string]any{"stats": []SourceStats{stats}}, nil
 			})
-			service := NewNoteService(settings, testStore(t, settings), source)
+			service := newFixtureNoteService(settings, testStore(t, settings), source)
 			tags, err := service.Tags(t.Context(), "NORMAL")
 			if mode == "month" {
 				days, calendarErr := service.Calendar(t.Context(), "NORMAL", "2026-03")
@@ -139,7 +139,7 @@ func TestMemosNativeAggregatesEmpty(t *testing.T) {
 		}
 		return 200, map[string]any{}, nil
 	})
-	service := NewNoteService(settings, testStore(t, settings), source)
+	service := newFixtureNoteService(settings, testStore(t, settings), source)
 	if tags, err := service.Tags(t.Context(), "ARCHIVED"); err != nil || len(tags) != 0 {
 		t.Fatalf("empty native tags: %+v %v", tags, err)
 	}

@@ -137,6 +137,9 @@ func TestFourLiveBotDestinations(t *testing.T) {
 	for _, slot := range slots[:4] {
 		settings.Notifications.Times = append(settings.Notifications.Times, slot.Format("15:04"))
 	}
+	if err := moerise.ConfigureLocalAccount(ctx, settings, "acceptance-owner", "", h.password, false); err != nil {
+		t.Fatal(err)
+	}
 	app, err := moerise.OpenApp(settings)
 	if err != nil {
 		t.Fatal(err)
@@ -157,9 +160,6 @@ func TestFourLiveBotDestinations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := app.Worker.Sync(ctx, moerise.Job{Mode: "full"}); err != nil {
-		t.Fatal(err)
 	}
 	var workers sync.WaitGroup
 	errs := make(chan error, 3)

@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { runProcess } from '../lib/process.mjs';
 import { createFixtureProxy } from './fixture-proxy.mjs';
 import { tuneFixtureConfig, createModelGate, applyModelPolicy, observeFixtureApi } from './fixture-policy.mjs';
-import { createMemosThrottle } from './memos-throttle.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const root = resolve(process.argv[2] || '.local/android/fixture');
@@ -29,7 +28,7 @@ async function readPrivateJson(path) {
 }
 const prior = resume ? await readPrivateJson(resolve(root, 'connection.json')) : null;
 const priorConfig = resume ? await readPrivateJson(resolve(root, 'config.json')) : null;
-const name = priorConfig?.memos.instance_id || `moerise-android-${randomBytes(6).toString('hex')}`;
+const name = priorConfig?.instance_id || `moerise-android-${randomBytes(6).toString('hex')}`;
 assert.match(name, /^moerise-android-[a-f0-9]{12}$/);
 const username = 'android-owner', password = prior?.password || process.env.MOERISE_ANDROID_FIXTURE_PASSWORD || randomBytes(24).toString('hex');
 const corpusPath = process.env.MOERISE_ANDROID_CORPUS;
@@ -59,7 +58,7 @@ if (corpusPath) {
   };
   if (prior?.corpus) assert.deepEqual(corpusMetadata, prior.corpus, 'resume 必须复用相同语料和向量');
 }
-let core, web, model, control, memosProxy, containerStarted = false, layoutStarted = false, layoutOrigin;
+let core, web, model, control, layoutStarted = false, layoutOrigin;
 let dispose = process.env.MOERISE_ANDROID_FIXTURE_DISPOSE_ON_EXIT === '1', lifecycle, ownsInstance = false;
 const layoutName = `${name}-layout`;
 const stop = new AbortController();
@@ -108,11 +107,9 @@ try {
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   ownsInstance = true;
-  const sourcePort = prior ? new URL(prior.sourceOrigin).port : await port();
   const webPort = prior ? prior.webPort || Number(new URL(prior.origin).port) :
     process.env.MOERISE_ANDROID_FIXTURE_PORT ? Number(process.env.MOERISE_ANDROID_FIXTURE_PORT) : await port();
   assert.ok(Number.isInteger(webPort) && webPort > 0 && webPort <= 65535, 'fixture 端口无效');
-  const sourceOrigin = `http://127.0.0.1:${sourcePort}`;
   const origin = prior?.origin || process.env.MOERISE_ANDROID_FIXTURE_ORIGIN || `http://127.0.0.1:${webPort}`;
   const publicUrl = new URL(origin);
   assert.equal(publicUrl.origin, origin, 'fixture 来源只包含协议、主机和端口');
@@ -151,24 +148,6 @@ try {
     });
     model.listen(Number(modelPort), '127.0.0.1'); await once(model, 'listening');
   }
-  if (!resume) await docker(['run', '-d', '--name', name, '--cpus', '0.5', '--memory', '512m',
-    '--mount', 'type=volume,target=/var/opt/memos', '-p', `127.0.0.1:${sourcePort}:5230`,
-    'neosmemo/memos:0.31.0@sha256:24c2707ddd8fbd2ceaa7a61ecab86a53cdcde640b24ce572b73da14b00b5785f']);
-  containerStarted = true;
-  if (resume) await docker(['start', name]);
-  await waitReady(sourceOrigin, '/api/v1/instance/profile');
-  if (!resume) await request(sourceOrigin, '/api/v1/users', { body: { username, password, role: 'ADMIN' } });
-  const login = await request(sourceOrigin, '/api/v1/auth/signin', { body: { passwordCredentials: { username, password } } });
-  const pat = prior?.sourceToken || (await request(sourceOrigin, `/api/v1/${login.user.name}/personalAccessTokens`, {
-    body: { description: 'Android fixture', expiresInDays: 0 }, token: login.accessToken,
-  })).token;
-  const memoSettingPath = '/api/v1/instance/settings/MEMO_RELATED';
-  const memoSetting = await request(sourceOrigin, memoSettingPath, { token: pat });
-  const updatedMemoSetting = await request(sourceOrigin, memoSettingPath, {
-    token: pat, method: 'PATCH',
-    body: { ...memoSetting, memoRelatedSetting: { ...memoSetting.memoRelatedSetting, contentLengthLimit: 65_536 } },
-  });
-  assert.equal(updatedMemoSetting.memoRelatedSetting.contentLengthLimit, 65_536);
   if (stars) {
     const layoutPort = prior ? new URL(prior.layoutOrigin).port : await port();
     const image = process.env.MOERISE_ANDROID_LAYOUT_IMAGE || 'moerise-android-layout:fixture';
@@ -182,32 +161,9 @@ try {
     if (resume) await docker(['start', layoutName]);
     layoutOrigin = `http://127.0.0.1:${layoutPort}`;
     await waitReady(layoutOrigin, '/health');
-    const notes = corpus || Array.from({ length: 32 }, (_, index) => ({
-      content: `Android star group ${index % 4} item ${index} #stars`,
-    }));
-    for (const [index, note] of (resume ? [] : notes).entries()) {
-      await delay(550);
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await request(sourceOrigin, '/api/v1/memos', { body: {
-            content: note.content, visibility: 'PRIVATE',
-          }, token: pat });
-          break;
-        } catch (error) {
-          if (!error.message.includes('429') || attempt >= 5) throw error;
-          await delay(1100 * (attempt + 1));
-        }
-      }
-      if ((index + 1) % 100 === 0) console.log(`已导入 ${index + 1} / ${notes.length} 篇笔记`);
-    }
   }
-  memosProxy = createMemosThrottle(sourceOrigin, stop.signal);
-  memosProxy.listen(prior?.memosProxyOrigin ? Number(new URL(prior.memosProxyOrigin).port) : 0, '127.0.0.1');
-  await once(memosProxy, 'listening');
-  const memosProxyOrigin = `http://127.0.0.1:${memosProxy.address().port}`;
   const config = priorConfig || JSON.parse(await readFile(resolve(repo, 'config.example.json'), 'utf8'));
-  config.memos = { ...config.memos, instance_id: name, base_url: memosProxyOrigin,
-    public_url: sourceOrigin, user: login.user.name, token: pat };
+  config.instance_id = name;
   config.web = { enabled: true, public_origin: origin,
     state_encryption_key: priorConfig?.web.state_encryption_key || randomBytes(32).toString('base64') };
   config.state_dir = resolve(root, 'state'); config.index_dir = resolve(root, 'index');
@@ -224,6 +180,9 @@ try {
   tuneFixtureConfig(config);
   await writeFile(resolve(root, 'config.json'), JSON.stringify(config), { mode: 0o600 });
   const coreEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('MOERISE_')));
+  if (!resume) await runProcess(resolve(root, coreExecutable),
+    ['init-account', '--config', resolve(root, 'config.json'), '--username', username, '--password-stdin'],
+    { cwd: repo, env: coreEnv, input: `${password}\n` });
   const coreLog = resolve(root, 'core.log');
   let coreOrigin;
   for (let attempt = 0; ; attempt++) {
@@ -250,10 +209,32 @@ try {
   }
   core.once('exit', () => stop.abort());
   await applyModelPolicy(coreOrigin, origin, username, password, stars);
+  if (stars && !resume) {
+    const login = await fetch(coreOrigin + '/api/app/v1/session', {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }), signal: stop.signal,
+    });
+    assert.equal(login.status, 200, 'fixture 登录失败');
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const identity = await login.json();
+    const notes = corpus || Array.from({ length: 32 }, (_, index) => ({
+      content: `Android star group ${index % 4} item ${index} #stars`,
+    }));
+    for (const [index, note] of notes.entries()) {
+      const response = await fetch(coreOrigin + '/api/app/v1/notes', {
+        method: 'POST', signal: stop.signal, body: JSON.stringify({ content: note.content }),
+        headers: { Origin: origin, Cookie: cookie, 'X-CSRF-Token': identity.csrf_token,
+          'Content-Type': 'application/json', 'Idempotency-Key': `fixture-note-${index}` },
+      });
+      assert.equal(response.status, 201, 'fixture 笔记写入失败');
+      await response.body.cancel();
+      if ((index + 1) % 100 === 0) console.log(`已导入 ${index + 1} / ${notes.length} 篇笔记`);
+    }
+  }
   web = createFixtureProxy(coreOrigin);
   web.prependListener('request', observeFixtureApi);
   web.listen(webPort, '127.0.0.1'); await once(web, 'listening');
-  const fixture = { origin, webPort, username, password, sourceOrigin, memosProxyOrigin, sourceToken: pat,
+  const fixture = { origin, webPort, username, password,
     ...(corpusMetadata ? { corpus: corpusMetadata } : {}),
     ...(stars ? { stars, layoutContainer: layoutName, layoutOrigin,
       layoutImage: (await docker(['image', 'inspect', '--format', '{{.Id}}',
@@ -288,19 +269,14 @@ try {
   if (control) { control.closeAllConnections(); await new Promise(done => control.close(done)); }
   if (web) { web.closeAllConnections(); await new Promise(done => web.close(done)); }
   if (core?.pid && core.exitCode === null) { core.kill('SIGTERM'); await Promise.race([once(core, 'exit'), delay(5_000)]); if (core.exitCode === null) core.kill('SIGKILL'); }
-  if (memosProxy) { memosProxy.closeAllConnections(); await new Promise(done => memosProxy.close(done)); }
   if (model) { model.closeAllConnections(); await new Promise(done => model.close(done)); }
   if (dispose) {
     const removals = await Promise.allSettled([
       ...(layoutStarted ? [docker(['rm', '-fv', layoutName])] : []),
-      ...(containerStarted ? [docker(['rm', '-fv', name])] : []),
     ]);
     const failures = removals.filter(result => result.status === 'rejected');
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'fixture 容器清理失败');
-    if (!containerStarted && !layoutStarted) {
-      // 没有创建容器时，只清理该启动进程产生的临时配置。
-      for (const entry of ['config.json', 'model-stats.json']) await rm(resolve(root, entry), { force: true });
-    } else {
+    if (ownsInstance) {
       for (const entry of ['config.json', 'connection.json', 'state', 'index', coreExecutable,
         'model-stats.json', 'lifecycle.json', 'instance.json']) await rm(resolve(root, entry), { force: true, recursive: true });
     }

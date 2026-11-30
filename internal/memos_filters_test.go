@@ -68,7 +68,7 @@ func TestMemosFilteredRealProtocol(t *testing.T) {
 	settings.Memos.InstanceID, settings.Memos.PageSize = "isolated-filter-probe", 2
 	client := NewMemosClient(settings.Memos)
 	defer client.Close()
-	service := NewNoteService(settings, testStore(t, settings), client)
+	service := newFixtureNoteService(settings, testStore(t, settings), client)
 	args := NoteList{Query: "needle", Tags: []string{"Work", "Work/Child"}, Date: "2026-03-01", PageSize: 1}
 	names := []string{}
 	for range 5 {

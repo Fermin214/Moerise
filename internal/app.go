@@ -19,7 +19,6 @@ type App struct {
 	startup       startupConfig
 	Store         *Store
 	Source        Source
-	Worker        *SyncService
 	Records       *RecordService
 	Reviews       *ReviewService
 	Search        *SearchService
@@ -28,17 +27,17 @@ type App struct {
 	Notifications *NotificationService
 	Vector        *VectorIndexService
 	Notes         *NoteService
-	Sessions      *SessionService
+	Sessions      legacyClientSessions
+	localSessions *localSessions
 	closers       []func()
 	closeOnce     sync.Once
 	runtimeMu     sync.RWMutex
 }
 
-// NewApp 装配共享服务；传入的 Store 和 Source 由调用方关闭。
-func NewApp(settings Settings, store *Store, source Source) *App {
+func newApp(settings Settings, store *Store, source Source) *App {
 	settings = productSettings(store.Settings).apply(settings)
 	a := &App{startup: startupConfig{Web: settings.Web, Memos: settings.Memos, AccessTokens: settings.AccessTokens},
-		Store: store, Source: source, Worker: NewSyncService(store, source)}
+		Store: store, Source: source}
 	store.runtimeMu = &a.runtimeMu
 	a.Notes = NewNoteService(settings, store, source)
 	a.Records, a.Reviews = NewRecordService(store, source), NewReviewService(store, source)
@@ -55,6 +54,11 @@ func NewApp(settings Settings, store *Store, source Source) *App {
 // OpenApp 负责 serve 使用的写锁、数据库和网络资源。
 func OpenApp(settings Settings) (_ *App, result error) {
 	var err error
+	if err := settings.loadBinding(); err != nil {
+		return nil, err
+	}
+	settings.Memos.PublicURL = ""
+	settings.Memos.Token = ""
 	settings, err = loadPersistedProduct(settings)
 	if err != nil {
 		return nil, err
@@ -80,9 +84,17 @@ func OpenApp(settings Settings) (_ *App, result error) {
 		return nil, err
 	}
 	cleanup = append(cleanup, func() { _ = store.Close() })
-	source := NewMemosClient(settings.Memos)
-	cleanup = append(cleanup, source.Close)
-	a := NewApp(settings, store, source)
+	if err := store.recoverNativeProjection(context.Background()); err != nil {
+		return nil, err
+	}
+	if err := store.collectOrphanAttachments(context.Background()); err != nil {
+		return nil, err
+	}
+	if err := store.resetTransfers(); err != nil {
+		return nil, err
+	}
+	source := nativeSource{store}
+	a := newApp(settings, store, source)
 	cleanup = append(cleanup, a.closers...)
 	settings = store.Settings
 	if settings.Embedding.Enabled {
@@ -94,13 +106,11 @@ func OpenApp(settings Settings) (_ *App, result error) {
 		a.Vector = NewVectorIndexService(store, source, provider)
 	}
 	if settings.Web.Enabled {
-		sessions, err := NewSessionService(store, source)
+		sessions, err := newLocalSessions(store)
 		if err != nil {
 			return nil, err
 		}
-		a.Sessions = sessions
-		a.Worker.onAuthFailure = sessions.EvictAllAndCancel
-		cleanup = append(cleanup, sessions.Close)
+		a.localSessions = sessions
 	}
 	a.closers = cleanup
 	return a, nil
@@ -126,11 +136,24 @@ func (a *App) Run(ctx context.Context, server *http.Server) error {
 	start := func(name string, run func(context.Context) error) {
 		workers.Go(func() { done <- outcome{name, run(workerCtx)} })
 	}
-	start("sync", a.Worker.Run)
-	start("channels", a.RunChannels)
-	start("vector index", a.runVector)
-	start("stars", a.runMap)
-	start("layout health", a.Map.monitorLayout)
+	if _, native := a.Source.(nativeSource); native {
+		mode, err := a.Store.instanceMode(ctx)
+		if err != nil {
+			return err
+		}
+		if mode == "ready" {
+			start("trash cleanup", a.Store.runTrashCleanup)
+			start("channels", a.RunChannels)
+			start("vector index", a.runVector)
+			start("stars", a.runMap)
+			start("layout health", a.Map.monitorLayout)
+		}
+	} else {
+		start("channels", a.RunChannels)
+		start("vector index", a.runVector)
+		start("stars", a.runMap)
+		start("layout health", a.Map.monitorLayout)
+	}
 	go func() { done <- outcome{"HTTP", server.ListenAndServe()} }()
 	var result error
 	select {

@@ -28,11 +28,17 @@ jobs:
         with:
           node-version: "24"
       - run: npm --prefix web run build
-      - name: Run ARM64 Memos acceptance
+      - name: Run ARM64 native and migration acceptance
         if: matrix.arch == 'arm64'
         env:
           CGO_ENABLED: "0"
-        run: go test -tags=integration ./tests -run '^TestMemosAcceptance$' -v -count=1
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/v040"
+          gh release download v0.4.0 --pattern moerise_0.4.0_linux_arm64.tar.gz --dir "$RUNNER_TEMP/v040"
+          tar -xzf "$RUNNER_TEMP/v040/moerise_0.4.0_linux_arm64.tar.gz" -C "$RUNNER_TEMP/v040"
+          MOERISE_V040_BINARY="$RUNNER_TEMP/v040/moerise_0.4.0_linux_arm64/moerise" \
+            go test -tags=integration ./tests -run '^Test(NativeStorage|UpgradeV040Rollback)Acceptance$' -v -count=1
       - name: Build and package Core with Web
         env:
           RELEASE_ARCH: ${{ matrix.arch }}
@@ -60,7 +66,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: bash scripts/release/build-images.sh "$(cat "build/version-$ARCH.txt")"
-      - name: Check bundled and external Compose deployments
+      - name: Check native Compose deployment
         if: matrix.arch == 'amd64'
         env:
           MOERISE_PLAYWRIGHT_MODULE: ${{ github.workspace }}/web/node_modules/playwright/index.mjs
@@ -71,11 +77,6 @@ jobs:
           docker tag moerise-ci-core ghcr.io/fermin214/moerise:ci-compose
           docker tag moerise-ci-layout ghcr.io/fermin214/moerise-layout:ci-compose
           node scripts/acceptance/check-compose.mjs --skip-build --browser
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: failure()
-        with:
-          name: compose-${{ matrix.arch }}
-          path: .local/compose-acceptance-*/
       - name: Store the verified images and record their digests
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash

@@ -40,7 +40,7 @@ func clientSearchFixture(t *testing.T) (*SearchService, *NoteService, map[string
 	}
 	finishIndex(t, index)
 	provider := &clientSearchEmbedding{dimensions: store.Settings.Embedding.Dimensions}
-	return NewSearchService(store, index.Source, provider), NewNoteService(store.Settings, store, index.Source), memos, provider
+	return NewSearchService(store, index.Source, provider), newFixtureNoteService(store.Settings, store, index.Source), memos, provider
 }
 
 func TestClientSearchPagesKeepRankFiltersAndDoNotRepeatModel(t *testing.T) {

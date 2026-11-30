@@ -82,16 +82,14 @@ GET 与只读 POST `/search` 遇到复用连接的 EOF 时，
 
 服务来源、实例 ID 和作者资源名共同组成账号隔离键。恢复会话时重新读取身份，身份变化要求登录；非 GET/HEAD 操作携带 Origin 和 CSRF，CSRF 校验失败时仅刷新一次。退出先清除本机身份，再尝试撤销服务端会话；旧响应不能覆盖新登录的 Cookie。
 
-真实服务检查需要 Go 1.27、Node.js 24 及 Docker。Core 观星契约基线为 `062185f`，Memos 固定为 `0.31.0` 及脚本中的镜像摘要。执行：
+真实服务检查需要 Go 1.27 和 Node.js 24。观星夹具运行私有布局服务。执行：
 
 ```bash
 scripts/android/live-check.sh
 ```
 
-脚本构建独立 Core，启动受 CPU 和内存限制的 Memos 容器和内嵌 Web 服务，使用虚构账号检查登录、重开会话、同键创建、实时读回、删除与注销。观星夹具使用本机隔离 Embedding 模型。测试结束清理容器、来源数据和临时凭据。非敏感日志留在 `.local/android/live-*/`。Linux JVM 检查使用与 Android 相同的 OkHttp 引擎。
+脚本启动独立 Core，使用本地账号验证登录、重开会话、同键创建、读回、删除与注销。观星夹具使用本机隔离 Embedding 模型。Linux JVM 检查使用与 Android 相同的 OkHttp 引擎。
 
-隔离实例通过 Memos 官方 API 将 `contentLengthLimit` 设为 65,536，用于覆盖 Core 的
-64 KiB 内容上限。真实服务的笔记长度还受其 Memos 实例配置约束。
 
 一次性设备联调使用以下命令启动隔离服务：
 
@@ -104,7 +102,7 @@ MOERISE_ANDROID_FIXTURE_DISPOSE_ON_EXIT=1 scripts/android/start-fixture.sh
 复用已有观星语料时，设置
 `MOERISE_ANDROID_CORPUS` 为笔记 JSON 数组路径、`MOERISE_ANDROID_VECTORS` 为按相同行序排列的
 Float32 小端向量文件、`MOERISE_ANDROID_DIMENSIONS` 为向量维度（默认 1024）。
-脚本通过 Memos 官方 API 导入正文，向量服务直接返回已有数据，Core 生成真实索引与 UMAP
+脚本通过客户端接口写入正文，向量服务直接返回已有数据，Core 生成真实索引与 UMAP
 快照；运行环境需要 `moerise-android-layout:fixture` 镜像。连接档案记录语料数量、维度和
 两份输入的 SHA-256。`MOERISE_ANDROID_LAYOUT_IMAGE` 可指定布局镜像，
 `MOERISE_ANDROID_FIXTURE_PORT` 指定 Web 端口，`MOERISE_ANDROID_WEB_DIST` 指定 Web 构建目录。
@@ -248,7 +246,7 @@ scripts/android/benchmark.sh profile
 scripts/android/benchmark.sh run
 ```
 
-脚本构建 APK 后通过 `benchmark-device.py` 执行带安装日志的 `adb install -r -t` 和 instrumentation，清空性能包的数据，通过真实 Core/Memos 准备后端固定数据集 100 篇笔记。
+脚本构建 APK 后通过 `benchmark-device.py` 执行带安装日志的 `adb install -r -t` 和 instrumentation，清空性能包的数据，通过独立 Core 准备后端固定数据集 100 篇笔记。
 启动首屏实际缓存 20 篇，其中包含一篇 64 KiB 长文及其 10 个附件元数据；
 登录和首屏缓存准备在计时区间外完成，之后测量冷启动与后台返回。
 100 条本机快照的长列表场景通过额外分页加载检查。

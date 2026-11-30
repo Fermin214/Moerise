@@ -42,6 +42,9 @@ type Store struct {
 	vectorWake       chan struct{}
 	mapWake          chan struct{}
 	projectionBump   atomic.Int64
+	noteMu           sync.Mutex
+	attachmentMu     sync.RWMutex
+	projectionDirty  atomic.Bool
 }
 
 func (s *Store) indexReader() *sql.DB {
@@ -209,6 +212,15 @@ func transactionContext(ctx context.Context, db *sql.DB, action func(*sql.Tx) er
 }
 
 func NewStore(settings Settings) (*Store, error) {
+	if err := settings.loadBinding(); err != nil {
+		return nil, err
+	}
+	if settings.Memos.InstanceID == "" {
+		settings.Memos.InstanceID = newID()
+	}
+	if settings.Memos.User == "" {
+		settings.Memos.User = "users/" + newID()
+	}
 	for _, directory := range []string{settings.StateDir, settings.IndexDir} {
 		if err := os.MkdirAll(directory, 0700); err != nil {
 			return nil, err
@@ -306,6 +318,9 @@ func (s *Store) bind() error {
 			return errors.New("source binding changed; use a new instance_id and data directories")
 		}
 		if _, err := tx.Exec("INSERT OR IGNORE INTO bindings VALUES (?, ?, ?, ?)", instance, s.Settings.Memos.BaseURL, user, nowText()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO instance_state(instance_id,mode,updated_at) VALUES (?,'ready',?)`, instance, nowText()); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("INSERT OR IGNORE INTO sync_state (instance_id, updated_at) VALUES (?, ?)", instance, nowText()); err != nil {
