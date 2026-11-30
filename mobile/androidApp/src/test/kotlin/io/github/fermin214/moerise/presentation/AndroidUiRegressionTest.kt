@@ -1862,7 +1862,8 @@ class AndroidUiRegressionTest {
             }
             compose.waitUntil(10_000) { rendered.isDisplayed() }
             assertEquals(LightMoerisePalette.Accent, tagInk())
-            compose.onNodeWithTag("compose_capsule").performClick()
+            waitForMainCondition("the cached draft is ready for writing") { mobile.restoredEditors.value == account }
+            compose.onNodeWithTag("compose_capsule").assertIsEnabled().performClick()
             val editor = compose.onNodeWithTag("quick_editor")
             compose.waitUntil(10_000) { editor.isDisplayed() }
             editor.performTextReplacement("草稿 #tag")
