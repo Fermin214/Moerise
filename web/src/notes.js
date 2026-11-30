@@ -11,6 +11,12 @@ export function validNote(note) {
     ['NORMAL', 'ARCHIVED'].includes(note.state) && typeof note.source_hash === 'string' && !!note.source_hash;
 }
 
+export function resizeWritingField(field) {
+  if (CSS.supports('field-sizing', 'content') || !field.getClientRects().length) return;
+  field.style.blockSize = '0px';
+  field.style.blockSize = `${field.scrollHeight}px`;
+}
+
 export function compareNotes(a, b) {
   return Date.parse(b.create_time) - Date.parse(a.create_time) || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
 }
@@ -156,7 +162,7 @@ function foldBody(card, body, expandedNotes) {
   return [preview, toggle];
 }
 
-export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, href, onTag, actions, pending, expandedNotes }) {
+export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, href, onTag, actions, expandedNotes }) {
   const card = el('article', `card${detail ? ' note' : ''}`);
   card.dataset.name = note.name;
   card.dataset.sourceHash = note.source_hash;
@@ -178,7 +184,8 @@ export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, h
     for (const command of commands) {
       const [label, action, cls] = command;
       const control = button(label, `mi ${cls}`, action);
-      control.disabled = command !== copy && pending; menu.append(control);
+      if (command !== copy) control.dataset.noteMutation = '';
+      menu.append(control);
     }
     wrap.append(more, menu); colophon.append(wrap);
     bindMenu(more, menu);
@@ -200,7 +207,8 @@ export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, h
     for (const command of commands) {
       const [label, action, cls] = command;
       const control = button(label, `ghost ${cls}`, action);
-      control.disabled = command !== copy && pending; bar.append(control);
+      if (command !== copy) control.dataset.noteMutation = '';
+      bar.append(control);
     }
     card.append(bar);
   }

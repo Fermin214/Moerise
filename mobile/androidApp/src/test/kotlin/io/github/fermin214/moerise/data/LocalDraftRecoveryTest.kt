@@ -101,6 +101,51 @@ class LocalDraftRecoveryTest {
     }
 
     @Test
+    fun switchingAccountsWaitsForThePreviousSettingsSnapshotToBeDeleted() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-switch-settings").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val cleanupStarted = CompletableDeferred<Unit>()
+        val releaseCleanup = CompletableDeferred<Unit>()
+        val server = MockWebServer().apply {
+            enqueue(MockResponse().setBody(sessionIdentity))
+            enqueue(MockResponse().setBody("""{"login_methods":["password"],"notes":"ready"}"""))
+            enqueue(MockResponse().setBody(sessionIdentity.replace("users/owner", "users/other")))
+            start()
+        }
+        val origin = server.url("/").toString().removeSuffix("/")
+        val key = "$origin\u0000instance\u0000users/owner"
+        val other = "$origin\u0000instance\u0000users/other"
+        val session = SessionController(selectedConnection(origin), true, scope, removalRepository = { repo })
+        try {
+            repo.putCachedSnapshot(key, "settings", "{}")
+            repo.putCachedSnapshot(other, "settings", "{}")
+            withTimeout(5_000) { session.state.first { it.connected } }
+            val delete = session.clearSettingsSnapshot
+            session.clearSettingsSnapshot = { account ->
+                assertEquals(key, account)
+                cleanupStarted.complete(Unit)
+                releaseCleanup.await()
+                delete(account)
+            }
+            session.login(origin, "other", "test-password")
+            withTimeout(5_000) { cleanupStarted.await() }
+            assertTrue(session.state.value.busy)
+            assertEquals(key, session.state.value.profile?.accountKey)
+            assertNotNull(repo.readCachedSnapshot(key, "settings"))
+            releaseCleanup.complete(Unit)
+            withTimeout(5_000) { session.state.first { it.connected && it.profile?.accountKey == other } }
+            assertNull(repo.readCachedSnapshot(key, "settings"))
+            assertNotNull(repo.readCachedSnapshot(other, "settings"))
+        } finally {
+            releaseCleanup.complete(Unit)
+            session.close(); scope.coroutineContext[Job]!!.cancelAndJoin()
+            server.shutdown(); db.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun cancellingTheFirstFrameWaitAllowsTheNextSessionCheck() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-cancel-first-frame").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
@@ -477,6 +522,7 @@ class LocalDraftRecoveryTest {
                 assertTrue(repo.hasPendingLogout(key))
                 assertNull(db.dao().draft("draft"))
                 assertTrue(cache.exists())
+                repo.putCachedSnapshot(key, "settings", "{}")
                 db.close()
 
                 db = testDatabase(path)
@@ -507,6 +553,7 @@ class LocalDraftRecoveryTest {
                 assertEquals("keep", SessionCookies(otherOrigin, secrets).get(otherUrl).single().value)
                 assertFalse(cache.exists())
                 assertFalse(reopened.hasPendingLogout(key))
+                assertNull(reopened.readCachedSnapshot(key, "settings"))
                 assertNotNull(db.dao().draft("other"))
                 reopened.resumeAttachmentRemovals()
                 for (item in staged) assertFalse(folder.resolve("files").resolve(item.id).exists())
@@ -589,6 +636,8 @@ class LocalDraftRecoveryTest {
                 attachmentsJson = CoreJson.encodeToString(AttachmentEdits(listOf(otherFile)))))
             db.dao().putWrite(PendingWriteEntity("write", queued.id, key, "idempotency", "POST", "/notes", "{}", 1))
             repository.putSnapshot(SnapshotEntity(key, "home", "{}", 1))
+            repository.putCachedSnapshot(key, "settings", "{}")
+            repository.putCachedSnapshot(other, "settings", "{}")
             cache.writeText("protected")
 
             val mobile = withContext(dispatcher) {
@@ -609,6 +658,8 @@ class LocalDraftRecoveryTest {
             }
             signedOut()
             assertFalse(cache.exists())
+            assertNull(repository.readCachedSnapshot(key, "settings"))
+            assertNotNull(repository.readCachedSnapshot(other, "settings"))
             assertEquals("未提交草稿", db.dao().homeDraft(key)?.content)
             assertEquals("write", repository.queuedWrites(key).single().id)
             assertNotNull(db.dao().snapshot(key, "home"))

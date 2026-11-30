@@ -308,7 +308,7 @@ test('workspace proportions adapt to desktop widths and switch navigation when c
       overflow: document.documentElement.scrollWidth > innerWidth,
     }));
     assert.equal(geometry.overflow, false);
-    assert.ok(Math.abs(geometry.sidebar - Math.max(256, Math.min(320, width * 0.14))) < 1);
+    assert.equal(geometry.sidebar, 256);
     assert.ok(geometry.map.width > (width - geometry.sidebar) * 0.85);
     assert.ok(geometry.map.height > 800);
   }

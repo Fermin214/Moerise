@@ -19,11 +19,35 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 internal val paperFormSpacing = 22.dp
+
+@Composable
+internal fun PaperPasswordField(
+    value: String, onChange: (String) -> Unit, label: String, tag: String, enabled: Boolean, strings: Strings,
+    placeholder: String = "", onlyWhenFilled: Boolean = false, visibilityTag: String = "${tag}_visibility",
+    onSubmit: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null,
+) {
+    var visible by remember(tag, enabled, value.isEmpty()) { mutableStateOf(false) }
+    PaperTextField(value, onChange, label, tag, enabled, placeholder = placeholder,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        onSubmit = onSubmit, trailing = {
+            if (!onlyWhenFilled || value.isNotEmpty() || trailing != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!onlyWhenFilled || value.isNotEmpty()) {
+                    LightIconButton(if (visible) WebIcon.EyeOff else WebIcon.Eye,
+                        if (visible) strings.text("隐藏密码", "Hide password") else strings.text("显示密码", "Show password"),
+                        { visible = !visible }, Modifier.testTag(visibilityTag), enabled = enabled)
+                }
+                trailing?.invoke()
+            }
+        })
+}
 
 @Composable
 internal fun PaperFormField(

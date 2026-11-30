@@ -124,6 +124,7 @@ type rollbackNoteState struct {
 	note           storedNote
 	initialHash    string
 	historicalHash string
+	rolledBackFrom int64
 }
 
 func (s *Store) rollbackSnapshots(ctx context.Context, tx *sql.Tx, input rollbackNotesRequest) ([]revisionSnapshot, error) {
@@ -255,13 +256,20 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 			if err := s.recordNoteRevision(ctx, tx, revision, note); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE note_revisions SET rolled_back_at=? WHERE id=?`, nowText(), snapshot.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE note_revisions SET rolled_back_at=?
+				WHERE instance_id=? AND user_name=? AND memo_name=? AND id>=? AND actor_kind='mcp' AND rolled_back_at IS NULL`,
+				nowText(), s.Settings.Memos.InstanceID, s.Settings.Memos.User, snapshot.Name, snapshot.ID); err != nil {
 				return err
 			}
 			state.note, state.historicalHash = note, snapshot.SourceHash
+			state.rolledBackFrom = snapshot.ID
 			changed[snapshot.Name] = state
 			result.RolledBack = append(result.RolledBack, item)
 		}
+		result.SkippedModified = slices.DeleteFunc(result.SkippedModified, func(item rollbackNoteResult) bool {
+			state, ok := changed[item.Name]
+			return ok && item.ID >= state.rolledBackFrom
+		})
 		return nil
 	})
 	if err != nil || len(changed) == 0 {

@@ -2,6 +2,7 @@ import { el, button } from './dom.js';
 import { l, setText } from './i18n.js';
 import { createModal } from './modal.js';
 import { errorMessage } from './errors.js';
+import { passwordVisibility } from './forms.js';
 
 const ghost = 'ghost settings-text-action';
 const warnings = {
@@ -45,6 +46,7 @@ function passwordField(id, name, title, autocomplete) {
   input.id = id; input.name = name; input.type = 'password'; input.autocomplete = autocomplete;
   input.required = true;
   field.append(label, input);
+  passwordVisibility(input);
   return field;
 }
 
@@ -54,7 +56,7 @@ export function openPasswordDialog(options) {
   const form = el('form', 'paper-form-stack');
   form.method = 'post'; form.action = '/api/app/v1/account/password';
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
-  const save = el('button', '', l("修改密码")); save.type = 'submit';
+  const save = el('button', 'save', l("修改密码")); save.type = 'submit';
   actions.append(close, save);
   form.append(passwordField('account-current-password', 'current_password', l("当前密码"), 'current-password'),
     passwordField('account-new-password', 'new_password', l("新密码"), 'new-password'), actions);
@@ -87,7 +89,7 @@ export function openDataDialog(options) {
   const file = el('input'); file.id = 'notes-import-file'; file.name = 'archive'; file.type = 'file';
   file.accept = '.zip,.html,application/zip,text/html'; file.required = true;
   field.append(label, file);
-  const preview = el('button', '', l("预览导入")); preview.type = 'submit';
+  const preview = el('button', 'save', l("预览导入")); preview.type = 'submit';
   const details = el('div', 'paper-form-stack'); details.hidden = true;
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   actions.append(close, preview);
@@ -106,7 +108,7 @@ export function openDataDialog(options) {
       const keep = el('input'); keep.type = 'checkbox'; keep.id = 'import-keep-both'; keep.name = 'keep_both';
       const keepLabel = el('label', 'settings-inline-actions');
       keepLabel.append(keep, el('span', '', l("将不同内容另存为新笔记")));
-      const confirm = button(l("确认导入"), '', async () => {
+      const confirm = button(l("确认导入"), 'save', async () => {
         confirm.disabled = true; committing = true; error.hidden = true;
         try {
           const report = await request('/import/commit', { method: 'POST',
@@ -163,7 +165,7 @@ export function openTrashDialog(options) {
     }
     for (const note of result.notes) {
       const path = '/trash/' + encodeURIComponent(note.name.split('/').at(-1));
-      const line = el('div', 'row settings-row');
+      const line = el('div', 'settings-trash-row');
       const controls = el('div', 'settings-inline-actions');
       controls.append(button(l("恢复"), ghost, () => change(path + '/restore', 'POST')),
         button(l("永久删除"), 'ghost settings-danger', () => confirm(l("永久删除这条笔记？"), () => change(path, 'DELETE'))));

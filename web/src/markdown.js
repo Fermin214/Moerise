@@ -65,6 +65,7 @@ const protectedText = /\\[^\n]|(?:(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\
 const fenced = /^ {0,3}(`{3,}|~{3,})/;
 const protectedLine = /^(?: {4}|\t| {0,3}(?:#{1,6}(?:\s|$)|\[[^\]]+]:))/;
 const paragraphBoundary = /^(?:#{1,6}\s|>| {0,3}`{3}| {0,3}~{3}|\s*[-+*]\s|\s*\d+\.\s)/;
+const listItem = /^\s*(?:([-+*])|(\d{1,9})\.)\s+(.+)$/;
 
 function fenceMarker(line) {
   const match = fenced.exec(line);
@@ -439,14 +440,21 @@ export function renderMarkdown(text, note, { onTag, renderedTags = new Set() } =
     }
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     const quote = /^>\s?(.*)$/.exec(line);
-    const item = /^\s*(?:([-+*])|\d+\.)\s+(.+)$/.exec(line);
+    const item = listItem.exec(line);
     if (item) {
       const list = document.createElement(item[1] ? 'ul' : 'ol');
+      let ordinal = Number(item[2]);
+      if (!item[1]) list.start = ordinal;
       while (i < lines.length) {
-        const next = /^\s*(?:([-+*])|\d+\.)\s+(.+)$/.exec(lines[i]);
+        const next = listItem.exec(lines[i]);
         if (!next || !!next[1] !== !!item[1]) break;
         const li = document.createElement('li');
-        inline(li, next[2], attachments, inlineSpans(next[2], tags), onTag, renderedTags);
+        if (!next[1]) {
+          const value = Number(next[2]);
+          if (value !== ordinal) li.value = value;
+          ordinal = value + 1;
+        }
+        inline(li, next[3], attachments, inlineSpans(next[3], tags), onTag, renderedTags);
         list.append(li);
         i++;
       }

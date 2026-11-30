@@ -190,6 +190,8 @@ interface LocalDao {
     @Query("SELECT * FROM cached_snapshots WHERE accountKey = :key AND kind = :kind")
     suspend fun cachedSnapshot(key: String, kind: String): CachedSnapshotEntity?
     @Query("DELETE FROM cached_snapshots WHERE accountKey = :key") suspend fun deleteCachedSnapshots(key: String)
+    @Query("DELETE FROM cached_snapshots WHERE accountKey = :key AND kind = :kind")
+    suspend fun deleteCachedSnapshot(key: String, kind: String)
 }
 
 @Database(

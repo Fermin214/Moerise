@@ -91,7 +91,7 @@ func (s *Store) createAPIToken(ctx context.Context, input createAPITokenRequest)
 func (s *Store) listAPITokens(ctx context.Context) (apiTokenList, error) {
 	result := apiTokenList{Tokens: []apiToken{}}
 	rows, err := s.state.QueryContext(ctx, `SELECT id,name,scopes_json,created_at,last_used_at,revoked_at
-		FROM api_tokens ORDER BY created_at DESC,id DESC`)
+		FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC,id DESC`)
 	if err != nil {
 		return result, err
 	}

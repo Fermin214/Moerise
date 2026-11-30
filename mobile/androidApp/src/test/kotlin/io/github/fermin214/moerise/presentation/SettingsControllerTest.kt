@@ -7,12 +7,15 @@ import org.robolectric.annotation.Config
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.data.CoreJson
 import io.github.fermin214.moerise.data.MemorySecrets
+import io.github.fermin214.moerise.data.NoteRepository
 import io.github.fermin214.moerise.data.SessionCookies
+import io.github.fermin214.moerise.data.testDatabase
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.nio.file.Files
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -155,7 +158,7 @@ class SettingsControllerTest {
                 if (SettingsForm.version(after) == 4L) committed.complete(Unit)
             })
             controller.load()
-            withTimeout(5_000) { controller.state.first { it.snapshot != null && !it.loading } }
+            withTimeout(5_000) { controller.state.first { it.ready } }
             controller.saveAtomic("stargazing.enabled", "false")
             withTimeout(5_000) { first.await() }
             controller.saveAtomic("notifications.enabled", "false")
@@ -165,11 +168,97 @@ class SettingsControllerTest {
             val patch = withTimeout(5_000) { disabled.await().also { committed.await() } }
             assertEquals("""{"version":3,"settings":{"notifications":{"enabled":false}},"secrets":{}}""", patch.toString())
             controller.load()
-            val reopened = withTimeout(5_000) { controller.state.first { !it.loading && it.snapshot != null } }
+            val reopened = withTimeout(5_000) { controller.state.first { it.ready } }
             assertEquals("false", reopened.values["notifications.enabled"])
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close()
+        }
+    }
+
+    @Test
+    fun settingsReentryAndColdStartPresentAccountSnapshotDuringRefresh() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-settings-cache").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(database)
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val reads = AtomicInteger()
+        val writes = AtomicInteger()
+        val refreshing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val link = "https://t.me/fixture_bot?start=private-binding"
+        val payload = settingsPayload().replace("\"channel_status\":{}",
+            """"channel_status":{"telegram":{"state":"configured","link":"$link"}}""")
+        val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/app/v1/session" -> respond(identity)
+                "/api/app/v1/settings" -> {
+                    if (request.method == HttpMethod.Patch) {
+                        writes.incrementAndGet()
+                        respond(payload.replace("\"version\":2", "\"version\":4"))
+                    } else if (reads.incrementAndGet() == 1) {
+                        respond(payload)
+                    } else {
+                        refreshing.complete(Unit); release.await()
+                        respond(payload.replace("\"version\":2", "\"version\":3").replace("Asia/Shanghai", "America/Chicago"))
+                    }
+                }
+                else -> error(request.url.encodedPath)
+            }
+        })
+        var owner = key
+        fun controller() = SettingsController({ core }, { owner }, scope, repository = { repo })
+        try {
+            val settings = controller()
+            withContext(dispatcher) { settings.prefetch(); settings.load() }
+            val cached = assertNotNull(repo.readCachedSnapshot(key, "settings"))
+            assertFalse(cached.body.contains("private-binding"))
+            assertFalse(cached.body.contains("\"link\""))
+            withTimeout(5_000) { refreshing.await() }
+            assertFalse(settings.state.value.loading)
+            assertFalse(settings.state.value.ready)
+            assertEquals(2L, SettingsForm.version(settings.state.value.snapshot!!))
+            withContext(dispatcher) {
+                settings.leave()
+                settings.load()
+                assertEquals("Asia/Shanghai", settings.state.value.values["timezone"])
+                settings.clear()
+            }
+            repo.putCachedSnapshot(key, "settings", payload)
+            val restarted = controller()
+            withContext(dispatcher) { restarted.load() }
+            withTimeout(5_000) { restarted.state.first { it.snapshot != null } }
+            assertFalse(restarted.state.value.loading)
+            assertFalse(restarted.state.value.ready)
+            assertEquals("Asia/Shanghai", restarted.state.value.values["timezone"])
+            assertFalse(restarted.state.value.snapshot.toString().contains("private-binding"))
+            assertFalse(assertNotNull(repo.readCachedSnapshot(key, "settings")).body.contains("private-binding"))
+            withContext(dispatcher) {
+                restarted.saveAtomic("timezone", "UTC")
+                restarted.change("timezone", "UTC")
+                restarted.save()
+                assertTrue(restarted.state.value.atomicValues.isEmpty())
+                assertFalse(restarted.dirty())
+            }
+            release.complete(Unit)
+            val refreshed = withTimeout(5_000) { restarted.state.first { it.ready } }
+            assertEquals("America/Chicago", refreshed.values["timezone"])
+            assertEquals(3L, SettingsForm.version(refreshed.snapshot!!))
+            assertTrue(refreshed.snapshot.toString().contains(link))
+            assertEquals(0, writes.get())
+            withContext(dispatcher) {
+                restarted.clearCachedSnapshot(key)
+                assertNull(restarted.state.value.snapshot)
+                owner = "https://notes.example\u0000two\u0000users/another"
+                restarted.load()
+                assertNull(restarted.state.value.snapshot)
+            }
+            assertNull(repo.readCachedSnapshot(key, "settings"))
+        } finally {
+            release.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close(); dispatcher.close(); database.close(); folder.deleteRecursively()
         }
     }
 

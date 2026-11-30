@@ -29,6 +29,14 @@ function elements(node, tag) {
   return [...(node.tag === tag ? [node] : []), ...node.children.flatMap(child => elements(child, tag))];
 }
 
+test('ordered lists keep their source numbers across paragraphs and explicit jumps', () => {
+  const result = renderMarkdown('1. 第一项\n说明一\n2. 第二项\n说明二\n3. 第三项\n7. 跳号\n8. 下一项');
+  assert.deepEqual(result.children.map(node => node.tag), ['ol', 'p', 'ol', 'p', 'ol']);
+  const lists = elements(result, 'ol');
+  assert.deepEqual(lists.map(list => list.start), [1, 2, 3]);
+  assert.deepEqual(lists[2].children.map(item => item.value), [undefined, 7, undefined]);
+});
+
 const shared = JSON.parse(readFileSync(new URL('../../mobile/core/markdown/src/test/resources/note-presentation.json', import.meta.url)));
 for (const sample of shared) test(`shared reading contract: ${sample.name}`, () => {
   const renderedTags = new Set();

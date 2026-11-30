@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import com.mikepenz.markdown.annotator.DefaultAnnotatorSettings
 import com.mikepenz.markdown.annotator.buildMarkdownAnnotatedString
+import com.mikepenz.markdown.compose.LocalOrderedListHandler
 import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.MarkdownParagraph
 import com.mikepenz.markdown.m3.Markdown
@@ -114,6 +115,10 @@ fun managedAttachment(note: Note?, link: String): JsonObject? {
 }
 
 private val referenceDefRegex = Regex("""^\s{0,3}\[[^\]\n]+\]:""", RegexOption.MULTILINE)
+private val noteListMarkers = BulletHandler { _, marker, index, start, _ ->
+    val ordinal = marker?.trimStart()?.takeWhile { it in '0'..'9' }?.toString()?.toIntOrNull() ?: start + index
+    "$ordinal."
+}
 
 private fun inlineAttachmentId(item: JsonObject) = "moerise-attachment:${item["name"]?.jsonPrimitive?.content}"
 
@@ -305,7 +310,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                 val link = image?.findChildOfTypeRecursive(MarkdownElementTypes.LINK_DESTINATION)?.getUnescapedTextInNode(model.content)
                 val item = link?.let { managedAttachment(parent, it) }
                 if (item?.isImageAttachment() == true && parent != null && client != null) {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopStart) {
                         ProtectedAttachmentImage(parent, item, client, latestStrings)
                     }
                 } else MarkdownParagraph(model.content, model.node, style = model.typography.paragraph)
@@ -316,7 +321,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                 val client = latestCore
                 val item = link?.let { managedAttachment(parent, it) }
                 if (item != null && parent != null && client != null) {
-                    if (item.isImageAttachment()) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (item.isImageAttachment()) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopStart) {
                         ProtectedAttachmentImage(parent, item, client, latestStrings)
                     }
                     else OpenAttachmentButton(parent, item, client, latestStrings)
@@ -331,7 +336,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     }
     val retainedBlocks = remember(originalContent, defBlocks) { mutableMapOf<String, MdState.Success>() }
     var retainedTail by remember(originalContent) { mutableStateOf<MdState.Success?>(null) }
-    CompositionLocalProvider(LocalUriHandler provides safeUri) {
+    CompositionLocalProvider(LocalUriHandler provides safeUri, LocalOrderedListHandler provides noteListMarkers) {
         Column(modifier.then(if (attachments.isEmpty()) Modifier else Modifier.onSizeChanged { markdownWidth = it.width }),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (index in 0 until blocks.lastIndex) {
@@ -381,7 +386,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                         for (image in images) {
                             if (image.start > offset) Text(tail.substring(offset, image.start), Modifier.fillMaxWidth(), style = body)
                             ProtectedAttachmentImage(note, image.item, core, strings,
-                                Modifier.align(Alignment.CenterHorizontally).widthIn(max = inlineMaxWidth))
+                                Modifier.align(Alignment.Start).widthIn(max = inlineMaxWidth))
                             offset = image.end
                         }
                     }

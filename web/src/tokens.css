@@ -17,7 +17,7 @@
   --sheet-surface:var(--surface);
   --brand-ink:#2B2926;
   --tab-track:#EFECE5;
-  --selected-wash:#ECF1F0;
+  --selected-wash:#E2ECEA;
   --image-border:rgb(31 30 28 / .08);
   --card-border:var(--line);
   --brand-start:#FAF9F5;
@@ -27,7 +27,8 @@
   --ink-tag:#64605A;
   --ink-colophon:#757069;
   --surface-muted:#ECEAE4;
-  --hover:#E6E3DC;
+  --hover:#ECF1F0;
+  --side-w:16rem;
   --focus:var(--accent);
   --danger:#B42318;
   --on-danger:#FFFFFF;
@@ -66,7 +67,7 @@
   --sheet-surface:#262521;
   --tab-track:#1B1A17;
   --surface-muted:#262521;
-  --hover:#2B2A26;
+  --hover:rgb(115 172 174 / .09);
   --selected-wash:#202E2F;
   --line:#2A2925;
   --card-border:rgb(235 230 218 / .08);

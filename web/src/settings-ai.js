@@ -16,13 +16,15 @@ const scopes = {
 const operations = { create: l("创建"), organize: l("整理"), edit: l("编辑") };
 const when = value => new Date(value).toLocaleString(locale());
 
-function confirm(parent, title, action, run) {
+function confirm(parent, title, action, run, message) {
   const prompt = createModal({ parent, className: 'settings-edit', label: title });
   const cancel = button(l("取消"), ghost, () => prompt.close());
   cancel.autofocus = true;
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   actions.append(cancel, button(action, danger, () => { prompt.close(); run(); }));
-  prompt.dialog.append(el('h2', '', title), actions);
+  prompt.dialog.append(el('h2', '', title));
+  if (message) prompt.dialog.append(el('p', 'sub', message));
+  prompt.dialog.append(actions);
   prompt.show();
 }
 
@@ -30,9 +32,7 @@ function book(title, metadata, ...controls) {
   const line = el('div', 'settings-ai-row');
   const detail = el('div', 'settings-ai-detail');
   detail.append(el('div', '', title), ...metadata.map(value => el('div', 'sub', value)));
-  const actions = el('div', 'settings-inline-actions');
-  actions.append(...controls);
-  line.append(detail, actions);
+  line.append(detail, ...controls);
   return line;
 }
 
@@ -41,26 +41,29 @@ export function openTokensDialog(options) {
   const items = el('div', 'settings-ai-list');
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   let pending = false;
-  const create = button(l("创建令牌"), '', openCreate);
+  const create = button(l("创建令牌"), 'save', openCreate);
   actions.append(close, create);
   body.append(items, actions);
   async function load() {
-    const { tokens } = await request('/ai/tokens');
+    const data = await request('/ai/tokens');
+    const tokens = data.tokens.filter(token => !token.revoked_at);
     items.replaceChildren();
     setText(status, tokens.length ? '' : l("暂无访问令牌。"));
     for (const token of tokens) {
-      const metadata = token.scopes.filter(scope => scopes[scope]).map(scope => scopes[scope]);
-      metadata.push(token.last_used_at ? l("最近使用：{0}", { 0: () => when(token.last_used_at) }) : l("尚未使用"));
-      if (token.revoked_at) metadata.push(l("已吊销"));
-      const revoke = button(l("吊销"), danger, () => confirm(modal.dialog, l("吊销这个令牌？"), l("吊销"), async () => {
+      const metadata = [
+        () => token.scopes.filter(scope => scopes[scope]).map(scope => scopes[scope]()).join(' · '),
+        token.last_used_at ? l("最近使用：{0}", { 0: () => when(token.last_used_at) }) : l("尚未使用"),
+      ];
+      const remove = button(l("删除"), danger, () => confirm(modal.dialog, l("删除这个令牌？"), l("删除"), async () => {
         if (pending) return;
-        pending = true; revoke.disabled = true; error.hidden = true;
+        pending = true; remove.disabled = true; error.hidden = true;
         try { await request(`/ai/tokens/${token.id}`, { method: 'DELETE' }); await load(); }
         catch (err) { fail(err); }
-        finally { pending = false; revoke.disabled = false; }
-      }));
-      items.append(book(token.name, [() => metadata.map(label => label()).join(' · ')],
-        ...(token.revoked_at ? [] : [revoke])));
+        finally { pending = false; remove.disabled = false; }
+      }, l("删除后，使用此令牌的客户端将立即失去访问权限。")));
+      const row = book(token.name, metadata, remove);
+      row.classList.add('settings-token-row');
+      items.append(row);
     }
   }
   function openCreate() {
@@ -82,7 +85,7 @@ export function openTokensDialog(options) {
       permissions.append(row);
     }
     const buttons = el('div', 'settings-inline-actions settings-edit-actions');
-    const save = el('button', '', title); save.type = 'submit'; save.disabled = true;
+    const save = el('button', 'save', title); save.type = 'submit'; save.disabled = true;
     const cancel = button(l("取消"), ghost, () => prompt.close());
     const message = el('p', 'error'); message.setAttribute('role', 'alert'); message.hidden = true;
     const update = () => { save.disabled = submitting || !name.value.trim() || !form.querySelector('input:checked'); };
@@ -153,24 +156,30 @@ export function openRevisionsDialog(options) {
     } finally { more.disabled = false; }
   }
   function render() {
-    const shown = new Set();
+    const groups = new Map(), latest = new Map();
     items.replaceChildren();
     for (const item of revisions) {
-      const metadata = [() => [item.actor_name, operations[item.operation](), when(item.created_at)].join(' · ')];
-      if (item.batch_id) metadata.push(l("批次：{0}", { 0: item.batch_id }));
-      if (item.reason) metadata.push(item.reason);
-      const controls = [];
-      if (item.rolled_back_at) metadata.push(l("已回滚"));
-      else {
-        controls.push(button(l("回滚"), ghost, () => rollback({ revision_id: item.id })));
-        const key = JSON.stringify([item.actor_id, item.batch_id]);
-        if (item.batch_id && !shown.has(key)) {
-          shown.add(key);
-          controls.push(button(l("整批回滚"), ghost, () => rollback({ actor_id: item.actor_id, batch_id: item.batch_id,
-            known_revision_ids: revisions.filter(row => row.actor_id === item.actor_id && row.batch_id === item.batch_id).map(row => row.id) })));
-        }
+      if (!item.rolled_back_at && !latest.has(item.name)) latest.set(item.name, item.id);
+      const key = item.batch_id ? JSON.stringify([item.actor_id, item.batch_id]) : item.id;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    for (const group of groups.values()) {
+      const first = group[0], section = el('section', 'settings-ai-batch');
+      if (first.batch_id) {
+        const controls = group.some(item => !item.rolled_back_at) ? [button(l("整批回滚"), ghost, () => rollback({
+          actor_id: first.actor_id, batch_id: first.batch_id, known_revision_ids: group.map(row => row.id),
+        }))] : [];
+        section.append(book(first.actor_name, [l("批次：{0}", { 0: first.batch_id })], ...controls));
       }
-      items.append(book(item.title || item.name, metadata, ...controls));
+      for (const item of group) {
+        const metadata = [() => [...(first.batch_id ? [] : [item.actor_name]), operations[item.operation](), when(item.created_at)].join(' · ')];
+        if (item.reason) metadata.push(item.reason);
+        if (item.rolled_back_at) metadata.push(l("已回滚"));
+        const controls = latest.get(item.name) === item.id ? [button(l("回滚"), ghost, () => rollback({ revision_id: item.id }))] : [];
+        section.append(book(item.title || item.name, metadata, ...controls));
+      }
+      items.append(section);
     }
   }
   async function rollback(input) {
@@ -188,7 +197,7 @@ export function openRevisionsDialog(options) {
         for (const item of entries) list.append(el('li', '', names.get(item.id) || item.name || `#${item.id}`));
         detail.append(el('p', 'sub', title), list);
       }
-      if (modified.length) detail.append(button(l("覆盖冲突"), danger, () => confirm(modal.dialog,
+      if (modified.length) detail.append(button(l("覆盖冲突"), 'danger settings-conflict-action', () => confirm(modal.dialog,
         l("覆盖笔记之后的修改？"), l("覆盖冲突"), () => rollback({ ...input, force_conflicts: true,
           confirmed_conflicts: modified.map(({ id, source_hash }) => ({ id, source_hash })) }))));
       await load();

@@ -32,7 +32,8 @@ internal object ProtectedImageCache {
     private val lock = Mutex()
     private val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val decoders = Semaphore(2)
-    private val loading = mutableMapOf<String, Deferred<ProtectedImageResult>>()
+    private class ImageLoad(val task: Deferred<ProtectedImageResult>, var retain: Boolean, var users: Int = 0)
+    private val loading = mutableMapOf<String, ImageLoad>()
     private val mutableEpoch = MutableStateFlow(0L)
     val epoch = mutableEpoch.asStateFlow()
 
@@ -56,14 +57,27 @@ internal object ProtectedImageCache {
     suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
         lock.withLock {
             mutableEpoch.value++
-            loading.values.forEach { it.cancel() }
+            loading.values.forEach { it.task.cancel() }
             loading.clear()
             memory.evictAll()
             check(File(context.cacheDir, "image_cache").deleteRecursively()) { "LOCAL_REMOVE_FAILED" }
         }
     }
 
-    suspend fun load(context: Context, core: CoreClient, note: Note, item: JsonObject, stamp: Long): ProtectedImageResult {
+    suspend fun preheat(context: Context, core: CoreClient, notes: List<Note>) {
+        val stamp = epoch.value
+        for (note in notes) for (item in note.attachments.filter(JsonObject::isImageAttachment)) {
+            currentCoroutineContext().ensureActive()
+            try {
+                if (peek(core, note, item, stamp) == null) load(context, core, note, item, stamp, retain = false)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+            }
+        }
+    }
+
+    suspend fun load(context: Context, core: CoreClient, note: Note, item: JsonObject, stamp: Long,
+        retain: Boolean = true): ProtectedImageResult {
         if ((item["size"]?.jsonPrimitive?.longOrNull ?: 0L) > inlineLimit) return ProtectedImageResult.Failed(false, external = true)
         val account = try { core.attachmentAccount() }
         catch (error: Exception) {
@@ -72,21 +86,36 @@ internal object ProtectedImageCache {
         }
         if (account.split('\u0000').getOrNull(1) != note.instanceId) return ProtectedImageResult.Failed(false)
         val id = key(account, note, item)
-        val task = lock.withLock {
+        val pending = lock.withLock {
             checkEpoch(stamp)
             memory.get(id)?.let { return ProtectedImageResult.Loaded(it) }
-            loading[id] ?: workers.async(start = CoroutineStart.LAZY) {
+            val entry = loading[id] ?: ImageLoad(workers.async(start = CoroutineStart.LAZY) {
                 val job = coroutineContext[Job]
                 try {
                     fetch(context, core, note, item, account, id, stamp)
                 } finally {
                     withContext(NonCancellable) {
-                        lock.withLock { if (loading[id] === job) loading.remove(id) }
+                        lock.withLock { if (loading[id]?.task === job) loading.remove(id) }
                     }
                 }
-            }.also { loading[id] = it; it.start() }
+            }, retain).also { loading[id] = it; it.task.start() }
+            entry.retain = entry.retain || retain
+            entry.users++
+            entry
         }
-        return task.await().also { checkEpoch(stamp, core, account) }
+        try {
+            return pending.task.await().also { checkEpoch(stamp, core, account) }
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock {
+                    pending.users--
+                    if (loading[id] === pending && pending.users == 0 && !pending.retain) {
+                        loading.remove(id)
+                        pending.task.cancel()
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun fetch(context: Context, core: CoreClient, note: Note, item: JsonObject, account: String,
@@ -102,6 +131,7 @@ internal object ProtectedImageCache {
             val bytes = if (decoded == null) core.attachmentBytes(note, item, inlineLimit) else cached
             val bitmap = decoded ?: decodeProtectedImage(requireNotNull(bytes)) ?: return@withPermit ProtectedImageResult.Failed(false, external = true)
             lock.withLock {
+                currentCoroutineContext().ensureActive()
                 checkEpoch(stamp, core, account)
                 if (decoded == null) runCatching {
                     destination.parentFile?.mkdirs()

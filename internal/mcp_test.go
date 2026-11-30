@@ -3,6 +3,7 @@ package moerise
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -29,10 +30,14 @@ func TestMCPAuthenticationOriginAndPrivateResponses(t *testing.T) {
 		status        int
 	}{
 		{"", "", 401},
+		{"invalid-token", "", 401},
 		{settings.AccessTokens[0].Token, "https://foreign.example", 403},
 		{settings.AccessTokens[0].Token, "", 200},
 	} {
 		request := httptest.NewRequest("POST", "https://moerise.example/mcp", strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:43210"
+		request = request.WithContext(context.WithValue(request.Context(), http.LocalAddrContextKey,
+			&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Accept", "application/json, text/event-stream")
 		if test.token != "" {
@@ -197,9 +202,20 @@ func TestMCPFetchListAndRESTPagination(t *testing.T) {
 	archived["state"] = "ARCHIVED"
 	memos["memos/archived"] = archived
 	refreshIndexMemo(t, api.Store, archived)
-	page = mcpReadResult(t, api, reader, "list_memos", map[string]any{"state": "ARCHIVED", "include_archived": true})
+	page = mcpReadResult(t, api, reader, "list_memos", map[string]any{"state": "ARCHIVED"})
 	if notes := page["notes"].([]any); len(notes) != 1 || notes[0].(map[string]any)["name"] != "memos/archived" {
 		t.Fatalf("archived filter failed: %v", page)
+	}
+	for _, query := range []string{"", "&include_archived=false"} {
+		response := externalCall(api, "GET", "/api/ext/v1/notes?state=ARCHIVED"+query, reader, "")
+		if response.Code != 422 || !strings.Contains(response.Body.String(), `"code":"INVALID_ARGUMENT"`) {
+			t.Fatalf("REST accepted archived state without opt-in: %d %s", response.Code, response.Body.String())
+		}
+	}
+	response := externalCall(api, "GET", "/api/ext/v1/notes?state=ARCHIVED&include_archived=true", reader, "")
+	var archivedPage map[string]any
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &archivedPage) != nil || !reflect.DeepEqual(page, archivedPage) {
+		t.Fatalf("REST archived page differs from MCP: %d %s", response.Code, response.Body.String())
 	}
 	for _, args := range []map[string]any{
 		{"page_size": 0}, {"page_size": 101}, {"state": "ALL"},
@@ -209,7 +225,7 @@ func TestMCPFetchListAndRESTPagination(t *testing.T) {
 	mcpReadError(t, api, reader, "list_memos", map[string]any{"page_token": "invalid"}, "INVALID_PAGE_TOKEN")
 	mcpReadError(t, api, reader, "list_memos", map[string]any{"page_token": strings.Repeat("x", 4097)}, "INVALID_PAGE_TOKEN")
 	cursor := api.Notes.encodeCursor("NORMAL", []string{"2020-01-01T00:00:00Z", "memos/review-00"})
-	mcpReadError(t, api, reader, "list_memos", map[string]any{"state": "ARCHIVED", "include_archived": true, "page_token": cursor}, "INVALID_PAGE_TOKEN")
+	mcpReadError(t, api, reader, "list_memos", map[string]any{"state": "ARCHIVED", "page_token": cursor}, "INVALID_PAGE_TOKEN")
 	mcpReadError(t, api, reader, "get_memo", map[string]any{"name": "../users/foreign"}, "INVALID_RESOURCE")
 	mcpReadError(t, api, reader, "get_memo", map[string]any{"name": "memos/missing"}, "SOURCE_NOT_FOUND")
 	mcpReadError(t, api, reader, "get_memo", map[string]any{"name": "memos/review-00", "write": true}, "")

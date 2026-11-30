@@ -11,6 +11,12 @@ import org.intellij.markdown.ast.ASTNode
 
 class NotePresentationTest {
     @Test
+    fun separatedOrderedListsRetainEverySourceMarker() {
+        val content = "1. 甲\n说明一\n2. 乙\n说明二\n3. 丙\n7. 跳号"
+        assertEquals(listOf("1. 甲", "说明一", "2. 乙", "说明二", "3. 丙\n7. 跳号"), splitMarkdownBlocks(content))
+    }
+
+    @Test
     fun sharedReadingContract() {
         val source = requireNotNull(javaClass.getResourceAsStream("/note-presentation.json"))
         val cases = source.bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonArray }

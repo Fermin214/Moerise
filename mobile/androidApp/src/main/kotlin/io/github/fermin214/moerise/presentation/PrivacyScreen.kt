@@ -20,7 +20,7 @@ private fun ShareChoice(checked: Boolean, allowed: Boolean, strings: Strings, en
     Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled && allowed, role = Role.Switch, onValueChange = change)
         .testTag("privacy_share"), verticalAlignment = Alignment.CenterVertically) {
         Text(strings.text("分享使用与故障统计", "Share usage and error statistics"), Modifier.weight(1f))
-        Switch(checked, onCheckedChange = null, enabled = enabled && allowed)
+        Switch(checked, onCheckedChange = null, enabled = enabled && allowed, modifier = Modifier.testTag("privacy_switch_track"))
     }
     Text(if (allowed) strings.text(
         "开启后，发送功能使用次数、等待时间和错误类型等汇总，帮助改进 Moerise。不含笔记、搜索词、提问和回答正文。",

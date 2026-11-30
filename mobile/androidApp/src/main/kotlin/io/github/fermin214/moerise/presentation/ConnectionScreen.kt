@@ -15,8 +15,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,7 +29,6 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var setupToken by remember(origin) { mutableStateOf("") }
-    var passwordShown by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
     var changingServer by remember(state.profile?.origin) { mutableStateOf(state.profile == null) }
     var languageMenu by remember { mutableStateOf(false) }
@@ -43,7 +40,6 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
             focusManager.clearFocus()
             keyboard?.hide()
             submitted = true
-            passwordShown = false
             controller.login(origin, username.trim(), password, setupToken)
         }
     }
@@ -76,27 +72,19 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                     ) else TextButton(onClick = { changingServer = true }, enabled = !state.busy, modifier = Modifier.testTag("server_change")) {
                         Text(strings.text("更换服务器", "Change server"))
                     }
-                    if (setup) PaperTextField(
+                    if (setup) PaperPasswordField(
                         setupToken, { setupToken = it }, strings.text("认领令牌", "Setup token"),
-                        "server_setup_token", !state.busy, visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        "server_setup_token", !state.busy, strings,
                     )
                     PaperTextField(
                         username, { username = it }, strings.text("用户名", "Username"),
                         "server_username", !state.busy,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
                     )
-                    PaperTextField(
+                    PaperPasswordField(
                         password, { password = it }, strings.text("密码", "Password"),
-                        "server_password", !state.busy,
-                        visualTransformation = if (passwordShown && !state.busy) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        onSubmit = ::submitLogin,
-                        trailing = {
-                            LightIconButton(if (passwordShown) WebIcon.EyeOff else WebIcon.Eye,
-                                if (passwordShown) strings.text("隐藏密码", "Hide password") else strings.text("显示密码", "Show password"),
-                                { passwordShown = !passwordShown }, Modifier.testTag("toggle_password"), enabled = !state.busy)
-                        },
+                        "server_password", !state.busy, strings,
+                        visibilityTag = "toggle_password", onSubmit = ::submitLogin,
                     )
                 }
                 Spacer(Modifier.height(28.dp))

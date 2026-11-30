@@ -393,7 +393,7 @@ func buildOpenAPISpec() []byte {
 		{"GET", "/api/app/v1/trash", "client_trash", appSec, nil, "", stdResponses("200", "#/components/schemas/ClientTrashPage", "401", "403", "404", "500", "503")},
 		{"GET", "/api/app/v1/ai/tokens", "client_ai_tokens", appSec, nil, "", stdResponses("200", "#/components/schemas/APITokenList", "401", "403", "404", "500", "503")},
 		{"POST", "/api/app/v1/ai/tokens", "client_ai_create_token", appSec, appWrite, "#/components/schemas/CreateAPIToken", stdResponses("201", "#/components/schemas/CreatedAPIToken", "401", "403", "404", "415", "422", "500", "503")},
-		{"DELETE", "/api/app/v1/ai/tokens/{token_id}", "client_ai_revoke_token", appSec, append([]openAPIParam{pathParam("token_id")}, appWrite...), "", stdResponses("204", "", "401", "403", "404", "500", "503")},
+		{"DELETE", "/api/app/v1/ai/tokens/{token_id}", "client_ai_delete_token", appSec, append([]openAPIParam{pathParam("token_id")}, appWrite...), "", stdResponses("204", "", "401", "403", "404", "500", "503")},
 		{"GET", "/api/app/v1/ai/revisions", "client_ai_revisions", appSec, []openAPIParam{queryParam("before", "integer", "")}, "", stdResponses("200", "#/components/schemas/NoteRevisionList", "401", "403", "404", "422", "500", "503")},
 		{"POST", "/api/app/v1/ai/revisions/rollback", "client_ai_rollback", appSec, appWrite, "#/components/schemas/RollbackNotesRequest", stdResponses("200", "#/components/schemas/RollbackNotesResult", "401", "403", "404", "415", "422", "500", "503")},
 		{"DELETE", "/api/app/v1/trash", "client_empty_trash", appSec, appWrite, "", stdResponses("204", "", "401", "403", "404", "500", "503")},

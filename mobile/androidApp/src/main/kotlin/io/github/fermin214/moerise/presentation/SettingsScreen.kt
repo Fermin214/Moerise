@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +56,8 @@ fun SettingsScreen(
     val themeError by mobile.session.themeError.collectAsState()
     val sync by mobile.sync.state.collectAsState()
     val connection by mobile.session.state.collectAsState()
+    val client = mobile.session.core
+    val lists = mobile.settingsLists()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var editor by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
@@ -69,8 +70,11 @@ fun SettingsScreen(
         if (controller.dirty()) discard = true else editor = null
     }
 
-    LaunchedEffect(controller) { controller.load() }
+    LaunchedEffect(controller, client) { controller.load() }
     LaunchedEffect(controller, tab) { controller.selectTab(tab) }
+    LaunchedEffect(lists, tab, connection.connected) {
+        if (tab == 0 && connection.connected) lists?.prewarm()
+    }
     LaunchedEffect(state.status) {
         if (state.status in setOf("SETTINGS_SAVED", "SETTINGS_UNCHANGED")) editor = null
     }
@@ -166,7 +170,7 @@ fun SettingsScreen(
                                         SettingsStatusAction(strings.text("星图更新", "Star map updates"),
                                             strings.text("每日 03:00 更新", "Updates daily at 03:00")) {
                                             SettingsGhost(strings.text("重新生成星图", "Rebuild star map"), controller::rebuildMap,
-                                                enabled = !state.rebuildingMap && !state.conflict,
+                                                enabled = state.ready && !state.rebuildingMap && !state.conflict,
                                                 modifier = Modifier.testTag("settings_rebuild_map"))
                                         }
                                     }
@@ -179,7 +183,7 @@ fun SettingsScreen(
                             }
                         }
                         if (editor == null) state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
-                        if (editor == null && state.conflict) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
+                        if (editor == null && (state.conflict || !state.ready && state.error != null)) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
                             controller::reload, enabled = !state.loading, modifier = Modifier.testTag("settings_reload"))
                     }
                 }
@@ -200,9 +204,10 @@ fun SettingsScreen(
             }
         }
     }
-    val active = mobile.session.core
-    if (active != null) dataDialog?.let { target ->
-        LocalDataDialog(target, active, strings, mobile::synchronize) { dataDialog = null }
+    if (lists != null) dataDialog?.let { target ->
+        key(lists, target) {
+            LocalDataDialog(target, lists, strings, { mobile.refreshSettingsNotes(lists) }) { dataDialog = null }
+        }
     }
     editor?.let { target ->
         val title = when (target) {
@@ -238,14 +243,14 @@ fun SettingsScreen(
                             }
                             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                             state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
-                            if (state.conflict) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
+                            if (state.conflict || !state.ready && state.error != null) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
                                 controller::reload, enabled = !state.loading, modifier = Modifier.testTag("settings_reload"))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                             SettingsGhost(strings.text("关闭", "Close"), ::close, enabled = !state.busy)
                             WebAction(if (check) strings.text("测试并保存", "Test and save") else strings.text("保存", "Save"),
                                 { haptic(); controller.save(target.takeIf { it == "embedding" || it in SettingsForm.channelSecrets }) },
-                                enabled = !state.busy && !state.conflict && !state.loading, modifier = Modifier.testTag("settings_save"))
+                                enabled = state.ready && !state.busy && !state.conflict, modifier = Modifier.testTag("settings_save"))
                         }
                     }
                 }
@@ -260,8 +265,8 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSummary(label: String, detail: String, edit: () -> Unit) {
-    SettingsBookRow(label, detail, edit)
+private fun SettingsSummary(label: String, detail: String, enabled: Boolean, edit: () -> Unit) {
+    SettingsBookRow(label, detail, edit, enabled = enabled)
     HorizontalDivider(color = MoeriseColors.Line)
 }
 
@@ -271,8 +276,8 @@ private fun SettingsTimezone(controller: SettingsController, state: SettingsUiSt
     val value = state.atomicValues["timezone"] ?: state.values["timezone"].orEmpty()
     val title = strings.text("时区", "Timezone")
     var choosing by remember { mutableStateOf(false) }
-    SettingsBookRow(title, value, { choosing = true }, Modifier.testTag("settings_timezone"), !state.busy && !state.conflict)
-    if (choosing) AlertDialog(onDismissRequest = { choosing = false }, title = { Text(title) }, text = {
+    SettingsBookRow(title, value, { choosing = true }, Modifier.testTag("settings_timezone"), state.ready && !state.busy && !state.conflict)
+    if (choosing && state.ready) AlertDialog(onDismissRequest = { choosing = false }, title = { Text(title) }, text = {
         LazyColumn(Modifier.heightIn(max = 360.dp), state = rememberLazyListState(zones.indexOf(value).coerceAtLeast(0))) {
             items(zones, key = { it }) { zone ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
@@ -288,14 +293,14 @@ private fun SettingsTimezone(controller: SettingsController, state: SettingsUiSt
 private fun SettingsReview(controller: SettingsController, state: SettingsUiState, strings: Strings, edit: (String) -> Unit) {
     SettingsSection(strings.text("每日回顾", "Daily review")) {
         SettingsSummary(strings.text("回顾规则", "Review rules"), strings.text("${state.values["review.count"]} 条",
-            "${state.values["review.count"]} notes")) { edit("review") }
+            "${state.values["review.count"]} notes"), state.ready) { edit("review") }
         val kind = (state.atomicValues["channel.kind"] ?: state.values["channel.kind"]).orEmpty()
         SettingsCheckbox(controller, state, "notifications.enabled", strings.text("开启回顾推送", "Enable review delivery"),
             enabled = kind != "none", atomic = true,
             hint = if (kind == "none") strings.text("请先选择定时推送渠道。", "Choose a scheduled delivery channel first.") else "")
         val haptic = rememberMoeriseHaptic()
         SettingsSelect(kind, channelChoices(strings), strings.text("定时回顾发往", "Send scheduled reviews to"),
-            enabled = !state.conflict, tag = "settings_channel_kind", bookRow = true) {
+            enabled = state.ready && !state.conflict, tag = "settings_channel_kind", bookRow = true) {
             haptic(); controller.saveAtomic("channel.kind", it)
         }
         HorizontalDivider(color = MoeriseColors.Line)
@@ -306,7 +311,7 @@ private fun SettingsReview(controller: SettingsController, state: SettingsUiStat
         }?.takeIf { it.isNotBlank() } ?: state.snapshot.settingsObject("channel_status").settingsObject(kind).settingsText("peer")
         if (!target.isNullOrBlank()) SettingsHint(strings.text("接收会话：$target", "Receiving chat: $target"))
         else if (kind !in setOf("none", "feishu-webhook")) SettingsHint(strings.text("等待建立私聊", "Waiting for a private chat"))
-        SettingsSummary(strings.text("推送时段", "Delivery times"), state.times.joinToString(strings.text("、", ", "))) { edit("times") }
+        SettingsSummary(strings.text("推送时段", "Delivery times"), state.times.joinToString(strings.text("、", ", ")), state.ready) { edit("times") }
     }
 }
 
@@ -342,14 +347,14 @@ private fun SettingsTimes(controller: SettingsController, state: SettingsUiState
                         { controller.changeTime(index, it) },
                         strings.text("推送时段 ${index + 1}", "Delivery time ${index + 1}"),
                         tag = "settings_time_$index",
-                        enabled = !state.busy,
+                        enabled = state.ready && !state.busy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
                         modifier = Modifier.weight(1f),
                     )
                     SettingsGhost(
                         strings.text("移除", "Remove"),
                         { controller.removeTime(index) },
-                        enabled = !state.busy && state.times.size > 1,
+                        enabled = state.ready && !state.busy && state.times.size > 1,
                         modifier = Modifier.testTag("settings_time_remove_$index"),
                     )
                 }
@@ -357,7 +362,7 @@ private fun SettingsTimes(controller: SettingsController, state: SettingsUiState
             SettingsGhost(
                 strings.text("添加时段", "Add time"),
                 controller::addTime,
-                enabled = !state.busy && state.times.size < 24,
+                enabled = state.ready && !state.busy && state.times.size < 24,
                 modifier = Modifier.testTag("settings_time_add"),
             )
             SettingsHint(strings.text(
@@ -372,7 +377,7 @@ private fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () ->
     SettingsSection(strings.text("检索", "Search")) {
         SettingsSummary(strings.text("向量模型", "Embedding model"),
             if (state.values["embedding.enabled"] == "true") state.values["embedding.model"].orEmpty()
-            else strings.text("已关闭", "Disabled"), edit)
+            else strings.text("已关闭", "Disabled"), state.ready, edit)
         val models = state.models
         val building = models.settingsObject("vector_index").settingsObject("building")
         val indexState = models.settingsText("index_status")
@@ -533,11 +538,11 @@ private fun SettingsChannels(state: SettingsUiState, strings: Strings, edit: (St
             val detail = listOf(channelLabel(status.settingsText("state") ?: if (configured) "configured" else "disabled", strings),
                 channelLabel(status.settingsText("detail"), strings), status.settingsText("peer").orEmpty())
                 .filter { it.isNotBlank() }.joinToString(strings.text("、", ", "))
-            SettingsSummary(channelLabel(kind, strings), detail) { edit(kind) }
+            SettingsSummary(channelLabel(kind, strings), detail, state.ready) { edit(kind) }
         }
         val telegram = channels.settingsObject("telegram")
         val link = telegram.settingsText("link").orEmpty()
-        if (Regex("https://t\\.me/[A-Za-z0-9_]+(?:\\?start=[A-Za-z0-9_-]{1,64})?").matches(link)) {
+        if (state.ready && Regex("https://t\\.me/[A-Za-z0-9_]+(?:\\?start=[A-Za-z0-9_-]{1,64})?").matches(link)) {
             SettingsGhost(strings.text("打开机器人", "Open bot"), { runCatching { uri.openUri(link) } },
                 modifier = Modifier.testTag("settings_open_telegram"))
         }
@@ -597,7 +602,7 @@ private fun SettingsHistory(controller: SettingsController, state: SettingsUiSta
             SettingsHint(listOfNotNull(item.settingsText("date"), item.settingsText("clock"), kind,
                 channelLabel(status, strings), item.settingsText("last_error")).filter { it.isNotBlank() }.joinToString(strings.text("、", ", ")))
             if (status == "failed" && id.isNotEmpty()) key(id) {
-                TextButton({ controller.retryDelivery(id) }, enabled = id !in state.resending && !state.busy) {
+                TextButton({ controller.retryDelivery(id) }, enabled = state.ready && id !in state.resending && !state.busy) {
                     Text(strings.text("重试", "Retry"))
                 }
             }
@@ -656,7 +661,7 @@ private fun SettingsField(
     enabled: Boolean = true,
 ) {
     PaperTextField(state.values[path].orEmpty(), { controller.change(path, it) }, label,
-        tag = "settings_${path.replace('.', '_')}", enabled = enabled && !state.busy, hint = hint,
+        tag = "settings_${path.replace('.', '_')}", enabled = enabled && state.ready && !state.busy, hint = hint,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false), minLines = minLines)
 }
 
@@ -672,7 +677,7 @@ private fun SettingsChoiceField(
     val options = if (choices.none { it.first == value }) {
         choices + (value to value.ifEmpty { "—" })
     } else choices
-    SettingsSelect(value, options, label, enabled = !state.busy,
+    SettingsSelect(value, options, label, enabled = state.ready && !state.busy,
         tag = "settings_${path.replace('.', '_')}") { controller.change(path, it) }
 }
 
@@ -696,7 +701,7 @@ private fun SettingsCheckbox(
         Switch(checked = (if (atomic) state.atomicValues[path] ?: state.values[path] else state.values[path]) == "true", onCheckedChange = {
             haptic()
             if (atomic) controller.saveAtomic(path, it.toString()) else controller.change(path, it.toString())
-        }, enabled = enabled && (!atomic || !state.conflict),
+        }, enabled = enabled && state.ready && (if (atomic) !state.conflict else !state.busy),
             modifier = Modifier.testTag("settings_${path.replace('.', '_')}").semantics { contentDescription = label })
     }
     if (separator) HorizontalDivider(color = MoeriseColors.Line)
@@ -715,10 +720,9 @@ private fun SettingsSecret(
     val clearing = edit?.action == "clear"
     val configured = state.snapshot.settingsObject("secrets").settingsObject(name).settingsBoolean("configured")
     val inputLabel = if (name == "embedding_api_key") "API Key" else label
-    PaperTextField(edit?.value.orEmpty(), { controller.secret(name, if (it.isEmpty()) "keep" else "replace", it) },
-        label, "settings_secret_${name}_value", enabled = !state.busy && !clearing && allowReplace,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        visualTransformation = PasswordVisualTransformation(),
+    PaperPasswordField(edit?.value.orEmpty(), { controller.secret(name, if (it.isEmpty()) "keep" else "replace", it) },
+        label, "settings_secret_${name}_value", enabled = state.ready && !state.busy && !clearing && allowReplace,
+        strings = strings, onlyWhenFilled = true,
         placeholder = when {
             clearing -> strings.text("保存后将清除", "Clears on save")
             configured -> strings.text("已保存，留空保持不变", "Saved · leave blank to keep")
@@ -727,7 +731,7 @@ private fun SettingsSecret(
             {
                 SettingsGhost(if (clearing) strings.text("恢复", "Restore") else strings.text("清除", "Clear"),
                     { controller.secret(name, if (clearing) "keep" else "clear") },
-                    Modifier.widthIn(min = 44.dp).testTag("settings_secret_${name}_clear"), enabled = !state.busy, flush = true)
+                    Modifier.widthIn(min = 44.dp).testTag("settings_secret_${name}_clear"), enabled = state.ready && !state.busy, flush = true)
             }
         } else null)
 }

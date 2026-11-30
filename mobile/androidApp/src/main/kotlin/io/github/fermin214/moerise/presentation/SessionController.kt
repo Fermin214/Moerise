@@ -65,6 +65,9 @@ class SessionController(
     private var preloadedHome: Pair<String, LocalTimelinePage>? = null
     private var startupFrameRequired = false
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
+    internal var clearSettingsSnapshot: suspend (String) -> Unit = { account ->
+        removalRepository?.invoke()?.deleteCachedSnapshot(account, "settings")
+    }
     var core: CoreClient? = null
         private set
 
@@ -150,6 +153,7 @@ class SessionController(
         invalidationCleanups[account]?.takeUnless { it.isCompleted } ?: scope.async(start = CoroutineStart.LAZY) {
             try {
                 clearProtectedDownloads()
+                clearSettingsSnapshot(account)
                 invalidationLock.withLock { secrets.write(pendingInvalidation(account), null) }
                 Result.success(Unit)
             } catch (error: Exception) {
@@ -218,6 +222,7 @@ class SessionController(
             if (!pendingLogout) {
                 if (!credential.await()) {
                     page?.cancelAndJoin()
+                    clearSettingsSnapshot(key)
                     repository.clear()
                     return@coroutineScope null
                 }
@@ -226,6 +231,7 @@ class SessionController(
             }
             page?.cancelAndJoin()
             clearProtectedDownloads()
+            clearSettingsSnapshot(key)
             SessionCookies(profile.origin, secrets).clear()
             repository.clear()
             checkNotNull(notes).completePendingLogout(key)
@@ -255,7 +261,8 @@ class SessionController(
             try {
                 previousCore?.retire()
                 previous?.join()
-                if (restoreSelection() == null && state.value.profile != null)
+                val previousProfile = restoreSelection()
+                if (previousProfile == null && state.value.profile != null)
                     mutableState.update { it.copy(profile = null, connected = false) }
                 val origin = normalizeOrigin(originText, allowLoopbackHttp)
                 active = client(origin, stamp)
@@ -272,7 +279,13 @@ class SessionController(
                 require("password" in capabilities.loginMethods && capabilities.notes == "ready") { "INCOMPATIBLE_CORE" }
                 val identity = active.login(username, password)
                 if (stamp != generation) return@launch
-                removalRepository?.invoke()?.completePendingLogout(identity.accountKey(origin))
+                val account = identity.accountKey(origin)
+                previousProfile?.accountKey?.takeUnless { it == account }?.let { clearSettingsSnapshot(it) }
+                val notes = removalRepository?.invoke()
+                if (notes?.hasPendingLogout(account) == true) {
+                    clearSettingsSnapshot(account)
+                    notes.completePendingLogout(account)
+                }
                 val profile = repository.select(origin, identity) {
                     if (stamp != generation) throw CancellationException("Account changed")
                     it
@@ -387,6 +400,7 @@ class SessionController(
         if (account != null) notes?.markPendingLogout(account)
         try {
             clearDownloads()
+            if (account != null) clearSettingsSnapshot(account)
             finishLogout()
             if (account != null) notes?.completePendingLogout(account)
         } catch (error: Exception) {
@@ -399,6 +413,7 @@ class SessionController(
     internal suspend fun logoutAfterRemoval(account: String, notes: NoteRepository, clearDownloads: suspend () -> Unit) {
         try {
             clearDownloads()
+            clearSettingsSnapshot(account)
             finishLogout()
             notes.completePendingLogout(account)
         } catch (error: Exception) {

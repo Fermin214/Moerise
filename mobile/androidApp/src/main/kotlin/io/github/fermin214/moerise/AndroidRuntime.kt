@@ -16,6 +16,7 @@ import io.github.fermin214.moerise.domain.CoreException
 import io.github.fermin214.moerise.presentation.AndroidUiThemeStore
 import io.github.fermin214.moerise.presentation.AndroidUiLanguageStore
 import io.github.fermin214.moerise.presentation.MobileController
+import io.github.fermin214.moerise.presentation.ProtectedImageCache
 import io.github.fermin214.moerise.presentation.SessionController
 import io.github.fermin214.moerise.presentation.SyncTrigger
 import io.github.fermin214.moerise.presentation.androidAttachmentFiles
@@ -92,6 +93,7 @@ class AndroidRuntime(application: MoeriseApplication) {
         },
         initialForeground = false,
         installPreferences = AndroidInstallPreferences(application),
+        preheatImages = { core, notes -> ProtectedImageCache.preheat(application, core, notes) },
     )
     private var inForeground = false
     private val attachmentCleanup = scope.launch {

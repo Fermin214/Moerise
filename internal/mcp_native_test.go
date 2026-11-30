@@ -102,6 +102,10 @@ func TestNativeMCPTokenScopesAndRestore(t *testing.T) {
 	if got := externalCall(api, "POST", "/mcp", writer.Token, ""); got.Code != 401 {
 		t.Fatalf("revoked token accepted: %d", got.Code)
 	}
+	if active, err := api.Store.listAPITokens(ctx); err != nil || len(active.Tokens) != 3 ||
+		slices.ContainsFunc(active.Tokens, func(token apiToken) bool { return token.ID == writer.Credential.ID }) {
+		t.Fatalf("deleted token listed: %+v %v", active, err)
+	}
 	api.App.Close()
 	if err := Restore(settings, snapshot, filepath.Join(t.TempDir(), "safety")); err != nil {
 		t.Fatal(err)
@@ -119,8 +123,45 @@ func TestNativeMCPTokenScopesAndRestore(t *testing.T) {
 		t.Fatalf("restored token accepted: %d", got.Code)
 	}
 	tokens, err := reopened.Store.listAPITokens(ctx)
-	if err != nil || len(tokens.Tokens) != 4 || slices.ContainsFunc(tokens.Tokens, func(token apiToken) bool { return token.RevokedAt == nil }) {
+	if err != nil || len(tokens.Tokens) != 0 {
 		t.Fatalf("restore revived tokens: %v %v", tokens, err)
+	}
+}
+
+func TestNativeMCPRollbackCreateClosesNewerRevisions(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:create", "notes:edit")
+	ctx := t.Context()
+	created := mcpReadResult(t, api, token, "create_note", map[string]any{
+		"content": "original", "idempotency_key": "original", "batch_id": "creation"})
+	name := created["name"].(string)
+	edited := mcpReadResult(t, api, token, "edit_note", map[string]any{
+		"name": name, "source_hash": created["source_hash"], "content": "AI change", "batch_id": "editing"})
+	manual, err := api.Notes.Update(ctx, name, "human-edit", UpdateNote{Content: new("human change"), SourceHash: edited["source_hash"].(string)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := api.Store.listNoteRevisions(ctx, 0)
+	if err != nil || len(history.Revisions) != 2 {
+		t.Fatalf("history: %+v %v", history, err)
+	}
+	edit, create := history.Revisions[0], history.Revisions[1]
+	report, err := api.Store.rollbackNotes(ctx, rollbackNotesRequest{RevisionID: create.ID, ForceConflicts: true,
+		ConfirmedConflicts: []rollbackConflict{{create.ID, manual.SourceHash}}})
+	if err != nil || len(report.RolledBack) != 1 || report.RolledBack[0].ID != create.ID {
+		t.Fatalf("forced create rollback: %+v %v", report, err)
+	}
+	note, err := api.Store.readNativeNote(ctx, name)
+	if err != nil || note.State != "DELETED" {
+		t.Fatalf("note state: %+v %v", note, err)
+	}
+	history, err = api.Store.listNoteRevisions(ctx, 0)
+	if err != nil || len(history.Revisions) != 2 || history.Revisions[0].ID != edit.ID ||
+		history.Revisions[0].RolledBackAt == "" || history.Revisions[1].RolledBackAt == "" {
+		t.Fatalf("unclosed revision: %+v %v", history, err)
+	}
+	report, err = api.Store.rollbackNotes(ctx, rollbackNotesRequest{ActorID: edit.ActorID, BatchID: edit.BatchID})
+	if err != nil || len(report.RolledBack)+len(report.SkippedModified)+len(report.SkippedDeleted) != 0 {
+		t.Fatalf("closed batch remained actionable: %+v %v", report, err)
 	}
 }
 
