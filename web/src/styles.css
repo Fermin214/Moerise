@@ -2,6 +2,7 @@
 @import url('/tokens.css') layer(tokens);
 @import url('/shell.css') layer(shell);
 @import url('/memos.css') layer(auth);
+@import url('/editor.css') layer(pages);
 @import url('/interaction.css') layer(interaction);
 @layer pages {
 [hidden] { display: none !important; }
@@ -26,19 +27,17 @@
 .main:is([data-page="home"],[data-page="archived"]) #notes > article.card { background:transparent; border-radius:0; padding:14px 0 6px; }
 .main:is([data-page="home"],[data-page="archived"]) #notes > article.card:first-child { padding-top:10px; }
 .main:is([data-page="home"],[data-page="archived"]) #notes > * + article.card::before { content:""; position:absolute; inset:0 16px auto; height:1px; background:var(--line); }
-#composer { position:relative; background:transparent; border:0; border-bottom:1px solid var(--line); border-radius:0; padding-inline:0; box-shadow:none; }
-#composer:focus-within { border-bottom-color:var(--accent); }
+#composer { position:relative; background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:14px 18px 10px; box-shadow:none; }
+#composer:focus-within { border-color:var(--accent); }
 body:has(.note-edit-dialog[open]) #composer { visibility:hidden; }
-.composer textarea:focus-visible { outline:0; }
 .note-edit-dialog { margin:auto; width:min(48rem,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; border:0; border-radius:var(--radius); padding:clamp(16px,3vw,32px); color:var(--ink); background:var(--paper); box-shadow:var(--shadow-float); font:var(--t3)/var(--body-lh) var(--font-body); }
 .note-edit-dialog::backdrop { background:var(--scrim); }
 .note-edit-dialog h2 { margin:0 0 16px; font-size:var(--t2); font-weight:var(--weight-heading); }
-.note-edit-dialog .composer { padding:0; }
+.note-edit-dialog .composer { padding:0; background:transparent; border:0; }
 .note-edit-dialog .bar { position:sticky; bottom:0; padding-block-start:8px; background:var(--paper); }
-#composer-status { position:absolute; inset:14px auto auto 0; color:var(--ink-colophon); font-size:var(--t3); line-height:var(--body-lh); letter-spacing:var(--body-ls); opacity:0; pointer-events:none; transition:opacity 80ms; }
-#composer-status.shown { opacity:1; }
-#composer:has(#content:placeholder-shown):has(#composer-status.shown) #content::placeholder { color:transparent; }
-#composer:has(#content:not(:placeholder-shown)) #composer-status { opacity:0; }
+#composer-status { position:absolute; inset:14px auto auto 18px; color:var(--ink-colophon); font-size:var(--writing-font-size); line-height:var(--writing-line-height); letter-spacing:var(--body-ls); opacity:0; pointer-events:none; transition:opacity 80ms; }
+#composer-editor.is-empty ~ #composer-status.shown { opacity:1; }
+#composer:has(#composer-status.shown) #composer-editor.is-empty .cm-placeholder { visibility:hidden; }
 .composer-tools { display:flex; align-items:center; gap:4px; }
 .note-colophon { display:flex; align-items:center; justify-content:space-between; min-height:36px; margin-top:2px; }
 .note-colophon .dlink { color:var(--ink-colophon); font-size:.75rem; line-height:20px; font-variant-numeric:tabular-nums; }
@@ -270,7 +269,7 @@ button.inline-tag:hover { text-decoration:underline; }
 .password-toggle .password-slash { position:absolute; visibility:hidden; }
 .password-toggle[aria-pressed="true"] .password-slash { visibility:visible; }
 @media (forced-colors:active) {
-  .paper-field > :is(input,select):focus-visible,.settings-page .paper-field > :is(input,select):focus-visible,.composer textarea:focus-visible { outline:2px solid Highlight; outline-offset:2px; }
+  .paper-field > :is(input,select):focus-visible,.settings-page .paper-field > :is(input,select):focus-visible { outline:2px solid Highlight; outline-offset:2px; }
 }
 .paper-field > input::placeholder { color:var(--ink-colophon); opacity:1; }
 .paper-field > .sub { grid-column:1/-1; margin-block-start:4px; }
@@ -360,7 +359,7 @@ input.settings-switch:checked { background:var(--accent); }
 .settings-footer p { margin:0; flex-basis:100%; }
 .settings-footer > .save { margin-left:auto; }
 @media (min-width:961px) {
-  .main:not([data-page="map"]) :is(.note-content,.note-fold-body,.note-fold-content),.composer textarea { font-size:1rem; line-height:1.68; }
+  .main:not([data-page="map"]) :is(.note-content,.note-fold-body,.note-fold-content) { font-size:1rem; line-height:1.68; }
   .main:not([data-page="map"]) :is(.note-tags .tag,.note-colophon .dlink,.reading-colophon,.meta) { font-size:.875rem; }
   .main:is([data-page="review"],[data-page="walk"]) .reading-piece .note-content { font-size:1.125rem; line-height:1.75; }
 }
@@ -375,7 +374,6 @@ input.settings-switch:checked { background:var(--accent); }
   .mobile-header .sq .i { top:14px; }
   .mobile-header .search-mode { padding:0; }
   .mobile-header .search-mode select { max-width:140px; font-size:var(--t3); }
-  .composer .save small { display:none; }
   .card.note { padding:18px; }
   .card.note .note-content p { font-size:var(--t3); }
   .settings-row { flex-direction:column; align-items:stretch; gap:8px; }

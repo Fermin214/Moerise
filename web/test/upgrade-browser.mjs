@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWebServer } from './fixture-server.mjs';
+import { observeBrowserErrors } from './browser-helpers.mjs';
 
 const runtime = process.env.MOERISE_PLAYWRIGHT_MODULE;
 const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = runtime ? await import(pathToFileURL(runtime).href) : await import('playwright');
@@ -20,6 +21,7 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   await cp(fileURLToPath(new URL('../src/', import.meta.url)), join(build, 'src'), { recursive: true });
   await cp(fileURLToPath(new URL('../build.mjs', import.meta.url)), join(build, 'build.mjs'));
   await cp(fileURLToPath(new URL('../package.json', import.meta.url)), join(build, 'package.json'));
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(build, 'node_modules'), 'junction');
   const deploy = async () => {
     execFileSync(process.execPath, [join(build, 'build.mjs')], { stdio: 'pipe' });
     await rm(active, { recursive: true, force: true });
@@ -31,6 +33,7 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
     const url = new URL(req.url, 'http://localhost');
     const data = {
       '/api/app/v1/session': { user: { name: 'users/owner', display_name: 'Owner' }, csrf_token: 'csrf', timezone: 'UTC' },
+      '/api/app/v1/capabilities': { version: '0.5.0', telemetry: { schema: 1, allowed: false } },
       '/api/app/v1/notes': { notes: [], next_page_token: '' },
       '/api/app/v1/tags': { tags: [] },
       '/api/app/v1/calendar': { days: [], month: url.searchParams.get('month') },
@@ -48,13 +51,19 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   const url = `http://127.0.0.1:${web.address().port}`;
   const browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
   t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'zh-CN' }), failures = [], errors = [];
-  page.on('pageerror', err => errors.push(err.message));
+  const page = await browser.newPage({ locale: 'zh-CN' }), failures = [];
+  const errors = await observeBrowserErrors(page);
   page.on('response', response => {
     if (response.status() === 404) failures.push(new URL(response.url()).pathname);
   });
-  await page.goto(url); await page.locator('#empty').waitFor({ state: 'visible' });
+  const response = await page.goto(url);
+  assert.match(response.headers()['content-security-policy'], /(?:^|;\s*)style-src 'self'(?:;|$)/);
+  await page.locator('#empty').waitFor({ state: 'visible' });
   await page.getByRole('button', { name: '进入 Moerise' }).click();
+  await page.locator('#content').fill('**升级前的编辑器**\n正文');
+  assert.equal(await page.locator('#content .cm-md-strong').textContent(), '升级前的编辑器');
+  await page.locator('#content').fill('');
+  assert.deepEqual(errors, { violations: [], pageErrors: [], consoleErrors: [] });
   await writeFile(join(build, 'build.mjs'), (await readFile(join(build, 'build.mjs'), 'utf8')) + '\n// Upgraded build pipeline.\n');
   const after = await deploy();
   assert.notEqual(before, after);
@@ -68,5 +77,11 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   await navigation; await page.locator('#map-field').waitFor();
   assert.ok((await page.locator('script[type="module"]').getAttribute('src')).includes(after));
   assert.equal(failures.filter(path => path === `/map.${before}.js`).length, 1);
-  assert.deepEqual(errors, []);
+  await page.locator('nav a[href="/"]').click();
+  await page.locator('#content').fill('**升级后的编辑器**\n正文');
+  assert.equal(await page.locator('#content .cm-md-strong').textContent(), '升级后的编辑器');
+  assert.deepEqual(errors.violations, []);
+  assert.deepEqual(errors.pageErrors, []);
+  assert.deepEqual(errors.consoleErrors.filter(error =>
+    error.url !== `${url}/map.${before}.js` || !/\b404\b/.test(error.text)), []);
 });

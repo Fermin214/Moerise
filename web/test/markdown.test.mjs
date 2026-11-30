@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { performance } from 'node:perf_hooks';
 import { readFileSync } from 'node:fs';
-import { renderMarkdown, safeLink, walkSummaryBody } from '../src/markdown.js';
+import { createMarkdownPreview, markdownPreviewScanner, renderMarkdown, safeLink, walkSummaryBody } from '../src/markdown.js';
 
 class Node {
   constructor(tag, text = '') { this.tag = tag; this.children = []; this.text = text; }
@@ -35,6 +35,80 @@ test('ordered lists keep their source numbers across paragraphs and explicit jum
   const lists = elements(result, 'ol');
   assert.deepEqual(lists.map(list => list.start), [1, 2, 3]);
   assert.deepEqual(lists[2].children.map(item => item.value), [undefined, 7, undefined]);
+});
+
+test('reading matches the whole tag name before checking Core tags', () => {
+  const content = '正文 #开发-新功能| 和 #开发，以及 #开发-新功能。';
+  const preview = [...createMarkdownPreview(content)()].filter(token => token.kind === 'tag');
+  assert.deepEqual(preview.map(({ from, to }) => content.slice(from, to)), ['#开发', '#开发-新功能']);
+  assert.deepEqual(elements(renderMarkdown(content, { tags: ['开发'] }), 'span').map(node => node.textContent), ['#开发']);
+  assert.deepEqual(elements(renderMarkdown(content, { tags: ['开发', '开发-新功能'] }), 'span')
+    .map(node => node.textContent), ['#开发', '#开发-新功能']);
+});
+
+test('live preview shares reading syntax and retains source offsets in CRLF notes', () => {
+  const text = [
+    '# 标题 #普通', '> 引用 `跨行', '> 代码 #字面`', '- __粗__', '+ *斜*', '1. ~~删~~', '5. `code`',
+    '~~~md', '**代码** #字面', '~~~', '```', '~~字面~~', '```',
+    '正文 #开发 #想法/记录 [安全](https://example.com) [危险](javascript:bad) ![图片](https://example.com)',
+    '转义 \\#不高亮 与 **未闭合',
+  ].join('\r\n');
+  const tokens = [...createMarkdownPreview(text)()];
+  const blocks = tokens.filter(token => token.prefix !== undefined);
+  assert.deepEqual(blocks.map(({ kind, from, prefix }) => [kind, text.slice(from, prefix)]), [
+    ['h1', '# '], ['blockquote', '> '], ['blockquote', '> '], ['ul', '- '], ['ul', '+ '], ['ol', '1. '],
+    ['ol', '5. '], ...Array.from({ length: 6 }, () => ['pre', '']),
+  ]);
+  assert.deepEqual(blocks.filter(token => token.fenceMarker).map(({ from, to }) => text.slice(from, to)),
+    ['~~~md', '~~~', '```', '```']);
+  const inline = tokens.filter(token => token.prefix === undefined);
+  assert.deepEqual(inline.map(({ kind, from, to }) => [kind, text.slice(from, to)]), [
+    ['code', '`跨行\r\n> 代码 #字面`'], ['strong', '__粗__'], ['em', '*斜*'], ['del', '~~删~~'],
+    ['code', '`code`'], ['tag', '#开发'], ['tag', '#想法/记录'], ['a', '[安全](https://example.com)'],
+  ]);
+  for (const { kind, start, end } of inline) {
+    if (start !== undefined) assert.ok(end > start, kind);
+  }
+  const note = { tags: ['普通', '字面', '开发', '想法/记录', '不高亮'] };
+  const rendered = renderMarkdown(text, note);
+  assert.deepEqual(rendered.children.map(node => node.tag), ['h1', 'blockquote', 'ul', 'ol', 'pre', 'pre', 'p']);
+  assert.deepEqual(elements(rendered, 'code').map(node => node.textContent), ['跨行 代码 #字面', 'code', '**代码** #字面', '~~字面~~']);
+  assert.deepEqual(elements(rendered, 'a').map(node => node.textContent), ['安全']);
+  assert.deepEqual(elements(rendered, 'span').map(node => node.textContent), ['#开发', '#想法/记录']);
+  for (const [tag, value] of [['strong', '粗'], ['em', '斜'], ['del', '删']]) {
+    assert.deepEqual(elements(rendered, tag).map(node => node.textContent), [value]);
+  }
+});
+
+test('a 64 KiB preview keeps fence state above the visible range and parses an unclosed long line', () => {
+  const prefix = '```js\n' + '```text **not bold** #literal\n'.repeat(900) + '```\n';
+  const tail = '\n\n5. **visible** #tag';
+  const remaining = 64 * 1024 - Buffer.byteLength(prefix + tail);
+  const text = prefix + '[word '.repeat(Math.floor(remaining / 6)) + 'x'.repeat(remaining % 6) + tail;
+  const started = performance.now();
+  const preview = createMarkdownPreview(text);
+  assert.equal(Buffer.byteLength(text), 64 * 1024);
+  assert.deepEqual([...preview(13_000, 13_030)].map(token => token.kind), ['pre', 'pre']);
+  assert.deepEqual([...preview(prefix.length, text.length - tail.length)], []);
+  assert.deepEqual([...preview(text.lastIndexOf('5.'), text.length)].map(token => token.kind), ['ol', 'strong', 'tag']);
+  assert.ok(performance.now() - started < 1000);
+});
+
+test('visible rows reuse inline results through edits in a long paragraph with cross-line code', () => {
+  const scan = markdownPreviewScanner();
+  const top = '正文 *斜体* #开发\n'.repeat(28);
+  const code = '`代码\n**字面** #保护\n结束`';
+  const tail = ' 正文 **段内加粗** 和 `文本` #开发。\n'.repeat(1300);
+  const started = performance.now();
+  for (let index = 0; index < 20; index++) {
+    const text = `${index} ${top}${code}${tail}`;
+    const from = text.indexOf('**字面**');
+    const preview = scan(text);
+    const tokens = [...preview(from, from + 2)];
+    assert.deepEqual(tokens.map(token => [token.kind, text.slice(token.from, token.to)]), [['code', code]]);
+    assert.equal([...preview(0, top.length)].filter(token => token.kind === 'em').length, 28);
+  }
+  assert.ok(performance.now() - started < 400);
 });
 
 const shared = JSON.parse(readFileSync(new URL('../../mobile/core/markdown/src/test/resources/note-presentation.json', import.meta.url)));

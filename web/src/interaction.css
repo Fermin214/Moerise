@@ -1,4 +1,4 @@
-:where(button,a,input,textarea,select,[tabindex]):focus-visible:not(:where(.paper-field > :is(input,select), .composer textarea)) {
+:where(button,a,input,textarea,select,[tabindex]):focus-visible:not(:where(.paper-field > :is(input,select), .cm-content)) {
   outline:2px solid var(--focus);
   outline-offset:3px;
 }

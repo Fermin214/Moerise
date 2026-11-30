@@ -1,6 +1,7 @@
 package io.github.fermin214.moerise.presentation
 
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -12,8 +13,18 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import io.github.fermin214.moerise.presentation.MarkdownHighlightStyle.*
 
-internal fun markdownEditorTransformation(text: String, palette: MoerisePalette = LightMoerisePalette): VisualTransformation {
-    val spans = markdownHighlightSpans(text)
+internal fun markdownEditorActiveLines(text: String, selection: TextRange): IntRange {
+    val start = text.lastIndexOf('\n', selection.min - 1) + 1
+    val end = text.indexOf('\n', selection.max).takeIf { it >= 0 } ?: text.length
+    return start..end
+}
+
+internal fun markdownEditorTransformation(
+    text: String,
+    palette: MoerisePalette = LightMoerisePalette,
+    activeLineRange: IntRange? = null,
+    spans: List<MarkdownHighlightSpan> = markdownHighlightSpans(text),
+): VisualTransformation {
     return VisualTransformation { original ->
         val highlighted = if (original.text == text && spans.isNotEmpty()) buildAnnotatedString {
             append(original)
@@ -22,15 +33,26 @@ internal fun markdownEditorTransformation(text: String, palette: MoerisePalette 
                     Heading1 -> SpanStyle(fontWeight = palette.HeadingWeight, fontSize = 20.sp)
                     Heading2, Heading3, Heading4 -> SpanStyle(fontWeight = palette.HeadingWeight, fontSize = 17.sp)
                     Heading5, Heading6 -> SpanStyle(fontWeight = palette.HeadingWeight, fontSize = 15.sp)
-                    SyntaxMarker, ListPrefix, QuotePrefix -> SpanStyle(color = palette.Muted)
+                    SyntaxMarker, LinkMeta -> continue
+                    ListPrefix, QuotePrefix -> SpanStyle(color = palette.Muted)
                     Bold -> SpanStyle(fontWeight = if (palette.dark) FontWeight.Medium else FontWeight.Bold)
                     Italic -> SpanStyle(fontStyle = FontStyle.Italic)
                     Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    InlineCode, CodeFence -> SpanStyle(fontFamily = FontFamily.Monospace, color = palette.Muted)
+                    InlineCode, CodeFence -> SpanStyle(fontFamily = FontFamily.Monospace, color = palette.Muted,
+                        background = palette.SurfaceMuted)
                     LinkLabel -> SpanStyle(color = palette.Accent, textDecoration = TextDecoration.Underline)
-                    LinkMeta -> SpanStyle(color = palette.Muted)
                     Tag -> SpanStyle(color = palette.Accent)
                 }, start, end)
+            }
+            for ((start, end, style) in spans) {
+                if (style != SyntaxMarker && style != LinkMeta) continue
+                val active = activeLineRange == null || start <= activeLineRange.last && end > activeLineRange.first
+                addStyle(SpanStyle(
+                    color = if (active) palette.Muted else palette.Muted.copy(alpha = 0.42f),
+                    fontWeight = FontWeight.Normal,
+                    fontStyle = FontStyle.Normal,
+                    textDecoration = TextDecoration.None,
+                ), start, end)
             }
         } else original
         TransformedText(highlighted, OffsetMapping.Identity)

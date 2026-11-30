@@ -116,5 +116,5 @@ flowchart LR
 | `internal/reviews*.go` | 每日回顾计划 |
 | `internal/notifications.go`、`bot_*.go`、`feishu*.go`、`telegram_*.go` | 通知调度、分片推送与 QQ/Telegram/飞书私聊收发 |
 | `internal/maintenance.go` | 自动热备份、手动备份、恢复、回滚与索引重建 |
-| `web/` | 无第三方运行依赖的原生 JS/HTML/CSS 前端，构建后内嵌进 Core |
+| `web/` | 原生 JS/HTML/CSS 前端，CodeMirror 编辑器随 Web 产物内嵌进 Core |
 | `mobile/` | 原生 Android 应用（Jetpack Compose + Room + 纯 Kotlin 核心模块） |
