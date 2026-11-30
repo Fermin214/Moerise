@@ -144,6 +144,27 @@ class CoreClient(
         return CoreJson.decodeFromString<NotePage>(body).notes
     }
 
+    suspend fun aiTokens(): List<AIToken> = CoreJson.decodeFromString<AITokens>(
+        authenticated(HttpMethod.Get, "/ai/tokens", null, null),
+    ).tokens
+
+    suspend fun createAIToken(name: String, scopes: List<String>): String = CoreJson.decodeFromString<CreatedAIToken>(
+        authenticated(HttpMethod.Post, "/ai/tokens", CoreJson.encodeToString(CreateAIToken(name, scopes)), null),
+    ).token
+
+    suspend fun revokeAIToken(id: String) {
+        require(id.matches(Regex("[a-f0-9-]{36}")))
+        authenticated(HttpMethod.Delete, "/ai/tokens/$id", null, null)
+    }
+
+    suspend fun aiRevisions(before: Long = 0): AIRevisions = CoreJson.decodeFromString<AIRevisions>(
+        authenticated(HttpMethod.Get, if (before > 0) "/ai/revisions?before=$before" else "/ai/revisions", null, null),
+    )
+
+    suspend fun rollbackAI(input: AIRollback): AIRollbackResult = CoreJson.decodeFromString<AIRollbackResult>(
+        authenticated(HttpMethod.Post, "/ai/revisions/rollback", CoreJson.encodeToString(input), null),
+    )
+
     suspend fun restoreTrash(name: String) {
         authenticated(HttpMethod.Post, "/trash/${trashNoteId(name)}/restore", null, null)
     }

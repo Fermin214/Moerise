@@ -7,7 +7,7 @@
 ## 一、从哪里开始阅读
 
 1. **进程入口**：`main.go` 解析命令、加载配置，再由 `internal/app.go` 创建服务并管理生命周期。
-2. **请求入口**：`internal/client_api.go` 接收 Web 与移动端本人会话请求；`internal/api.go` 和 `internal/mcp.go` 接收外部只读请求。
+2. **请求入口**：`internal/client_api.go` 接收本人会话请求；`internal/api.go` 接收只读外部 REST 请求，`internal/mcp.go` 按令牌权限注册 MCP 工具。
 3. **业务服务**：沿路由找到笔记、检索、回顾或地图服务。路由负责协议和权限，业务规则放在共享服务中。
 4. **数据边界**：`internal/native_notes.go` 管理笔记与附件；`internal/store.go` 管理双库和事务。`migrate_memos.go` 专用于历史数据迁移。
 
@@ -17,7 +17,7 @@
 flowchart TD
     Main["main.go"] --> App["App：装配与生命周期"]
     Web["Web / Android"] --> Client["client_*.go：本人会话"]
-    External["REST / MCP"] --> ReadOnly["api.go / mcp.go：只读"]
+    External["REST / MCP"] --> ReadOnly["api.go / mcp.go：只读 REST / 分级 MCP"]
     Feishu["飞书私聊"] --> Capture["feishu.go：原样记录"]
     App --> Services["笔记、检索、回顾、地图"]
     Client --> Services
@@ -74,7 +74,8 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | 模块 | 源码入口与职责 |
 | --- | --- |
 | 应用与配置 | `app.go` 装配与关闭；`config.go`、`config_environment.go` 校验部署配置；`resources.go` 识别 CPU/内存并计算后台预算 |
-| 接口与权限 | `api.go`、`external_policy.go` 管理外部只读白名单；`client_api.go` 管理本人会话路由；`mcp.go` 暴露只读工具 |
+| 接口与权限 | `api.go`、`external_policy.go` 管理外部只读白名单；`api_tokens.go` 管理动态令牌；`client_api.go` 管理本人会话路由；`mcp.go` 注册分级工具 |
+| AI 笔记操作 | `mcp_reads.go` 提供时间轴、主题摘要和关联线索；`mcp_writes.go` 限定写入行为；`note_tags.go` 解析标签；`note_revisions.go` 管理修订快照与回滚 |
 | 数据契约 | `models.go`、`client_models.go` 定义请求与响应；`openapi_gen.go` 与 `openapi.go` 由 Go DTO 生成 OpenAPI 规范并嵌入 `docs.html` |
 | Memos 迁移 | `migrate_memos.go` 拉取并校验迁移数据；`native_transfer_formats.go` 读取 Memos ZIP 和 flomo。 |
 | 会话与设置 | `local_auth.go` 管理本地账号、会话和 CSRF。`settings.go` 加密持久设置，`settings_runtime.go` 热更新服务配置。 |

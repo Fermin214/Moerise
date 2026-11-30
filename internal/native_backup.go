@@ -21,7 +21,15 @@ func snapshotAttachmentHashes(snapshot string) (map[string]string, error) {
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_attachments')`).Scan(&exists); err != nil || !exists {
 		return digests, err
 	}
-	rows, err := db.Query(`SELECT DISTINCT storage_key,sha256 FROM note_attachments`)
+	query := `SELECT DISTINCT storage_key,sha256 FROM note_attachments`
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_revisions')`).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if exists {
+		query += ` UNION SELECT json_extract(f.value,'$.sha256'),json_extract(f.value,'$.sha256')
+			FROM note_revisions r,json_each(r.before_attachments_json) f WHERE f.type='object'`
+	}
+	rows, err := db.Query(query)
 	if err != nil {
 		return nil, err
 	}

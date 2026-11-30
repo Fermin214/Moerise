@@ -14,7 +14,7 @@ Moerise 支持 Linux 原生二进制运行以及 Docker 容器部署。本文档
 | `MOERISE_SETUP_TOKEN` | — | 启动时生成 `.setup-token` | 部署者持有的首次认领令牌。 |
 | `MOERISE_ATTACHMENT_QUOTA_BYTES` | `attachment_quota_bytes` | 2 GiB | 附件总容量上限。 |
 | `MOERISE_MAX_IMPORT_BYTES` | `max_import_bytes` | 512 MiB | 导入 ZIP 的容量上限，单条目最多 64 MiB。 |
-| `MOERISE_ACCESS_TOKEN` | `access_tokens` | 可选 | 外部机器 REST API 与 MCP 调用的 Bearer 访问令牌；留空则禁用 `/api/ext/v1` 与 `/mcp` |
+| `MOERISE_ACCESS_TOKEN` | `access_tokens` | 可选 | 环境变量提供静态只读令牌；JSON 可为每个静态令牌指定独立 Scope。无静态或活跃动态令牌时关闭外部接口。 |
 | `MOERISE_CURSOR_SECRET` | `cursor_secret` | 必填 | 用于分页签名与资源安全哈希的独立随机密钥（至少 32 字符） |
 | `MOERISE_STATE_ENCRYPTION_KEY` | `web.state_encryption_key` | Web 或机器人私聊收件必填 | 加密存储凭据和待写入正文的 32 字节 Base64 编码主密钥 |
 | `MOERISE_WEB_ENABLED` | `web.enabled` | Compose 为 `true`；Core 默认 `false` | 是否启用 Web 客户端会话支持 |
@@ -64,7 +64,7 @@ docker compose stop layout
 
 ### 3. HTTPS 与运行检查
 
-Core 的端口默认绑定回环地址。Core 在 `http://localhost:3000` 同时提供网页与 API。远程访问时，在 Core 前配置 HTTPS 反向代理，将 `MOERISE_PUBLIC_ORIGIN` 设为浏览器访问的完整 origin（如 `https://notes.example.com`）；按需开放只读 REST/MCP 和飞书回调路径。
+Core 的端口默认绑定回环地址。Core 在 `http://localhost:3000` 同时提供网页与 API。远程访问时，在 Core 前配置 HTTPS 反向代理，将 `MOERISE_PUBLIC_ORIGIN` 设为浏览器访问的完整 origin（如 `https://notes.example.com`）；按需开放 REST、MCP 和飞书回调路径。AI 客户端优先使用独立动态令牌，按需授权并可即时吊销。
 
 ```bash
 curl --fail http://localhost:3000/health/ready
@@ -116,7 +116,7 @@ Core 读取 cgroup v1/v2 及父级限制，设置 Go 内存预算与计算并发
 
 ## 四、备份、恢复和索引重建
 
-`state.sqlite3` 保存笔记、附件清单、账号、设置与投递记录，附件字节位于 `<state_dir>/attachments/`。`index.sqlite3` 可以从状态库重建，重建时会轮换同步代次。
+`state.sqlite3` 保存笔记、附件清单、账号、设置、投递记录、API 令牌摘要和笔记修订，附件字节位于 `<state_dir>/attachments/`。`index.sqlite3` 可以从状态库重建，重建时会轮换同步代次。
 
 停止 Core，再运行备份命令。使用新的输出目录，并将 `.env` 或 `config.json` 和状态加密密钥独立保管。备份目录包含 `format: 2` 的 `manifest.json`、一致的 SQLite 快照和 SHA-256 校验过的附件。原生 Core 的同进程备份在复制快照附件期间暂缓清理。
 
@@ -126,7 +126,7 @@ docker compose run --rm --no-deps -T moerise backup --output /backups/state-snap
 docker compose up -d moerise
 ```
 
-恢复会校验备份的所有文件及数据库完整性，校验通过后才替换现用数据。`--safety-backup` 指定一个新目录，原样保全被替换的状态库、SQLite 日志和现存附件。恢复撤销旧会话，保留已送达通知的终态，启动后重建索引。
+恢复会校验备份的所有文件及数据库完整性，校验通过后才替换现用数据。`--safety-backup` 指定一个新目录，原样保全被替换的状态库、SQLite 日志和现存附件。恢复撤销旧会话与快照中的所有动态令牌，保留已送达通知的终态，启动后重建索引。静态令牌仍由部署配置控制。
 
 现用库的实例 ID 和作者必须与备份一致，即使部署未显式配置 `instance_id`。如现用库损坏而无法读取绑定，核对备份 `manifest.json` 的 `instance_id` 和 `user` 后，用 `--confirm-unreadable-state` 确认恢复。此参数不允许覆盖已读到的不同绑定。
 
@@ -141,7 +141,7 @@ docker compose up -d moerise
 ## 五、从 Memos 迁移与回退
 
 1. 在 `v0.4.0` 停写并备份 Core 状态、Memos 数据卷、旧配置与状态加密密钥。保留 Memos 服务供迁移读取。保持实例标识、公开 origin 和数据卷不变。
-2. 用原数据目录运行新 Core 或 `init-account`。状态库升级为 `011`，升级前快照写入 `<state_dir>/backups/`。初始化账号时继承原作者 ID，用户名可重新指定。
+2. 用原数据目录运行 `v0.5.0` Core 或 `init-account`。状态库升级为 `012`，升级前快照写入 `<state_dir>/backups/`。初始化账号时继承原作者 ID，用户名可重新指定。
 3. 停止 Core，执行 `moerise migrate-memos --url <Memos 0.31.x 地址>`，交互输入绑定作者的 PAT。自动化可使用 `--token-stdin`。Compose 一次性容器必须能访问该地址。旧 Memos 公开地址与连接地址不同时，可用 `--public-url <旧公开地址>` 指定，供 ZIP 导出识别正文中的旧链接。
 4. 迁移命令读取正常与归档笔记的全部分页，并核验附件和索引。中断后重新运行。迁移完成前，就绪检查与业务接口返回 503。迁移完成后启动 Core，确认笔记和附件，再下线 Memos。
 5. Android 使用新本地用户名重新登录。相同公开地址、实例 ID 和作者 ID 对应原来的 Room 草稿与待发队列。

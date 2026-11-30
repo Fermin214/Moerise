@@ -208,6 +208,9 @@ func (h *harness) allNotes(state string) []map[string]any {
 	visited := map[string]bool{}
 	for page := 0; page < 1000; page++ {
 		path := "/api/ext/v1/notes?state=" + state + "&page_size=2"
+		if state == "ARCHIVED" {
+			path += "&include_archived=true"
+		}
 		if token != "" {
 			path += "&page_token=" + token
 		}
@@ -396,7 +399,7 @@ func TestNativeStorageAcceptance(t *testing.T) {
 	}
 	first := h.call(h.base, "/api/ext/v1/notes?page_size=1", "GET", reader, nil, 200)
 	cursor := first["next_page_token"].(string)
-	h.call(h.base, "/api/ext/v1/notes?state=ARCHIVED&page_token="+cursor, "GET", reader, nil, 422)
+	h.call(h.base, "/api/ext/v1/notes?state=ARCHIVED&include_archived=true&page_token="+cursor, "GET", reader, nil, 422)
 	h.call(h.base, "/api/ext/v1/notes?page_token="+cursor+"x", "GET", reader, nil, 422)
 	h.updateNote(names[0], "native-archive", "ARCHIVED", nil)
 	h.updateNote(names[1], "native-edit", "", new("edited"))

@@ -858,8 +858,14 @@ func (s *Store) DiscardScan(run string) error {
 }
 
 func (s *Store) Page(state string, size int, cursor []string) ([]Memo, error) {
-	where := "instance_id = ? AND user_name = ? AND state = ?"
-	args := []any{s.Settings.Memos.InstanceID, s.Settings.Memos.User, state}
+	where := "instance_id = ? AND user_name = ?"
+	args := []any{s.Settings.Memos.InstanceID, s.Settings.Memos.User}
+	if state == "ALL" {
+		where += " AND state IN ('NORMAL','ARCHIVED')"
+	} else {
+		where += " AND state = ?"
+		args = append(args, state)
+	}
 	if len(cursor) == 2 {
 		where += " AND (update_time, name) < (?, ?)"
 		args = append(args, cursor[0], cursor[1])

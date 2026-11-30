@@ -189,6 +189,12 @@ func buildOpenAPISchemas() map[string]json.RawMessage {
 		"ClientSetup":               schemaFrom[accountSetup](),
 		"ClientPasswordUpdate":      schemaFrom[changePasswordRequest](),
 		"ClientTrashPage":           schemaFrom[trashPage](),
+		"APITokenList":              schemaFrom[apiTokenList](),
+		"CreateAPIToken":            schemaFrom[createAPITokenRequest](),
+		"CreatedAPIToken":           schemaFrom[createdAPIToken](),
+		"NoteRevisionList":          schemaFrom[noteRevisionList](),
+		"RollbackNotesRequest":      schemaFrom[rollbackNotesRequest](),
+		"RollbackNotesResult":       schemaFrom[rollbackNotesResult](),
 		"ClientImportSummary":       schemaFrom[importSummary](),
 		"ClientImportFinish":        schemaFrom[finishImportRequest](),
 		"ClientSettingsPatch":       json.RawMessage(`{"type":"object","additionalProperties":true}`),
@@ -259,7 +265,14 @@ func buildOpenAPISpec() []byte {
 	queryParam := func(name, kind, def string) openAPIParam {
 		schema := map[string]any{"type": kind}
 		if def != "" {
-			schema["default"] = def
+			switch kind {
+			case "boolean":
+				schema["default"] = def == "true"
+			case "integer":
+				schema["default"] = json.Number(def)
+			default:
+				schema["default"] = def
+			}
 		}
 		return openAPIParam{Name: name, In: "query", Schema: schema}
 	}
@@ -341,13 +354,16 @@ func buildOpenAPISpec() []byte {
 		}},
 		{"GET", "/api/ext/v1/me", "me_api_ext_v1_me_get", extSec, nil, "", stdResponses("200", "#/components/schemas/Identity", "401", "403", "404", "422", "500", "503")},
 		{"GET", "/api/ext/v1/notes", "notes_api_ext_v1_notes_get", extSec, []openAPIParam{
-			queryParam("state", "string", "NORMAL"), queryParam("page_size", "integer", "20"), queryParam("page_token", "string", ""),
+			queryParam("state", "string", ""), queryParam("include_archived", "boolean", "false"), queryParam("page_size", "integer", "20"), queryParam("page_token", "string", ""),
 		}, "", stdResponses("200", "#/components/schemas/NotePage", "401", "403", "404", "422", "500", "503")},
 		{"GET", "/api/ext/v1/notes/{memo_id}", "note_api_ext_v1_notes__memo_id__get", extSec, []openAPIParam{pathParam("memo_id")}, "", stdResponses("200", "#/components/schemas/Note", "401", "403", "404", "422", "500", "503")},
 		{"GET", "/api/ext/v1/notes/{memo_id}/related", "related_api_ext_v1_notes_memo_id_related_get", extSec, []openAPIParam{
-			pathParam("memo_id"), queryParam("tags", "string", ""), queryParam("state", "string", "NORMAL"), queryParam("limit", "integer", "10"),
+			pathParam("memo_id"), queryParam("tags", "string", ""), queryParam("state", "string", ""), queryParam("include_archived", "boolean", "false"), queryParam("limit", "integer", "10"),
 		}, "", stdResponses("200", "#/components/schemas/RelatedResponse", "401", "403", "404", "405", "409", "422", "500", "503")},
 		{"GET", "/api/ext/v1/sync", "sync_status_api_ext_v1_sync_get", extSec, nil, "", stdResponses("200", "#/components/schemas/SyncStatus", "401", "403", "404", "422", "500", "503")},
+		{"GET", "/api/ext/v1/sync/notes", "notes_sync_api_ext_v1_get", extSec, []openAPIParam{
+			queryParam("cursor", "string", ""), queryParam("limit", "integer", "50"),
+		}, "", stdResponses("200", "#/components/schemas/SyncNotesResponse", "401", "403", "404", "422", "500", "503")},
 		{"GET", "/api/ext/v1/jobs/{job_id}", "job_api_ext_v1_jobs__job_id__get", extSec, []openAPIParam{pathParam("job_id")}, "", stdResponses("200", "#/components/schemas/JobResponse", "401", "403", "404", "422", "500", "503")},
 		{"GET", "/api/ext/v1/search/index", "search_index_api_ext_v1_search_index_get", extSec, nil, "", stdResponses("200", "#/components/schemas/VectorIndexStatus", "401", "403", "405", "500")},
 		{"POST", "/api/ext/v1/search", "search_api_ext_v1_search_post", extSec, nil, "#/components/schemas/SearchRequest", stdResponses("200", "#/components/schemas/SearchResponse", "401", "403", "405", "422", "500", "503")},
@@ -358,8 +374,9 @@ func buildOpenAPISpec() []byte {
 			"200": schemaResp("OK", "application/json", map[string]any{"type": "object"}),
 			"202": descResp("Notification accepted"), "400": descResp("Invalid protocol request"),
 			"401": descResp("Invalid extension credential"), "403": descResp("Origin rejected"),
+			"404": descResp("No active external credentials"), "503": descResp("Native source unavailable"),
 			"405": descResp("Method not supported"), "406": descResp("Unsupported Accept header"),
-			"413": descResp("Request exceeds 64 KiB"), "415": descResp("Unsupported Content-Type"),
+			"413": descResp("Request exceeds 512 KiB"), "415": descResp("Unsupported Content-Type"),
 		}},
 		{"POST", "/hooks/feishu", "hooks_feishu_post", publicSec, nil, "object", map[string]any{
 			"200": feishuOK,
@@ -374,6 +391,11 @@ func buildOpenAPISpec() []byte {
 		{"POST", "/api/app/v1/import/commit", "client_import_commit", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("200", "#/components/schemas/ClientImportSummary", "401", "403", "404", "413", "415", "422", "500", "503")},
 		{"POST", "/api/app/v1/import/cancel", "client_import_cancel", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("204", "", "401", "403", "404", "415", "422", "500", "503")},
 		{"GET", "/api/app/v1/trash", "client_trash", appSec, nil, "", stdResponses("200", "#/components/schemas/ClientTrashPage", "401", "403", "404", "500", "503")},
+		{"GET", "/api/app/v1/ai/tokens", "client_ai_tokens", appSec, nil, "", stdResponses("200", "#/components/schemas/APITokenList", "401", "403", "404", "500", "503")},
+		{"POST", "/api/app/v1/ai/tokens", "client_ai_create_token", appSec, appWrite, "#/components/schemas/CreateAPIToken", stdResponses("201", "#/components/schemas/CreatedAPIToken", "401", "403", "404", "415", "422", "500", "503")},
+		{"DELETE", "/api/app/v1/ai/tokens/{token_id}", "client_ai_revoke_token", appSec, append([]openAPIParam{pathParam("token_id")}, appWrite...), "", stdResponses("204", "", "401", "403", "404", "500", "503")},
+		{"GET", "/api/app/v1/ai/revisions", "client_ai_revisions", appSec, []openAPIParam{queryParam("before", "integer", "")}, "", stdResponses("200", "#/components/schemas/NoteRevisionList", "401", "403", "404", "422", "500", "503")},
+		{"POST", "/api/app/v1/ai/revisions/rollback", "client_ai_rollback", appSec, appWrite, "#/components/schemas/RollbackNotesRequest", stdResponses("200", "#/components/schemas/RollbackNotesResult", "401", "403", "404", "415", "422", "500", "503")},
 		{"DELETE", "/api/app/v1/trash", "client_empty_trash", appSec, appWrite, "", stdResponses("204", "", "401", "403", "404", "500", "503")},
 		{"DELETE", "/api/app/v1/trash/{memo_id}", "client_purge_note", appSec, trashWrite, "", stdResponses("204", "", "401", "403", "404", "500", "503")},
 		{"POST", "/api/app/v1/trash/{memo_id}/restore", "client_restore_note", appSec, trashWrite, "", stdResponses("204", "", "401", "403", "404", "500", "503")},
@@ -384,7 +406,7 @@ func buildOpenAPISpec() []byte {
 		}},
 		{"GET", "/api/app/v1/capabilities", "client_capabilities", publicSec, nil, "", stdResponses("200", "#/components/schemas/ClientCapabilities", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
 		{"GET", "/api/app/v1/sync/notes", "client_sync_notes", appSec, []openAPIParam{
-			queryParam("cursor", "string", ""), queryParam("limit", "integer", "100"),
+			queryParam("cursor", "string", ""), queryParam("limit", "integer", "50"),
 		}, "", stdResponses("200", "#/components/schemas/SyncNotesResponse", "401", "403", "405", "422", "500", "503")},
 		{"GET", "/api/app/v1/notes", "client_notes", appSec, []openAPIParam{
 			queryParam("state", "string", "NORMAL"), queryParam("page_size", "integer", "20"), queryParam("page_token", "string", ""),

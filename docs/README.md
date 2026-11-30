@@ -19,6 +19,7 @@
 | 产品架构 | [指南](PRODUCT-ARCHITECTURE.md) |
 | 系统设计 | [指南](DESIGN.md) |
 | API v1 | [规范](API-V1.md) |
+| Moerise MCP Skill | [客户端接入与工具用法](../skills/moerise/SKILL.md) |
 | 代码导览 | [指南](CODEBASE.md) |
 | 开发脚本 | [指南](../scripts/README.md) |
 | 开发指南 | [指南](DEVELOPMENT.md) |

@@ -279,8 +279,8 @@ func TestRelatedAcceptance(t *testing.T) {
 	h.deleteNote(deleted)
 	h.updateNote(archived, "related-archive", "ARCHIVED", nil)
 	requireNames(related(h.base, liveSeed, ""))
-	requireNames(related(h.base, liveSeed, "?state=ARCHIVED"), archived)
-	requireNames(related(h.base, liveSeed, "?state=ALL"), archived)
+	requireNames(related(h.base, liveSeed, "?state=ARCHIVED&include_archived=true"), archived)
+	requireNames(related(h.base, liveSeed, "?include_archived=true"), archived)
 	h.updateNote(liveSeed, "related-archive-source", "ARCHIVED", new("replacementbeacon"))
 	repaired := related(h.base, liveSeed, "")
 	requireNames(repaired, edited)
@@ -385,7 +385,7 @@ func TestRelatedAcceptance(t *testing.T) {
 		{semanticSeed, "", map[string]any{"name": semanticSeed}},
 		{tagSeed, "?limit=5&tags=precisely&tags=secondary",
 			map[string]any{"name": tagSeed, "limit": 5, "tags": []string{"precisely", "secondary"}}},
-		{liveSeed, "?state=ALL", map[string]any{"name": liveSeed, "state": "ALL"}},
+		{liveSeed, "?include_archived=true", map[string]any{"name": liveSeed, "include_archived": true}},
 	} {
 		result := h.mcp(h.reader, "tools/call", map[string]any{"name": "get_related_memos", "arguments": scenario.args})
 		content, ok := result["structuredContent"].(map[string]any)

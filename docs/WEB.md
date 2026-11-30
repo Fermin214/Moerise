@@ -106,11 +106,13 @@ go run . serve --host 127.0.0.1 --port 3000 --web-dir web/dist
 
 ## 五、环境变量与同源网络拓扑
 
-Core 同时提供静态网页、本人会话 API、只读 REST/MCP 和飞书回调。Compose 默认将回环地址的 `3000` 端口映射至 Core 的 `8787` 端口，使用 `MOERISE_PORT` 和 `MOERISE_BIND_ADDRESS` 调整。`MOERISE_PUBLIC_ORIGIN` 必须与浏览器访问的 origin 一致；生产环境使用 HTTPS。
+Core 同时提供静态网页、本人会话 API、只读 REST、分级 MCP 和飞书回调。Compose 默认将回环地址的 `3000` 端口映射至 Core 的 `8787` 端口，使用 `MOERISE_PORT` 和 `MOERISE_BIND_ADDRESS` 调整。`MOERISE_PUBLIC_ORIGIN` 必须与浏览器访问的 origin 一致；生产环境使用 HTTPS。
 
 SPA 页面回退仅接受 `/`、`/archived`、`/review`、`/walk`、`/map`、`/settings` 与 `/notes/{id}`。`/api/*`、`/mcp`、`/hooks/*` 和 `/health/*` 直接进入各自服务路由。附件 Range 由 Core 直接响应。
 
 未认领的实例在登录页显示认领表单。用户填写部署者提供的令牌、本地用户名与密码。账号设置提供在线改密，「同步与数据」提供导出、导入预览和回收站。
+
+「通用 → 数据与 AI」提供动态令牌和 AI 修改记录。创建时复制一次性明文；修改记录支持逐条或整批回滚，冲突覆盖需要确认。详见[系统设置](SETTINGS.md)。
 
 ---
 

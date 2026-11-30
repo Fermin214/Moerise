@@ -113,25 +113,29 @@ func (a *ClientAPI) syncNotesRoute(w http.ResponseWriter, r *http.Request) (any,
 	if r.Method != http.MethodGet {
 		return nil, 0, failure("METHOD_NOT_ALLOWED", "Method Not Allowed", 405, false)
 	}
+	result, err := a.app.Notes.syncPage(r)
+	for i := range result.Items {
+		result.Items[i] = clientNote(result.Items[i])
+	}
+	return result, 200, err
+}
+
+func (s *NoteService) syncPage(r *http.Request) (SyncNotesResponse, error) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return nil, 0, failure("INVALID_ARGUMENT", "Invalid sync parameters", 422, false)
+		return SyncNotesResponse{}, failure("INVALID_ARGUMENT", "Invalid sync parameters", 422, false)
 	}
 	for key, values := range query {
 		if len(values) != 1 || (key != "cursor" && key != "limit") {
-			return nil, 0, failure("INVALID_ARGUMENT", "Invalid sync parameters", 422, false)
+			return SyncNotesResponse{}, failure("INVALID_ARGUMENT", "Invalid sync parameters", 422, false)
 		}
 	}
 	limit := 0
 	if query.Has("limit") {
 		limit, err = strconv.Atoi(query.Get("limit"))
 		if err != nil || limit < 1 || limit > 200 {
-			return nil, 0, failure("INVALID_ARGUMENT", "Invalid sync limit", 422, false)
+			return SyncNotesResponse{}, failure("INVALID_ARGUMENT", "Invalid sync limit", 422, false)
 		}
 	}
-	result, err := a.app.Notes.SyncNotes(r.Context(), query.Get("cursor"), limit)
-	for i := range result.Items {
-		result.Items[i] = clientNote(result.Items[i])
-	}
-	return result, 200, err
+	return s.SyncNotes(r.Context(), query.Get("cursor"), limit)
 }

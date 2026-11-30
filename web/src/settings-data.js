@@ -16,7 +16,7 @@ const conflicts = {
   id_collision: l("ID 冲突，分配新 ID"),
 };
 
-function createDataModal(title, options, onDismiss = () => {}) {
+export function createDataModal(title, options, onDismiss = () => {}) {
   const controller = new AbortController();
   const modal = createModal({ parent: options.root, className: 'card settings-edit', label: title,
     onClose() { controller.abort(); onDismiss(); options.onClose(); } });

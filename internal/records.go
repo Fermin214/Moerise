@@ -113,5 +113,5 @@ func (s *RecordService) create(ctx context.Context, key string, input CreateNote
 	if s.fixtureCreate != nil {
 		return s.fixtureCreate(ctx, key, input)
 	}
-	return s.createNative(ctx, key, input, kind)
+	return s.createNative(ctx, key, input, kind, "")
 }

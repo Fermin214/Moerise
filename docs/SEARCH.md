@@ -1,8 +1,10 @@
 # Moerise 检索与随机漫步
 
-Moerise 内置检索服务（`SearchService`），为 Web、Android 客户端以及外部只读 REST/MCP 接口提供关键词检索、向量语义检索与混合检索。
+Moerise 内置检索服务（`SearchService`），为 Web、Android、外部 REST 及 MCP 的读工具提供关键词、向量语义和混合检索。
 
 Web 与 Android（`/api/app/v1/search`）默认使用 `keyword` 模式，所有检索模式均直接查询本地 `index.sqlite3`；外部机器 REST 与 MCP 默认使用 `hybrid` 模式，并在返回前核验本地笔记状态。
+
+外部检索与列表默认只纳入活跃笔记，`include_archived` 显式纳入归档。MCP 还支持按时间桶抽样、聚合主题证据与沿区分度较高的标签寻找两跳线索，见 [API v1](API-V1.md#三model-context-protocol-mcp)。
 
 ## 一、三种检索模式
 

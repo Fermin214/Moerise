@@ -293,12 +293,22 @@ button.inline-tag:hover { text-decoration:underline; }
 .settings-inline-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .settings-edit { margin:auto; width:min(38rem,calc(100vw - 24px)); max-height:88dvh; overflow:auto; padding:20px; color:var(--ink); background:var(--sheet-surface); opacity:0; border:1px solid var(--card-border); box-shadow:var(--shadow-float); }
 .settings-edit[open] { opacity:1; }
-.settings-edit::backdrop { background:var(--scrim); }
+.settings-edit:modal { overscroll-behavior:contain; }
+.settings-edit::backdrop { background:var(--scrim); overflow:hidden; overscroll-behavior:contain; }
 .settings-edit h2 { margin:0 0 8px; font-size:var(--t2); }
 .settings-edit-form .settings-row { border:0; padding:0; }
 .settings-edit-form > p { margin:0; }
 .settings-edit-form > button { justify-self:start; }
 .settings-edit-actions { justify-content:flex-end; }
+.settings-ai-form .paper-field > input,.paper-field.settings-ai-form > input { min-block-size:44px; }
+.settings-ai-scopes { display:grid; gap:6px; border:0; margin:0; padding:0; }
+.settings-ai-scopes label { min-block-size:36px; }
+.settings-ai-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; padding-block:8px; }
+.settings-ai-row + .settings-ai-row { border-block-start:1px solid var(--line); }
+.settings-ai-row button,.settings-edit button[command="--copy"] { min-block-size:44px; }
+.settings-ai-detail { flex:1 1 12rem; min-inline-size:0; overflow-wrap:anywhere; }
+.settings-ai-detail > div { margin-block:2px; }
+.settings-ai-list > :is(p,ul) { margin-block:4px; }
 .settings-data-group h3 { margin:24px 0 6px; color:var(--muted); font-size:var(--t4); }
 .settings-danger.ghost { color:var(--danger); }
 .settings-advanced summary { display:flex; align-items:center; justify-content:space-between; min-block-size:44px; cursor:pointer; }

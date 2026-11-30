@@ -12,7 +12,7 @@ func (a *API) reviewRoute(writer http.ResponseWriter, request *http.Request) (an
 	if request.Method != "GET" {
 		return nil, 0, failure("METHOD_NOT_ALLOWED", "Method Not Allowed", 405, false)
 	}
-	if _, err := a.authenticate(request, "reviews:read"); err != nil {
+	if err := requireScope(requestAccess(request.Context()), "reviews:read"); err != nil {
 		return nil, 0, err
 	}
 	ctx, at := request.Context(), time.Now()

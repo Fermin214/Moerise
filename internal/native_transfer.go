@@ -887,13 +887,20 @@ func (s *Store) scanImport(ctx context.Context, pkg *importPackage, tx *sql.Tx, 
 		remapped[item.note.Name] = plan.name
 		plan.assigned = map[string]string{}
 		for _, file := range plan.files {
-			var exists bool
-			if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM note_attachments WHERE instance_id=? AND user_name=? AND name=?)`,
-				s.Settings.Memos.InstanceID, s.Settings.Memos.User, file.Name).Scan(&exists); err != nil {
-				return err
-			}
 			name := file.Name
-			if exists || reserved[name] {
+			instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
+			for {
+				var exists bool
+				if err := db.QueryRowContext(ctx, `SELECT EXISTS(
+					SELECT 1 FROM note_attachments WHERE instance_id=? AND user_name=? AND name=?
+					UNION ALL SELECT 1 FROM note_revisions r,json_each(r.before_attachments_json) f
+					WHERE r.instance_id=? AND r.user_name=? AND f.type='object' AND json_extract(f.value,'$.name')=?
+				)`, instance, author, name, instance, author, name).Scan(&exists); err != nil {
+					return err
+				}
+				if !exists && !reserved[name] {
+					break
+				}
 				name = "attachments/" + newID()
 				pkg.addWarning("attachment_ids_changed")
 			}

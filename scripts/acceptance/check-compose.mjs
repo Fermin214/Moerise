@@ -76,6 +76,18 @@ async function ready() {
   timeout.throwIfAborted();
 }
 
+async function mcp(bearer, name, args, status = 200) {
+  const response = await fetch(origin + '/mcp', { method: 'POST', signal: AbortSignal.timeout(30_000),
+    headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+  assert.equal(response.status, status, name);
+  if (status !== 200) return;
+  const message = await response.json();
+  assert.ok(!message.error && !message.result?.isError, JSON.stringify(message));
+  return message.result.structuredContent;
+}
+
 let succeeded = false;
 try {
   if (!prebuilt) await runCompose(['build', 'moerise']);
@@ -124,6 +136,57 @@ try {
       await page.getByRole('button', { name: '预览导入' }).click();
       await page.getByRole('button', { name: '确认导入' }).click();
       await page.getByText('已导入 0 条，跳过 4 条。').waitFor();
+      await page.getByRole('button', { name: '关闭', exact: true }).click();
+      await page.getByRole('button', { name: '访问令牌' }).click();
+      await page.getByRole('button', { name: '创建令牌' }).click();
+      const form = page.getByRole('dialog', { name: '创建令牌' });
+      await form.getByLabel('名称', { exact: true }).fill('验收客户端');
+      await form.getByLabel('创建笔记', { exact: true }).check();
+      await form.getByRole('button', { name: '创建令牌' }).click();
+      const value = page.getByLabel('令牌仅显示一次');
+      await value.waitFor();
+      const aiToken = await value.inputValue();
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.getByRole('button', { name: '复制令牌' }).click();
+      await page.getByText('已复制', { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), aiToken);
+      await page.getByRole('dialog', { name: '已创建令牌' }).getByRole('button', { name: '关闭' }).click();
+      const tokens = page.getByRole('dialog', { name: '访问令牌' });
+      const aiNote = await mcp(aiToken, 'create_note', { idempotency_key: 'compose-ai', content: 'AI 验收笔记', batch_id: 'browser' });
+      await tokens.getByRole('button', { name: '关闭' }).click();
+      await page.getByRole('button', { name: 'AI 修改记录' }).click();
+      await page.getByText('AI 验收笔记', { exact: true }).last().waitFor();
+      await page.getByRole('button', { name: '整批回滚' }).click();
+      await page.getByText('已回滚 1 条，已删除 0 条，有冲突 0 条。').waitFor();
+      assert.ok((await api('GET', '/api/app/v1/trash')).notes.some(note => note.name === aiNote.name));
+      const revisions = page.getByRole('dialog', { name: 'AI 修改记录' });
+      await revisions.getByRole('button', { name: '关闭' }).click();
+      async function createConflict(key, content) {
+        const note = await mcp(aiToken, 'create_note', { idempotency_key: key, content, batch_id: 'conflicts' });
+        await api('PATCH', '/api/app/v1/notes/' + note.name.split('/').at(-1), {
+          content: '本人修改 ' + content, source_hash: note.source_hash,
+        }, 200, key + '-human');
+        return note.name;
+      }
+      const firstConflict = await createConflict('first-conflict', '已确认笔记');
+      await page.getByRole('button', { name: 'AI 修改记录' }).click();
+      await revisions.getByRole('button', { name: '整批回滚' }).click();
+      await page.getByText('已回滚 0 条，已删除 0 条，有冲突 1 条。').waitFor();
+      await revisions.getByRole('button', { name: '覆盖冲突' }).click();
+      const newConflict = await createConflict('new-conflict', '后来加入的笔记');
+      const newUnchanged = await mcp(aiToken, 'create_note', { idempotency_key: 'new-unchanged', content: '后来创建的笔记', batch_id: 'conflicts' });
+      await page.getByRole('dialog', { name: '覆盖笔记之后的修改？' }).getByRole('button', { name: '覆盖冲突' }).click();
+      await page.getByText('已回滚 1 条，已删除 0 条，有冲突 0 条。').waitFor();
+      assert.ok((await api('GET', '/api/app/v1/trash')).notes.some(note => note.name === firstConflict));
+      assert.equal((await api('GET', '/api/app/v1/notes/' + newConflict.split('/').at(-1))).content, '本人修改 后来加入的笔记');
+      assert.equal((await api('GET', '/api/app/v1/notes/' + newUnchanged.name.split('/').at(-1))).source_hash, newUnchanged.source_hash);
+      await revisions.getByRole('button', { name: '关闭' }).click();
+      await page.getByRole('button', { name: '访问令牌' }).click();
+      await tokens.getByText('最近使用：', { exact: false }).waitFor();
+      await tokens.getByRole('button', { name: '吊销', exact: true }).click();
+      await page.getByRole('dialog', { name: '吊销这个令牌？' }).getByRole('button', { name: '吊销' }).click();
+      await tokens.getByText('已吊销', { exact: false }).waitFor();
+      await mcp(aiToken, 'create_note', { idempotency_key: 'revoked', content: 'revoked' }, 401);
     } finally { await browser.close(); }
   }
   await runCompose(['stop', 'moerise']);
@@ -135,7 +198,7 @@ try {
   await api('GET', '/api/app/v1/session', undefined, 401);
   csrf = (await api('POST', '/api/app/v1/session', { username, password })).csrf_token;
   assert.equal((await api('GET', notePath)).name, note.name);
-  console.log('PASS Compose 原生部署、会话、附件、回收站、备份与恢复');
+  console.log('PASS Compose 原生部署、会话、附件、回收站、备份与恢复' + (flags.has('--browser') ? '、令牌管理与 AI 回滚' : ''));
   succeeded = true;
 } finally {
   if (succeeded && flags.has('--keep')) {

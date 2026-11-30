@@ -221,8 +221,8 @@ func TestSearchAcceptance(t *testing.T) {
 	h.updateNote(archived, "archive-acceptance", "ARCHIVED", nil)
 
 	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀"}))
-	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀", State: "ARCHIVED"}), archived)
-	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀", State: "ALL"}), archived)
+	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀", State: "ARCHIVED", IncludeArchived: true}), archived)
+	requireNames(search(h.base, moerise.SearchRequest{Query: "琥珀", IncludeArchived: true}), archived)
 	fresh := search(h.base, moerise.SearchRequest{Query: "红帆"})
 	requireNames(fresh, edited)
 	if fresh.Results[0].Note.Content != "红帆新稿已搬到书架。" {
@@ -296,7 +296,7 @@ func TestSearchAcceptance(t *testing.T) {
 	}
 	for _, request := range []moerise.SearchRequest{
 		{Query: semanticQuery}, {Query: "月港", Tags: []string{"随记", "庭院"}, Limit: 5},
-		{Query: "琥珀", State: "ARCHIVED"},
+		{Query: "琥珀", State: "ARCHIVED", IncludeArchived: true},
 	} {
 		if rest, mcp := search(h.base, request), mcpSearch(request); !reflect.DeepEqual(rest, mcp) {
 			t.Fatalf("REST/MCP search differs: REST=%+v MCP=%+v", rest, mcp)

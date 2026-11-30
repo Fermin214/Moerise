@@ -22,10 +22,10 @@ flowchart LR
 
 ## 二、已就绪能力概览
 
-- **存储与同步**：Memos 0.31.x 权威存储、双 SQLite 分离（`state.sqlite3` / `index.sqlite3`）、本地直读查询、增量同步协议、迁移前自动热备与 `moerise rollback` 回滚。
+- **存储与同步**：0.5.0 使用原生 SQLite 权威存储与独立可重建索引；支持 Memos 0.31.x 迁移、增量同步、ZIP 导入导出和停服恢复。
 - **检索与探索**：SQLite FTS5 中文检索、Embedding 语义与 RRF 混合检索、随机漫步（含预取）、观星（均衡 UMAP、语义主题与关键词命名、每日 `03:00` 按需更新）。
 - **回顾与机器人**：固定全天回顾计划、多时段分配、失败可重试发送记录，以及 QQ、Telegram、飞书私聊速记与推送。
-- **跨端与开放接口**：内嵌 Web 界面、原生 Android 客户端（`minSdk=29`）、只读 `/api/ext/v1` 与 `/mcp`。
+- **跨端与开放接口**：内嵌 Web、原生 Android（`minSdk=29`）、只读 `/api/ext/v1` 与分级 `/mcp`。AI 写入支持单条和批次回滚。
 
 ## 三、后续规划
 

@@ -301,6 +301,6 @@ scripts/android/release.sh --unsigned
 
 Android 与 Linux 联合发布在同一个 `v<版本>` Release。合并后 `Main CI` 从 GitHub Actions Secrets 读取
 `ANDROID_SIGNING_KEYSTORE`（Base64 keystore）、`ANDROID_KEY_ALIAS`、
-`ANDROID_STORE_PASSWORD` 和 `ANDROID_KEY_PASSWORD`。正式 APK 的 `versionCode` 必须高于 `v0.3.0`，签名证书必须与该版本一致。手动运行 `Android release` 时使用临时密钥签名，并验证 APK 与发布附件。
+`ANDROID_STORE_PASSWORD` 和 `ANDROID_KEY_PASSWORD`。正式 APK 的 `versionCode` 必须高于 `v0.4.0`，签名证书必须与该版本一致。手动运行 `Android release` 时使用临时密钥签名，并验证 APK 与发布附件。
 
 发布前使用当次 `Main CI` 的正式签名 APK 按[发版前真机检查](android/RELEASE-CHECKLIST.md)验证覆盖升级和主要交互。`Publish release` 核对 APK 摘要、构建提交和产物完整性，再用原产物发布。具体步骤见[发布](DEVELOPMENT.md#发布)，随 APK 分发的说明见[安装与升级](android/INSTALL.md)。

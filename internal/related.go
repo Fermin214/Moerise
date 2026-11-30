@@ -218,7 +218,7 @@ func (a *API) related(request *http.Request) (any, int, error) {
 		return nil, 0, invalid
 	}
 	for key, values := range query {
-		if !slices.Contains([]string{"limit", "state", "tags"}, key) || key != "tags" && len(values) != 1 {
+		if !slices.Contains([]string{"limit", "state", "tags", "include_archived"}, key) || key != "tags" && len(values) != 1 {
 			return nil, 0, invalid
 		}
 	}
@@ -232,6 +232,13 @@ func (a *API) related(request *http.Request) (any, int, error) {
 	}
 	if query.Has("state") && body.State == "" {
 		return nil, 0, invalid
+	}
+	archived, err := includeArchivedQuery(query)
+	if err != nil {
+		return nil, 0, err
+	}
+	if body.State, err = machineNoteState(body.State, archived); err != nil {
+		return nil, 0, err
 	}
 	result, err := a.Search.Related(request.Context(), body)
 	return result, 200, err

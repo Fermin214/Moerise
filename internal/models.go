@@ -183,11 +183,12 @@ type CreateAttachment struct {
 }
 
 type SearchRequest struct {
-	Query string   `json:"query" jsonschema:"Search text, 1 to 256 Unicode characters"`
-	Mode  string   `json:"mode,omitempty" jsonschema:"hybrid (default), keyword, or semantic"`
-	Tags  []string `json:"tags,omitempty" jsonschema:"Exact tags, all required"`
-	State string   `json:"state,omitempty" jsonschema:"NORMAL (default), ARCHIVED, or ALL"`
-	Limit int      `json:"limit,omitempty" jsonschema:"Maximum notes, default 10, range 1 to 20"`
+	Query           string   `json:"query" jsonschema:"Search text, 1 to 256 Unicode characters"`
+	Mode            string   `json:"mode,omitempty" jsonschema:"hybrid (default), keyword, or semantic"`
+	Tags            []string `json:"tags,omitempty" jsonschema:"Exact tags, all required"`
+	State           string   `json:"state,omitempty" jsonschema:"NORMAL (default), ARCHIVED, or ALL"`
+	Limit           int      `json:"limit,omitempty" jsonschema:"Maximum notes, default 10, range 1 to 20"`
+	IncludeArchived bool     `json:"include_archived,omitempty"`
 
 	createdFrom  *time.Time
 	createdUntil *time.Time
@@ -222,10 +223,11 @@ type SearchResponse struct {
 }
 
 type RelatedRequest struct {
-	Name  string   `json:"name" jsonschema:"Source Memos resource name, such as memos/abc"`
-	Tags  []string `json:"tags,omitempty" jsonschema:"Exact candidate tags, all required"`
-	State string   `json:"state,omitempty" jsonschema:"Candidate state: NORMAL (default), ARCHIVED, or ALL"`
-	Limit int      `json:"limit,omitempty" jsonschema:"Maximum related notes, default 10, range 1 to 20"`
+	Name            string   `json:"name" jsonschema:"Source Memos resource name, such as memos/abc"`
+	Tags            []string `json:"tags,omitempty" jsonschema:"Exact candidate tags, all required"`
+	State           string   `json:"state,omitempty" jsonschema:"Candidate state: NORMAL (default), ARCHIVED, or ALL"`
+	Limit           int      `json:"limit,omitempty" jsonschema:"Maximum related notes, default 10, range 1 to 20"`
+	IncludeArchived bool     `json:"include_archived,omitempty"`
 }
 
 type RelatedResponse struct {

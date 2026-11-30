@@ -1277,7 +1277,8 @@ class AndroidUiRegressionTest {
             waitForMainCondition("the first settings snapshot unlocks walking") {
                 mobile.settings.state.value.snapshot != null && mobile.walk.state.value.embeddingEnabled == true
             }
-            val searchTab = compose.onNodeWithTag("settings_tab_1").performScrollTo()
+            compose.onNodeWithTag("settings_scroll").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -10_000f) }
+            val searchTab = compose.onNodeWithTag("settings_tab_1").assertIsDisplayed()
             searchTab.performTouchInput { click(center) }
             searchTab.assertIsSelected()
             val tabBounds = searchTab.getUnclippedBoundsInRoot()
