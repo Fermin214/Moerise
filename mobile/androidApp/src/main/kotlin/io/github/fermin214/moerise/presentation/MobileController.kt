@@ -294,18 +294,19 @@ class MobileController(
                 closeEditors()
                 if (switched) clearDownloadsAfterSessionChange()
                 if (key == null) restoreEditors(null)
-                else if (accountVisible(key)) coroutineScope {
+                else if (accountVisible(key)) {
                     cacheCleanup?.join()
-                    if (!accountVisible(key)) return@coroutineScope
-                    val (draft, page) = session.takePreloadedHome(key) ?: (null to null)
-                    val editorReady = async { restoreEditors(key, draft) }
+                    if (!accountVisible(key)) return@collectLatest
+                    val page = session.takePreloadedHome(key)
                     try { timeline.acceptStartup(key, page ?: withContext(Dispatchers.IO) { repository().firstLocalTimelinePage(key) }) }
                     catch (error: Exception) {
                         if (error is CancellationException) throw error
                         timeline.startupFailure(key)
                     }
-                    editorReady.await()
-                    if (accountVisible(key)) mutableLocalScreen.value = key
+                    if (accountVisible(key)) {
+                        mutableLocalScreen.value = key
+                        restoreEditors(key)
+                    }
                 }
             }
         }
@@ -374,7 +375,11 @@ class MobileController(
     }
 
     fun dismissLogout() {
-        if (!clearing.value) mutableLogout.value = null
+        if (clearing.value) return
+        val account = logoutState.value?.account ?: return
+        mutableLogout.value = null
+        if (localScreen.value == account && editorRestoreFinished.value != account)
+            scope.launch { restoreEditors(account, ifPending = true) }
     }
 
     fun flush() {
@@ -626,13 +631,14 @@ class MobileController(
         }.toString())
     }
 
-    private suspend fun restoreEditors(account: String?, preloaded: RestoredDraft? = null) = registryLock.withLock {
+    private suspend fun restoreEditors(account: String?, ifPending: Boolean = false) = registryLock.withLock {
+        if (ifPending && (account == null || !accountVisible(account) || editorRestoreFinished.value == account))
+            return@withLock
         editorRestoreFinished.value = null
-        if (preloaded != null && account == session.state.value.profile?.accountKey) editor.adoptDraft(preloaded)
-        else editor.open(account)
-        if (account == null || account != session.state.value.profile?.accountKey) return@withLock
+        editor.open(account)
+        if (account == null || !accountVisible(account) || logoutState.value?.account == account) return@withLock
         if (editor.state.value.let { it.accountKey == account && it.draft != null }) restoreEditing(account)
-        if (account == session.state.value.profile?.accountKey) editorRestoreFinished.value = account
+        if (accountVisible(account) && logoutState.value?.account != account) editorRestoreFinished.value = account
     }
 
     private suspend fun restoreEditing(account: String) {
@@ -643,7 +649,7 @@ class MobileController(
             val id = saved["draft_id"]?.jsonPrimitive?.content ?: return
             val kind = saved["kind"]?.jsonPrimitive?.content
             val stored = repository().storedDraftOrNull(account, id)
-            if (clearing.value || account != session.state.value.profile?.accountKey) return
+            if (!accountVisible(account) || logoutState.value?.account == account) return
             if (stored == null) {
                 repository().clearActiveEditor(account, id)
                 return
@@ -780,13 +786,13 @@ class MobileController(
                 else if (purged) session.reportRemovalFailure()
             } finally {
                 mutableClearing.value = false
-                if (currentCoroutineContext().isActive && stopped && !purged && account == session.state.value.profile?.accountKey) {
-                    session.recoverAfterRemovalFailure()
-                    if (removing) {
-                        timeline.reset(account); archive.reset(account)
-                        restoreEditors(account)
+                if (currentCoroutineContext().isActive && !purged && account == session.state.value.profile?.accountKey) {
+                    if (stopped) {
+                        session.recoverAfterRemovalFailure()
+                        if (removing) { timeline.reset(account); archive.reset(account) }
+                        if (inForeground) sync.foreground(true)
                     }
-                    if (inForeground) sync.foreground(true)
+                    if (logoutState.value?.account != account) restoreEditors(account, ifPending = true)
                 }
             }
         }

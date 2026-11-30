@@ -312,6 +312,33 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
     node.parentElement.getBoundingClientRect().right) < 1), true);
 });
 
+test('settings editors separate fields with space and retain a single control underline', async t => {
+  const { page, url } = await fixture(t);
+  await login(page, url);
+  await tab(page, 'review');
+  const rule = page.locator('#settings-panel-review .settings-entry').first();
+  assert.equal(await rule.evaluate(node => getComputedStyle(node).borderBottomWidth), '1px');
+  for (const title of ['每日回顾', 'QQ 私聊', 'Telegram', '飞书应用机器人', '飞书群 Webhook', '推送时段', '向量模型']) {
+    if (title === '向量模型') await tab(page, 'search');
+    await edit(page, title);
+    const form = dialog(page).locator('.settings-edit-form');
+    await form.waitFor();
+    const rows = await form.locator('.settings-row:visible').evaluateAll(nodes =>
+      nodes.map(node => {
+        const style = getComputedStyle(node);
+        return [style.borderBottomWidth, style.paddingBlockStart, style.paddingBlockEnd];
+      }));
+    if (title !== '推送时段') assert.ok(rows.length > 0, title);
+    assert.ok(rows.every(row => row.join() === '0px,8px,8px'), title);
+    const control = form.locator('input:not([type=checkbox]), select').filter({ visible: true }).first();
+    assert.deepEqual(await control.evaluate(node => {
+      const style = getComputedStyle(node);
+      return [style.borderTopWidth, style.borderBottomWidth];
+    }), ['0px', '1px'], title);
+    await dialog(page).getByRole('button', { name: '关闭' }).click();
+  }
+});
+
 test('appearance changes immediately, persists locally and follows the system when reset', async t => {
   const { page, state, url } = await fixture(t, { language: 'en' });
   await page.emulateMedia({ colorScheme: 'light' });

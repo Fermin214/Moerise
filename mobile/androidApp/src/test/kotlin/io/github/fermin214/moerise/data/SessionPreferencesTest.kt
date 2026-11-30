@@ -2,6 +2,7 @@ package io.github.fermin214.moerise.data
 
 import android.app.UiModeManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.ui.graphics.toArgb
@@ -23,6 +24,125 @@ import kotlinx.coroutines.flow.first
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
 class SessionPreferencesTest {
+    @BeforeTest
+    @AfterTest
+    fun resetSelectedProfile() {
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(context.getSharedPreferences("session-profile", Context.MODE_PRIVATE).edit().clear().commit())
+    }
+
+    @Test
+    fun connectionProfileMigratesOnceAndClearsAcrossRecreation() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val origin = "https://notes.example"
+        val profile = ConnectionProfile(origin, "$origin\u0000instance\u0000users/owner", "instance",
+            "users/owner", "笔记", "Asia/Shanghai", false)
+        val original = CoreJson.encodeToString(profile)
+        val legacy = MemorySecrets()
+        val reads = mutableListOf<String>()
+        val secrets = object : SecretStore by legacy {
+            override suspend fun read(key: String): String? {
+                reads += key
+                return legacy.read(key)
+            }
+        }
+        legacy.write("selected-profile", original)
+        legacy.write("session:$origin", "encrypted cookie fixture")
+        fun repository() = ConnectionRepository(secrets, AndroidConnectionProfileStore(context))
+        assertEquals(profile, repository().selected())
+        assertEquals(listOf("selected-profile"), reads)
+        assertNull(legacy.read("selected-profile"))
+        assertEquals(profile, repository().selected())
+        assertEquals(profile.copy(timezone = "UTC"), repository().updateSettings(profile.accountKey) { profile.copy(timezone = "UTC") })
+        assertEquals(profile.copy(timezone = "UTC"), repository().selected())
+        legacy.write("selected-profile", original)
+        repository().clear()
+        assertNull(repository().selected())
+        assertNull(legacy.read("selected-profile"))
+        assertEquals(listOf("selected-profile"), reads)
+        assertEquals("encrypted cookie fixture", legacy.read("session:$origin"))
+    }
+
+    @Test
+    fun stagedProfileSurvivesInterruptionAfterDeletingTheLegacyProfile() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val profile = ConnectionProfile("https://notes.example", "account", "instance", "users/owner", "Owner", "UTC")
+        val store = AndroidConnectionProfileStore(context)
+        store.write(CoreJson.encodeToString(profile), migrated = false)
+        val secrets = object : SecretStore {
+            override suspend fun contains(key: String) = false
+            override suspend fun read(key: String): String? = error("Staged profile should be authoritative")
+            override suspend fun write(key: String, value: String?) { assertNull(value) }
+        }
+        assertEquals(profile, ConnectionRepository(secrets, store).selected())
+        assertTrue(store.migrated())
+    }
+
+    @Test
+    fun profileRewrittenByOldClientWinsOnlyAfterItIsPersisted() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val preferences = context.getSharedPreferences("session-profile", Context.MODE_PRIVATE)
+        val disk = FailingProfilePreferences(preferences)
+        val store = AndroidConnectionProfileStore(disk)
+        val profile = ConnectionProfile("https://notes.example", "owner", "instance", "users/owner", "Owner", "UTC")
+        val selectedByOldClient = profile.copy(accountKey = "other", userName = "users/other", displayName = "Other")
+        val legacy = CoreJson.encodeToString(selectedByOldClient)
+        val secrets = MemorySecrets().apply { write("selected-profile", legacy) }
+        store.write(CoreJson.encodeToString(profile))
+        val repository = ConnectionRepository(secrets, store)
+        disk.fail = true
+        assertFailsWith<IllegalStateException> { repository.selected() }
+        assertEquals(CoreJson.encodeToString(profile), preferences.getString("selected-profile", null))
+        assertEquals(legacy, secrets.read("selected-profile"))
+        disk.fail = false
+        assertEquals(selectedByOldClient, repository.selected())
+        assertNull(secrets.read("selected-profile"))
+        assertEquals(selectedByOldClient, ConnectionRepository(secrets, AndroidConnectionProfileStore(context)).selected())
+    }
+
+    @Test
+    fun failedMigrationCommitCannotDeleteTheOnlyPersistedSelection() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val preferences = context.getSharedPreferences("session-profile", Context.MODE_PRIVATE)
+        val disk = FailingProfilePreferences(preferences)
+        val profile = ConnectionProfile("https://notes.example", "account", "instance", "users/owner", "笔记", "UTC")
+        val encoded = CoreJson.encodeToString(profile)
+        val secrets = MemorySecrets().apply { write("selected-profile", encoded) }
+        val store = AndroidConnectionProfileStore(disk)
+        val repository = ConnectionRepository(secrets, store)
+        disk.fail = true
+        repeat(2) {
+            assertFailsWith<IllegalStateException> { repository.selected() }
+            assertEquals(encoded, secrets.read("selected-profile"))
+            assertNull(store.read())
+            assertNull(preferences.getString("selected-profile", null))
+        }
+        assertEquals(encoded, disk.getString("selected-profile", null))
+        disk.fail = false
+        assertEquals(profile, repository.selected())
+        assertEquals(encoded, preferences.getString("selected-profile", null))
+        assertNull(secrets.read("selected-profile"))
+    }
+
+    @Test
+    fun protectedDownloadMarkerIsCheckedOnDiskWithoutDecryption() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val key = "protected-download-cleanup:account"
+        val id = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val directory = context.noBackupFilesDir.resolve("credentials").apply { mkdirs() }
+        val backup = directory.resolve("$id.bak")
+        val secrets = AndroidSecretStore(context)
+        assertFalse(secrets.contains(key))
+        backup.writeText("unreadable encrypted marker")
+        try {
+            assertTrue(secrets.contains(key))
+            assertTrue(backup.exists())
+            secrets.write(key, null)
+            assertFalse(secrets.contains(key))
+        } finally { backup.delete() }
+    }
+
     @Test
     @Config(sdk = [31], qualifiers = "notnight")
     fun applicationNightModeIsCalibratedFromSynchronousPreferences() {
@@ -161,5 +281,34 @@ class SessionPreferencesTest {
             assertEquals(UiLanguage.CHINESE, session.language.value)
             assertTrue(uncaught.isEmpty())
         } finally { release.complete(Unit); session.close(); scope.coroutineContext[Job]!!.cancelAndJoin(); dispatcher.close() }
+    }
+}
+
+internal class FailingProfilePreferences(private val persisted: SharedPreferences) : SharedPreferences by persisted {
+    var fail = false
+    private var value = persisted.getString("selected-profile", null)
+    private var migrated = persisted.getBoolean("migrated", false)
+    override fun getString(key: String, defValue: String?) = if (key == "selected-profile") value else persisted.getString(key, defValue)
+    override fun getBoolean(key: String, defValue: Boolean) = if (key == "migrated") migrated else persisted.getBoolean(key, defValue)
+
+    override fun edit(): SharedPreferences.Editor {
+        val editor = persisted.edit()
+        var nextValue = value
+        var nextMigrated = migrated
+        return object : SharedPreferences.Editor by editor {
+            override fun putString(key: String, value: String?) = apply {
+                check(key == "selected-profile")
+                nextValue = value
+            }
+            override fun putBoolean(key: String, value: Boolean) = apply {
+                check(key == "migrated")
+                nextMigrated = value
+            }
+            override fun commit(): Boolean {
+                value = nextValue
+                migrated = nextMigrated
+                return !fail && editor.putString("selected-profile", value).putBoolean("migrated", migrated).commit()
+            }
+        }
     }
 }

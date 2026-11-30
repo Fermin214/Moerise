@@ -292,6 +292,7 @@ button.inline-tag:hover { text-decoration:underline; }
 .settings-edit[open] { opacity:1; }
 .settings-edit::backdrop { background:var(--scrim); }
 .settings-edit h2 { margin:0 0 8px; font-size:var(--t2); }
+.settings-edit-form .settings-row { border-bottom:0; padding-block:8px; }
 .settings-edit-actions { justify-content:flex-end; margin-top:12px; }
 .settings-advanced summary { cursor:pointer; }
 .settings-page input.settings-switch { appearance:none; flex:none; width:36px; height:22px; margin:0; border-radius:99px; background:var(--field-border); cursor:pointer; }

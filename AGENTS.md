@@ -36,7 +36,7 @@ Moerise 是基于 Memos 的单用户自托管笔记系统。`internal/` 是按�
 - Go 阻塞通道、流与锁资源在 `t.Cleanup` 中释放；定向 `-race` 运行显式指定 `-timeout`（如 `120s`），依赖 Git 历史的测试须保证在 `fetch-depth: 1` 浅克隆下仍执行核心断言。
 - 配置与设置变化一起检查 `internal/config*.go`、`internal/settings*.go`、前端设置页、配置模板和配置文档，覆盖热更新与版本冲突。
 - 前端修改落在 `web/src/`，`web/dist/` 由构建生成。界面文案同时维护中文源文案、`web/src/en.js` 和相关浏览器流程。
-- 客户端布局、手势与动效遵循 [客户端界面规范](.agents/skills/moerise-client-ui/SKILL.md)。浮层显隐不改变阅读画布；回归用例断言真实几何坐标、手势归属和本地化显示名。修改 Gradle 依赖时同步校验第三方许可，修改控件时核对验收脚本。
+- 客户端布局、手势与动效遵循 [Moerise 视觉美学与界面红线](.agents/skills/moerise-client-ui/SKILL.md)。修改 Gradle 依赖时同步校验第三方许可，修改控件时核对验收脚本。
 - 行为变化同步更新对应文档和配置示例，新增文档在[文档导航](docs/README.md)登记。功能说明描述实际行为，规划集中写入路线图。
 - 公开文档只保留产品、接口、配置、架构和必要开发说明。内部计划、过程记录、验收结果、凭据与临时产物放在 Git 忽略的 `.local/` 中。
 

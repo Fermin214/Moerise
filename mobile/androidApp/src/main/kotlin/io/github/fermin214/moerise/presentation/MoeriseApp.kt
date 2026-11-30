@@ -208,11 +208,12 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         composer.accountKey == account && composer.draft != null && !connection.needsLogin && !clearing
     val editingEntry = noteEditors.entries.firstOrNull { editorStates[it.key]?.draft != null }
     val writing = composerReady && (composerOpen || editingEntry != null)
-    val capsuleVisible = page == "home" && composerReady
-    val capsuleEnabled = capsuleVisible && !writing && !drawerVisible && conflictKey == null && logout == null
     val canDraw = !connection.loading && (account == null || connection.needsLogin || localScreen == account)
+    val capsuleVisible = page == "home" && canDraw && account != null && !connection.needsLogin && !clearing
+    val capsuleEnabled = capsuleVisible && composerReady && !writing && !drawerVisible && conflictKey == null && logout == null
     val firstContent = canDraw && (account == null || connection.needsLogin || page == "connect" ||
         page == "home" && !filtered && (entries.isNotEmpty() || home.fresh))
+    val firstScreenReady = canDraw && (firstContent || page != "home" || filtered)
     var homeReported by remember(account) { mutableStateOf(false) }
     var initialListDrawn by remember(account) { mutableStateOf(false) }
     var savedEcho by remember(account, page) { mutableIntStateOf(0) }
@@ -353,8 +354,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                 }
             ) {
                 Surface(Modifier.fillMaxSize().platformTestTags(), color = MoeriseColors.Paper) {
-                    Box(Modifier.fillMaxSize().then(if (canDraw) Modifier.onGloballyPositioned {
-                        if (firstContent) onFirstScreenReady()
+                    Box(Modifier.fillMaxSize().then(if (firstScreenReady) Modifier.onGloballyPositioned {
+                        onFirstScreenReady()
+                    } else Modifier).then(if (canDraw) Modifier.onGloballyPositioned {
                         if (account != null && composerReady && page == "home") {
                             mobile.timelineFrameReady(account)
                             if (firstContent && !initialListDrawn) initialListDrawn = true
@@ -489,9 +491,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                 }
                                 if (capsuleVisible) PaperFeather(26.dp, Modifier.align(Alignment.BottomCenter).testTag("composer_feather"))
                             }
-                            if (capsuleVisible) ComposerDock(composer.draft?.content.orEmpty(), echoVisible, strings,
+                            if (capsuleVisible) ComposerDock(composer.draft?.takeIf { composerReady }?.content.orEmpty(), echoVisible, strings,
                                 capsuleEnabled, mobile::openComposer, onPlaced = {
-                                    if (account != null && firstContent && capsuleEnabled && !homeReported && mobile.isHomeCapsuleAvailable(account)) {
+                                    if (firstContent && capsuleEnabled && !homeReported && mobile.isHomeCapsuleAvailable(account)) {
                                         homeReported = true
                                         onHomeReady()
                                     }

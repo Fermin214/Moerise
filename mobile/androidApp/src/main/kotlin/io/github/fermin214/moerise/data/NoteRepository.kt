@@ -98,10 +98,6 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         restoreDraft(key, note)
     }
 
-    internal suspend fun restoreHomeUnlessLoggingOut(key: String): RestoredDraft? = transaction {
-        if (hasPendingLogout(key)) null else restoreDraft(key, null)
-    }
-
     private suspend fun restoreDraft(key: String, note: Note?): RestoredDraft {
         recoverOnce(key)
         val slot = note?.name ?: "home"
@@ -266,6 +262,8 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     }
 
     internal suspend fun hasPendingLogout(key: String) = feature(key, pendingLogout) != null
+
+    internal suspend fun markPendingLogout(key: String) = putFeature(key, pendingLogout, "")
 
     internal suspend fun completePendingLogout(key: String) { db.dao().deleteFeature(key, pendingLogout) }
 

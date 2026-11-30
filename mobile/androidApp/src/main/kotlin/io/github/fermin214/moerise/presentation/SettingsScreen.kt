@@ -199,7 +199,8 @@ fun SettingsScreen(
             else -> false
         }
         AlertDialog(onDismissRequest = ::close, title = { Text(title) }, text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 when (target) {
                     "review" -> SettingsReviewFields(controller, state, strings)
                     "times" -> SettingsTimes(controller, state, strings)
@@ -289,12 +290,13 @@ private fun SettingsReviewFields(controller: SettingsController, state: Settings
             controller, state, "review.recent_days", strings.text("重复排除期（天）", "Avoid repeats for (days)"),
             keyboard = KeyboardType.Number,
         )
-        SettingsCheckbox(controller, state, "review.include_archived", strings.text("包含归档笔记", "Include archived notes"))
+        SettingsCheckbox(controller, state, "review.include_archived", strings.text("包含归档笔记", "Include archived notes"),
+            separator = false)
 }
 
 @Composable
 private fun SettingsTimes(controller: SettingsController, state: SettingsUiState, strings: Strings) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             state.times.forEachIndexed { index, value ->
                 Row(
                     Modifier.fillMaxWidth(),
@@ -377,7 +379,8 @@ private fun SettingsModel(
 ) {
     var advanced by remember { mutableStateOf(false) }
     LaunchedEffect(state.error) { if (state.error != null && !state.conflict) advanced = true }
-    SettingsCheckbox(controller, state, "embedding.enabled", strings.text("启用 Embedding", "Enable embeddings"))
+    SettingsCheckbox(controller, state, "embedding.enabled", strings.text("启用 Embedding", "Enable embeddings"),
+        separator = false)
     SettingsChoiceField(
         controller, state, "embedding.protocol", strings.text("接口协议", "API protocol"),
         listOf("dashscope" to "DashScope",
@@ -412,6 +415,7 @@ private fun SettingsModel(
     )
     if (generic) SettingsCheckbox(
         controller, state, "embedding.send_dimensions", strings.text("发送维度参数", "Send dimensions parameter"),
+        separator = false,
         hint = strings.text(
             "让模型按你填写的维度生成向量。模型只支持固定维度时可以关闭。",
             "Ask the model to generate vectors at your chosen size. Leave this off for a fixed-size model.",
@@ -426,7 +430,6 @@ private fun SettingsModel(
         multiline = true,
         hint = strings.text("在搜索词前加一句任务提示，帮助模型理解你想找什么。",
             "Add a short instruction before the search text to tell the model what to look for."),
-        separator = false,
     )
 }
 
@@ -514,7 +517,8 @@ private fun SettingsChannelFields(target: String, controller: SettingsController
         "feishu-webhook" -> {
         SettingsSecret(controller, state, strings, "webhook_url", "Webhook URL")
         SettingsSecret(controller, state, strings, "webhook_secret", "Webhook Secret")
-        SettingsCheckbox(controller, state, "channel.webhook_images", strings.text("推送图片", "Include images"))
+        SettingsCheckbox(controller, state, "channel.webhook_images", strings.text("推送图片", "Include images"),
+            separator = false)
         val images = state.values["channel.webhook_images"] == "true"
         if (images) SettingsField(controller, state, "channel.webhook_app_id", "Webhook App ID")
         if (images || state.snapshot.settingsObject("secrets").settingsObject("webhook_app_secret").settingsBoolean("configured")) {
@@ -588,11 +592,10 @@ private fun SettingsStatusAction(label: String, status: String, action: @Composa
 private fun SettingsRow(
     label: String,
     hint: String = "",
-    separator: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 9.dp),
+        Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -601,7 +604,6 @@ private fun SettingsRow(
         }
         content()
     }
-    if (separator) HorizontalDivider(color = MoeriseColors.Line)
 }
 
 @Composable
@@ -615,9 +617,8 @@ private fun SettingsField(
     multiline: Boolean = false,
     minLines: Int = if (multiline) 3 else 1,
     enabled: Boolean = true,
-    separator: Boolean = true,
 ) {
-    SettingsRow(label, hint, separator) {
+    SettingsRow(label, hint) {
         SettingsInput(
             state.values[path].orEmpty(), { controller.change(path, it) }, label,
             enabled = enabled && !state.busy,
@@ -656,9 +657,10 @@ private fun SettingsCheckbox(
     hint: String = "",
     enabled: Boolean = true,
     atomic: Boolean = false,
+    separator: Boolean = true,
 ) {
     val haptic = rememberMoeriseHaptic()
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = if (separator) 6.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
             if (hint.isNotBlank()) SettingsHint(hint)
@@ -669,7 +671,7 @@ private fun SettingsCheckbox(
         }, enabled = enabled && (!atomic || !state.conflict),
             modifier = Modifier.testTag("settings_${path.replace('.', '_')}").semantics { contentDescription = label })
     }
-    HorizontalDivider(color = MoeriseColors.Line)
+    if (separator) HorizontalDivider(color = MoeriseColors.Line)
 }
 
 @Composable
@@ -679,14 +681,13 @@ private fun SettingsSecret(
     strings: Strings,
     name: String,
     label: String,
-    separator: Boolean = true,
     allowReplace: Boolean = true,
 ) {
     val edit = state.secrets[name]
     val action = edit?.action ?: "keep"
     val configured = state.snapshot.settingsObject("secrets").settingsObject(name).settingsBoolean("configured")
     val direct = !configured && !name.endsWith("_api_key")
-    SettingsRow(label, separator = separator) {
+    SettingsRow(label) {
         if (!direct) Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

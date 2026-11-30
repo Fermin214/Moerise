@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.tracing.Trace
+import io.github.fermin214.moerise.data.AndroidConnectionProfileStore
 import io.github.fermin214.moerise.data.AndroidSecretStore
 import io.github.fermin214.moerise.data.NoteRepository
 import io.github.fermin214.moerise.data.androidDatabase
@@ -31,10 +32,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
@@ -53,6 +56,8 @@ class AndroidRuntime(application: MoeriseApplication) {
     private var scheduleRetry: Job? = null
     private var scheduleRetryDelay = 30_000L
     private val requests = AtomicInteger()
+    private val firstFrame = CompletableDeferred<Unit>()
+    internal val startupConnection = StartupConnectionGate()
     private val database = scope.async(Dispatchers.IO) { androidDatabase(application) }
     private val repository = scope.async(Dispatchers.IO) {
         NoteRepository(database.await(), androidAttachmentFiles(application))
@@ -69,6 +74,8 @@ class AndroidRuntime(application: MoeriseApplication) {
         themeStore = AndroidUiThemeStore(application),
         languageStore = AndroidUiLanguageStore(application),
         onThemeChange = { applyApplicationNightMode(application, it) },
+        profileStore = AndroidConnectionProfileStore(application),
+        beforeStartupConnection = { startupConnection.await() },
     ) {
         val count = requests.incrementAndGet()
         Trace.setCounter("moerise_network_requests", count)
@@ -87,7 +94,6 @@ class AndroidRuntime(application: MoeriseApplication) {
         installPreferences = AndroidInstallPreferences(application),
     )
     private var inForeground = false
-    private val firstFrame = CompletableDeferred<Unit>()
     private val attachmentCleanup = scope.launch {
         withTimeoutOrNull(1500) { firstFrame.await() }
         supervisorScope {
@@ -96,7 +102,10 @@ class AndroidRuntime(application: MoeriseApplication) {
         }
     }
 
-    internal fun firstScreenDrawn() { firstFrame.complete(Unit) }
+    internal fun firstScreenDrawn() {
+        firstFrame.complete(Unit)
+        startupConnection.screenDrawn()
+    }
 
     init {
         onClientFailure = { error -> mainHandler.post {
@@ -180,12 +189,13 @@ class AndroidRuntime(application: MoeriseApplication) {
     }
 
     internal suspend fun synchronizeInBackground(): Boolean = try {
-        syncPendingWrites()
+        startupConnection.withBackgroundSync { syncPendingWrites() }
     } finally {
         attachmentCleanup.join()
     }
 
     private suspend fun syncPendingWrites(): Boolean = withTimeoutOrNull(120_000L) sync@{
+        startupConnection.await()
         val ready = withTimeoutOrNull(30_000L) {
             combine(session.state, mobile.editor.state, mobile.clearing) { connection, editor, clearing ->
                 val key = connection.profile?.accountKey
@@ -231,6 +241,24 @@ class AndroidRuntime(application: MoeriseApplication) {
             if (!ready) mobile.sync.networkUnavailable()
             if (recovered) mobile.sync.request(SyncTrigger.NETWORK_RECOVERED)
         }
+    }
+}
+
+internal class StartupConnectionGate {
+    private data class State(val activityPresent: Boolean = false, val drawn: Boolean = false, val backgroundSyncs: Int = 0)
+    private val state = MutableStateFlow(State())
+
+    fun activityPresent(value: Boolean) { state.update { it.copy(activityPresent = value) } }
+
+    fun screenDrawn() { state.update { it.copy(drawn = true) } }
+
+    suspend fun await() {
+        state.first { it.drawn || !it.activityPresent && it.backgroundSyncs > 0 }
+    }
+
+    suspend fun <T> withBackgroundSync(sync: suspend () -> T): T {
+        state.update { it.copy(backgroundSyncs = it.backgroundSyncs + 1) }
+        return try { sync() } finally { state.update { it.copy(backgroundSyncs = it.backgroundSyncs - 1) } }
     }
 }
 

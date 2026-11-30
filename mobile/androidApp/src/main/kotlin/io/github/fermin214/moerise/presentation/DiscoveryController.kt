@@ -285,6 +285,32 @@ class WalkController(
     }
     fun previous() { replay(state.value.cursor - 1) }
 
+    internal fun adjacent(direction: Int): WalkResult? {
+        val current = state.value
+        if (!visible || current.cursor < 0) return null
+        if (direction > 0 && (current.loading || online() && current.embeddingEnabled == false)) return null
+        current.history.getOrNull(current.cursor + direction)?.let { return it }
+        if (direction < 0 || current.result?.exhausted != false) return null
+        val result = current.result
+        val slot = following ?: return null
+        return slot.result?.takeIf { it.item != null && owns(slot) &&
+            slot.input == WalkRequest(false, result.item?.note?.name.orEmpty(), result.path) }
+    }
+
+    internal fun commitAdjacent(direction: Int, expected: WalkResult): Boolean {
+        if (adjacent(direction) != expected) return false
+        if (replay(state.value.cursor + direction)) return true
+        val slot = following ?: return false
+        discardPrefetch(slot)
+        mutable.update { it.copy(embeddingEnabled = true) }
+        privacy?.record("walk", started = epochMillis())
+        prefetch(accept(expected, start = false))
+        return true
+    }
+
+    internal fun commitHistory(cursor: Int, expected: WalkResult): Boolean =
+        visible && state.value.history.getOrNull(cursor) == expected && replay(cursor)
+
     private fun replay(cursor: Int): Boolean {
         val result = state.value.history.getOrNull(cursor) ?: return false
         ++generation; request?.cancel(); invalidatePrefetch()
@@ -292,15 +318,27 @@ class WalkController(
         if (cursor == state.value.history.lastIndex) prefetch(result)
         return true
     }
-    fun next() {
+    fun next(): Boolean {
         val current = state.value
-        if (!visible || current.loading || (online() && current.embeddingEnabled == false)) return
-        if (replay(current.cursor + 1)) return
-        val result = state.value.result ?: return
-        if (result.exhausted || result.item == null) return
-        send(WalkRequest(false, result.item.note.name, result.path))
+        if (!visible || current.loading || (online() && current.embeddingEnabled == false)) return false
+        if (replay(current.cursor + 1)) return true
+        val result = state.value.result ?: return false
+        if (result.exhausted || result.item == null) return false
+        return send(WalkRequest(false, result.item.note.name, result.path))
     }
-    fun retry() { invalidatePrefetch(); state.value.retry?.let(::send) }
+    fun retry(): Boolean {
+        invalidatePrefetch()
+        return state.value.retry?.let(::send) == true
+    }
+
+    internal fun cancelAdvance() {
+        val current = state.value
+        if (!current.loading || current.retry?.start != false) return
+        ++generation
+        request?.cancel()
+        invalidatePrefetch()
+        mutable.update { it.copy(loading = false, retry = null) }
+    }
     fun connectivityChanged() {
         val offline = !online()
         if (state.value.offline == offline) return
@@ -418,10 +456,10 @@ class WalkController(
         return work
     }
 
-    private fun send(input: WalkRequest) {
-        if (!visible || state.value.loading || online() && state.value.embeddingEnabled == false) return
+    private fun send(input: WalkRequest): Boolean {
+        if (!visible || state.value.loading || online() && state.value.embeddingEnabled == false) return false
         val active = core()
-        val key = account() ?: return
+        val key = account() ?: return false
         val stamp = ++generation
         val started = epochMillis()
         val buffered = currentPrefetch(input)?.takeIf { it.input == input && owns(it) }
@@ -473,6 +511,7 @@ class WalkController(
         }
         request = work
         work.start()
+        return true
     }
 
     private fun walkFailureCode(error: Exception) = when (error) {
