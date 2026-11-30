@@ -47,11 +47,13 @@ func run(args []string) error {
 	output := options.String("output", "", "New backup directory")
 	source := options.String("source", "", "Backup directory")
 	safety := options.String("safety-backup", "", "New directory for the replaced state")
+	confirmUnreadable := options.Bool("confirm-unreadable-state", false, "Allow restoring a backup directory when the existing instance binding cannot be read")
 	backup := options.String("backup", "", "State SQLite snapshot file to roll back to")
 	username := options.String("username", "", "Local login name")
 	displayName := options.String("display-name", "", "Account display name")
 	passwordStdin := options.Bool("password-stdin", false, "Read the new password from stdin")
 	memosURL := options.String("url", "", "Memos instance URL for migration")
+	memosPublicURL := options.String("public-url", "", "Old public Memos origin when different from the migration URL")
 	tokenStdin := options.Bool("token-stdin", false, "Read the Memos personal access token from stdin")
 	if err := options.Parse(args[1:]); err != nil {
 		return err
@@ -110,7 +112,7 @@ func run(args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		result, err := moerise.MigrateMemos(ctx, settings, *memosURL, token)
+		result, err := moerise.MigrateMemos(ctx, settings, *memosURL, token, *memosPublicURL)
 		if err != nil {
 			return err
 		}
@@ -144,7 +146,7 @@ func run(args []string) error {
 		if *source == "" || *safety == "" {
 			return errors.New("restore requires --source and --safety-backup")
 		}
-		if err := moerise.Restore(settings, *source, *safety); err != nil {
+		if err := moerise.Restore(settings, *source, *safety, moerise.RestoreOptions{ConfirmUnreadableState: *confirmUnreadable}); err != nil {
 			return err
 		}
 		fmt.Println("State restored. The next startup rebuilds the note index.")
@@ -156,7 +158,7 @@ func run(args []string) error {
 		fmt.Println("Note index rebuilt from the local state.")
 		return nil
 	case "rollback":
-		result, err := moerise.Rollback(settings, *backup, *safety)
+		result, err := moerise.Rollback(settings, *backup, *safety, moerise.RestoreOptions{ConfirmUnreadableState: *confirmUnreadable})
 		if err != nil {
 			return err
 		}

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -227,15 +226,14 @@ func (s *FeishuService) render(ctx context.Context, kind, resource string) (stri
 		if err != nil {
 			return "", err
 		}
-		link := note.URL
-		if strings.HasPrefix(link, "/") {
-			origin, err := canonicalWebOrigin(s.Store.Settings.Web.PublicOrigin)
-			if err != nil {
-				return "已保存\n" + note.Name, nil
-			}
-			link = origin + link
+		if !s.Store.Settings.Web.Enabled {
+			return "已保存\n" + note.Name, nil
 		}
-		return "已保存\n" + note.Name + "\n" + link, nil
+		origin, err := canonicalWebOrigin(s.Store.Settings.Web.PublicOrigin)
+		if err != nil {
+			return "已保存\n" + note.Name, nil
+		}
+		return "已保存\n" + note.Name + "\n" + origin + "/notes/" + note.Name[len("memos/"):], nil
 	default:
 		return "", fmt.Errorf("invalid Feishu event result")
 	}

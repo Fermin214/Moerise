@@ -62,7 +62,11 @@ func copySnapshotAttachments(source, destination string, hashes map[string]strin
 	return nil
 }
 
-func Restore(settings Settings, source, safety string) error {
+type RestoreOptions struct {
+	ConfirmUnreadableState bool
+}
+
+func Restore(settings Settings, source, safety string, options ...RestoreOptions) error {
 	if safety == "" {
 		return errors.New("restore requires --safety-backup")
 	}
@@ -94,6 +98,10 @@ func Restore(settings Settings, source, safety string) error {
 		return err
 	}
 	defer lock.Close()
+	confirmUnreadable := len(options) != 0 && options[0].ConfirmUnreadableState
+	if err := checkRestoreBinding(settings.StateDir, manifest, confirmUnreadable); err != nil {
+		return err
+	}
 	staging, err := os.MkdirTemp(settings.StateDir, ".restore-")
 	if err != nil {
 		return err
@@ -132,6 +140,26 @@ func Restore(settings Settings, source, safety string) error {
 		return err
 	}
 	return installNativeBackup(settings, staging)
+}
+
+func checkRestoreBinding(stateDir string, manifest Manifest, confirmUnreadable bool) error {
+	state := filepath.Join(stateDir, "state.sqlite3")
+	if _, err := os.Lstat(state); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	instance, _, author, err := readStateBinding(state)
+	if err != nil || !instancePattern.MatchString(instance) || !userPattern.MatchString(author) {
+		if confirmUnreadable {
+			return nil
+		}
+		return fmt.Errorf("cannot verify the existing instance and author; use --confirm-unreadable-state after verifying backup instance %q and author %q", manifest.InstanceID, manifest.User)
+	}
+	if instance != manifest.InstanceID || author != manifest.User {
+		return errors.New("backup belongs to another instance or author")
+	}
+	return nil
 }
 
 func saveReplacedState(stateDir, safety string) (result error) {

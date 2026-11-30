@@ -223,6 +223,55 @@ func TestNativeNoteTrashAndBackup(t *testing.T) {
 	}
 }
 
+func TestNativeRestoreRejectsForeignBinding(t *testing.T) {
+	createBackup := func(content string) (Settings, string, Manifest) {
+		t.Helper()
+		settings := nativeTestSettings(t)
+		app, err := OpenApp(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer app.Close()
+		if _, _, err := app.Records.Create(t.Context(), "restore-test-note", CreateNote{Content: content}); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := filepath.Join(t.TempDir(), "backup")
+		manifest, err := app.Store.Backup(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return settings, snapshot, manifest
+	}
+	first, firstBackup, firstManifest := createBackup("第一实例")
+	second, secondBackup, secondManifest := createBackup("第二实例")
+	if first.InstanceID != "" || second.InstanceID != "" || firstManifest.InstanceID == secondManifest.InstanceID {
+		t.Fatal("fixture must use different automatically assigned instance IDs")
+	}
+	for _, attempt := range []struct {
+		settings    Settings
+		otherBackup string
+		manifest    Manifest
+	}{
+		{first, secondBackup, firstManifest}, {second, firstBackup, secondManifest},
+	} {
+		safety := filepath.Join(t.TempDir(), "safety")
+		for _, confirm := range []bool{false, true} {
+			options := RestoreOptions{ConfirmUnreadableState: confirm}
+			err := Restore(attempt.settings, attempt.otherBackup, safety, options)
+			if err == nil || !strings.Contains(err.Error(), "another instance or author") {
+				t.Fatalf("restore accepted another instance with confirmation %t: %v", confirm, err)
+			}
+		}
+		if _, err := os.Stat(safety); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected restore wrote a safety backup: %v", err)
+		}
+		instance, _, author, err := readStateBinding(filepath.Join(attempt.settings.StateDir, "state.sqlite3"))
+		if err != nil || instance != attempt.manifest.InstanceID || author != attempt.manifest.User {
+			t.Fatalf("rejected restore changed the live binding: %q %q %v", instance, author, err)
+		}
+	}
+}
+
 func TestNativeStreamImportAndExport(t *testing.T) {
 	ctx := context.Background()
 	app, err := OpenApp(nativeTestSettings(t))
@@ -422,10 +471,15 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	photo := importedAttachmentLink(first.Name, result.AttachmentReceipts[0].Name)
-	document := "/file/" + result.AttachmentReceipts[1].Name
+	legacy := "https://old-memos.example"
+	document := legacy + "/file/" + result.AttachmentReceipts[1].Name
+	unknown := legacy + "/file/attachments/not-migrated/image.png"
+	if _, err := source.Store.state.ExecContext(ctx, `UPDATE instance_state SET migrated_from_url=?`, legacy); err != nil {
+		t.Fatal(err)
+	}
 	code := "`![保留](" + photo + ")`\n\n```md\n![也保留](" + photo + ")\n```"
 	first.Content = "![照片](" + photo + ")\n\n[文档][file]\n\n[file]: " + document + "\n\n[下一条](/notes/" +
-		strings.TrimPrefix(other.Name, "memos/") + ")\n\n[外站](https://other.example" + photo + ")\n\n" + code
+		strings.TrimPrefix(other.Name, "memos/") + ")\n\n[外站](https://other.example" + photo + ")\n\n[缺失](" + unknown + ")\n\n" + code
 	first.Relations = []map[string]any{{"type": "REFERENCE", "relatedMemo": map[string]any{"name": other.Name}}}
 	refreshNativeHash(first)
 	if err := source.Store.writeNativeMutation(ctx, *first, "", "", "", nil); err != nil {
@@ -449,7 +503,7 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, body, err := parseTransferMarkdown(raw)
-	if err != nil || !strings.Contains(body, code) || !strings.Contains(body, "https://other.example"+photo) {
+	if err != nil || !strings.Contains(body, code) || !strings.Contains(body, "https://other.example"+photo) || !strings.Contains(body, unknown) {
 		t.Fatalf("export changed ordinary Markdown: %q %v", body, err)
 	}
 	links := 0
@@ -522,5 +576,31 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 	}
 	if summary, err := destination.Store.commitImport(ctx, pkg, true); err != nil || summary.Skipped != 2 {
 		t.Fatalf("remapped multi-attachment repeat: %+v %v", summary, err)
+	}
+	first.Content += "\n\n更新的正文"
+	second.Content += "\n\n更新的关联笔记"
+	for _, revised := range []*storedNote{first, second} {
+		refreshNativeHash(revised)
+		if err := source.Store.writeNativeMutation(ctx, *revised, "", "", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revisedArchive, err := os.CreateTemp(t.TempDir(), "*.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(source.Store.exportZip(ctx, revisedArchive), revisedArchive.Close()); err != nil {
+		t.Fatal(err)
+	}
+	revised, closeRevised, err := openImportPackage(revisedArchive.Name(), "auto", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeRevised()
+	for round, expected := range []int{2, 0} {
+		summary, err := destination.Store.commitImport(ctx, revised, true)
+		if err != nil || summary.Created != expected || summary.Skipped != 2-expected {
+			t.Fatalf("changed bundle keep_both round %d: %+v %v", round+1, summary, err)
+		}
 	}
 }

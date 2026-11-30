@@ -415,7 +415,13 @@ func TestNativeStorageAcceptance(t *testing.T) {
 		}
 	}
 	safety := filepath.Join(h.root, "native-safety")
-	h.command(true, "restore", "--source", snapshot, "--safety-backup", safety)
+	if result := h.command(false, "restore", "--source", snapshot, "--safety-backup", safety); !strings.Contains(result, "--confirm-unreadable-state") {
+		t.Fatalf("restore did not request explicit confirmation: %s", result)
+	}
+	if _, err := os.Stat(safety); !os.IsNotExist(err) {
+		t.Fatalf("unconfirmed restore wrote a safety backup: %v", err)
+	}
+	h.command(true, "restore", "--source", snapshot, "--safety-backup", safety, "--confirm-unreadable-state")
 	for suffix, data := range damaged {
 		saved, err := os.ReadFile(filepath.Join(safety, "state.sqlite3"+suffix))
 		if err != nil || string(saved) != data {

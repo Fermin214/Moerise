@@ -128,6 +128,8 @@ docker compose up -d moerise
 
 恢复会校验备份的所有文件及数据库完整性，校验通过后才替换现用数据。`--safety-backup` 指定一个新目录，原样保全被替换的状态库、SQLite 日志和现存附件。恢复撤销旧会话，保留已送达通知的终态，启动后重建索引。
 
+现用库的实例 ID 和作者必须与备份一致，即使部署未显式配置 `instance_id`。如现用库损坏而无法读取绑定，核对备份 `manifest.json` 的 `instance_id` 和 `user` 后，用 `--confirm-unreadable-state` 确认恢复。此参数不允许覆盖已读到的不同绑定。
+
 ```bash
 docker compose stop moerise
 docker compose run --rm --no-deps -T moerise restore --source /backups/state-snapshot --safety-backup /backups/before-restore
@@ -140,7 +142,7 @@ docker compose up -d moerise
 
 1. 在 `v0.4.0` 停写并备份 Core 状态、Memos 数据卷、旧配置与状态加密密钥。保留 Memos 服务供迁移读取。保持实例标识、公开 origin 和数据卷不变。
 2. 用原数据目录运行新 Core 或 `init-account`。状态库升级为 `011`，升级前快照写入 `<state_dir>/backups/`。初始化账号时继承原作者 ID，用户名可重新指定。
-3. 停止 Core，执行 `moerise migrate-memos --url <Memos 0.31.x 地址>`，交互输入绑定作者的 PAT。自动化可使用 `--token-stdin`。Compose 一次性容器必须能访问该地址。
+3. 停止 Core，执行 `moerise migrate-memos --url <Memos 0.31.x 地址>`，交互输入绑定作者的 PAT。自动化可使用 `--token-stdin`。Compose 一次性容器必须能访问该地址。旧 Memos 公开地址与连接地址不同时，可用 `--public-url <旧公开地址>` 指定，供 ZIP 导出识别正文中的旧链接。
 4. 迁移命令读取正常与归档笔记的全部分页，并核验附件和索引。中断后重新运行。迁移完成前，就绪检查与业务接口返回 503。迁移完成后启动 Core，确认笔记和附件，再下线 Memos。
 5. Android 使用新本地用户名重新登录。相同公开地址、实例 ID 和作者 ID 对应原来的 Room 草稿与待发队列。
 

@@ -385,6 +385,7 @@ func TestFeishuLegacyReplyFollowsOriginalApplicationAndPeer(t *testing.T) {
 
 func TestFeishuPrivateTextRecordsVerbatim(t *testing.T) {
 	settings := feishuSettings(t)
+	settings.Web.PublicOrigin = "https://notes.example.com"
 	store := testStore(t, settings)
 	memos := map[string]map[string]any{}
 	posts := 0
@@ -437,7 +438,7 @@ func TestFeishuPrivateTextRecordsVerbatim(t *testing.T) {
 		if memos[name]["content"] != text || posts != i+1 {
 			t.Fatalf("text changed or duplicated: got=%q want=%q posts=%d", memos[name]["content"], text, posts)
 		}
-		if platform.texts[i] != "已保存\n"+name+"\n"+settings.Memos.PublicURL+"/"+name {
+		if platform.texts[i] != "已保存\n"+name {
 			t.Fatalf("unexpected recording feedback: %q", platform.texts[i])
 		}
 		if _, _, err := service.Receive(httptest.NewRequest("POST", "/hooks/feishu", bytes.NewReader(body))); err != nil {

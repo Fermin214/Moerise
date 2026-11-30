@@ -18,17 +18,7 @@ func (s *Settings) loadBinding() error {
 	} else if err != nil {
 		return err
 	}
-	db, err := openDBWithOptions(path, "FULL", true, false, 1)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	var exists bool
-	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='bindings')`).Scan(&exists); err != nil || !exists {
-		return err
-	}
-	var instance, address, author string
-	err = db.QueryRow(`SELECT instance_id, base_url, user_name FROM bindings`).Scan(&instance, &address, &author)
+	instance, address, author, err := readStateBinding(path)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -40,6 +30,23 @@ func (s *Settings) loadBinding() error {
 	}
 	s.Memos.InstanceID, s.Memos.BaseURL, s.Memos.User = instance, address, author
 	return nil
+}
+
+func readStateBinding(path string) (instance, address, author string, err error) {
+	db, err := openDBWithOptions(path, "FULL", true, false, 1)
+	if err != nil {
+		return "", "", "", err
+	}
+	defer db.Close()
+	var exists bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='bindings')`).Scan(&exists); err != nil {
+		return "", "", "", err
+	}
+	if !exists {
+		return "", "", "", sql.ErrNoRows
+	}
+	err = db.QueryRow(`SELECT instance_id, base_url, user_name FROM bindings`).Scan(&instance, &address, &author)
+	return instance, address, author, err
 }
 
 func (s *Store) instanceMode(ctx context.Context) (string, error) {

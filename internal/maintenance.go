@@ -490,7 +490,7 @@ func reserveRollbackSafetyCopy(settings Settings, liveState string) (string, err
 	return dest, nil
 }
 
-func Rollback(settings Settings, backup string, safety ...string) (RollbackResult, error) {
+func Rollback(settings Settings, backup, safety string, options ...RestoreOptions) (RollbackResult, error) {
 	var result RollbackResult
 	if backup != "" {
 		info, err := os.Stat(backup)
@@ -498,13 +498,13 @@ func Rollback(settings Settings, backup string, safety ...string) (RollbackResul
 			return result, err
 		}
 		if info.IsDir() {
-			if len(safety) != 1 || safety[0] == "" {
+			if safety == "" {
 				return result, errors.New("rollback of a backup directory requires --safety-backup")
 			}
-			if err := Restore(settings, backup, safety[0]); err != nil {
+			if err := Restore(settings, backup, safety, options...); err != nil {
 				return result, err
 			}
-			return RollbackResult{BackupPath: backup, SafetyPath: safety[0],
+			return RollbackResult{BackupPath: backup, SafetyPath: safety,
 				MaxSnapshotMigration: "011", CurrentKnownMigration: "011"}, nil
 		}
 	}
@@ -556,13 +556,13 @@ func Rollback(settings Settings, backup string, safety ...string) (RollbackResul
 			_ = curDB.Close()
 		}
 		if result.MaxCurrentMigration >= "011" {
-			if len(safety) != 1 || safety[0] == "" {
+			if safety == "" {
 				return result, errors.New("rollback requires --safety-backup to save the native state and attachments")
 			}
-			if _, err := backupOffline(settings, safety[0]); err != nil {
+			if _, err := backupOffline(settings, safety); err != nil {
 				return result, err
 			}
-			result.SafetyPath = safety[0]
+			result.SafetyPath = safety
 		} else {
 			safetyPath, err := reserveRollbackSafetyCopy(settings, statePath)
 			if err != nil {

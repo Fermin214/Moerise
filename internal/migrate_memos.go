@@ -23,10 +23,16 @@ type MemosMigrationResult struct {
 	Attachments int `json:"attachments"`
 }
 
-func MigrateMemos(ctx context.Context, settings Settings, address, credential string) (MemosMigrationResult, error) {
+func MigrateMemos(ctx context.Context, settings Settings, address, credential, publicURL string) (MemosMigrationResult, error) {
 	var result MemosMigrationResult
 	if !validOrigin(address) || credential == "" || strings.ContainsAny(credential, "\r\n") {
 		return result, errors.New("migrate-memos requires an HTTP(S) URL and a personal access token")
+	}
+	if publicURL == "" {
+		publicURL = settings.Memos.PublicURL
+	}
+	if publicURL != "" && !validOrigin(publicURL) {
+		return result, errors.New("the old public Memos URL must be an HTTP(S) origin")
 	}
 	lock, err := AcquireWriter(settings.StateDir)
 	if err != nil {
@@ -49,8 +55,15 @@ func MigrateMemos(ctx context.Context, settings Settings, address, credential st
 		Token: credential, PageSize: 50, MaxPages: 10000, TimeoutSeconds: 120}
 	client := newMigrationMemosClient(config)
 	defer client.Close()
-	if _, err := client.Identity(ctx); err != nil {
+	legacyOrigin, err := client.verifyIdentity(ctx)
+	if err != nil {
 		return result, err
+	}
+	if publicURL == "" {
+		publicURL = config.BaseURL
+		if validOrigin(legacyOrigin) {
+			publicURL = legacyOrigin
+		}
 	}
 	for {
 		result, err = store.copyMemos(ctx, client)
@@ -69,7 +82,7 @@ func MigrateMemos(ctx context.Context, settings Settings, address, credential st
 	}
 	_, err = store.state.ExecContext(ctx, `UPDATE instance_state SET mode='ready',migrated_from_url=?,
 		cutover_completed_at=?,updated_at=? WHERE instance_id=? AND mode='migrating_from_memos'`,
-		config.BaseURL, nowText(), nowText(), store.Settings.Memos.InstanceID)
+		strings.TrimRight(publicURL, "/"), nowText(), nowText(), store.Settings.Memos.InstanceID)
 	return result, err
 }
 
@@ -309,9 +322,10 @@ func (m *migrationMemosClient) get(ctx context.Context, path string, query url.V
 	return nil
 }
 
-func (m *migrationMemosClient) Identity(ctx context.Context) (string, error) {
+func (m *migrationMemosClient) verifyIdentity(ctx context.Context) (string, error) {
 	var profile struct {
-		Version string `json:"version"`
+		Version     string `json:"version"`
+		InstanceURL string `json:"instanceUrl"`
 	}
 	if err := m.request(ctx, "/api/v1/instance/profile", nil, &profile); err != nil {
 		return "", err
@@ -330,7 +344,7 @@ func (m *migrationMemosClient) Identity(ctx context.Context) (string, error) {
 	if !strings.HasPrefix(profile.Version, "0.31.") {
 		return "", upstreamError("UNSUPPORTED_UPSTREAM", "This adapter requires Memos 0.31.x")
 	}
-	return profile.Version, nil
+	return strings.TrimSpace(profile.InstanceURL), nil
 }
 
 func (m *migrationMemosClient) GetAttachment(ctx context.Context, name string) (map[string]any, error) {

@@ -251,6 +251,7 @@ func TestFeishuProactiveReviewAcceptance(t *testing.T) {
 func TestFeishuEventsAcceptance(t *testing.T) {
 	h := newHarness(t)
 	settings := h.settings
+	settings.Web.Enabled = true
 	settings.Web.PublicOrigin = "https://notes.example.com"
 	settings.StateDir, settings.IndexDir = filepath.Join(h.root, "feishu-state"), filepath.Join(h.root, "feishu-index")
 	settings.Review.MinAgeHours = 0

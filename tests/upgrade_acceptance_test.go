@@ -3,7 +3,10 @@
 package acceptance
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -73,6 +76,13 @@ func TestUpgradeV040RollbackAcceptance(t *testing.T) {
 		map[string]string{"username": "acceptance-owner", "password": h.password}, 200)
 	note := old.call(http.MethodPost, "/api/app/v1/notes", map[string]any{"content": "升级保留 #中文",
 		"attachments": []map[string]string{{"filename": "升级.txt", "type": "text/plain", "content": "bm90ZQ=="}}}, 201)
+	legacyOrigin := "https://legacy-notes.example"
+	attachmentName := note["attachments"].([]any)[0].(map[string]any)["name"].(string)
+	legacyLink := legacyOrigin + "/file/" + attachmentName + "/" + url.PathEscape("升级.txt")
+	old.key = "migration-legacy-link"
+	note = old.call(http.MethodPatch, clientNotePath(note), map[string]any{
+		"content": "升级保留 #中文\n\n[附件](" + legacyLink + ")", "source_hash": note["source_hash"],
+	}, 200)
 	archived := &clientHarness{h: h, cookie: old.cookie, csrf: old.csrf, key: "archive-upgrade"}
 	second := archived.call(http.MethodPost, "/api/app/v1/notes", map[string]string{"content": "归档正文"}, 201)
 	archived.key = "archive-change"
@@ -174,7 +184,7 @@ func TestUpgradeV040RollbackAcceptance(t *testing.T) {
 		}
 		db.Close()
 	}
-	h.commandWithInput(true, h.upstream, "migrate-memos", "--url", h.memos, "--token-stdin")
+	h.commandWithInput(true, h.upstream, "migrate-memos", "--url", h.memos, "--public-url", legacyOrigin, "--token-stdin")
 	h.start()
 	h.ready()
 	old.call(http.MethodGet, "/api/app/v1/session", nil, 401)
@@ -205,6 +215,7 @@ func TestUpgradeV040RollbackAcceptance(t *testing.T) {
 	if response.StatusCode != 200 || response.ContentLength != 4 {
 		t.Fatalf("migrated attachment: %d, %d bytes", response.StatusCode, response.ContentLength)
 	}
+	assertMigratedExport(t, claim, legacyLink, attachmentName)
 	partialPath := "/api/app/v1/notes/" + strings.TrimPrefix(partialName, "memos/")
 	if staged := claim.call(http.MethodGet, partialPath, nil, 200); len(staged["attachments"].([]any)) != 1 {
 		t.Fatalf("fixture did not migrate a partially uploaded note: %v", staged)
@@ -239,6 +250,51 @@ func TestUpgradeV040RollbackAcceptance(t *testing.T) {
 	h.ready()
 	old.call(http.MethodPost, "/api/app/v1/session", map[string]string{"username": "acceptance-owner", "password": h.password}, 200)
 	old.call(http.MethodGet, name, nil, 200)
+}
+
+func assertMigratedExport(t *testing.T, client *clientHarness, legacyLink, attachment string) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, client.h.base+"/api/app/v1/export", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.AddCookie(client.cookie)
+	response, err := client.h.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("exporting migrated notes: %d %v", response.StatusCode, err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body, member string
+	for _, entry := range archive.File {
+		if strings.HasSuffix(entry.Name, ".md") {
+			raw, err := archive.Open(entry.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content, err := io.ReadAll(raw)
+			raw.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(content, []byte("升级保留")) {
+				body = string(content)
+			}
+		}
+		if strings.HasPrefix(entry.Name, "attachments/"+strings.TrimPrefix(attachment, "attachments/")+"-") {
+			member = entry.Name
+		}
+	}
+	if member == "" || strings.Contains(body, legacyLink) || !strings.Contains(body, "[附件](../../"+(&url.URL{Path: member}).EscapedPath()+")") {
+		t.Fatalf("export did not link the archived attachment: %q %q", body, member)
+	}
 }
 
 func (h *harness) commandWithInput(expectSuccess bool, input string, args ...string) {

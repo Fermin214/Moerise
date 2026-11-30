@@ -227,6 +227,10 @@ func exportNotePaths(ctx context.Context, db *sql.DB, instance, author string) (
 
 func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer, names []string, paths map[string]string) error {
 	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
+	origins, err := readTransferOrigins(ctx, db, instance, s.Settings.Web.PublicOrigin)
+	if err != nil {
+		return err
+	}
 	files, err := exportFilePaths(ctx, db, instance, author, paths)
 	if err != nil {
 		return err
@@ -260,7 +264,7 @@ func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer
 			return err
 		}
 		body := rewriteTransferLinks(note.Content, func(raw string, _ bool) string {
-			target, file := managedTransferTarget(raw, s.Settings.Web.PublicOrigin)
+			target, file := origins.target(raw)
 			member := paths[target]
 			if file != "" {
 				member = ""
@@ -640,33 +644,56 @@ type importQuery interface {
 }
 
 type importPlan struct {
-	name, existing    string
-	sameSource, skip  bool
-	files             []storedAttachment
-	matched, assigned map[string]string
+	name, collision string
+	skip            bool
+	files           []storedAttachment
+	candidates      []importCandidate
+	assigned        map[string]string
 }
 
-func (s *Store) findImportTarget(ctx context.Context, db importQuery, item importNote, plan *importPlan) error {
+type importCandidate struct {
+	name    string
+	matched map[string]string
+	digests []string
+}
+
+func (s *Store) findImportTargets(ctx context.Context, db importQuery, item importNote, plan *importPlan) error {
 	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
-	var meta sql.NullString
 	id := string(canonicalJSON(item.source))
-	err := db.QueryRowContext(ctx, `SELECT name,source_meta_json FROM notes
+	rows, err := db.QueryContext(ctx, `SELECT name,source_meta_json FROM notes
 		WHERE instance_id=? AND user_name=? AND (name=? OR source_meta_json=?)
-		ORDER BY source_meta_json IS ? DESC,name LIMIT 1`, instance, author, item.note.Name, id, id).
-		Scan(&plan.existing, &meta)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+		ORDER BY name=? DESC,name`, instance, author, item.note.Name, id, item.note.Name)
 	if err != nil {
 		return err
 	}
-	plan.sameSource = meta.Valid && meta.String == id ||
-		item.source.Format == "moerise-zip" && item.source.Origin == instance && plan.existing == item.note.Name
-	if !plan.sameSource {
-		return nil
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var meta sql.NullString
+		if err := rows.Scan(&name, &meta); err != nil {
+			return err
+		}
+		if meta.Valid && meta.String == id ||
+			item.source.Format == "moerise-zip" && item.source.Origin == instance && name == item.note.Name {
+			plan.candidates = append(plan.candidates, importCandidate{name: name})
+		} else {
+			plan.collision = name
+		}
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for index := range plan.candidates {
+		if err := s.matchImportFiles(ctx, db, &plan.candidates[index], plan.files); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) matchImportFiles(ctx context.Context, db importQuery, candidate *importCandidate, files []storedAttachment) error {
 	rows, err := db.QueryContext(ctx, `SELECT name,filename,sha256 FROM note_attachments
-		WHERE instance_id=? AND user_name=? AND memo_name=? ORDER BY name`, instance, author, plan.existing)
+		WHERE instance_id=? AND user_name=? AND memo_name=? ORDER BY name`, s.Settings.Memos.InstanceID, s.Settings.Memos.User, candidate.name)
 	if err != nil {
 		return err
 	}
@@ -678,24 +705,26 @@ func (s *Store) findImportTarget(ctx context.Context, db importQuery, item impor
 			return err
 		}
 		saved = append(saved, file)
+		candidate.digests = append(candidate.digests, file.SHA256)
 	}
-	plan.matched = map[string]string{}
+	slices.Sort(candidate.digests)
+	candidate.matched = map[string]string{}
 	used := map[string]bool{}
-	for _, file := range plan.files {
+	for _, file := range files {
 		for _, current := range saved {
 			if file.Name == current.Name && file.SHA256 == current.SHA256 {
-				plan.matched[file.Name], used[current.Name] = current.Name, true
+				candidate.matched[file.Name], used[current.Name] = current.Name, true
 				break
 			}
 		}
 	}
-	for _, file := range plan.files {
-		if plan.matched[file.Name] != "" {
+	for _, file := range files {
+		if candidate.matched[file.Name] != "" {
 			continue
 		}
 		for _, current := range saved {
 			if !used[current.Name] && file.SHA256 == current.SHA256 && file.Filename == current.Filename {
-				plan.matched[file.Name], used[current.Name] = current.Name, true
+				candidate.matched[file.Name], used[current.Name] = current.Name, true
 				break
 			}
 		}
@@ -703,9 +732,9 @@ func (s *Store) findImportTarget(ctx context.Context, db importQuery, item impor
 	return rows.Err()
 }
 
-func rewriteImportedContent(member string, item importNote, paths map[string]string, files map[string]transferFilePath, plans map[string]*importPlan, existing bool) string {
+func rewriteImportedContent(member string, item importNote, paths map[string]string, files map[string]transferFilePath, replace func(string, string) string) string {
 	return rewriteTransferLinks(item.note.Content, func(raw string, _ bool) string {
-		noteName, file := managedTransferTarget(raw, "")
+		noteName, file := (transferOrigins{}).target(raw)
 		if relative := zipRelativeTarget(member, raw); relative != "" {
 			noteName = paths[relative]
 			if entry, ok := files[item.note.Name+"\x00"+relative]; ok {
@@ -717,73 +746,46 @@ func rewriteImportedContent(member string, item importNote, paths map[string]str
 		if noteName == "" && file != "" {
 			noteName = item.note.Name
 		}
-		plan := plans[noteName]
-		if plan == nil {
-			return ""
-		}
-		target, mapped := plan.name, plan.assigned
-		if existing {
-			target, mapped = plan.existing, plan.matched
-		}
-		if target == "" {
-			return ""
-		}
-		if file == "" {
-			return "/notes/" + path.Base(target)
-		}
-		if attachment := mapped[file]; attachment != "" {
-			return importedAttachmentLink(target, attachment)
-		}
-		return ""
+		return replace(noteName, file)
 	})
 }
 
-func (s *Store) importDisposition(ctx context.Context, db importQuery, member string, item importNote, paths map[string]string, files map[string]transferFilePath, plans map[string]*importPlan) (string, error) {
-	plan := plans[item.note.Name]
-	if plan.existing == "" {
-		return "", nil
+func transferResourceLink(note, attachment string) string {
+	if note == "" {
+		return ""
 	}
-	if !plan.sameSource {
-		return "id_collision", nil
+	if attachment != "" {
+		return importedAttachmentLink(note, attachment)
 	}
-	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
-	var content, state, rawDigests string
-	if err := db.QueryRowContext(ctx, `SELECT content,state,
-		(SELECT coalesce(json_group_array(sha256 ORDER BY sha256),'[]') FROM note_attachments
-		 WHERE instance_id=notes.instance_id AND user_name=notes.user_name AND memo_name=notes.name)
-		FROM notes WHERE instance_id=? AND user_name=? AND name=?`, instance, author, plan.existing).
-		Scan(&content, &state, &rawDigests); err != nil {
-		return "", err
-	}
-	var saved []string
-	if err := json.Unmarshal([]byte(rawDigests), &saved); err != nil {
-		return "", err
+	return "/notes/" + path.Base(note)
+}
+
+func (s *Store) importDisposition(ctx context.Context, db importQuery, item importNote, plan *importPlan, equivalent func(importCandidate, string) bool) (string, importCandidate, error) {
+	if len(plan.candidates) == 0 {
+		if plan.collision != "" {
+			return "id_collision", importCandidate{}, nil
+		}
+		return "", importCandidate{}, nil
 	}
 	expected := make([]string, 0, len(plan.files))
 	for _, file := range plan.files {
 		expected = append(expected, file.SHA256)
 	}
 	slices.Sort(expected)
-	if state != item.note.State || !slices.Equal(saved, expected) {
-		return "changed", nil
-	}
-	content = rewriteTransferLinks(content, func(raw string, _ bool) string {
-		note, attachment := managedTransferTarget(raw, s.Settings.Web.PublicOrigin)
-		if attachment != "" {
-			if note == "" {
-				note = plan.existing
-			}
-			return importedAttachmentLink(note, attachment)
+	for _, candidate := range plan.candidates {
+		if !slices.Equal(candidate.digests, expected) {
+			continue
 		}
-		if note != "" {
-			return "/notes/" + path.Base(note)
+		var content, state string
+		if err := db.QueryRowContext(ctx, `SELECT content,state FROM notes WHERE instance_id=? AND user_name=? AND name=?`,
+			s.Settings.Memos.InstanceID, s.Settings.Memos.User, candidate.name).Scan(&content, &state); err != nil {
+			return "", importCandidate{}, err
 		}
-		return ""
-	})
-	if content == rewriteImportedContent(member, item, paths, files, plans, true) {
-		return "identical", nil
+		if state == item.note.State && equivalent(candidate, content) {
+			return "identical", candidate, nil
+		}
 	}
-	return "changed", nil
+	return "changed", plan.candidates[0], nil
 }
 
 func (s *Store) scanImport(ctx context.Context, pkg *importPackage, tx *sql.Tx, keepBoth bool) (importSummary, []string, error) {
@@ -792,17 +794,29 @@ func (s *Store) scanImport(ctx context.Context, pkg *importPackage, tx *sql.Tx, 
 	if tx != nil {
 		db = tx
 	}
+	origins, err := readTransferOrigins(ctx, db, s.Settings.Memos.InstanceID, s.Settings.Web.PublicOrigin)
+	if err != nil {
+		return summary, nil, err
+	}
 	plans := map[string]*importPlan{}
 	paths := map[string]string{}
 	filePaths := map[string]transferFilePath{}
+	existingNotes := map[string]string{}
+	existingFiles := map[string]transferFilePath{}
 	if err := pkg.eachNote(ctx, func(member string, item importNote) error {
 		files, err := s.importFiles(ctx, pkg, member, item, false)
 		if err != nil {
 			return err
 		}
 		plan := &importPlan{name: item.note.Name, files: files}
-		if err := s.findImportTarget(ctx, db, item, plan); err != nil {
+		if err := s.findImportTargets(ctx, db, item, plan); err != nil {
 			return err
+		}
+		for _, candidate := range plan.candidates {
+			existingNotes[candidate.name] = item.note.Name
+			for original, current := range candidate.matched {
+				existingFiles[current] = transferFilePath{candidate.name, original}
+			}
 		}
 		plans[item.note.Name] = plan
 		if pkg.format != "flomo" {
@@ -823,9 +837,31 @@ func (s *Store) scanImport(ctx context.Context, pkg *importPackage, tx *sql.Tx, 
 	names := []string{}
 	remapped := map[string]string{}
 	reserved := map[string]bool{}
-	err := pkg.eachNote(ctx, func(member string, item importNote) error {
+	err = pkg.eachNote(ctx, func(member string, item importNote) error {
 		plan := plans[item.note.Name]
-		conflict, err := s.importDisposition(ctx, db, member, item, paths, filePaths, plans)
+		incoming := rewriteImportedContent(member, item, paths, filePaths, func(note, attachment string) string {
+			if plans[note] != nil {
+				return transferResourceLink(note, attachment)
+			}
+			return ""
+		})
+		conflict, candidate, err := s.importDisposition(ctx, db, item, plan, func(candidate importCandidate, content string) bool {
+			saved := rewriteTransferLinks(content, func(raw string, _ bool) string {
+				note, attachment := origins.target(raw)
+				if attachment != "" {
+					entry, ok := existingFiles[attachment]
+					if ok && (note == "" || note == entry.note) {
+						return transferResourceLink(existingNotes[entry.note], entry.path)
+					}
+					return ""
+				}
+				if note == candidate.name {
+					return transferResourceLink(item.note.Name, "")
+				}
+				return transferResourceLink(existingNotes[note], "")
+			})
+			return saved == incoming
+		})
 		if err != nil {
 			return err
 		}
@@ -836,7 +872,7 @@ func (s *Store) scanImport(ctx context.Context, pkg *importPackage, tx *sql.Tx, 
 		}
 		plan.skip = conflict == "identical" || conflict == "changed" && !keepBoth
 		if plan.skip {
-			plan.name, plan.assigned = plan.existing, plan.matched
+			plan.name, plan.assigned = candidate.name, candidate.matched
 			remapped[item.note.Name] = plan.name
 			summary.Skipped++
 			return nil
@@ -886,7 +922,13 @@ func (s *Store) scanImport(ctx context.Context, pkg *importPackage, tx *sql.Tx, 
 		}
 		note := item.note
 		note.Name = plan.name
-		note.Content = rewriteImportedContent(member, item, paths, filePaths, plans, false)
+		note.Content = rewriteImportedContent(member, item, paths, filePaths, func(target, attachment string) string {
+			mapped := plans[target]
+			if mapped == nil || attachment != "" && mapped.assigned[attachment] == "" {
+				return ""
+			}
+			return transferResourceLink(mapped.name, mapped.assigned[attachment])
+		})
 		remapTransferRelations(note.Relations, remapped)
 		note.Creator = s.Settings.Memos.User
 		note.Files = files

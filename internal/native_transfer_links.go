@@ -2,6 +2,7 @@ package moerise
 
 import (
 	"bytes"
+	"context"
 	"mime"
 	"net/url"
 	"path"
@@ -106,15 +107,44 @@ func rewriteTransferLinks(content string, replace func(string, bool) string) str
 	return result.String()
 }
 
-func managedTransferTarget(raw, origin string) (note, attachment string) {
+type transferOrigins struct {
+	core, legacy, legacyBinding *url.URL
+}
+
+func readTransferOrigins(ctx context.Context, db importQuery, instance, core string) (transferOrigins, error) {
+	var legacy, binding string
+	if err := db.QueryRowContext(ctx, `SELECT coalesce(i.migrated_from_url,''),b.base_url FROM instance_state i
+		JOIN bindings b USING(instance_id) WHERE i.instance_id=?`, instance).Scan(&legacy, &binding); err != nil {
+		return transferOrigins{}, err
+	}
+	coreURL, _ := url.Parse(core)
+	legacyURL, _ := url.Parse(legacy)
+	bindingURL, _ := url.Parse(binding)
+	return transferOrigins{coreURL, legacyURL, bindingURL}, nil
+}
+
+func (origins transferOrigins) target(raw string) (note, attachment string) {
 	link, err := url.Parse(raw)
-	if err != nil || link.User != nil || (link.Host != "" || link.Scheme != "") && link.Scheme+"://"+link.Host != origin {
+	if err != nil || link.User != nil {
 		return "", ""
 	}
+	legacyOnly := false
+	if link.Host != "" || link.Scheme != "" {
+		if link.Host == "" || (link.Scheme != "https" && link.Scheme != "http") {
+			return "", ""
+		}
+		if origins.core == nil || !sameURLOrigin(link, origins.core) {
+			if (origins.legacy == nil || !sameURLOrigin(link, origins.legacy)) &&
+				(origins.legacyBinding == nil || !sameURLOrigin(link, origins.legacyBinding)) {
+				return "", ""
+			}
+			legacyOnly = true
+		}
+	}
 	parts := strings.Split(link.Path, "/")
-	if len(parts) == 3 && parts[0] == "" && (parts[1] == "notes" || parts[1] == "memos") {
+	if len(parts) == 3 && parts[0] == "" && (parts[1] == "memos" || !legacyOnly && parts[1] == "notes") {
 		note = "memos/" + parts[2]
-	} else if len(parts) == 9 && strings.HasPrefix(link.Path, "/api/app/v1/notes/") && parts[6] == "attachments" && parts[8] == "content" {
+	} else if !legacyOnly && len(parts) == 9 && strings.HasPrefix(link.Path, "/api/app/v1/notes/") && parts[6] == "attachments" && parts[8] == "content" {
 		note, attachment = "memos/"+parts[5], "attachments/"+parts[7]
 	} else if len(parts) >= 4 && len(parts) <= 5 && strings.HasPrefix(link.Path, "/file/attachments/") {
 		attachment = "attachments/" + parts[3]
