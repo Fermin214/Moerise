@@ -199,6 +199,23 @@ try {
       await page.getByRole('dialog', { name: '删除这个令牌？' }).getByRole('button', { name: '删除' }).click();
       await tokens.getByText('暂无访问令牌。').waitFor();
       await mcp(aiToken, 'create_note', { idempotency_key: 'revoked', content: 'revoked' }, 401);
+      await page.goto(origin);
+      const content = '>#共同\n> #想法\n\n~~#开发~~ ~~#共同~~，\n正文 #想法、#路径/子项 和 #共同。';
+      const writing = page.locator('#content');
+      await writing.fill(content);
+      const previewTags = await writing.locator('.cm-md-tag').allTextContents();
+      assert.deepEqual(previewTags, ['#想法', '#想法', '#路径/子项', '#共同']);
+      assert.deepEqual(await writing.locator('.cm-md-del').allTextContents(), ['#开发', '#共同']);
+      const saved = page.waitForResponse(response => response.url() === `${origin}/api/app/v1/notes` &&
+        response.request().method() === 'POST' && response.status() === 201);
+      await writing.press('Control+Enter');
+      const written = await (await saved).json();
+      assert.equal(written.content, content);
+      assert.deepEqual(written.tags, ['想法', '路径', '路径/子项', '共同']);
+      const rendered = page.locator(`#notes [data-name="${written.name}"]`);
+      await rendered.waitFor();
+      assert.deepEqual(await rendered.locator('.inline-tag').allTextContents(), previewTags);
+      assert.deepEqual(await rendered.locator('del').allTextContents(), ['#开发', '#共同']);
     } finally { await browser.close(); }
   }
   await runCompose(['stop', 'moerise']);

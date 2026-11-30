@@ -713,7 +713,11 @@ private fun SheetEditor(
             baseline?.attachments?.any { it["name"]?.jsonPrimitive?.content !in edits.removed } == true || state.pending != null)
     val scanner = remember(field.text) { if ('#' in field.text) NoteTagScanner(field.text) else null }
     val palette = MoeriseColors
-    val transformation = remember(field.text, palette) { markdownEditorTransformation(field.text, palette) }
+    val highlightSpans = remember(field.text) { markdownHighlightSpans(field.text) }
+    val activeLines = if (focused && field.composition == null) markdownEditorActiveLines(field.text, field.selection) else null
+    val transformation = remember(field.text, palette, activeLines) {
+        markdownEditorTransformation(field.text, palette, activeLines, highlightSpans)
+    }
     var insertedMarker by remember(draft.id) { mutableStateOf<Int?>(null) }
     val prefix = if (focused && field.composition == null && field.selection.collapsed) {
         val cursor = field.selection.start

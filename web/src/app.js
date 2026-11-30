@@ -3,7 +3,8 @@ import { Draft, readAttachments, rejectedDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
 import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, attachmentURL, rasterImage } from './routes.js';
 import { el, button } from './dom.js';
-import { validNote, observeFoldedBodies, renderNoteCard, renderReadingCard, resizeWritingField } from './notes.js';
+import { validNote, observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
+import { createMarkdownEditor } from './editor.js';
 import { createTimeline, readTimeline, storeTimelineSnapshot } from './timeline.js';
 import { createClient, validIdentity, sessionOwner } from './client.js';
 import { closeMenus } from './menus.js';
@@ -35,6 +36,11 @@ function setLogoutCSRF(token) {
 }
 const shell = initShell(loadSidebar);
 const draft = new Draft(), snapshots = new Map();
+const composerEditor = createMarkdownEditor({
+  host: $('composer-editor'), id: 'content', ariaLabel: l("写点什么"), placeholder: l("此刻……"),
+  onChange: value => { draft.content = value; updateComposer(); },
+  onSubmit: () => { if (!$('save').disabled) $('composer').requestSubmit(); },
+});
 const editors = new Map(), pendingWrites = new Map(), failures = new Map();
 const noteRefreshes = new Map();
 const refreshSync = Symbol('refresh');
@@ -186,7 +192,8 @@ function hidePrivate({ resume = false, probing = false } = {}) {
   $('retry-session').hidden = true;
   for (const id of ['notes', 'tags', 'filters', 'calendar', 'draft-attachments']) $(id).replaceChildren();
   sidebarTagState = sidebarCalendarKey = '';
-  for (const id of ['content', 'q', 'attachment-input', 'username', 'password']) $(id).value = '';
+  composerEditor.setValue('');
+  for (const id of ['q', 'attachment-input', 'username', 'password']) $(id).value = '';
   for (const update of authEyes) update(true);
   for (const id of ['save-error', 'list-error', 'sidebar-error']) showError($(id), null);
   $('empty').hidden = $('account').hidden = true;
@@ -360,7 +367,7 @@ async function enter(value, restored = false) {
   setText($('account-name'), identity.user.display_name?.trim() || identity.user.name.replace(/^users\//, ''));
   $('account').hidden = false;
   refreshServiceDay(); month = serviceDay.slice(0, 7);
-  $('content').value = draft.content;
+  composerEditor.setValue(draft.content);
   updateComposer();
   connectPrivacy(identity, sessionRequest, restored && location.pathname === '/' ? performance.now() : null, readCapabilities);
   await showRoute();
@@ -932,26 +939,26 @@ function selectedFiles(box, model, locked, update) {
     setAttr(remove, 'aria-label', l("移除附件 {0}", { 0: item.filename })); remove.disabled = locked(); row.append(remove); box.append(row);
   });
 }
+function updateSaveCaption(button, retry) {
+  const caption = retry ? l("重试原提交") : l("保存");
+  if (button.textContent !== resolveText(caption) || !button.firstChild) setText(button, caption);
+}
 function startEdit(note) {
   const existing = editors.get(note.name);
   if (existing) { existing.show(); return; }
   if (pendingWrites.has(note.name)) return;
   const model = new Draft(); model.content = note.content;
   const removed = new Set();
-  let modal, reading = false, closing = false, readSequence = 0;
+  let modal, editor, reading = false, closing = false, readSequence = 0;
   const form = el('form', 'composer editor');
   form.dataset.name = note.name; setAttr(form, 'aria-label', l("编辑笔记"));
-  const text = el('textarea'); text.value = note.content; text.rows = 3; text.autofocus = true;
-  setAttr(text, 'aria-label', l("编辑笔记内容"));
-  setAttr(text, 'placeholder', l("此刻……"));
+  const text = el('div', 'writing-editor'); text.setAttribute('data-user-content', '');
   const retained = el('div', 'attachment-list'), added = el('div', 'attachment-list');
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions'), input = el('input', 'sr');
   input.type = 'file'; input.multiple = true; input.tabIndex = -1;
   const add = button('+', 'btn', () => input.click()); setAttr(add, 'aria-label', l("添加附件"));
   const cancel = button(l("取消"), 'ghost', requestClose);
   const save = el('button', 'save'); save.type = 'submit';
-  const saveLabel = el('span', '', l("保存"));
-  save.append(saveLabel, el('small', '', 'Ctrl ↵'));
   const message = el('p', 'error'); message.hidden = true; message.setAttribute('role', 'alert');
   const refresh = button(l("刷新笔记"), 'ghost', async () => {
     if (closing) return;
@@ -974,13 +981,13 @@ function startEdit(note) {
   }
   function update() {
     const busy = !!pendingWrites.get(note.name)?.busy;
-    text.readOnly = model.locked || busy;
+    editor?.setReadOnly(model.locked || busy);
     add.disabled = input.disabled = model.locked || busy || reading;
     cancel.disabled = busy;
     refresh.disabled = busy;
     save.disabled = busy || reading || (!model.locked && !model.content.trim() && !model.attachments.length && !(note.attachments || []).some(item => !removed.has(item.name)));
     form.setAttribute('aria-busy', String(busy || reading));
-    resizeWritingField(text);
+    updateSaveCaption(save, model.locked && !busy);
     leaveGuard.update();
     selectedFiles(added, model, () => model.locked || reading, changed);
     retained.replaceChildren();
@@ -997,10 +1004,11 @@ function startEdit(note) {
     update();
   }
   const context = {
-    draft: model, update, resize: () => resizeWritingField(text),
+    draft: model, update,
     hasChanges: () => model.locked || reading || model.content !== note.content || !!model.attachments.length || !!removed.size,
     suspend() {
       readSequence++; reading = false;
+      editor?.destroy(); editor = null;
       modal?.destroy(); modal = null;
     },
     discard() {
@@ -1012,25 +1020,24 @@ function startEdit(note) {
       leaveGuard.update();
     },
     show() {
-      if (modal) { text.focus(); return; }
+      if (modal) { editor.focus(); return; }
       modal = createModal({ parent: document.body, className: 'note-edit-dialog', label: l("编辑笔记"),
         canClose: () => { requestClose(); return false; } });
+      editor = createMarkdownEditor({
+        host: text, ariaLabel: l("编辑笔记内容"), placeholder: l("此刻……"), initialValue: model.content, note,
+        onChange: value => { model.content = value; changed(); },
+        onSubmit: () => { if (!save.disabled) form.requestSubmit(); },
+      });
       modal.dialog.append(el('h2', '', l("编辑笔记")), form);
       modal.show(); update();
       if (failures.has(note.name)) context.showFailure(failures.get(note.name));
-      text.setSelectionRange(text.value.length, text.value.length);
+      editor.focus(); editor.moveCursorToEnd();
     },
     showFailure(err) {
       showError(message, err); refresh.hidden = false;
-      setText(saveLabel, model.locked ? l("重试原提交") : l("保存"));
     },
   };
   editors.set(note.name, context);
-  text.addEventListener('input', () => { model.content = text.value; changed(); });
-  text.addEventListener('keydown', event => {
-    if (event.isComposing) return;
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!save.disabled) form.requestSubmit(); }
-  });
   input.addEventListener('change', async () => {
     const generation = epoch, sequence = ++readSequence, files = [...input.files]; input.value = '';
     reading = true; changed();
@@ -1097,7 +1104,6 @@ async function showRoute({ focus = false, returning = false } = {}) {
   $('notes').hidden = $('page-end').hidden = ['/settings', '/review', '/walk', '/map'].includes(location.pathname);
   for (const id of ['back', 'view-title', 'capability', 'empty', 'list-retry', 'filters', 'load-more']) $(id).hidden = true;
   showError($('list-error'), null); $('composer').hidden = location.pathname !== '/';
-  resizeWritingField($('content'));
   const detail = notePath.exec(location.pathname);
   const title = detail ? l("笔记") : pages.get(location.pathname) || l("页面不存在");
   setText(document.querySelector('title'), () => `${resolveText(title)} - Moerise`);
@@ -1214,15 +1220,14 @@ async function showRoute({ focus = false, returning = false } = {}) {
   }
 }
 function updateComposer() {
-  resizeWritingField($('content'));
   $('save').disabled = saving || readingFiles || !identity || (!draft.locked && !draft.content.trim() && !draft.attachments.length);
-  $('content').readOnly = saving || draft.locked;
+  updateSaveCaption($('save'), draft.locked && !saving);
+  composerEditor.setReadOnly(saving || draft.locked);
   $('add-attachment').disabled = $('attachment-input').disabled = saving || readingFiles || draft.locked;
   $('composer').setAttribute('aria-busy', String(saving || readingFiles));
   selectedFiles($('draft-attachments'), draft, () => saving || readingFiles || draft.locked, updateComposer);
   leaveGuard.update();
 }
-$('content').addEventListener('input', () => { draft.content = $('content').value; updateComposer(); });
 async function synchronize() {
   const trigger = $('sync-trigger');
   if (!identity || trigger.disabled) return;
@@ -1273,11 +1278,6 @@ async function refreshTimelineSnapshot() {
   }
 }
 $('sync-trigger').addEventListener('click', synchronize);
-$('content').addEventListener('keydown', event => {
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) {
-    event.preventDefault(); if (!$('save').disabled) $('composer').requestSubmit();
-  }
-});
 $('add-attachment').addEventListener('click', () => $('attachment-input').click());
 $('attachment-input').addEventListener('change', async () => {
   const generation = epoch, files = [...$('attachment-input').files]; $('attachment-input').value = '';
@@ -1303,21 +1303,21 @@ $('composer').addEventListener('submit', async event => {
   try { attempt = draft.begin(); } catch (err) { showError($('save-error'), err); return; }
   const generation = epoch;
   const started = performance.now(), transfer = syncStatus.start(draft, { write: true });
-  const returnFocus = document.activeElement === $('content') || document.activeElement === $('save');
+  const returnFocus = composerEditor.isFocused() || document.activeElement === $('save');
   saving = true; updateComposer(); showError($('save-error'), null);
   try {
     const note = await sessionRequest('/notes', { method: 'POST', body: attempt.body, headers: { 'Idempotency-Key': attempt.key } });
     stale(generation);
     if (!validNote(note)) throw Object.assign(new Error('Invalid create response'), { code: 'NOTE_SAVE_UNCONFIRMED' });
     transfer('success'); usage('create', 'success'); usage('save_ack', 'success', performance.now() - started);
-    draft.confirm(attempt); $('content').value = draft.content; dirtySnapshots();
+    draft.confirm(attempt); composerEditor.setValue(draft.content); dirtySnapshots();
     const target = timeline;
     const { query, date, tags } = filters(location.search);
     target?.update(note.name, note, true).then(visible => {
       if (!visible && (query || date || tags.length) && target === timeline && generation === epoch && !$('composer').hidden) echoSaved();
     });
     sidebarChanged(null, note);
-    if (returnFocus && [document.body, $('content'), $('save')].includes(document.activeElement) && !$('composer').hidden) $('content').focus({ preventScroll: true });
+    if (returnFocus && [document.body, $('content'), $('save')].includes(document.activeElement) && !$('composer').hidden) composerEditor.focus();
   } catch (err) {
     transfer(resultOf(err));
     if (generation !== epoch) return;
@@ -1344,10 +1344,6 @@ $('back').addEventListener('click', () => {
 });
 $('retry-logout').addEventListener('click', logout);
 $('retry-session').addEventListener('click', restore);
-window.addEventListener('resize', () => {
-  resizeWritingField($('content'));
-  for (const editor of editors.values()) editor.resize();
-});
 document.addEventListener('click', event => {
   const link = event.target.closest('a[data-route]');
   if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) {

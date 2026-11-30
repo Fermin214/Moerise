@@ -11,12 +11,6 @@ export function validNote(note) {
     ['NORMAL', 'ARCHIVED'].includes(note.state) && typeof note.source_hash === 'string' && !!note.source_hash;
 }
 
-export function resizeWritingField(field) {
-  if (CSS.supports('field-sizing', 'content') || !field.getClientRects().length) return;
-  field.style.blockSize = '0px';
-  field.style.blockSize = `${field.scrollHeight}px`;
-}
-
 export function compareNotes(a, b) {
   return Date.parse(b.create_time) - Date.parse(a.create_time) || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
 }

@@ -12,5 +12,6 @@
 !web/assets.go
 !web/build.mjs
 !web/package.json
+!web/package-lock.json
 !web/src/
 !web/src/**

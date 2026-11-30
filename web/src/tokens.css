@@ -45,7 +45,6 @@
   --weight-strong:600;
   --body-lh:1.6;
   --body-ls:.012em;
-  --save-shortcut:var(--accent-surface);
   --t1:1.25rem;
   --t2:1rem;
   --t3:.9375rem;
@@ -102,5 +101,4 @@
   --weight-strong:500;
   --body-lh:1.62;
   --body-ls:.018em;
-  --save-shortcut:var(--on-accent);
 }

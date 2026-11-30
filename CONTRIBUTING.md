@@ -51,7 +51,7 @@ go run . serve --host 127.0.0.1 --port 3000 --web-dir web/dist
 | `main.go`、`internal/` | 命令行、共享服务、HTTP API 与平台适配 |
 | `internal/openapi_gen.go` | 由 Go 结构体生成的内嵌 OpenAPI v3 契约 |
 | `internal/migrations/` | 状态库与索引库的版本化 SQLite 迁移 |
-| `web/src/` | 无第三方运行依赖的 JavaScript、HTML 与 CSS 前端 |
+| `web/src/` | 原生 JavaScript、HTML 和 CSS 前端，含同源打包的 CodeMirror 编辑器 |
 | `web/assets.go`、`web/build.mjs` | 内嵌静态服务与构建 |
 | `web/test/` | Node 单元测试与 Playwright 浏览器测试 |
 | `tests/` | 真实 Memos 集成测试 |

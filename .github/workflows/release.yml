@@ -27,6 +27,9 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci --omit=dev
       - run: npm --prefix web run build
       - name: Run ARM64 native and migration acceptance
         if: matrix.arch == 'arm64'

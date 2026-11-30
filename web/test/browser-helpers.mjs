@@ -14,3 +14,17 @@ export async function setUILanguage(page, value) {
     setLanguage(language, { persist: true });
   }, value);
 }
+
+export async function observeBrowserErrors(page) {
+  const errors = { violations: [], pageErrors: [], consoleErrors: [] };
+  await page.exposeBinding('reportPolicyViolation', (_, value) => errors.violations.push(value));
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', event =>
+      window.reportPolicyViolation(`${event.violatedDirective}: ${event.blockedURI}`));
+  });
+  page.on('pageerror', error => errors.pageErrors.push(error.message));
+  page.on('console', message => {
+    if (message.type() === 'error') errors.consoleErrors.push({ url: message.location().url, text: message.text() });
+  });
+  return errors;
+}

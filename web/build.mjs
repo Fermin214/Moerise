@@ -1,21 +1,47 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { basename } from 'node:path';
 import { brotliCompress, constants, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const source = fileURLToPath(new URL('./src/', import.meta.url));
 const output = fileURLToPath(new URL('./dist/', import.meta.url));
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-await cp(source, output, { recursive: true });
+await cp(source, output, { recursive: true, filter: path => basename(path) !== 'cm-vendor.js' });
 let html = await readFile(`${output}/index.html`, 'utf8');
 const pkg = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
 html = html.replace('</head>', `  <meta name="moerise-version" content="${pkg.version}">\n</head>`);
 const modules = new Map();
-for (const name of (await readdir(source)).filter(name => name.endsWith('.js')).sort()) {
+for (const name of (await readdir(source)).filter(name => name.endsWith('.js') && name !== 'cm-vendor.js').sort()) {
   modules.set(name, await readFile(`${source}/${name}`, 'utf8'));
 }
+let shimmedStyles = false;
+const editor = await build({
+  entryPoints: [`${source}/cm-vendor.js`],
+  bundle: true, format: 'esm', minify: true, write: false, metafile: true,
+  plugins: [{
+    name: 'static-editor-styles',
+    setup({ onLoad }) {
+      onLoad({ filter: /[\\/]style-mod[\\/]src[\\/]style-mod\.js$/ }, async ({ path }) => {
+        const source = await readFile(path, 'utf8');
+        const mount = /static mount\(root, modules, options\) \{[\s\S]*?\n  \}/;
+        if (!mount.test(source)) throw new Error('Unrecognized style-mod mount implementation');
+        shimmedStyles = true;
+        return { contents: source.replace(mount, 'static mount() {}') };
+      });
+    },
+  }],
+});
+if (!shimmedStyles) throw new Error('CodeMirror must use static styles');
+const packages = new Set(Object.keys(editor.metafile.inputs).flatMap(path => {
+  const match = /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(path);
+  return match ? [match[1]] : [];
+}));
+const licenses = await Promise.all([...packages].sort().map(path => readFile(`${path}/LICENSE`, 'utf8')));
+modules.set('cm-editor.js', editor.outputFiles[0].text + licenses.map(text => `\n/*! ${text.trim()} */\n`).join(''));
 const styles = await readFile(`${source}/styles.css`, 'utf8');
 const layerOrder = styles.match(/^@layer [^;{]+;$/m)?.[0] || '';
 const imports = /^@import url\('\/([a-z-]+\.css)'\)(?: layer\(([a-z-]+)\))?;$/gm;

@@ -45,6 +45,8 @@ go run . serve --host 127.0.0.1 --port 3000 --web-dir web/dist
 
 访问 `http://localhost:3000`。`--web-dir` 在每次请求时读取磁盘文件；修改源码后重新执行 Web 构建即可刷新。发布构建不传此参数，网页由二进制内嵌提供。
 
+仅构建发行产物时使用 `npm --prefix web ci --omit=dev` 安装 CodeMirror 和 esbuild。浏览器测试使用完整的 `npm --prefix web ci` 安装 Playwright。
+
 ### 4. 观星布局服务
 
 ```bash
@@ -103,7 +105,7 @@ npm run test:browser
 浏览器缺少系统库时，按 Playwright 提示安装依赖。CI 通过 `MOERISE_PLAYWRIGHT_CHANNEL=chrome` 使用 Runner 预装 Chrome，并通过 `MOERISE_PLAYWRIGHT_MODULE` 指定 Playwright 模块路径。本地安装 Chromium 后可直接运行测试。
 
 ### 专项浏览器测试说明
-- `web/test/browser.mjs`：基础页面交互、Markdown 渲染、就地编辑与多维筛选。
+- `web/test/browser.mjs`：基础页面交互、Markdown 渲染与实时预览、写作区输入法和严格 CSP、多维筛选。
 - `web/test/settings-browser.mjs`：动态设置保存、凭据加密、版本冲突与时区热更新。
 - `web/test/discovery-browser.mjs`：每日回顾全天计划浏览、随机漫步路径步进与中断重试。
 - `web/test/map-browser.mjs`：旧快照迁移渲染、鼠标与键盘操作、节点点选阅读；正式星图与真实向量的联合流程见 `scripts/acceptance/check-stars.mjs`。

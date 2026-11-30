@@ -82,7 +82,7 @@ docker compose logs --tail=100 moerise
 ./build/moerise serve --config .local/config.json --host 127.0.0.1
 ```
 
-发行二进制内嵌 Web，启用 `web.enabled` 后由同一端口提供网页。源码构建先运行 `npm --prefix web run build`，再运行 `go build .`。`--config` 优先于 `MOERISE_CONFIG_FILE`；二者省略时读取 `.local/config.json`。
+发行二进制内嵌 Web，启用 `web.enabled` 后由同一端口提供网页。源码构建依次运行 `npm --prefix web ci --omit=dev`、`npm --prefix web run build` 和 `go build .`。`--config` 优先于 `MOERISE_CONFIG_FILE`；二者省略时读取 `.local/config.json`。
 
 启用观星时，使用 Python 3.12 在独立终端或服务管理器中启动布局服务：
 

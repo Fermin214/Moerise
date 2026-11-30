@@ -53,13 +53,9 @@ button.tag{cursor:pointer;font-family:inherit}button.tag:hover{background:var(--
 .cfm{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px;padding:8px 8px 8px 14px;background:var(--danger-surface);border-radius:10px;font-size:var(--t3);color:var(--danger)}
 .danger{height:34px;padding:0 14px;border:0;border-radius:8px;background:var(--danger);color:var(--on-danger);font-size:var(--t3);font-weight:600;cursor:pointer}
 .danger:hover{background:var(--danger)}
-.composer{border-radius:18px;padding:14px 20px 8px}
-.composer textarea{display:block;border:0;resize:none;width:100%;block-size:auto;min-block-size:3.5lh;max-block-size:min(60dvh,520px);field-sizing:content;overflow:auto;overscroll-behavior:contain;font-size:var(--t3);line-height:var(--body-lh);letter-spacing:var(--body-ls);color:var(--ink);background:transparent}
-.composer textarea::placeholder{color:var(--ink-colophon);opacity:1}
 .bar{display:flex;align-items:center;justify-content:space-between;margin-top:2px}
 .save{height:40px;padding:0 16px;border:0;border-radius:10px;background:var(--accent);color:var(--on-accent);font-size:var(--t3);font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px}
 .save:not(:disabled):is(:hover,:active){background:var(--accent-hover)}
-.save small{font-size:var(--t4);font-weight:500;color:var(--save-shortcut)}
 .fbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:var(--t4);color:var(--muted);padding:0 4px}
 .fc{display:inline-flex;align-items:center;gap:2px;height:28px;padding:0 4px 0 10px;border-radius:999px;background:var(--surface-muted);color:var(--ink)}
 .fc button{width:22px;height:22px;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer;font-size:var(--t3);line-height:1}

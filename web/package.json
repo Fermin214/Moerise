@@ -13,5 +13,11 @@
   },
   "devDependencies": {
     "playwright": "1.64.1"
+  },
+  "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "esbuild": "0.28.2"
   }
 }
