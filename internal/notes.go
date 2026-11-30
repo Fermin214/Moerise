@@ -137,7 +137,7 @@ func parseNoteList(query url.Values, live bool) (NoteList, error) {
 		if err != nil {
 			return args, err
 		}
-		args.State, err = machineListNoteState(query.Get("state"), archived)
+		args.State, err = machineNoteState(query.Get("state"), archived)
 		if err != nil {
 			return args, err
 		}

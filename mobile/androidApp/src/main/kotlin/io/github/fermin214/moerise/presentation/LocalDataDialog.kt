@@ -12,9 +12,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import io.github.fermin214.moerise.data.CoreClient
@@ -38,15 +39,41 @@ internal fun LocalDataDialog(target: String, lists: SettingsLists, strings: Stri
 }
 
 @Composable
-internal fun LocalDataSheet(title: String, close: () -> Unit, minHeight: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) {
+internal fun LocalDataSheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = close) {
         Surface(color = MoeriseColors.SheetSurface, shape = RoundedCornerShape(14.dp)) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(min = minHeight).padding(24.dp)
+            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(24.dp)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 content()
             }
         }
+    }
+}
+
+@Composable
+internal fun LocalDataListSheet(title: String, close: () -> Unit, footer: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit) {
+    Dialog(onDismissRequest = close) {
+        Surface(color = MoeriseColors.SheetSurface, shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().height(400.dp).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .testTag("settings_data_list"), verticalArrangement = Arrangement.spacedBy(paperFormSpacing), content = content)
+                footer()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LocalDataListAction(label: String, onClick: () -> Unit, visible: Boolean, enabled: Boolean,
+    danger: Boolean = false) {
+    TextButton(onClick, enabled = visible && enabled,
+        modifier = if (visible) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+        colors = if (danger) ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger) else ButtonDefaults.textButtonColors()) {
+        Text(label)
     }
 }
 
@@ -220,7 +247,13 @@ private fun TrashDialog(lists: SettingsLists, strings: Strings, onChange: () -> 
             error = errorCode(failure)
         }
     }
-    LocalDataSheet(strings.text("回收站", "Trash"), { if (!busy) close() }, minHeight = 272.dp) {
+    LocalDataListSheet(strings.text("回收站", "Trash"), { if (!busy) close() }, footer = {
+        Row {
+            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
+            LocalDataListAction(strings.text("清空回收站", "Empty trash"), { confirm = "" },
+                visible = !notes.isNullOrEmpty(), enabled = !busy, danger = true)
+        }
+    }) {
         error?.let { Text(dataError(it, strings), color = MoeriseColors.Danger) }
         val items = notes
         if (items == null && error == null) LocalDataLoading(strings)
@@ -237,12 +270,6 @@ private fun TrashDialog(lists: SettingsLists, strings: Strings, onChange: () -> 
                         Text(strings.text("永久删除", "Delete permanently"), color = MoeriseColors.Danger)
                     }
                 }
-            }
-        }
-        Row {
-            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
-            if (!items.isNullOrEmpty()) TextButton({ confirm = "" }, enabled = !busy) {
-                Text(strings.text("清空回收站", "Empty trash"), color = MoeriseColors.Danger)
             }
         }
     }

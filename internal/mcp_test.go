@@ -206,6 +206,17 @@ func TestMCPFetchListAndRESTPagination(t *testing.T) {
 	if notes := page["notes"].([]any); len(notes) != 1 || notes[0].(map[string]any)["name"] != "memos/archived" {
 		t.Fatalf("archived filter failed: %v", page)
 	}
+	for _, query := range []string{"", "&include_archived=false"} {
+		response := externalCall(api, "GET", "/api/ext/v1/notes?state=ARCHIVED"+query, reader, "")
+		if response.Code != 422 || !strings.Contains(response.Body.String(), `"code":"INVALID_ARGUMENT"`) {
+			t.Fatalf("REST accepted archived state without opt-in: %d %s", response.Code, response.Body.String())
+		}
+	}
+	response := externalCall(api, "GET", "/api/ext/v1/notes?state=ARCHIVED&include_archived=true", reader, "")
+	var archivedPage map[string]any
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &archivedPage) != nil || !reflect.DeepEqual(page, archivedPage) {
+		t.Fatalf("REST archived page differs from MCP: %d %s", response.Code, response.Body.String())
+	}
 	for _, args := range []map[string]any{
 		{"page_size": 0}, {"page_size": 101}, {"state": "ALL"},
 	} {

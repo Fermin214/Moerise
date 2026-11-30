@@ -13,6 +13,7 @@ data class SettingsUiState(
     val secrets: Map<String, SecretEdit> = emptyMap(),
     val times: List<String> = emptyList(),
     val loading: Boolean = false,
+    val ready: Boolean = false,
     val busy: Boolean = false,
     val conflict: Boolean = false,
     val error: String? = null,
@@ -82,7 +83,7 @@ internal object SettingsForm {
         return if (name.isEmpty()) settings[group] else (settings[group] as? JsonObject)?.get(name)
     }
 
-    fun readSnapshot(response: JsonObject): JsonObject {
+    fun readSnapshot(response: JsonObject, includeBindingLink: Boolean = true): JsonObject {
         version(response, positive = false)
         val settings = response["settings"] as? JsonObject ?: invalid()
         require(groups.keys.all { settings[it] is JsonObject }) { "SETTINGS_INPUT_INVALID" }
@@ -119,7 +120,7 @@ internal object SettingsForm {
         return buildJsonObject {
             put("version", version(response, positive = false))
             put("settings", public)
-            put("channel_status", channelStatus(response))
+            put("channel_status", channelStatus(response, includeBindingLink))
             put("secrets", buildJsonObject {
                 val source = response["secrets"] as? JsonObject
                 for (name in secretNames) put(name, buildJsonObject {
@@ -148,12 +149,13 @@ internal object SettingsForm {
         if (this["channel.kind"] == "none") this["notifications.enabled"] = "false"
     }
 
-    fun channelStatus(response: JsonObject): JsonObject = buildJsonObject {
+    fun channelStatus(response: JsonObject, includeBindingLink: Boolean = true): JsonObject = buildJsonObject {
         val statuses = response["channel_status"] as? JsonObject ?: return@buildJsonObject
         for (kind in listOf("qq", "telegram", "feishu-app")) {
             val channel = statuses[kind] as? JsonObject ?: continue
             put(kind, buildJsonObject {
                 for (key in listOf("state", "detail", "link", "peer")) {
+                    if (!includeBindingLink && kind == "telegram" && key == "link") continue
                     (channel[key] as? JsonPrimitive)?.takeIf { it.isString }?.let { put(key, it) }
                 }
             })

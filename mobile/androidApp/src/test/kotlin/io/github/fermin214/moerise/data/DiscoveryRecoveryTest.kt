@@ -246,6 +246,9 @@ class DiscoveryRecoveryTest {
         val prefetchCStarted = CompletableDeferred<Unit>()
         val prefetchCReleased = CompletableDeferred<Unit>()
         val warmedNext = CompletableDeferred<Unit>()
+        val releaseImage = CompletableDeferred<Unit>()
+        val imageFinished = CompletableDeferred<Unit>()
+        val warmCalls = AtomicInteger()
         val engine = MockEngine { request ->
             if (request.url.encodedPath.endsWith("/session")) {
                 respond(identity)
@@ -271,7 +274,12 @@ class DiscoveryRecoveryTest {
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             val walk = WalkController({ core }, { key }, scope, enablePrefetch = true, preheatImages = { _, notes ->
-                if (notes.any { it.name == "memos/b" }) warmedNext.complete(Unit)
+                if (notes.any { it.name == "memos/b" }) {
+                    warmCalls.incrementAndGet()
+                    warmedNext.complete(Unit)
+                    releaseImage.await()
+                    imageFinished.complete(Unit)
+                }
             })
             withContext(dispatcher) {
                 val seed = CoreJson.decodeFromString<io.github.fermin214.moerise.domain.Note>(note("a")).copy(content = "Cached body")
@@ -289,6 +297,9 @@ class DiscoveryRecoveryTest {
             withTimeout(10_000) { walk.state.first { !it.loading && it.result?.item?.note?.name == "memos/b" } }
             withTimeout(10_000) { prefetchCStarted.await() }
             assertEquals(3, calls.get())
+            assertEquals(1, warmCalls.get())
+            releaseImage.complete(Unit)
+            withTimeout(5_000) { imageFinished.await() }
             withContext(dispatcher) { walk.clear() }
             prefetchCReleased.complete(Unit)
             delay(50)
@@ -297,6 +308,7 @@ class DiscoveryRecoveryTest {
         } finally {
             prefetchBReleased.complete(Unit)
             prefetchCReleased.complete(Unit)
+            releaseImage.complete(Unit)
             scope.cancel()
             core.close()
             dispatcher.close()

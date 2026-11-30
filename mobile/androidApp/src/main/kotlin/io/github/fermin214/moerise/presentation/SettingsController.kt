@@ -76,15 +76,21 @@ class SettingsController(
         }
     }
 
-    suspend fun clearCachedSnapshot(key: String) = submitLock.withLock {
-        repository?.invoke()?.deleteCachedSnapshot(key, "settings")
-        Unit
+    suspend fun clearCachedSnapshot(key: String) {
+        if (owner == key) clear()
+        submitLock.withLock { repository?.invoke()?.deleteCachedSnapshot(key, "settings") }
     }
 
     private suspend fun restoreSnapshot(active: CoreClient?, key: String) {
         if (sessionSnapshot != null) return
         val cached = try {
-            repository?.invoke()?.readCachedSnapshot(key, "settings")?.let { SettingsForm.readSnapshot(read(it.body)) }
+            val repo = repository?.invoke() ?: return
+            val entry = repo.readCachedSnapshot(key, "settings") ?: return
+            val original = read(entry.body)
+            SettingsForm.readSnapshot(original, includeBindingLink = false).also { safe ->
+                if (safe != original && ownsSession(active, key))
+                    repo.putCachedSnapshot(key, "settings", safe.toString(), entry.fetchedAt)
+            }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             null
@@ -95,20 +101,21 @@ class SettingsController(
     private suspend fun persistSnapshot(active: CoreClient, key: String, snapshot: JsonObject) {
         try {
             val repo = repository?.invoke() ?: return
-            if (ownsSession(active, key)) repo.putCachedSnapshot(key, "settings", snapshot.toString())
+            if (ownsSession(active, key)) repo.putCachedSnapshot(key, "settings",
+                SettingsForm.readSnapshot(snapshot, includeBindingLink = false).toString())
         } catch (error: Exception) {
             if (error is CancellationException) throw error
         }
     }
 
-    private fun presentSnapshot(snapshot: JsonObject, draft: SettingsUiState? = null): SettingsUiState {
+    private fun presentSnapshot(snapshot: JsonObject, draft: SettingsUiState? = null, ready: Boolean = false): SettingsUiState {
         val original = draft?.snapshot
         val oldValues = original?.let(SettingsForm::values).orEmpty()
         val retained = draft?.values.orEmpty().filter { (path, value) -> value != oldValues[path] }
         return (draft ?: SettingsUiState()).copy(snapshot = snapshot, values = SettingsForm.values(snapshot) + retained,
             secrets = draft?.secrets ?: SettingsForm.secretNames.associateWith { SecretEdit() },
             times = draft?.times?.takeIf { original != null && it != SettingsForm.times(original) } ?: SettingsForm.times(snapshot),
-            loading = false, error = null, conflict = false)
+            loading = false, ready = ready, error = null, conflict = false)
     }
 
     private suspend fun acceptSnapshot(active: CoreClient, key: String, snapshot: JsonObject) {
@@ -126,7 +133,7 @@ class SettingsController(
         cancelWork()
         visible = true
         if (draft == null) resetRevisions()
-        mutable.value = draft?.copy(error = null, atomicValues = emptyMap())
+        mutable.value = draft?.copy(ready = false, error = null, atomicValues = emptyMap())
             ?: sessionSnapshot?.let { presentSnapshot(it) } ?: SettingsUiState(loading = true)
         val active = client
         val key = owner
@@ -144,8 +151,9 @@ class SettingsController(
                     val response = read(active.api(HttpMethod.Get, "/settings"))
                     if (!owns(stamp, active, key)) return@withLock
                     val snapshot = SettingsForm.readSnapshot(response)
-                    mutable.value = presentSnapshot(snapshot, state.value.takeIf { it.snapshot != null })
                     acceptSnapshot(active, key, snapshot)
+                    if (owns(stamp, active, key))
+                        mutable.value = presentSnapshot(snapshot, state.value.takeIf { it.snapshot != null }, ready = true)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -154,7 +162,7 @@ class SettingsController(
                 if (owns(stamp, active, key)) {
                     operation = null
                     mutable.update { it.copy(loading = false) }
-                    if (active != null && state.value.snapshot != null) poll(stamp, active, key)
+                    if (active != null && state.value.ready) poll(stamp, active, key)
                 }
             }
         }
@@ -165,7 +173,7 @@ class SettingsController(
         visible = false
         ++generation
         cancelWork()
-        mutable.update { it.copy(loading = false, busy = false,
+        mutable.update { it.copy(loading = false, ready = false, busy = false,
             secrets = it.secrets.mapValues { SecretEdit() }, checking = emptySet(), resending = emptySet(),
             checks = emptyMap(), checkErrors = emptyMap(), status = null, atomicValues = emptyMap()) }
     }
@@ -243,7 +251,7 @@ class SettingsController(
         settingsTab = tab
         val active = client ?: return
         val key = owner ?: return
-        if (visible && state.value.snapshot != null && submissions.isEmpty() && !state.value.conflict) {
+        if (visible && state.value.ready && submissions.isEmpty() && !state.value.conflict) {
             poll(generation, active, key)
         }
     }
@@ -402,7 +410,7 @@ class SettingsController(
                 submissions.remove(currentCoroutineContext()[Job])
                 finished()
                 if (editing && owns(stamp, active, key)) mutable.update { it.copy(busy = false) }
-                if (visible && ownsSession(active, key) && submissions.isEmpty() && !state.value.conflict && operation == null) {
+                if (visible && state.value.ready && ownsSession(active, key) && submissions.isEmpty() && !state.value.conflict && operation == null) {
                     poll(generation, active, key)
                 }
             }
@@ -432,7 +440,7 @@ class SettingsController(
         return visible && owner != null && owner == account() && client === core() &&
             group in SettingsForm.modelGroups && current.snapshot != null &&
             (current.snapshot["version"] as? JsonPrimitive)?.longOrNull?.let { it >= 1 } == true &&
-            !current.loading && !current.busy && !current.conflict && group !in current.checking &&
+            current.ready && !current.busy && !current.conflict && group !in current.checking &&
             (SettingsForm.original(current.snapshot, "$group.enabled") as? JsonPrimitive)?.booleanOrNull == true &&
             !modelDirty(group)
     }
@@ -555,7 +563,7 @@ class SettingsController(
     private fun editable(): Boolean {
         if (!visible) return false
         if (owner != account() || client !== core()) { clear(); return false }
-        return state.value.snapshot != null && !state.value.loading
+        return state.value.ready
     }
 
     private fun owns(stamp: Long, active: CoreClient?, key: String): Boolean {

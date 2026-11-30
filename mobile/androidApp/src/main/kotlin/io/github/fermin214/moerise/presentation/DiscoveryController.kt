@@ -335,10 +335,10 @@ class WalkController(
         if (replay(current.cursor + 1)) return true
         val ready = prefetchedNext()
         if (ready != null) {
-            following?.let(::discardPrefetch)
+            val warmed = following?.let(::takePrefetchedImages)
             mutable.update { it.copy(embeddingEnabled = true) }
             privacy?.record("walk", started = epochMillis())
-            prefetch(accept(ready, start = false))
+            prefetch(accept(ready, start = false), warmed)
             return true
         }
         val result = state.value.result ?: return false
@@ -406,9 +406,12 @@ class WalkController(
         return displayed
     }
 
-    private fun prefetch(result: WalkResult) {
+    private fun prefetch(result: WalkResult, warmed: Job? = null) {
         val note = result.item?.note ?: return
-        warmImages(result)
+        if (warmed == null) warmImages(result) else {
+            images?.cancel()
+            images = warmed
+        }
         if (visible && !result.exhausted && state.value.embeddingEnabled != false)
             schedulePrefetch(WalkRequest(false, note.name, result.path))
     }
@@ -450,6 +453,13 @@ class WalkController(
         if (slot.input.start) initial = null else following = null
         slot.job?.cancel()
         slot.images?.cancel()
+    }
+
+    private fun takePrefetchedImages(slot: Prefetch): Job? {
+        val warmed = slot.images
+        slot.images = null
+        discardPrefetch(slot)
+        return warmed
     }
 
     private fun schedulePrefetch(input: WalkRequest): Job? {
@@ -511,6 +521,7 @@ class WalkController(
                 buffered?.job?.join()
                 if (stamp != generation || key != account() || active !== core()) return@launch
                 val owned = buffered?.takeIf(::owns)
+                val warmed = owned?.takeIf { it.result?.item != null }?.let(::takePrefetchedImages)
                 currentPrefetch(input)?.let(::discardPrefetch)
                 owned?.error?.let { throw it }
                 val result = owned?.result ?: fetch(client, input, key)
@@ -524,7 +535,7 @@ class WalkController(
                     }
                 } else {
                     privacy?.record("walk", started = started)
-                    prefetch(accept(result, input.start))
+                    prefetch(accept(result, input.start), warmed)
                 }
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()

@@ -70,6 +70,7 @@ body:has(.note-edit-dialog[open]) #composer { visibility:hidden; }
 .sidebar-body > * { flex:none; }
 #sidebar-tags { display:flex; flex-direction:column; gap:6px; }
 #tags > .sub { padding:4px 10px; }
+#tags[inert] { opacity:.5; }
 .tag-row span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .tag-row em { flex:none; }
 #account { position:absolute; inset:auto 0 0; z-index:2; display:flex; flex-direction:column; gap:2px; padding:8px 4px 4px; border-top:1px solid var(--line); background:var(--paper); transition:transform .16s ease-out; }

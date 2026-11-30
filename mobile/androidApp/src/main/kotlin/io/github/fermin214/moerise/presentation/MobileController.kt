@@ -103,7 +103,9 @@ class MobileController(
     internal fun notice(code: String, undo: (() -> Unit)? = null) {
         notices.offer(MobileNotice(session.state.value.profile?.accountKey, code, undo))
     }
-    val settings = SettingsController({ session.core }, { session.state.value.profile?.accountKey?.takeIf(::accountVisible) }, scope,
+    val settings = SettingsController({ session.core }, {
+        session.state.value.takeUnless { it.busy }?.profile?.accountKey?.takeIf(::accountVisible)
+    }, scope,
         ::settingsChanged, { notice(it) }, onSnapshot = { snapshot ->
             val enabled = snapshot["settings"]?.jsonObject?.get("embedding")?.jsonObject?.get("enabled")?.jsonPrimitive?.boolean
             if (enabled != walk.state.value.embeddingEnabled) walk.configurationChanged(enabled)
@@ -272,6 +274,7 @@ class MobileController(
     }
 
     init {
+        session.clearSettingsSnapshot = settings::clearCachedSnapshot
         session.onRequestFailure = { started, error ->
             privacy.record("request_error", usageResult(error), started, if (inForeground) "user" else "background", error)
         }
@@ -287,7 +290,6 @@ class MobileController(
             var cacheCleanup: Job? = null
             session.state.map { it.profile?.accountKey to it.needsLogin }.distinctUntilChanged().collectLatest { (account, rejected) ->
                 val key = account.takeUnless { rejected }
-                val previous = previousAccount
                 val switched = previousAccount != null && account != null && previousAccount != account
                 previousAccount = key
                 mutableNewTimelineKey.value = null
@@ -309,13 +311,12 @@ class MobileController(
                 homeNote.clear()
                 noteActions.clear()
                 stateActions.clear()
-                if (previous != null && previous != key || rejected && account != null) {
+                if (rejected && account != null) {
                     val pendingCleanup = cacheCleanup
                     cacheCleanup = scope.launch {
                         pendingCleanup?.join()
                         try {
-                            if (previous != null && previous != key) settings.clearCachedSnapshot(previous)
-                            if (rejected && account != null) repository().clearCache(account)
+                            repository().clearCache(account)
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
                             notice("LOCAL_WRITE_FAILED")

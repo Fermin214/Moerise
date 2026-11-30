@@ -1,5 +1,5 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
-import { Draft, readAttachments } from './draft.js';
+import { Draft, readAttachments, rejectedDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
 import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, attachmentURL, rasterImage } from './routes.js';
 import { el, button } from './dom.js';
@@ -322,6 +322,7 @@ function setSidebarTagScope(path) {
     sidebarTagState = state;
     const cached = sidebarTags.get(state)?.data;
     if (Array.isArray(cached?.tags)) renderTags(cached.tags, sidebarTagContext().values.tags);
+    else host.inert = true;
   }
   return state;
 }
@@ -617,7 +618,7 @@ async function loadSidebar(owner, { calendarOnly = false, preserveFocus = false 
   const state = setSidebarTagScope(path), selectedMonth = month;
   const calendarKey = `NORMAL:${selectedMonth}`;
   const tagsHost = $('tags'), calendarHost = $('calendar');
-  calendarOnly = calendarOnly && tagsHost.hasChildNodes();
+  calendarOnly = calendarOnly && tagsHost.hasChildNodes() && !tagsHost.inert;
   const tagSequence = calendarOnly ? null : ++sidebarTagSequence;
   const calendarSequence = ++sidebarCalendarSequence;
   const contextCurrent = () => generation === epoch && sidebarTagContext().path === path;
@@ -660,6 +661,7 @@ async function loadSidebar(owner, { calendarOnly = false, preserveFocus = false 
   }
 }
 function renderTags(items, selectedTags) {
+  const host = $('tags');
   const selected = new Set(selectedTags);
   const matches = items.filter(item => typeof item?.tag === 'string' && Number.isInteger(item.count) && item.count >= 0)
     .sort((a, b) => Number(selected.has(b.tag)) - Number(selected.has(a.tag)) || b.count - a.count || a.tag.localeCompare(b.tag));
@@ -667,6 +669,7 @@ function renderTags(items, selectedTags) {
   for (const item of matches) {
     const on = selected.has(item.tag);
     const link = button('', `ent tag-row${on ? ' on' : ''}`, () => {
+      if (host.inert) return;
       const { path, values } = sidebarTagContext();
       const tags = values.tags.includes(item.tag) ? values.tags.filter(tag => tag !== item.tag) : [...values.tags, item.tag];
       navigate(timelineURL(path, { ...values, query: isTimeline() ? $('q').value : values.query, tags }));
@@ -676,7 +679,8 @@ function renderTags(items, selectedTags) {
     fragment.append(link);
   }
   if (!matches.length) fragment.append(el('p', 'sub', l("暂无标签")));
-  $('tags').replaceChildren(fragment);
+  host.replaceChildren(fragment);
+  host.inert = false;
 }
 function renderCalendar(days, selected, disabled = false) {
   const [year, number] = month.split('-').map(Number);
@@ -861,9 +865,10 @@ async function performWrite(note) {
   const started = performance.now();
   const transfer = syncStatus.start(note.name, { write: true });
   operation.busy = true; failures.delete(note.name);
-  const editor = editors.get(note.name);
-  editor?.update();
-  if (!editor) replaceCard(note);
+  const currentEditor = () => editors.get(note.name);
+  const editor = currentEditor();
+  if (editor) editor.update();
+  else replaceCard(note);
   try {
     const updated = await sessionRequest(`/notes/${noteID(note.name)}`, {
       method: operation.method, body: operation.body, headers: operation.key ? { 'Idempotency-Key': operation.key } : {},
@@ -879,23 +884,26 @@ async function performWrite(note) {
       },
     });
     else if (operation.body.state === 'NORMAL') snackbar(l("笔记已恢复。"));
-    if (editor) { usage('edit', 'success'); usage('save_ack', 'success', performance.now() - started); }
+    if (operation.editAttempt) { usage('edit', 'success'); usage('save_ack', 'success', performance.now() - started); }
     await publishNoteWrite(note, updated);
   } catch (err) {
     const result = resultOf(err);
     transfer(result);
-    if (editor && generation === epoch) { usage('edit', result); usage('save_ack', result, performance.now() - started); }
+    if (operation.editAttempt && generation === epoch) { usage('edit', result); usage('save_ack', result, performance.now() - started); }
     if (generation !== epoch || err.name === 'AbortError') return;
     if (operation.method === 'DELETE' && ['unknown', 'timeout'].includes(result)) operation.unconfirmed = true;
     operation.busy = false;
     if (err.status === 401) { expire(err); return; }
     failures.set(note.name, err);
+    const editor = currentEditor();
+    if (operation.editAttempt && rejectedDraft(err.code)) {
+      pendingWrites.delete(note.name);
+      editor?.draft.reject(operation.editAttempt, err.code);
+    }
     if (editor) {
-      editor.draft.reject(editor.draft.pending, err.code);
-      if (!editor.draft.locked) pendingWrites.delete(note.name);
       editor.update(); editor.showFailure(err);
     } else replaceCard(note);
-  } finally { if (generation === epoch) { operation.busy = false; editor?.update(); } }
+  } finally { if (generation === epoch) { operation.busy = false; currentEditor()?.update(); } }
 }
 function selectedFiles(box, model, locked, update) {
   box.replaceChildren();
@@ -1024,7 +1032,9 @@ function startEdit(note) {
       attempt = model.begin({ source_hash: note.source_hash, ...(removed.size ? { remove_attachments: [...removed] } : {}) },
         { retained: (note.attachments || []).filter(item => !removed.has(item.name)).length });
     } catch (err) { showError(message, err); return; }
-    if (!pendingWrites.has(note.name)) pendingWrites.set(note.name, { method: 'PATCH', body: attempt.body, key: attempt.key, busy: false });
+    if (!pendingWrites.has(note.name)) pendingWrites.set(note.name, {
+      method: 'PATCH', body: attempt.body, key: attempt.key, editAttempt: attempt, busy: false,
+    });
     showError(message, null); performWrite(note);
   });
   bar.append(add, input, actions); actions.append(cancel, save);

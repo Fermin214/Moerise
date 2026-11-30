@@ -104,7 +104,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/ext/v1/jobs/{job_id}` | `sync:read` | 查看已有同步任务。 |
 | `POST` | `/api/ext/v1/discovery/walk` | `notes:read` | 提交起点及路径，执行只读语义漫步。 |
 
-`sync:read` 只返回状态、计数和任务元数据。列表、检索与相关候选默认只返回 `NORMAL`。列表可用 `state=ARCHIVED` 只查归档，或用 `include_archived=true` 查询全部状态。显式使用 `state=ALL` 仍需开启该开关。检索与相关候选也通过该开关纳入归档，单查归档时同时传 `state=ARCHIVED`。POST 检索在 JSON 中传 `include_archived`。
+`sync:read` 只返回状态、计数和任务元数据。REST 列表、检索与相关候选默认只返回 `NORMAL`。使用 `include_archived=true` 纳入归档；单查归档时同时传 `state=ARCHIVED`。显式使用 `state=ALL` 也需要开启该开关。POST 检索在 JSON 中传 `include_archived`。
 
 ---
 
@@ -119,7 +119,7 @@ Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使�
 - **暴露的 MCP 工具**：
   - `semantic_search`：多模式检索笔记，要求 `notes:read`。
   - `get_memo`：通过 `name`（如 `memos/abc123`）获取笔记，要求 `notes:read`。
-  - `list_memos`：分页列出笔记，要求 `notes:read`。归档参数与 REST 列表一致。
+  - `list_memos`：分页列出笔记，要求 `notes:read`。默认列出 `NORMAL`；单传 `state: "ARCHIVED"` 只列归档，`include_archived: true` 列出全部状态。显式设置 `state: "ALL"` 时也须传 `include_archived: true`。
   - `get_related_memos`：查找相关笔记，要求 `notes:read`。
   - `semantic_walk`：随机开始或沿语义候选前进，要求 `notes:read`。
   - `note_timeline`：按 `query` 检索并均分时间区间，取每桶排名最高的一条笔记。可选 `from`（含）、`until`（不含，均为 UTC 日期）、`buckets`（默认 6，范围 1–12）。未指定的边界取全部命中的最早或最晚创建时间；空桶返回 `sample: null`。

@@ -78,7 +78,12 @@ internal fun AITokensDialog(lists: SettingsLists, strings: Strings, close: () ->
             error = errorCode(failure)
         }
     }
-    LocalDataSheet(strings.text("访问令牌", "Access tokens"), { if (!busy) close() }, minHeight = 272.dp) {
+    LocalDataListSheet(strings.text("访问令牌", "Access tokens"), { if (!busy) close() }, footer = {
+        AIActions {
+            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
+            WebAction(strings.text("创建令牌", "Create token"), onClick = { error = null; editing = true }, enabled = !busy)
+        }
+    }) {
         if (tokens == null && error == null) LocalDataLoading(strings)
         if (tokens?.isEmpty() == true) AISecondary(strings.text("暂无访问令牌。", "No access tokens."))
         tokens.orEmpty().forEachIndexed { index, token ->
@@ -100,10 +105,6 @@ internal fun AITokensDialog(lists: SettingsLists, strings: Strings, close: () ->
             }
         }
         if (!editing) error?.let { Text(settingsMessage(it, strings), color = MoeriseColors.Danger) }
-        AIActions {
-            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
-            WebAction(strings.text("创建令牌", "Create token"), onClick = { error = null; editing = true }, enabled = !busy)
-        }
     }
     if (editing) CreateAITokenSheet(strings, labels, busy, error, { if (!busy) editing = false }) { name, scopes ->
         run {
@@ -240,7 +241,12 @@ internal fun AIRevisionsDialog(lists: SettingsLists, strings: Strings, onChange:
             error = errorCode(failure)
         }
     }
-    LocalDataSheet(strings.text("AI 修改记录", "AI changes"), { if (!busy) close() }, minHeight = 272.dp) {
+    LocalDataListSheet(strings.text("AI 修改记录", "AI changes"), { if (!busy) close() }, footer = {
+        AIActions {
+            LocalDataListAction(strings.text("加载更多", "Load more"), { run { loadMore() } }, visible = next > 0, enabled = !busy)
+            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
+        }
+    }) {
         if (firstPage == null && error == null) LocalDataLoading(strings)
         if (firstPage != null && revisions.isEmpty() && result == null) AISecondary(strings.text("暂无 AI 修改。", "No AI changes."))
         result?.let { report ->
@@ -299,10 +305,6 @@ internal fun AIRevisionsDialog(lists: SettingsLists, strings: Strings, onChange:
             }
         }
         error?.let { Text(settingsMessage(it, strings), color = MoeriseColors.Danger) }
-        AIActions {
-            if (next > 0) TextButton({ run { loadMore() } }, enabled = !busy) { Text(strings.text("加载更多", "Load more")) }
-            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
-        }
     }
     if (confirm) retry?.let { input ->
         AIConfirm(strings.text("覆盖笔记之后的修改？", "Overwrite later note changes?"),

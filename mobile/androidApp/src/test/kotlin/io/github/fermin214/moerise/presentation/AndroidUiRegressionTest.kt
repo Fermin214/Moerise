@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
@@ -1979,6 +1980,55 @@ class AndroidUiRegressionTest {
             assertEquals(compose.onNodeWithTag("ai_rollback_result").getUnclippedBoundsInRoot().right,
                 overwrite.getUnclippedBoundsInRoot().right)
         } finally { allowTokens.complete(Unit); client.close() }
+    }
+
+    @Test
+    fun coldSettingsListsKeepTheirTitlesAndBottomActionsInPlace() {
+        createHost()
+        val origin = "https://cold-settings-lists.example"
+        val payloads = mapOf(
+            "ai-tokens" to ("/ai/tokens" to (1..8).joinToString(",", "{\"tokens\":[", "]}") {
+                """{"id":"$it","name":"Client $it","scopes":["notes:read"]}"""
+            }),
+            "ai-revisions" to ("/ai/revisions" to (1..8).joinToString(",", "{\"next_before\":1,\"revisions\":[", "]}") {
+                """{"id":$it,"name":"memos/note-$it","title":"Revision $it","operation":"edit","actor_id":"agent","actor_name":"Agent","created_at":"2026-11-01T00:00:00Z"}"""
+            }),
+            "trash" to ("/trash" to (1..8).joinToString(",", "{\"notes\":[", "],\"next_page_token\":\"\"}") {
+                """{"instance_id":"instance","name":"memos/note-$it","content":"Trashed $it","state":"TRASHED","source_hash":"hash"}"""
+            }),
+        )
+        val gates = payloads.mapValues { CompletableDeferred<Unit>() }
+        val target = mutableStateOf("ai-tokens")
+        val client = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            val path = request.url.encodedPath.substringAfter("/api/app/v1")
+            if (path == "/session") respond("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+            else {
+                val entry = payloads.entries.single { it.value.first == path }
+                gates.getValue(entry.key).await()
+                respond(entry.value.second)
+            }
+        })
+        try {
+            val lists = SettingsLists(client)
+            compose.runOnUiThread {
+                host.get().setContent { MoeriseTheme { key(target.value) { LocalDataDialog(target.value, lists, strings, {}) {} } } }
+            }
+            val content = compose.onNodeWithTag("settings_data_list")
+            val close = compose.onNodeWithText("Close")
+            for ((dialog, title, row) in listOf(
+                Triple("ai-tokens", "Access tokens", "Client 1"),
+                Triple("ai-revisions", "AI changes", "Revision 1"),
+                Triple("trash", "Trash", "Trashed 1"),
+            )) {
+                compose.runOnIdle { target.value = dialog }
+                compose.onNodeWithTag("settings_data_loading").assertIsDisplayed()
+                val header = compose.onNodeWithText(title)
+                val before = listOf(header, content, close).map { it.getUnclippedBoundsInRoot() }
+                gates.getValue(dialog).complete(Unit)
+                compose.waitUntil(5_000) { compose.onNodeWithText(row).isDisplayed() }
+                assertEquals(before, listOf(header, content, close).map { it.getUnclippedBoundsInRoot() })
+            }
+        } finally { gates.values.forEach { it.complete(Unit) }; client.close() }
     }
 
     @Test

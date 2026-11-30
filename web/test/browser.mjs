@@ -865,8 +865,15 @@ test('scope switches retain tags until replacements arrive and home detail prese
   await normal.waitFor();
   await page.locator('nav a[href="/archived"]').click();
   assert.equal(await normal.count(), 1);
+  assert.equal(await page.locator('#tags').evaluate(node => node.inert), true);
+  await normal.evaluate(node => { node.focus(); node.click(); });
+  assert.equal(await normal.evaluate(node => document.activeElement === node), false);
+  assert.equal(new URL(page.url()).search, '');
   gate.resolve();
   await archived.waitFor();
+  assert.equal(await page.locator('#tags').evaluate(node => node.inert), false);
+  await archived.click();
+  await page.waitForURL(value => value.pathname === '/archived' && value.searchParams.get('tag') === '归档专属');
   await page.locator('nav a[href="/"]').click();
   await normal.waitFor();
   assert.equal(await archived.count(), 0);
@@ -1581,6 +1588,44 @@ test('a sidebar 401 interrupts an in-flight edit without losing its retry or lea
   assert.equal(await editor.getByRole('button', { name: '重试原提交' }).isEnabled(), true);
   await editor.locator('textarea').press('Control+Enter');
   await page.locator('[data-name="memos/n00"] .note-content', { hasText: '来源已保存但响应尚未到达' }).waitFor();
+  const patches = state.requests.filter(item => item.path === '/notes/n00' && item.method === 'PATCH');
+  assert.equal(patches.length, 2);
+  assert.equal(patches[0].headers['idempotency-key'], patches[1].headers['idempotency-key']);
+  assert.deepEqual(patches[0].body, patches[1].body);
+  assert.deepEqual(errors, []);
+});
+
+test('leaving an in-flight edit before timeout keeps the original submission on the note card', async t => {
+  const { page, state, errors, url } = await fixture(t);
+  await page.clock.install();
+  await page.goto(url); await login(page);
+  const card = page.locator('[data-name="memos/n00"]');
+  await card.locator('.note-colophon .dlink').click();
+  const endpoint = '**/api/app/v1/notes/n00';
+  const captured = Promise.withResolvers(), release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  await page.route(endpoint, async route => {
+    if (route.request().method() !== 'PATCH') { await route.continue(); return; }
+    const response = await route.fetch();
+    captured.resolve();
+    await release.promise;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  await card.getByRole('button', { name: '编辑', exact: true }).click();
+  const editor = page.locator('form.editor');
+  await editor.locator('textarea').fill('返回后重试原稿');
+  await editor.locator('textarea').press('Control+Enter');
+  await captured.promise;
+  await page.evaluate(() => history.back());
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await page.waitForURL(`${url}/`);
+  await editor.waitFor({ state: 'detached' });
+  await page.clock.fastForward(65_001);
+  await card.getByText('请求超时，保存结果可能尚未确认。').waitFor();
+  release.resolve();
+  await page.unroute(endpoint);
+  await card.getByRole('button', { name: '重试原提交' }).click();
+  await card.locator('.note-content', { hasText: '返回后重试原稿' }).waitFor();
   const patches = state.requests.filter(item => item.path === '/notes/n00' && item.method === 'PATCH');
   assert.equal(patches.length, 2);
   assert.equal(patches[0].headers['idempotency-key'], patches[1].headers['idempotency-key']);
