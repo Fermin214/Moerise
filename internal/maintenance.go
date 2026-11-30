@@ -241,6 +241,13 @@ func resetRestoredState(db *sql.DB, full bool) error {
 	if native {
 		query += "DELETE FROM local_sessions;\n"
 	}
+	var hasTokens bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='api_tokens')`).Scan(&hasTokens); err != nil {
+		return err
+	}
+	if hasTokens {
+		query += `UPDATE api_tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE revoked_at IS NULL;` + "\n"
+	}
 	if full {
 		var compact bool
 		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_logs')`).Scan(&compact); err != nil {
@@ -501,11 +508,19 @@ func Rollback(settings Settings, backup, safety string, options ...RestoreOption
 			if safety == "" {
 				return result, errors.New("rollback of a backup directory requires --safety-backup")
 			}
+			db, err := openDB(filepath.Join(backup, "state.sqlite3"), true)
+			if err != nil {
+				return result, err
+			}
+			applied, err := appliedMigrations(db)
+			if err := errors.Join(err, db.Close()); err != nil {
+				return result, err
+			}
 			if err := Restore(settings, backup, safety, options...); err != nil {
 				return result, err
 			}
 			return RollbackResult{BackupPath: backup, SafetyPath: safety,
-				MaxSnapshotMigration: "011", CurrentKnownMigration: "011"}, nil
+				MaxSnapshotMigration: maxMigrationKey(applied), CurrentKnownMigration: "012"}, nil
 		}
 	}
 	lock, err := AcquireWriter(settings.StateDir)

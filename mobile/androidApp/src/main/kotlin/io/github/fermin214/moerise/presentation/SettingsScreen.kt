@@ -78,7 +78,7 @@ fun SettingsScreen(
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("settings_page")) {
         WebToolbar(strings, onMenu = onMenu, onSearch = onSearch, title = strings.text("设置", "Settings"))
-        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).imePadding()) {
+        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).imePadding().testTag("settings_scroll")) {
             Column(
                 Modifier.align(Alignment.TopCenter).widthIn(max = 992.dp).fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -135,6 +135,13 @@ fun SettingsScreen(
                     HorizontalDivider(color = MoeriseColors.Line)
                     SettingsBookRow(strings.text("回收站", "Trash"), "", { dataDialog = "trash" },
                         Modifier.testTag("settings_trash"))
+                }
+                if (tab == 0) SettingsSection(strings.text("数据与 AI", "Data and AI")) {
+                    SettingsBookRow(strings.text("访问令牌", "Access tokens"), "", { dataDialog = "ai-tokens" },
+                        Modifier.testTag("settings_ai_tokens"))
+                    HorizontalDivider(color = MoeriseColors.Line)
+                    SettingsBookRow(strings.text("AI 修改记录", "AI changes"), "", { dataDialog = "ai-revisions" },
+                        Modifier.testTag("settings_ai_revisions"))
                 }
                 when {
                     tab == 3 -> PrivacySettings(mobile.privacy, strings)

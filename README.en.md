@@ -1,6 +1,6 @@
 # Moerise
 
-A single-user, self-hosted personal note system.
+Moerise 0.5.0 · A single-user, self-hosted personal note system.
 
 [简体中文](README.md) · [Getting Started](docs/GETTING-STARTED.md) · [Operations](docs/OPERATIONS.md) · [API Documentation](docs/API-V1.md) · [Contributing](CONTRIBUTING.md)
 
@@ -15,7 +15,7 @@ Core commits each note write to the local database and refreshes its search inde
 - **Walk**: Start from any note or a random seed and step through semantically related notes with per-walk deduplication.
 - **Stargazing**: Balanced UMAP projects note embeddings into 2D clusters with incremental updates (unchanged notes keep their positions), topic naming, pan/zoom, fullscreen, and click-to-read. A private Python service computes snapshots in the background; see the [Stargazing guide](docs/STARGAZING.md).
 - **Daily Review**: Randomly picks older notes using configurable maturity delay and recent-repeat filters into a fixed daily plan split across scheduled time slots. No unread badges or streaks. Optional delivery to a private QQ bot, Telegram, a Feishu app, or a Feishu group webhook.
-- **Read-Only REST & MCP**: Exposes `/api/ext/v1` and a read-only `/mcp` Server (Streamable HTTP) so tools like Claude Desktop and Cursor can search and read notes without write access.
+- **Read-only REST and scoped MCP**: `/api/ext/v1` stays read-only. `/mcp` supports search and research tools, with separate permissions for creating, organizing, and editing notes. Create or revoke tokens and roll back AI changes in Web or Android. See the [Moerise Skill](skills/moerise/SKILL.md).
 - **Single-author storage**: `state.sqlite3` and the attachments directory hold notes, accounts, settings, and reviews. Core rebuilds `index.sqlite3` from that state.
 
 Basic writing, reading, keyword search, and daily reviews work without external models. Semantic search, Walk, and Stargazing require an embedding provider. When embeddings are enabled, relevant note text is sent to the model provider you configure.
@@ -26,7 +26,7 @@ Basic writing, reading, keyword search, and daily reviews work without external 
 flowchart LR
     Web["Web Browser"] -->|"Embedded Web / Same-Origin Cookie API"| Core["Moerise Core"]
     Android["Android App"] -->|"HTTPS / Cookie API + Delta Sync"| Core
-    Agent["External Agent / MCP Client"] -->|"Read-Only Bearer Token"| Core
+    Agent["External Agent / MCP Client"] -->|"Scoped Bearer Token"| Core
     Bots["QQ / Telegram / Feishu Bots"] <-->|"Private Capture & Review Delivery"| Core
 
     Core --> State["state.sqlite3 (Application State)"]

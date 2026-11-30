@@ -10,14 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/text"
 )
 
 type storedAttachment struct {
@@ -55,8 +50,16 @@ const nativeNoteColumns = `name,user_name,content,state,visibility,create_time,u
 	relations_json,pinned,source_hash,deleted_from_state,deleted_at,extras_json,source_kind,source_meta_json`
 
 func (s *Store) readNativeNotes(ctx context.Context, condition string, args []any) ([]storedNote, error) {
+	return s.readNativeNotesFrom(ctx, s.state, condition, args)
+}
+
+type nativeNoteReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func (s *Store) readNativeNotesFrom(ctx context.Context, db nativeNoteReader, condition string, args []any) ([]storedNote, error) {
 	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
-	result, err := readStoredNotes(ctx, s.state, instance, author, condition, args)
+	result, err := readStoredNotes(ctx, db, instance, author, condition, args)
 	if err != nil || len(result) == 0 {
 		return result, err
 	}
@@ -71,7 +74,7 @@ func (s *Store) readNativeNotes(ctx context.Context, condition string, args []an
 		query += ` AND memo_name=?`
 		values = append(values, result[0].Name)
 	}
-	rows, err := s.state.QueryContext(ctx, query+` ORDER BY create_time,name`, values...)
+	rows, err := db.QueryContext(ctx, query+` ORDER BY create_time,name`, values...)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +93,7 @@ func (s *Store) readNativeNotes(ctx context.Context, condition string, args []an
 	return result, rows.Err()
 }
 
-func readStoredNotes(ctx context.Context, db *sql.DB, instance, author, condition string, args []any) ([]storedNote, error) {
+func readStoredNotes(ctx context.Context, db nativeNoteReader, instance, author, condition string, args []any) ([]storedNote, error) {
 	rows, err := db.QueryContext(ctx, `SELECT `+nativeNoteColumns+` FROM notes WHERE instance_id=? AND user_name=? AND `+condition,
 		append([]any{instance, author}, args...)...)
 	if err != nil {
@@ -181,7 +184,11 @@ func (s *Store) publishNativeNotes(ctx context.Context, notes []storedNote) erro
 func (s *Store) checkAttachmentQuota(ctx context.Context, tx *sql.Tx) error {
 	var size int64
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(size_bytes),0) FROM
-		(SELECT max(size_bytes) AS size_bytes FROM note_attachments GROUP BY storage_key)`).Scan(&size); err != nil {
+		(SELECT max(size_bytes) AS size_bytes FROM (
+			SELECT storage_key,size_bytes FROM note_attachments
+			UNION ALL SELECT json_extract(f.value,'$.sha256'),json_extract(f.value,'$.size')
+			FROM note_revisions r,json_each(r.before_attachments_json) f WHERE f.type='object'
+		) GROUP BY storage_key)`).Scan(&size); err != nil {
 		return err
 	}
 	if size > s.Settings.AttachmentQuota {
@@ -235,7 +242,9 @@ func (s *Store) collectAttachmentBlobs(ctx context.Context, keys []string) error
 			continue
 		}
 		var exists bool
-		if err := s.state.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM note_attachments WHERE storage_key=?)`, key).Scan(&exists); err != nil {
+		if err := s.state.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM note_attachments WHERE storage_key=?
+			UNION ALL SELECT 1 FROM note_revisions r,json_each(r.before_attachments_json) f
+			WHERE json_extract(f.value,'$.sha256')=?)`, key, key).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -293,43 +302,9 @@ func refreshNativeHash(note *storedNote) {
 	note.ContentHash = hashBytes([]byte(note.Content))
 }
 
-var nativeTagPattern = regexp.MustCompile(`(^|[\s\p{Z}\p{P}])#([\p{L}\p{N}\p{M}\p{So}_+&\x{200D}-]+(?:/[\p{L}\p{N}\p{M}\p{So}_+&\x{200D}-]+)*)`)
+const nativeTimeLayout = "2006-01-02T15:04:05.000000+00:00"
 
-func nativeTags(content string) []string {
-	tags := []string{}
-	source := []byte(content)
-	document := goldmark.DefaultParser().Parse(text.NewReader(source))
-	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
-			return ast.WalkContinue, nil
-		}
-		switch node.Kind() {
-		case ast.KindCodeSpan, ast.KindCodeBlock, ast.KindFencedCodeBlock, ast.KindHTMLBlock,
-			ast.KindRawHTML, ast.KindLink, ast.KindImage, ast.KindAutoLink:
-			return ast.WalkSkipChildren, nil
-		}
-		if literal, ok := node.(*ast.Text); ok {
-			for _, match := range nativeTagPattern.FindAllSubmatch(literal.Segment.Value(source), -1) {
-				tag := ""
-				for _, part := range strings.Split(string(match[2]), "/") {
-					if tag != "" {
-						tag += "/"
-					}
-					tag += part
-					if !slices.Contains(tags, tag) {
-						tags = append(tags, tag)
-					}
-				}
-			}
-		}
-		return ast.WalkContinue, nil
-	})
-	return tags
-}
-
-func nativeNoteTime() string {
-	return time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00")
-}
+func nativeNoteTime() string { return time.Now().UTC().Format(nativeTimeLayout) }
 
 func (s *Store) writeLedger(ctx context.Context, tx *sql.Tx, key, hash, resource string, attachmentNames []string) error {
 	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
@@ -351,7 +326,7 @@ func (s *Store) writeLedger(ctx context.Context, tx *sql.Tx, key, hash, resource
 	return nil
 }
 
-func (s *Store) writeNativeMutation(ctx context.Context, note storedNote, key, hash, resource string, newFiles []storedAttachment) error {
+func (s *Store) writeNativeMutation(ctx context.Context, note storedNote, key, hash, resource string, newFiles []storedAttachment, revisions ...noteRevisionWrite) error {
 	names := make([]string, 0, len(newFiles))
 	for _, file := range newFiles {
 		names = append(names, file.Name)
@@ -365,6 +340,11 @@ func (s *Store) writeNativeMutation(ctx context.Context, note storedNote, key, h
 				return err
 			}
 		}
+		for _, revision := range revisions {
+			if err := s.recordNoteRevision(ctx, tx, revision, note); err != nil {
+				return err
+			}
+		}
 		if key == "" {
 			return nil
 		}
@@ -375,16 +355,25 @@ func (s *Store) writeNativeMutation(ctx context.Context, note storedNote, key, h
 	return s.publishNativeNotes(ctx, []storedNote{note})
 }
 
-func (s *RecordService) createNative(ctx context.Context, key string, input CreateNote, kind string) (Note, int, error) {
+func (s *RecordService) createNative(ctx context.Context, key string, input CreateNote, kind, createTime string, revisions ...noteRevisionWrite) (Note, int, error) {
 	store := s.Store
 	_, hash, err := prepareNote(input)
 	if err != nil {
 		return Note{}, 0, err
 	}
+	if len(revisions) > 0 {
+		revision := revisions[0]
+		hash = hashBytes(canonicalJSON([]string{hash, createTime, revision.BatchID, revision.Reason}))
+	}
 	store.noteMu.Lock()
 	defer store.noteMu.Unlock()
 	if err := store.requireReady(ctx); err != nil {
 		return Note{}, 0, err
+	}
+	if len(revisions) > 0 {
+		if err := store.checkMachineWriter(ctx, revisions[0].Actor); err != nil {
+			return Note{}, 0, err
+		}
 	}
 	instance, author := store.Settings.Memos.InstanceID, store.Settings.Memos.User
 	name := "memos/" + derivedID(store.Settings.CursorSecret, "memo", instance, author, key)
@@ -416,15 +405,18 @@ func (s *RecordService) createNative(ctx context.Context, key string, input Crea
 		return Note{}, 0, missingNote()
 	}
 	stamp := nativeNoteTime()
+	if createTime == "" {
+		createTime = stamp
+	}
 	note := storedNote{Memo: Memo{Name: name, Creator: author, Content: input.Content,
-		State: "NORMAL", Visibility: "PRIVATE", CreateTime: stamp, UpdateTime: stamp,
+		State: "NORMAL", Visibility: "PRIVATE", CreateTime: createTime, UpdateTime: stamp,
 		Tags: nativeTags(input.Content), Relations: []map[string]any{}}, Extras: "{}", SourceKind: kind}
 	keys, err := store.appendNativeAttachments(&note, key, input.Attachments)
 	if err != nil {
 		return Note{}, 0, errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))
 	}
 	refreshNativeHash(&note)
-	if err := store.writeNativeMutation(ctx, note, key, hash, name, note.Files); err != nil {
+	if err := store.writeNativeMutation(ctx, note, key, hash, name, note.Files, revisions...); err != nil {
 		return Note{}, 0, errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))
 	}
 	result := note.memo().Note(store.Settings)
@@ -576,13 +568,19 @@ func (s *Store) changeDeletedState(ctx context.Context, name, expectedHash strin
 		if !validSourceHash(expectedHash) || note.SourceHash != expectedHash {
 			return sourceChanged()
 		}
-		note.DeletedFrom = sql.NullString{String: note.State, Valid: true}
-		note.State = "DELETED"
-		note.DeletedAt = sql.NullString{String: nowText(), Valid: true}
+		softDeleteNative(note)
 	}
 	note.UpdateTime = nativeNoteTime()
 	refreshNativeHash(note)
 	return s.writeNativeMutation(ctx, *note, "", "", "", nil)
+}
+
+func softDeleteNative(note *storedNote) {
+	if note.State != "DELETED" {
+		note.DeletedFrom = sql.NullString{String: note.State, Valid: true}
+		note.State = "DELETED"
+		note.DeletedAt = sql.NullString{String: nowText(), Valid: true}
+	}
 }
 
 func (s *Store) purgeTrash(ctx context.Context, name, olderThan string) error {
@@ -611,7 +609,26 @@ func (s *Store) purgeTrash(ctx context.Context, name, olderThan string) error {
 		}
 	}
 	if err := transactionContext(ctx, s.state, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM notes WHERE instance_id=? AND user_name=? AND `+condition,
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT json_extract(f.value,'$.sha256') FROM note_revisions r
+			JOIN (SELECT name FROM notes WHERE instance_id=? AND user_name=? AND `+condition+`) n ON n.name=r.memo_name
+			JOIN json_each(r.before_attachments_json) f WHERE r.instance_id=? AND r.user_name=? AND f.type='object'`,
+			append(append([]any{s.Settings.Memos.InstanceID, s.Settings.Memos.User}, args...),
+				s.Settings.Memos.InstanceID, s.Settings.Memos.User)...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return err
+			}
+			keys = append(keys, key)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM notes WHERE instance_id=? AND user_name=? AND `+condition,
 			append([]any{s.Settings.Memos.InstanceID, s.Settings.Memos.User}, args...)...)
 		return err
 	}); err != nil {

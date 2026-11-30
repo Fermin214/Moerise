@@ -27,7 +27,7 @@ func validModelName(value string) bool {
 		len(value) <= 200 && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 type MemosConfig struct {
 	InstanceID     string  `json:"instance_id"`
@@ -384,7 +384,7 @@ func (s *Settings) Validate() error {
 			return bad("access_tokens")
 		}
 		for _, scope := range access.Scopes {
-			if !slices.Contains([]string{"notes:read", "sync:read", "reviews:read"}, scope) {
+			if !slices.Contains(accessScopes, scope) {
 				return bad("access_tokens.scopes")
 			}
 		}

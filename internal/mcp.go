@@ -32,17 +32,26 @@ type memoArgs struct {
 }
 
 type listMemosArgs struct {
-	State     string `json:"state,omitempty" jsonschema:"NORMAL (default) or ARCHIVED"`
-	PageSize  *int   `json:"page_size,omitempty" jsonschema:"Maximum notes per page, default 20, range 1 to 100"`
-	PageToken string `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a previous notes page"`
+	State           string `json:"state,omitempty" jsonschema:"NORMAL (default), ARCHIVED, or ALL; archived states require include_archived"`
+	IncludeArchived bool   `json:"include_archived,omitempty"`
+	PageSize        *int   `json:"page_size,omitempty" jsonschema:"Maximum notes per page, default 20, range 1 to 100"`
+	PageToken       string `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a previous notes page"`
 }
 
 func addDomainTool[I, O any](server *mcp.Server, name, description string,
 	call func(context.Context, I) (O, error)) {
 	destructive := false
+	addMCPTool(server, name, description, mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: &destructive}, call)
+}
+
+func addWriteTool[I, O any](server *mcp.Server, name, description string, destructive bool, call func(context.Context, I) (O, error)) {
+	addMCPTool(server, name, description, mcp.ToolAnnotations{IdempotentHint: !destructive, DestructiveHint: &destructive}, call)
+}
+
+func addMCPTool[I, O any](server *mcp.Server, name, description string, hints mcp.ToolAnnotations,
+	call func(context.Context, I) (O, error)) {
 	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description,
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true,
-			IdempotentHint: true, DestructiveHint: &destructive}},
+		Annotations: &hints},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args I) (*mcp.CallToolResult, any, error) {
 			batch, err := call(ctx, args)
 			if err == nil {
@@ -61,8 +70,8 @@ func addDomainTool[I, O any](server *mcp.Server, name, description string,
 
 func (a *API) newMCPHandler() http.Handler {
 	return mcp.NewStreamableHTTPHandler(func(request *http.Request) *mcp.Server {
-		access, err := a.authenticate(request, "")
-		if err != nil {
+		access := requestAccess(request.Context())
+		if access.ID == "" {
 			return nil
 		}
 		server := mcp.NewServer(&mcp.Implementation{Name: "moerise", Version: Version}, nil)
@@ -73,10 +82,11 @@ func (a *API) newMCPHandler() http.Handler {
 				})
 			addDomainTool(server, "list_memos", "分页读取本人笔记，默认正常状态；复用笔记 REST 接口的分页游标，不记录阅读。",
 				func(ctx context.Context, args listMemosArgs) (NotePage, error) {
-					list := NoteList{State: args.State, PageSize: 20, PageToken: args.PageToken}
-					if list.State == "" {
-						list.State = "NORMAL"
+					state, err := machineNoteState(args.State, args.IncludeArchived)
+					if err != nil {
+						return NotePage{}, err
 					}
+					list := NoteList{State: state, PageSize: 20, PageToken: args.PageToken}
 					if args.PageSize != nil {
 						if *args.PageSize < 1 || *args.PageSize > 100 {
 							return NotePage{}, failure("INVALID_ARGUMENT", "Invalid page size", 422, false)
@@ -92,11 +102,40 @@ func (a *API) newMCPHandler() http.Handler {
 				})
 			addDomainTool(server, "get_related_memos", "从指定本人笔记寻找相关笔记，排除自身、合并重复片段并复查来源。",
 				func(ctx context.Context, args RelatedRequest) (RelatedResponse, error) {
+					var err error
+					if args.State, err = machineNoteState(args.State, args.IncludeArchived); err != nil {
+						return RelatedResponse{}, err
+					}
 					return a.Search.Related(ctx, args)
 				})
 			addDomainTool(server, "semantic_search", "按中文关键词、语义与标签检索本人笔记，返回命中位置并复查来源。",
 				func(ctx context.Context, args SearchRequest) (SearchResponse, error) {
+					var err error
+					if args.State, err = machineNoteState(args.State, args.IncludeArchived); err != nil {
+						return SearchResponse{}, err
+					}
 					return a.Search.Search(ctx, args)
+				})
+			addDomainTool(server, "note_timeline", "在时间桶内均匀抽样相关笔记，追踪主题演变。", a.Search.noteTimeline)
+			addDomainTool(server, "topic_brief", "汇总去重后的命中片段、代表笔记、共现标签及时间跨度。", a.Search.topicBrief)
+			addDomainTool(server, "related_clues", "沿高区分度标签寻找两跳相关笔记，排除自身与泛标签。", a.Search.relatedClues)
+		}
+		if slices.Contains(access.Scopes, "notes:create") {
+			addWriteTool(server, "create_note", "创建笔记，使用幂等键安全重试，可指定历史创建时间。", false,
+				func(ctx context.Context, args createNoteArgs) (mcpNoteVersion, error) {
+					return a.createMCPNote(ctx, access, args)
+				})
+		}
+		if slices.Contains(access.Scopes, "notes:organize") {
+			addWriteTool(server, "organize_note", "仅调整标签与归档状态，须提交当前 source_hash。", true,
+				func(ctx context.Context, args organizeNoteArgs) (mcpNoteVersion, error) {
+					return a.Store.organizeMCPNote(ctx, access, args)
+				})
+		}
+		if slices.Contains(access.Scopes, "notes:edit") {
+			addWriteTool(server, "edit_note", "替换笔记正文，保留附件与状态，须提交当前 source_hash。", true,
+				func(ctx context.Context, args editNoteArgs) (mcpNoteVersion, error) {
+					return a.Store.editMCPNote(ctx, access, args)
 				})
 		}
 		if slices.Contains(access.Scopes, "reviews:read") {
@@ -110,6 +149,6 @@ func (a *API) newMCPHandler() http.Handler {
 				})
 		}
 		return server
-	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 65536,
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 512 << 10,
 		CrossOriginProtection: http.NewCrossOriginProtection()})
 }

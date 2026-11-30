@@ -5,6 +5,7 @@ import { createModal } from './modal.js';
 import { privacySettings } from './privacy.js';
 import { snackbar } from './snackbar.js';
 import { openDataDialog, openPasswordDialog, openTrashDialog } from './settings-data.js';
+import { openTokensDialog, openRevisionsDialog } from './settings-ai.js';
 
 const fields = {
   review: ['count', 'min_age_hours', 'recent_days', 'include_archived'],
@@ -835,6 +836,11 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     window.addEventListener('moerisesync', () => { if (synced.isConnected) setText(synced, summaries.get(synced)()); }, { signal: lifecycle.signal });
     summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
     summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
+    const ai = el('div', 'settings-data-group');
+    ai.append(el('h3', '', l("数据与 AI")));
+    general.append(ai);
+    summary(ai, l("访问令牌"), () => '', () => openData(openTokensDialog));
+    summary(ai, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
     summary(general, l("修改密码"), () => '', () => openData(openPasswordDialog));
 
     const search = section('search', l("检索与观星"));

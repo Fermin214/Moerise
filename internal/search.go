@@ -214,8 +214,19 @@ func searchDateAccepts(request SearchRequest, createTime string) bool {
 }
 
 func (s *SearchService) semanticCandidates(ctx context.Context, request SearchRequest) ([]searchCandidate, SearchSemantic, error) {
-	unused := func(reason string) ([]searchCandidate, SearchSemantic, error) {
-		return nil, SearchSemantic{Reason: reason}, nil
+	matrix, query, status, err := s.semanticQuery(ctx, request.Query)
+	if err != nil || !status.Used {
+		return nil, status, err
+	}
+	// 每个分片至少约一百万维乘加，小集合沿用串行扫描。
+	workers := min(4, processCPUs(), len(matrix.entries)*len(query)/(1024*1024))
+	candidates, err := rankSemanticVectors(ctx, request, matrix.entries, query, workers)
+	return candidates, status, err
+}
+
+func (s *SearchService) semanticQuery(ctx context.Context, query string) (*searchMatrix, []float32, SearchSemantic, error) {
+	unused := func(reason string) (*searchMatrix, []float32, SearchSemantic, error) {
+		return nil, nil, SearchSemantic{Reason: reason}, nil
 	}
 	if !s.Store.Settings.Embedding.Enabled {
 		return unused("EMBEDDING_DISABLED")
@@ -226,16 +237,16 @@ func (s *SearchService) semanticCandidates(ctx context.Context, request SearchRe
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, SearchSemantic{}, ctx.Err()
+			return nil, nil, SearchSemantic{}, ctx.Err()
 		}
-		return nil, SearchSemantic{}, err
+		return nil, nil, SearchSemantic{}, err
 	}
 	if s.Provider == nil {
 		return unused("EMBEDDING_UNAVAILABLE")
 	}
-	result, err := s.Provider.Embed(ctx, []string{request.Query}, EmbeddingQuery)
+	result, err := s.Provider.Embed(ctx, []string{query}, EmbeddingQuery)
 	if ctx.Err() != nil {
-		return nil, SearchSemantic{}, ctx.Err()
+		return nil, nil, SearchSemantic{}, ctx.Err()
 	}
 	if err != nil {
 		return unused(errorCode(err))
@@ -250,16 +261,9 @@ func (s *SearchService) semanticCandidates(ctx context.Context, request SearchRe
 		return unused("INDEX_NOT_READY")
 	}
 	if err != nil {
-		return nil, SearchSemantic{}, err
+		return nil, nil, SearchSemantic{}, err
 	}
-	query := result.Vectors[0]
-	// 每个分片至少约一百万维乘加，小集合沿用串行扫描。
-	workers := min(4, processCPUs(), len(matrix.entries)*len(query)/(1024*1024))
-	candidates, err := rankSemanticVectors(ctx, request, matrix.entries, query, workers)
-	if err != nil {
-		return nil, SearchSemantic{}, err
-	}
-	return candidates, SearchSemantic{Used: true}, nil
+	return matrix, result.Vectors[0], SearchSemantic{Used: true}, nil
 }
 
 func rankSemanticVectors(ctx context.Context, request SearchRequest, entries []searchVector, query []float32, workers int) ([]searchCandidate, error) {

@@ -98,6 +98,19 @@ func (s *NoteService) SyncNotes(ctx context.Context, cursor string, limit int) (
 	return s.Store.SyncNotes(ctx, s, cursor, limit)
 }
 
+func machineNoteState(state string, includeArchived bool) (string, error) {
+	if state == "" {
+		if includeArchived {
+			return "ALL", nil
+		}
+		return "NORMAL", nil
+	}
+	if state == "NORMAL" || (includeArchived && (state == "ARCHIVED" || state == "ALL")) {
+		return state, nil
+	}
+	return "", failure("INVALID_ARGUMENT", "Archived notes require include_archived=true", 422, false)
+}
+
 func parseNoteList(query url.Values, live bool) (NoteList, error) {
 	args := NoteList{State: "NORMAL", PageSize: 20}
 	if live {
@@ -107,13 +120,23 @@ func parseNoteList(query url.Values, live bool) (NoteList, error) {
 		if live && key == "tag" && len(values) > 0 {
 			continue
 		}
-		if len(values) != 1 || (key != "state" && key != "page_size" && key != "page_token" &&
+		if len(values) != 1 || (key != "state" && key != "page_size" && key != "page_token" && (live || key != "include_archived") &&
 			!(live && (key == "order" || key == "query" || key == "date"))) {
 			return args, failure("INVALID_ARGUMENT", "Invalid list parameters", 422, false)
 		}
 	}
 	if query.Get("state") != "" {
 		args.State = query.Get("state")
+	}
+	if !live {
+		archived, err := includeArchivedQuery(query)
+		if err != nil {
+			return args, err
+		}
+		args.State, err = machineNoteState(query.Get("state"), archived)
+		if err != nil {
+			return args, err
+		}
 	}
 	if query.Has("page_size") {
 		var err error
@@ -127,7 +150,7 @@ func parseNoteList(query url.Values, live bool) (NoteList, error) {
 		args.Order = query.Get("order")
 	}
 	if args.PageSize < 1 || args.PageSize > 100 || len(args.PageToken) > 4096 ||
-		(args.State != "NORMAL" && args.State != "ARCHIVED") || (live && args.Order != "created_desc") {
+		(live && (args.Order != "created_desc" || (args.State != "NORMAL" && args.State != "ARCHIVED"))) {
 		return args, failure("INVALID_ARGUMENT", "Invalid list parameters", 422, false)
 	}
 	if live {
@@ -135,6 +158,20 @@ func parseNoteList(query url.Values, live bool) (NoteList, error) {
 		return normalizeLiveList(args)
 	}
 	return args, nil
+}
+
+func includeArchivedQuery(query url.Values) (bool, error) {
+	switch query.Get("include_archived") {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	case "":
+		if !query.Has("include_archived") {
+			return false, nil
+		}
+	}
+	return false, failure("INVALID_ARGUMENT", "include_archived must be true or false", 422, false)
 }
 
 func normalizeLiveList(args NoteList) (NoteList, error) {
@@ -240,7 +277,7 @@ func (s *NoteService) ListIndexed(ctx context.Context, args NoteList) (NotePage,
 	if args.PageSize == 0 {
 		args.PageSize = 20
 	}
-	if args.PageSize < 1 || args.PageSize > 100 || (args.State != "NORMAL" && args.State != "ARCHIVED") {
+	if args.PageSize < 1 || args.PageSize > 100 || !slices.Contains([]string{"NORMAL", "ARCHIVED", "ALL"}, args.State) {
 		return result, failure("INVALID_ARGUMENT", "Invalid list parameters", 422, false)
 	}
 	var cursor []string
@@ -265,7 +302,7 @@ func (s *NoteService) ListIndexed(ctx context.Context, args NoteList) (NotePage,
 		if err != nil {
 			return NotePage{}, err
 		}
-		if fresh != nil && fresh.State == args.State {
+		if fresh != nil && (fresh.State == args.State || (args.State == "ALL" && (fresh.State == "NORMAL" || fresh.State == "ARCHIVED"))) {
 			result.Notes = append(result.Notes, fresh.Note(s.Settings))
 		}
 	}

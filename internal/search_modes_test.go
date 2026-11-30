@@ -88,6 +88,19 @@ func TestSearchModesChannelSelectionAndMatches(t *testing.T) {
 			}
 		}
 	}
+	provider.purposes = nil
+	brief, err := service.topicBrief(t.Context(), topicArgs{Query: "topic", Mode: "semantic"})
+	if err != nil || brief.MatchedNotes != 2 || len(brief.Representatives) != 2 || len(provider.purposes) != 1 {
+		t.Fatalf("semantic topic aggregation: %+v %v; calls=%v", brief, err, provider.purposes)
+	}
+	provider.purposes = nil
+	timeline, err := service.noteTimeline(t.Context(), timelineArgs{topicArgs: topicArgs{Query: "topic", Mode: "semantic"},
+		From: "2000-01-01", Until: "2099-01-01", Buckets: 3})
+	if err != nil || len(timeline.Buckets) != 3 || len(provider.purposes) != 1 || !slices.ContainsFunc(timeline.Buckets, func(bucket timelineBucket) bool {
+		return bucket.Sample != nil && len(bucket.Sample.Matches) > 0 && slices.Contains(bucket.Sample.Matches[0].Signals, "semantic")
+	}) {
+		t.Fatalf("semantic timeline: %+v %v; calls=%v", timeline, err, provider.purposes)
+	}
 	implicit, err := service.Search(context.Background(), SearchRequest{Query: "topic"})
 	if err != nil {
 		t.Fatal(err)

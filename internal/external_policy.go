@@ -10,7 +10,7 @@ func externalReadOperation(method, path string) bool {
 	switch path {
 	case "/api/ext/v1/search", "/api/ext/v1/discovery/walk":
 		return method == http.MethodPost
-	case "/api/ext/v1/me", "/api/ext/v1/notes", "/api/ext/v1/sync",
+	case "/api/ext/v1/me", "/api/ext/v1/notes", "/api/ext/v1/sync", "/api/ext/v1/sync/notes",
 		"/api/ext/v1/search/index", "/api/ext/v1/reviews/daily":
 		return method == http.MethodGet
 	}

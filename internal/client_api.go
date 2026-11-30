@@ -431,6 +431,15 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 			return nil, 0, err
 		}
 	}
+	if strings.HasPrefix(path, "/api/app/v1/ai/") {
+		if local == nil {
+			return nil, 0, notFound
+		}
+		if strings.HasPrefix(path, "/api/app/v1/ai/tokens/") || path == "/api/app/v1/ai/tokens" {
+			return a.apiTokensRoute(w, r)
+		}
+		return a.noteRevisionsRoute(w, r)
+	}
 	switch path {
 	case "/api/app/v1/export":
 		if local == nil || method != http.MethodGet {

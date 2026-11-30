@@ -1,0 +1,282 @@
+package moerise
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type noteRevisionWrite struct {
+	Actor     machineAccess
+	ActorKind string
+	Operation string
+	Before    *storedNote
+	mcpWriteMetadata
+}
+
+func (s *Store) recordNoteRevision(ctx context.Context, tx *sql.Tx, revision noteRevisionWrite, after storedNote) error {
+	var beforeHash, beforeBody, beforeState, beforeTags, beforeFiles, beforeTime any
+	if before := revision.Before; before != nil {
+		beforeHash, beforeBody, beforeState, beforeTime = before.SourceHash, before.Content, before.State, before.UpdateTime
+		beforeTags = string(canonicalJSON(before.Tags))
+		files := before.Files
+		if files == nil {
+			files = []storedAttachment{}
+		}
+		beforeFiles = string(canonicalJSON(files))
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO note_revisions(instance_id,user_name,memo_name,actor_kind,actor_id,actor_name,
+		batch_id,op_kind,reason,before_source_hash,before_content,before_state,before_tags_json,before_attachments_json,
+		before_update_time,after_source_hash,after_content,after_state,after_tags_json,created_at)
+		VALUES(?,?,?,?,?,?,nullif(?,''),?,nullif(?,''),?,?,?,?,?,?,?,?,?,?,?)`,
+		s.Settings.Memos.InstanceID, s.Settings.Memos.User, after.Name, revision.ActorKind,
+		revision.Actor.ID, revision.Actor.Name, revision.BatchID, revision.Operation, revision.Reason,
+		beforeHash, beforeBody, beforeState, beforeTags, beforeFiles, beforeTime,
+		after.SourceHash, after.Content, after.State, string(canonicalJSON(after.Tags)), nowText())
+	return err
+}
+
+type noteRevision struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	ActorID      string `json:"actor_id"`
+	ActorName    string `json:"actor_name"`
+	BatchID      string `json:"batch_id,omitempty"`
+	Operation    string `json:"operation"`
+	Reason       string `json:"reason,omitempty"`
+	Title        string `json:"title"`
+	CreatedAt    string `json:"created_at"`
+	RolledBackAt string `json:"rolled_back_at,omitempty"`
+}
+
+type noteRevisionList struct {
+	Revisions  []noteRevision `json:"revisions"`
+	NextBefore int64          `json:"next_before,omitempty"`
+}
+
+func (s *Store) listNoteRevisions(ctx context.Context, before int64) (noteRevisionList, error) {
+	result := noteRevisionList{Revisions: []noteRevision{}}
+	rows, err := s.state.QueryContext(ctx, `SELECT id,memo_name,actor_id,actor_name,coalesce(batch_id,''),op_kind,
+		coalesce(reason,''),substr(after_content,1,120),created_at,coalesce(rolled_back_at,'')
+		FROM note_revisions WHERE instance_id=? AND user_name=? AND actor_kind='mcp' AND (?=0 OR id<?)
+		ORDER BY id DESC LIMIT 51`, s.Settings.Memos.InstanceID, s.Settings.Memos.User, before, before)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item noteRevision
+		if err := rows.Scan(&item.ID, &item.Name, &item.ActorID, &item.ActorName, &item.BatchID, &item.Operation,
+			&item.Reason, &item.Title, &item.CreatedAt, &item.RolledBackAt); err != nil {
+			return result, err
+		}
+		if len(result.Revisions) == 50 {
+			result.NextBefore = result.Revisions[49].ID
+			break
+		}
+		item.Title = strings.SplitN(strings.TrimSpace(item.Title), "\n", 2)[0]
+		result.Revisions = append(result.Revisions, item)
+	}
+	return result, rows.Err()
+}
+
+type rollbackNotesRequest struct {
+	RevisionID         int64              `json:"revision_id,omitempty"`
+	ActorID            string             `json:"actor_id,omitempty"`
+	BatchID            string             `json:"batch_id,omitempty"`
+	KnownIDs           []int64            `json:"known_revision_ids,omitempty"`
+	ForceConflicts     bool               `json:"force_conflicts,omitempty"`
+	ConfirmedConflicts []rollbackConflict `json:"confirmed_conflicts,omitempty"`
+}
+
+type rollbackConflict struct {
+	ID         int64  `json:"id"`
+	SourceHash string `json:"source_hash"`
+}
+
+type rollbackNoteResult struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name,omitempty"`
+	SourceHash string `json:"source_hash,omitempty"`
+}
+
+type rollbackNotesResult struct {
+	RolledBack      []rollbackNoteResult `json:"rolled_back"`
+	SkippedDeleted  []rollbackNoteResult `json:"skipped_deleted"`
+	SkippedModified []rollbackNoteResult `json:"skipped_modified"`
+}
+
+type revisionSnapshot struct {
+	ID                          int64
+	Name, Operation, SourceHash string
+	AfterHash, Content, State   string
+	UpdateTime                  string
+	Tags                        []string
+	Files                       []storedAttachment
+	RolledBack                  bool
+}
+
+func (s *Store) rollbackSnapshots(ctx context.Context, tx *sql.Tx, input rollbackNotesRequest) ([]revisionSnapshot, error) {
+	condition := "id=?"
+	args := []any{s.Settings.Memos.InstanceID, s.Settings.Memos.User, input.RevisionID}
+	if input.RevisionID == 0 {
+		condition, args = "actor_id=? AND batch_id=?", append(args[:2], input.ActorID, input.BatchID)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,memo_name,op_kind,coalesce(before_source_hash,''),after_source_hash,
+		coalesce(before_content,''),coalesce(before_state,''),coalesce(before_update_time,''),
+		coalesce(before_tags_json,'null'),coalesce(before_attachments_json,'null'),rolled_back_at IS NOT NULL
+		FROM note_revisions WHERE instance_id=? AND user_name=? AND actor_kind='mcp' AND `+condition+` ORDER BY id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var snapshots []revisionSnapshot
+	for rows.Next() {
+		var snapshot revisionSnapshot
+		var tags, files []byte
+		if err := rows.Scan(&snapshot.ID, &snapshot.Name, &snapshot.Operation, &snapshot.SourceHash, &snapshot.AfterHash,
+			&snapshot.Content, &snapshot.State, &snapshot.UpdateTime, &tags, &files, &snapshot.RolledBack); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(tags, &snapshot.Tags); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(files, &snapshot.Files); err != nil {
+			return nil, err
+		}
+		for index := range snapshot.Files {
+			snapshot.Files[index].Key = snapshot.Files[index].SHA256
+		}
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots, rows.Err()
+}
+
+func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (rollbackNotesResult, error) {
+	result := rollbackNotesResult{RolledBack: []rollbackNoteResult{}, SkippedDeleted: []rollbackNoteResult{}, SkippedModified: []rollbackNoteResult{}}
+	if input.RevisionID < 0 || (input.RevisionID > 0 && (input.ActorID != "" || input.BatchID != "" || len(input.KnownIDs) != 0)) ||
+		(input.RevisionID == 0 && (input.ActorID == "" || len(input.ActorID) > 80 || !idempotencyPattern.MatchString(input.BatchID))) || len(input.KnownIDs) > 1000 {
+		return result, failure("INVALID_ARGUMENT", "Select one revision or one actor and batch", 422, false)
+	}
+	if input.ForceConflicts != (len(input.ConfirmedConflicts) > 0) {
+		return result, failure("INVALID_ARGUMENT", "Forced rollback requires confirmed conflict versions", 422, false)
+	}
+	confirmed := make(map[int64]string, len(input.ConfirmedConflicts))
+	for _, item := range input.ConfirmedConflicts {
+		if item.ID <= 0 || !validSourceHash(item.SourceHash) || confirmed[item.ID] != "" ||
+			input.RevisionID > 0 && input.RevisionID != item.ID {
+			return result, failure("INVALID_ARGUMENT", "Invalid confirmed conflict version", 422, false)
+		}
+		confirmed[item.ID] = item.SourceHash
+	}
+	s.noteMu.Lock()
+	defer s.noteMu.Unlock()
+	if err := s.requireReady(ctx); err != nil {
+		return result, err
+	}
+	changed := map[string]storedNote{}
+	err := transactionContext(ctx, s.state, func(tx *sql.Tx) error {
+		snapshots, err := s.rollbackSnapshots(ctx, tx, input)
+		if err != nil {
+			return err
+		}
+		known := slices.Clone(input.KnownIDs)
+		if input.RevisionID > 0 {
+			known = append(known, input.RevisionID)
+		}
+		for id := range confirmed {
+			known = append(known, id)
+		}
+		slices.Sort(known)
+		for _, id := range slices.Backward(slices.Compact(known)) {
+			if id <= 0 {
+				return invalidMCPWrite()
+			}
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM note_revisions WHERE id=?)`, id).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				result.SkippedDeleted = append(result.SkippedDeleted, rollbackNoteResult{ID: id})
+			}
+		}
+		for _, snapshot := range snapshots {
+			if snapshot.RolledBack {
+				continue
+			}
+			item := rollbackNoteResult{ID: snapshot.ID, Name: snapshot.Name}
+			note, exists := changed[snapshot.Name]
+			if !exists {
+				notes, err := s.readNativeNotesFrom(ctx, tx, "name=?", []any{snapshot.Name})
+				if err != nil {
+					return err
+				}
+				if len(notes) == 0 {
+					result.SkippedDeleted = append(result.SkippedDeleted, item)
+					continue
+				}
+				note = notes[0]
+			}
+			conflict := note.SourceHash != snapshot.AfterHash
+			if conflict && confirmed[snapshot.ID] != note.SourceHash {
+				item.SourceHash = note.SourceHash
+				result.SkippedModified = append(result.SkippedModified, item)
+				continue
+			}
+			before := note
+			restoreRevisionNote(&note, snapshot, conflict)
+			if err := s.writeNativeNote(ctx, tx, note); err != nil {
+				return err
+			}
+			revision := noteRevisionWrite{Actor: machineAccess{ID: s.Settings.Memos.User, Name: s.Settings.Memos.User},
+				ActorKind: "rollback", Operation: "rollback", Before: &before}
+			if err := s.recordNoteRevision(ctx, tx, revision, note); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE note_revisions SET rolled_back_at=? WHERE id=?`, nowText(), snapshot.ID); err != nil {
+				return err
+			}
+			changed[snapshot.Name] = note
+			result.RolledBack = append(result.RolledBack, item)
+		}
+		return nil
+	})
+	if err != nil || len(changed) == 0 {
+		return result, err
+	}
+	updates := make([]storedNote, 0, len(changed))
+	for _, note := range changed {
+		updates = append(updates, note)
+	}
+	return result, s.publishNativeNotes(ctx, updates)
+}
+
+func (a *ClientAPI) noteRevisionsRoute(w http.ResponseWriter, r *http.Request) (any, int, error) {
+	switch {
+	case r.URL.Path == "/api/app/v1/ai/revisions" && r.Method == http.MethodGet:
+		query := r.URL.Query()
+		var before int64
+		if len(query) > 0 {
+			var err error
+			before, err = strconv.ParseInt(query.Get("before"), 10, 64)
+			if len(query) != 1 || len(query["before"]) != 1 || err != nil || before <= 0 {
+				return nil, 0, failure("INVALID_ARGUMENT", "Invalid revision cursor", 422, false)
+			}
+		}
+		result, err := a.app.Store.listNoteRevisions(r.Context(), before)
+		return result, 200, err
+	case r.URL.Path == "/api/app/v1/ai/revisions/rollback" && r.Method == http.MethodPost:
+		var input rollbackNotesRequest
+		if err := readClientJSON(w, r, 1<<20, []string{"revision_id", "actor_id", "batch_id", "known_revision_ids", "force_conflicts", "confirmed_conflicts"}, &input); err != nil {
+			return nil, 0, err
+		}
+		result, err := a.app.Store.rollbackNotes(r.Context(), input)
+		return result, 200, err
+	default:
+		return nil, 0, failure("NOT_FOUND", "Not Found", 404, false)
+	}
+}

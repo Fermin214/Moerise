@@ -25,7 +25,7 @@ flowchart LR
 2. **多层鉴权凭据隔离**：
    - 浏览器持有 Moerise 颁发的不透明会话 Cookie（`HttpOnly`、`SameSite=Lax`、`Secure`）。
    - Core 保存本地密码摘要，浏览器访问只使用会话 Cookie。
-   - 外部自动化与 AI 工具通过独立的只读 Bearer Token 访问 Core 的 `/api/ext/v1` 和 `/mcp`。
+   - 外部自动化与 AI 工具通过独立 Bearer 令牌访问只读 `/api/ext/v1` 或分级 `/mcp`。
 3. **原生模块与职责边界**：
    - Web 前端使用原生 JavaScript、HTML 和 CSS，没有第三方运行时依赖。浏览器负责输入、呈现、导航与视口；静态分发、身份、写前作者核验、业务规则和持久状态由 Core 管理。
 

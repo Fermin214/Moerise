@@ -1,6 +1,6 @@
 # Moerise 开发指引
 
-Moerise 是单用户自托管笔记系统。`internal/` 是按业务前缀组织的单个 Go 包，使用 SQLite；`web/` 使用原生 JavaScript、HTML 和 CSS，由 Node.js 构建、Go 内嵌提供服务。工具链版本以 [go.mod](go.mod) 和 [web/package.json](web/package.json) 为准。
+Moerise 0.5.0 是单用户自托管笔记系统。`internal/` 是按业务前缀组织的单个 Go 包，使用 SQLite；`web/` 使用原生 JavaScript、HTML 和 CSS，由 Node.js 构建、Go 内嵌提供服务。工具链版本以 [go.mod](go.mod) 和 [web/package.json](web/package.json) 为准。
 
 ## 按任务定位
 
@@ -22,7 +22,7 @@ Moerise 是单用户自托管笔记系统。`internal/` 是按业务前缀组织
 ## 关键约束
 
 - `state.sqlite3` 保存权威笔记、作者身份、会话与幂等记录，文件正文保存在 `attachments/`。每笔写入提交状态库后同步刷新索引。
-- `/api/app/v1` 使用本人会话，可执行笔记写入和产品设置操作，保持同源、Cookie 和 CSRF 校验。`/api/ext/v1` 与 `/mcp` 只读，配置仅接受 `notes:read`、`sync:read`、`reviews:read`。
+- `/api/app/v1` 使用本人会话，保持同源、Cookie 和 CSRF 校验。`/api/ext/v1` 只读；`/mcp` 按 Scope 注册工具，写入与修订一起落盘。`sync:read` 只返回状态和任务数据。令牌管理、回滚及永久删除仅限本人会话。
 - `state.sqlite3` 保存需备份的产品状态，包括设置、会话与回顾计划；`index.sqlite3` 保存可重建的检索、向量和地图索引。重建索引保留产品状态。
 - Memos 迁移须完成正常与归档笔记的分页、附件核验和索引重建后才能开放服务。
 - `internal/migrations/state/`、`internal/migrations/index/` 分别管理双库迁移，按编号和摘要记账。结构变化新增迁移，保持已应用 SQL 不变。

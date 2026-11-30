@@ -230,7 +230,8 @@ func TestRelatedRESTInputAndPermissions(t *testing.T) {
 		{"GET", "?state=", settings.AccessTokens[0].Token, 422},
 		{"GET", "?state=DELETED", settings.AccessTokens[0].Token, 422},
 		{"GET", "?tags=bad+tag", settings.AccessTokens[0].Token, 422},
-		{"GET", "?tags=x%2Fy&tags=x&state=ALL", settings.AccessTokens[0].Token, 200},
+		{"GET", "?tags=x%2Fy&tags=x&state=ALL", settings.AccessTokens[0].Token, 422},
+		{"GET", "?tags=x%2Fy&tags=x&include_archived=true", settings.AccessTokens[0].Token, 200},
 		{"GET", "?extra=1", settings.AccessTokens[0].Token, 422},
 		{"GET", "", settings.AccessTokens[0].Token, 200},
 	} {

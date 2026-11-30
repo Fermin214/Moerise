@@ -1,6 +1,6 @@
 # Moerise 产品与架构
 
-Moerise 是单用户自托管笔记系统。Moerise Core 负责数据同步、本地索引、每日回顾调度、检索与模型适配，通过内嵌 Web 界面、Android 客户端、只读 REST/MCP 接口以及 QQ、Telegram、飞书机器人提供服务。
+Moerise 是单用户自托管笔记系统。Moerise Core 负责笔记存储、本地索引、每日回顾调度、检索与模型适配，通过内嵌 Web、Android、只读 REST、分级 MCP 以及 QQ、Telegram、飞书机器人提供服务。
 
 ## 一、架构设计原则
 
@@ -9,13 +9,13 @@ Moerise 是单用户自托管笔记系统。Moerise Core 负责数据同步、�
 3. **状态与索引分离（双 SQLite 架构）**：
    - `state.sqlite3`：保存需要备份的产品状态（加密凭据、用户设置、会话、每日回顾计划与通知发送记录）。
    - `index.sqlite3`：保存可从状态库完整重建的派生数据（本地笔记投影、变更日志、FTS5 全文索引、向量语义索引与观星快照）。
-4. **外部接口只读**：面向外部 AI 工具与脚本的 REST API（`/api/ext/v1`）和 MCP Server（`/mcp`）在服务端限制为只读白名单，不开放写入或修改接口。
+4. **外部权限最小化**：REST API（`/api/ext/v1`）限制为只读白名单；MCP Server（`/mcp`）按独立权限开放阅读、创建、整理和编辑。永久删除和清空回收站仅限本人会话。
 
 ## 二、系统组件与职责
 
 | 组件 | 职责 | 存储与运行形态 |
 | --- | --- | --- |
-| **Moerise Core（含内嵌 Web）** | 保存真源并维护索引，提供内嵌 Web 静态资源、客户端 `/api/app/v1`、只读 `/api/ext/v1` 与 `/mcp`、本地索引检索、回顾调度与机器人收发。 | Go 单体二进制、`state.sqlite3`、`index.sqlite3` |
+| **Moerise Core（含内嵌 Web）** | 保存真源并维护索引，提供内嵌 Web、客户端 `/api/app/v1`、只读 `/api/ext/v1`、分级 `/mcp`、检索、回顾与机器人收发。 | Go 单体二进制、`state.sqlite3`、`index.sqlite3` |
 | **Android 客户端** | 原生 Jetpack Compose 应用，支持离线写入队列、增量同步、本地索引直读、漫步与观星。 | Android APK、Room（系统 SQLite）、Keystore |
 | **布局服务** | 基于已有笔记向量计算均衡 UMAP、语义主题、增量坐标与星体属性。 | 私有 Python HTTP 服务、`layout-data` 缓存卷 |
 | **消息渠道适配器** | QQ 私人机器人、Telegram 机器人、飞书应用机器人（私聊速记、查询回顾与定时推送）及飞书群 Webhook（定时推送）。 | Core 内部常驻协程驱动 |
@@ -42,7 +42,7 @@ flowchart LR
     end
     Web -->|"同源网页与 /api/app/v1"| Core
     Android -->|"HTTPS /api/app/v1 + 增量同步"| Core
-    Agent -->|"只读 Bearer Token"| Core
+    Agent -->|"分级 Bearer Token"| Core
     Bots <-->|"私聊收发与定时推送"| Core
     Core --> Attachments
     Core --> State
@@ -64,8 +64,8 @@ flowchart LR
   - 登录校验 `Origin`；登录后的非只读请求（POST / PATCH / DELETE）同时校验 `Origin` 与 `X-CSRF-Token`。
   - 会话 ID 摘要、CSRF 令牌、有效期与密码代次保存于 `local_sessions`。改密递增密码代次并吊销会话。
 - **外部机器接口**：
-  - `/api/ext/v1` 与 `/mcp` 仅接受 `MOERISE_ACCESS_TOKEN` Bearer 鉴权；未配置令牌时关闭入口并返回 404。
-  - 仅开放 `notes:read`、`sync:read`、`reviews:read` 只读权限。
+  - `/api/ext/v1` 与 `/mcp` 接受静态或动态 Bearer 令牌；没有有效令牌时关闭入口并返回 `404`。动态令牌只保存 SHA-256 摘要，恢复备份时统一吊销。
+  - `sync:read` 只返回状态及任务信息，包含笔记的增量同步要求 `notes:read`。MCP 写操作分别要求 `notes:create`、`notes:organize`、`notes:edit`。
 
 ### 2. 笔记读写与幂等保障
 
@@ -73,6 +73,7 @@ flowchart LR
 - **防重复创建（幂等键）**：
   - 创建和编辑请求提交 `Idempotency-Key`，Core 将幂等键、内容摘要和已分配的 `memoId` 持久化在 `state.sqlite3`。
   - 网络超时或连接中断后，客户端沿用相同幂等键和请求体重试，避免生成重复笔记；编辑与删除同时校验 `source_hash` 防止覆盖外部改动。
+- **AI 写入与回滚**：笔记和写前快照同事务提交。本人可按令牌和批次倒序回滚，默认跳过找不到或摘要不符的笔记，永久删除时级联清除修订。
 
 ### 3. 检索与观星
 
@@ -106,7 +107,7 @@ flowchart LR
 | `internal/app.go` | 应用装配、生命周期管理与后台任务池 |
 | `internal/migrate_memos.go` | 历史 Memos 数据迁移、原作者与附件校验 |
 | `internal/client_*.go`、`local_auth.go` | 本人会话 API、Argon2id 账号与会话、CSRF 与客户端适配 |
-| `internal/api.go`、`mcp.go`、`openapi_gen.go` | 外部只读 REST、MCP Server 与内嵌 OpenAPI 生成 |
+| `internal/api.go`、`mcp.go`、`openapi_gen.go` | 外部只读 REST、分级 MCP 与内嵌 OpenAPI 生成 |
 | `internal/records.go`、`notes*.go`、`attachments.go` | 笔记读写、创建幂等、冲突校验与附件流 |
 | `internal/native_index.go`、`store*.go`、`migrations/` | 双库管理、增量同步、本地直读查询与版本化迁移 |
 | `internal/search*.go`、`discovery*.go`、`related.go` | FTS5、向量检索、RRF 融合与随机漫步 |

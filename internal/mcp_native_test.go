@@ -1,0 +1,518 @@
+package moerise
+
+import (
+	"archive/zip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func nativeMCPFixture(t *testing.T, scopes ...string) (*API, Settings, string) {
+	t.Helper()
+	settings := nativeTestSettings(t)
+	token := strings.Repeat("b", 40)
+	if len(scopes) > 0 {
+		settings.AccessTokens = []AccessToken{{"static", token, scopes}}
+	}
+	app, err := OpenApp(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.Close() })
+	api, err := NewAPI(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api, settings, token
+}
+
+func testAPIToken(t *testing.T, s *Store, name string, scopes ...string) createdAPIToken {
+	t.Helper()
+	item, err := s.createAPIToken(t.Context(), createAPITokenRequest{name, scopes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+func TestNativeMCPTokenScopesAndRestore(t *testing.T) {
+	api, settings, static := nativeMCPFixture(t, "sync:read")
+	ctx := t.Context()
+	for i, scope := range []string{"notes:create", "notes:organize", "notes:edit"} {
+		name := []string{"create_note", "organize_note", "edit_note"}[i]
+		credential := testAPIToken(t, api.Store, name, scope)
+		tools := callMCP(t, api, credential.Token, "tools/list", map[string]any{})["result"].(map[string]any)["tools"].([]any)
+		if len(tools) != 1 {
+			t.Fatalf("unexpected tools: %v", tools)
+		}
+		tool := tools[0].(map[string]any)
+		hints := tool["annotations"].(map[string]any)
+		if tool["name"] != name || hints["readOnlyHint"] != false || hints["destructiveHint"] != (i != 0) || hints["idempotentHint"] != (i == 0) {
+			t.Fatalf("wrong write tool: %v", tool)
+		}
+		for _, denied := range []string{"get_memo", "delete_note", "purge_note", "clear_trash", "rollback_notes"} {
+			mcpUnknownTool(t, api, credential.Token, denied)
+		}
+		if got := externalCall(api, "DELETE", "/api/ext/v1/trash", credential.Token, ""); got.Code != 403 {
+			t.Fatalf("write bearer accepted by REST: %d", got.Code)
+		}
+	}
+	writer := testAPIToken(t, api.Store, "writer", "notes:create", "notes:read")
+	note := mcpReadResult(t, api, writer.Token, "create_note", map[string]any{"content": "private-body-中文", "idempotency_key": "test"})
+	if note["content"] != nil {
+		t.Fatal("write response returned a note body")
+	}
+	if got := externalCall(api, "GET", "/api/ext/v1/sync", static, ""); got.Code != 200 || strings.Contains(got.Body.String(), "private-body") {
+		t.Fatalf("sync status: %d %s", got.Code, got.Body)
+	}
+	if got := externalCall(api, "GET", "/api/ext/v1/sync/notes", static, ""); got.Code != 403 {
+		t.Fatalf("sync token can read note deltas: %d", got.Code)
+	}
+	if got := externalCall(api, "GET", "/api/ext/v1/sync/notes", writer.Token, ""); got.Code != 200 || !strings.Contains(got.Body.String(), "private-body-中文") {
+		t.Fatalf("note sync: %d %s", got.Code, got.Body)
+	}
+	job, err := api.Store.Enqueue("full", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Store.Complete(job.ID, map[string]any{"items": []string{"private-body"}, "changed": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := externalCall(api, "GET", "/api/ext/v1/jobs/"+job.ID, static, ""); got.Code != 200 || strings.Contains(got.Body.String(), "private-body") || !strings.Contains(got.Body.String(), `"changed":1`) {
+		t.Fatalf("job status: %d %s", got.Code, got.Body)
+	}
+	listed, err := api.Store.listAPITokens(ctx)
+	data, _ := json.Marshal(listed)
+	if err != nil || len(listed.Tokens) != 4 || strings.Contains(string(data), writer.Token) || !strings.Contains(string(data), `"last_used_at":"`) {
+		t.Fatalf("token list: %s %v", data, err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	if _, err := api.Store.Backup(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Store.revokeAPIToken(ctx, writer.Credential.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := externalCall(api, "POST", "/mcp", writer.Token, ""); got.Code != 401 {
+		t.Fatalf("revoked token accepted: %d", got.Code)
+	}
+	api.App.Close()
+	if err := Restore(settings, snapshot, filepath.Join(t.TempDir(), "safety")); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenApp(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	restored, err := NewAPI(reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := externalCall(restored, "POST", "/mcp", writer.Token, ""); got.Code != 401 {
+		t.Fatalf("restored token accepted: %d", got.Code)
+	}
+	tokens, err := reopened.Store.listAPITokens(ctx)
+	if err != nil || len(tokens.Tokens) != 4 || slices.ContainsFunc(tokens.Tokens, func(token apiToken) bool { return token.RevokedAt == nil }) {
+		t.Fatalf("restore revived tokens: %v %v", tokens, err)
+	}
+}
+
+func TestNativeMCPWritesAndRollback(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, accessScopes...)
+	ctx := t.Context()
+	store := api.Store
+	other := testAPIToken(t, store, "other", "notes:create")
+	input := map[string]any{"idempotency_key": "same", "batch_id": "work", "create_time": "2020-02-15T10:00:00+08:00",
+		"content": "保留正文 #旧 #旧/子\n\n`#旧` https://x.example/#旧 [链接](https://x.example/#旧) abc#旧 \\#旧\n\n```md\n#旧\n```"}
+	created := mcpReadResult(t, api, token, "create_note", input)
+	if again := mcpReadResult(t, api, token, "create_note", input); again["name"] != created["name"] || created["create_time"] != "2020-02-15T02:00:00.000000+00:00" {
+		t.Fatalf("invalid historical or idempotent creation: %v %v", created, again)
+	}
+	otherNote := mcpReadResult(t, api, other.Token, "create_note", input)
+	name := created["name"].(string)
+	args := map[string]any{"name": name, "source_hash": created["source_hash"], "batch_id": "work", "state": "ARCHIVED",
+		"add_tags": []string{" #新 ", "新"}, "remove_tags": []string{"旧"}, "content": "forbidden"}
+	mcpReadError(t, api, token, "organize_note", args, "")
+	delete(args, "content")
+	organized := mcpReadResult(t, api, token, "organize_note", args)
+	expected := strings.Replace(input["content"].(string), "正文 #旧 ", "正文  ", 1) + "\n\n#新"
+	note, err := api.Notes.GetLocal(ctx, name)
+	if err != nil || note.Content != expected || note.State != "ARCHIVED" || !slices.Equal(note.Tags, []string{"旧", "旧/子", "新"}) {
+		t.Fatalf("organize changed more than standalone tags: %+v %v", note, err)
+	}
+	mcpReadError(t, api, token, "organize_note", args, "SOURCE_CHANGED")
+	if _, err := store.state.Exec(`CREATE TRIGGER reject_revision BEFORE INSERT ON note_revisions
+		WHEN new.op_kind='edit' BEGIN SELECT RAISE(ABORT,'snapshot rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	edit := map[string]any{"name": name, "source_hash": organized["source_hash"], "content": "改后的正文", "batch_id": "work"}
+	mcpReadError(t, api, token, "edit_note", edit, "INTERNAL")
+	if current, err := store.readNativeNote(ctx, name); err != nil || current.Content != expected {
+		t.Fatalf("failed revision committed a note change: %+v %v", current, err)
+	}
+	if _, err := store.state.Exec("DROP TRIGGER reject_revision"); err != nil {
+		t.Fatal(err)
+	}
+	mcpReadResult(t, api, token, "edit_note", edit)
+	conflicted := mcpReadResult(t, api, token, "create_note", map[string]any{"content": "AI original", "idempotency_key": "modified", "batch_id": "work"})
+	conflictName := conflicted["name"].(string)
+	newContent := "主人之后的修改"
+	if _, err := api.Notes.Update(ctx, conflictName, "human-edit", UpdateNote{Content: &newContent, SourceHash: conflicted["source_hash"].(string)}); err != nil {
+		t.Fatal(err)
+	}
+	purged := mcpReadResult(t, api, token, "create_note", map[string]any{"content": "purged", "idempotency_key": "purged", "batch_id": "work"})
+	purgedName := purged["name"].(string)
+	history, err := store.listNoteRevisions(ctx, 0)
+	if err != nil || len(history.Revisions) != 6 {
+		t.Fatalf("revision count (including one idempotent create per actor): %v %v", history, err)
+	}
+	if err := api.Notes.Delete(ctx, purgedName, purged["source_hash"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.purgeTrash(ctx, purgedName, ""); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := store.state.QueryRow(`SELECT count(*) FROM note_revisions WHERE memo_name=?`, purgedName).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("purge left note revisions: %d %v", count, err)
+	}
+	request := rollbackNotesRequest{ActorID: history.Revisions[0].ActorID, BatchID: "work", KnownIDs: []int64{history.Revisions[0].ID}}
+	report, err := store.rollbackNotes(ctx, request)
+	if err != nil || len(report.RolledBack) != 3 || len(report.SkippedDeleted) != 1 || len(report.SkippedModified) != 1 ||
+		report.SkippedModified[0].Name != conflictName || report.RolledBack[0].ID <= report.RolledBack[1].ID {
+		t.Fatalf("safe batch rollback: %+v %v", report, err)
+	}
+	if unchanged, err := api.Notes.GetLocal(ctx, conflictName); err != nil || unchanged.Content != newContent {
+		t.Fatalf("rollback clobbered later edits: %+v %v", unchanged, err)
+	}
+	deleted, err := store.readNativeNote(ctx, name)
+	if err != nil || deleted.State != "DELETED" || deleted.DeletedFrom.String != "NORMAL" || deleted.Content != input["content"] {
+		t.Fatalf("create rollback did not preserve reversibility: %+v %v", deleted, err)
+	}
+	if err := store.changeDeletedState(ctx, name, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Notes.GetLocal(ctx, otherNote["name"].(string)); err != nil {
+		t.Fatalf("another actor's batch was rolled back: %v", err)
+	}
+	request.ForceConflicts = true
+	if _, err := store.rollbackNotes(ctx, request); errorCode(err) != "INVALID_ARGUMENT" {
+		t.Fatalf("force without a confirmation was accepted: %v", err)
+	}
+	request.ConfirmedConflicts = []rollbackConflict{{report.SkippedModified[0].ID, report.SkippedModified[0].SourceHash}}
+	later := mcpReadResult(t, api, token, "create_note", map[string]any{"content": "appended after confirmation", "idempotency_key": "later", "batch_id": "work"})
+	laterName := later["name"].(string)
+	if _, err := api.Notes.Update(ctx, laterName, "human-later", UpdateNote{Content: &newContent, SourceHash: later["source_hash"].(string)}); err != nil {
+		t.Fatal(err)
+	}
+	report, err = store.rollbackNotes(ctx, request)
+	if err != nil || len(report.RolledBack) != 1 || report.RolledBack[0].Name != conflictName || len(report.SkippedModified) != 1 || report.SkippedModified[0].Name != laterName {
+		t.Fatalf("explicit conflict rollback: %+v %v", report, err)
+	}
+	confirmed := report.SkippedModified[0]
+	if _, err := api.Notes.Update(ctx, laterName, "human-new-version", UpdateNote{Content: new("确认后又修改"), SourceHash: confirmed.SourceHash}); err != nil {
+		t.Fatal(err)
+	}
+	request.ConfirmedConflicts = []rollbackConflict{{confirmed.ID, confirmed.SourceHash}}
+	report, err = store.rollbackNotes(ctx, request)
+	if err != nil || len(report.RolledBack) != 0 || len(report.SkippedModified) != 1 || report.SkippedModified[0].SourceHash == confirmed.SourceHash {
+		t.Fatalf("changed conflict was not reported again: %+v %v", report, err)
+	}
+}
+
+func TestNativeMCPRollbackPublishesRestoredContentHash(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:edit")
+	original, _, err := api.Records.Create(t.Context(), "original", CreateNote{Content: "原始中文"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpReadResult(t, api, token, "edit_note", map[string]any{"name": original.Name, "source_hash": original.SourceHash, "content": "新版本"})
+	history, err := api.Store.listNoteRevisions(t.Context(), 0)
+	if err != nil || len(history.Revisions) != 1 {
+		t.Fatalf("revisions: %+v %v", history, err)
+	}
+	result, err := api.Store.rollbackNotes(t.Context(), rollbackNotesRequest{RevisionID: history.Revisions[0].ID})
+	if err != nil || len(result.RolledBack) != 1 {
+		t.Fatalf("rollback: %+v %v", result, err)
+	}
+	memo, err := api.Store.GetMemoLocal(t.Context(), original.Name)
+	if err != nil || memo == nil || memo.ContentHash != hashBytes([]byte(original.Content)) || memo.SourceHash != original.SourceHash {
+		t.Fatalf("restored projection: %+v %v", memo, err)
+	}
+	var indexed string
+	if err := api.Store.indexReader().QueryRow(`SELECT content_hash FROM memos WHERE name=?`, original.Name).Scan(&indexed); err != nil || indexed != memo.ContentHash {
+		t.Fatalf("stored index digest: %q %v", indexed, err)
+	}
+}
+
+func importMCPFixture(t *testing.T, store *Store, body string) {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "*.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := zip.NewWriter(file)
+	entry, err := archive.Create("note.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(archive.Close(), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	pkg, closeArchive, err := openImportPackage(file.Name(), "markdown-zip", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeArchive()
+	if summary, err := store.commitImport(t.Context(), pkg, false); err != nil || summary.Created != 1 {
+		t.Fatalf("imported Markdown: %+v %v", summary, err)
+	}
+}
+
+func TestNativeMCPOrganizeImportedTagsAndLongNote(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:organize")
+	content := strings.Repeat("原文 ", 12000) + "\n\n#正文/子 #去掉"
+	importMCPFixture(t, api.Store, "---\nid: imported\ntags: [仅元数据, 删除元数据, 正文, 正文/子, 去掉]\n---\n"+content)
+	before, err := api.Notes.GetLocal(t.Context(), "memos/imported")
+	if err != nil || len(before.Content) <= 65536 || !slices.Contains(before.Tags, "仅元数据") {
+		t.Fatalf("invalid long import fixture: tags=%v len=%d %v", before.Tags, len(before.Content), err)
+	}
+	archived := mcpReadResult(t, api, token, "organize_note", map[string]any{"name": before.Name, "source_hash": before.SourceHash, "state": "ARCHIVED"})
+	if archived["state"] != "ARCHIVED" {
+		t.Fatalf("archive long note: %v", archived)
+	}
+	metadataOnly := mcpReadResult(t, api, token, "organize_note", map[string]any{"name": before.Name, "source_hash": archived["source_hash"],
+		"remove_tags": []string{"删除元数据"}})
+	after, err := api.Notes.GetLocal(t.Context(), before.Name)
+	if err != nil || after.Content != before.Content || slices.Contains(after.Tags, "删除元数据") || !slices.Contains(after.Tags, "仅元数据") {
+		t.Fatalf("metadata-only removal: tags=%v body changed=%t %v", after.Tags, after.Content != before.Content, err)
+	}
+	mcpReadResult(t, api, token, "organize_note", map[string]any{"name": before.Name, "source_hash": metadataOnly["source_hash"],
+		"add_tags": []string{"新增"}, "remove_tags": []string{"去掉"}})
+	after, err = api.Notes.GetLocal(t.Context(), before.Name)
+	if err != nil || !slices.Equal(after.Tags, []string{"仅元数据", "正文", "正文/子", "新增"}) || !strings.HasSuffix(after.Content, "#正文/子 #新增 ") {
+		t.Fatalf("tag edit: tags=%v body=%q %v", after.Tags, after.Content[len(after.Content)-40:], err)
+	}
+}
+
+func TestNativeMCPWriteBodyAndTransportLimits(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:create", "notes:edit")
+	content := strings.Repeat("<", 65536)
+	created := mcpReadResult(t, api, token, "create_note", map[string]any{"idempotency_key": "64k", "content": content})
+	mcpReadError(t, api, token, "create_note", map[string]any{"idempotency_key": "too-long", "content": content + "x"}, "INVALID_ARGUMENT")
+	edit := map[string]any{"name": created["name"], "source_hash": created["source_hash"], "content": strings.Repeat(">", 65536)}
+	updated := mcpReadResult(t, api, token, "edit_note", edit)
+	edit["source_hash"], edit["content"] = updated["source_hash"], content+"x"
+	mcpReadError(t, api, token, "edit_note", edit, "INVALID_ARGUMENT")
+}
+
+func TestNativeMCPImportPreservesRevisionAttachmentID(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:edit")
+	ctx := t.Context()
+	content := []byte("旧附件")
+	original, _, err := api.Records.Create(ctx, "attachment", CreateNote{Content: "原始笔记", Attachments: []CreateAttachment{
+		{Filename: "旧附件.txt", Type: "text/plain", Content: content},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment := original.AttachmentReceipts[0].Name
+	archive, err := os.CreateTemp(t.TempDir(), "*.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(api.Store.exportZip(ctx, archive), archive.Close()); err != nil {
+		t.Fatal(err)
+	}
+	edited := mcpReadResult(t, api, token, "edit_note", map[string]any{"name": original.Name, "source_hash": original.SourceHash, "content": "AI 编辑"})
+	if _, err := api.Notes.Update(ctx, original.Name, "remove-attachment", UpdateNote{
+		SourceHash: edited["source_hash"].(string), RemoveAttachments: []string{attachment},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pkg, closeArchive, err := openImportPackage(archive.Name(), "auto", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeArchive()
+	if summary, err := api.Store.commitImport(ctx, pkg, true); err != nil || summary.Created != 1 || !slices.Contains(summary.Warnings, "attachment_ids_changed") {
+		t.Fatalf("import did not reassign the reserved ID: %+v %v", summary, err)
+	}
+	imported, err := api.Store.readNativeNotes(ctx, "source_kind='import'", nil)
+	if err != nil || len(imported) != 1 || len(imported[0].Files) != 1 || imported[0].Files[0].Name == attachment {
+		t.Fatalf("import used the revision attachment ID: %+v %v", imported, err)
+	}
+	history, err := api.Store.listNoteRevisions(ctx, 0)
+	if err != nil || len(history.Revisions) != 1 {
+		t.Fatalf("revisions: %+v %v", history, err)
+	}
+	input := rollbackNotesRequest{RevisionID: history.Revisions[0].ID}
+	report, err := api.Store.rollbackNotes(ctx, input)
+	if err != nil || len(report.SkippedModified) != 1 {
+		t.Fatalf("rollback conflict: %+v %v", report, err)
+	}
+	input.ForceConflicts = true
+	input.ConfirmedConflicts = []rollbackConflict{{report.SkippedModified[0].ID, report.SkippedModified[0].SourceHash}}
+	report, err = api.Store.rollbackNotes(ctx, input)
+	if err != nil || len(report.RolledBack) != 1 {
+		t.Fatalf("restore original attachment: %+v %v", report, err)
+	}
+	for _, target := range [][2]string{{original.Name, attachment}, {imported[0].Name, imported[0].Files[0].Name}} {
+		stored, file, err := api.Store.openNativeAttachment(ctx, target[1], target[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		file.Close()
+		if stored.SHA256 != hashBytes(content) {
+			t.Fatalf("attachment %s changed: %+v", target[1], stored)
+		}
+	}
+}
+
+func TestNativeMCPTopicCoverageBeyondCandidateLimit(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:read")
+	ctx := t.Context()
+	create := func(key, date, content string) Note {
+		t.Helper()
+		note, _, err := api.Records.createNative(ctx, key, CreateNote{Content: content}, "human", date+"T00:00:00.000000+00:00")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return note
+	}
+	earliest := create("first", "2000-01-01", "orchard "+strings.Repeat("unrelated prose ", 200)+"#early #topic")
+	for index := range 170 {
+		create(fmt.Sprintf("recent-%d", index), "2020-01-01", "orchard orchard #topic")
+	}
+	body := strings.Repeat(strings.Repeat("orchard ", 253)+"\n\n", 200)
+	importMCPFixture(t, api.Store, "---\nid: many-chunks\ncreated_at: 2021-01-01T00:00:00Z\ntags: [topic]\n---\n"+body)
+	brief := mcpReadResult(t, api, token, "topic_brief", map[string]any{"query": "orchard", "mode": "keyword"})
+	if brief["matched_notes"] != float64(172) || brief["first_create_time"] != "2000-01-01T00:00:00Z" ||
+		brief["cooccurring_tags"].([]any)[0].(map[string]any)["count"] != float64(172) || len(brief["representatives"].([]any)) != 5 {
+		t.Fatalf("incomplete brief: count=%v first=%v tags=%v", brief["matched_notes"], brief["first_create_time"], brief["cooccurring_tags"])
+	}
+	timeline := mcpReadResult(t, api, token, "note_timeline", map[string]any{"query": "orchard", "mode": "keyword", "buckets": 2})
+	buckets := timeline["buckets"].([]any)
+	if len(buckets) != 2 || buckets[0].(map[string]any)["from"] != "2000-01-01T00:00:00Z" || buckets[0].(map[string]any)["sample"].(map[string]any)["note"].(map[string]any)["name"] != earliest.Name {
+		t.Fatal("default timeline omitted the earliest low-ranked note")
+	}
+}
+
+func TestNativeAIManagementSession(t *testing.T) {
+	api, settings, _ := nativeMCPFixture(t)
+	client := NewClientAPI(api.App)
+	base := "/api/app/v1/ai/tokens"
+	if got := externalCall(api, "POST", "/mcp", "", ""); got.Code != 404 {
+		t.Fatalf("unconfigured MCP: %d", got.Code)
+	}
+	if got := clientCall(client, "GET", base, "", nil, "", ""); got.Code != 401 {
+		t.Fatalf(" unauthenticated token list: %d", got.Code)
+	}
+	account := accountSetup{Username: "owner", Password: "fixture-passphrase", SetupToken: api.App.localSessions.setupToken}
+	if err := api.App.localSessions.claim(t.Context(), account); err != nil {
+		t.Fatal(err)
+	}
+	raw, identity, err := api.App.localSessions.Login(t.Context(), account.Username, account.Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: client.cookieName(), Value: raw}
+	body := `{"name":"indexed reader","scopes":["notes:read"]}`
+	origin := settings.Web.PublicOrigin
+	if got := clientCall(client, "POST", base, body, cookie, origin, ""); got.Code != 403 {
+		t.Fatalf("create without CSRF: %d %s", got.Code, got.Body)
+	}
+	response := clientCall(client, "POST", base, body, cookie, origin, identity.CSRFToken)
+	var token createdAPIToken
+	if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &token) != nil || token.Token == "" {
+		t.Fatalf("create token: %d %s", response.Code, response.Body)
+	}
+	if got := externalCall(api, "POST", "/mcp", "", ""); got.Code != 401 {
+		t.Fatalf("enabled MCP did not require auth: %d", got.Code)
+	}
+	mcpReadResult(t, api, token.Token, "list_memos", map[string]any{})
+	if got := clientCall(client, "GET", base, "", cookie, "", ""); got.Code != 200 || strings.Contains(got.Body.String(), token.Token) {
+		t.Fatalf("token list leaked plaintext: %d %s", got.Code, got.Body)
+	}
+	if got := clientCall(client, "DELETE", base+"/"+token.Credential.ID, "", cookie, origin, identity.CSRFToken); got.Code != 204 {
+		t.Fatalf("revoke: %d %s", got.Code, got.Body)
+	}
+	if got := externalCall(api, "POST", "/mcp", token.Token, ""); got.Code != 404 {
+		t.Fatalf("last token revoked: %d", got.Code)
+	}
+}
+
+func TestNativeMCPThinkingReads(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:create", "notes:organize", "notes:read")
+	seeds := []struct{ key, date, content string }{
+		{"seed", "2020-01-03", "orchard journals #common #seed"},
+		{"first", "2020-01-10", "orchard cuttings #common #seed #bridge"},
+		{"second", "2020-03-15", strings.Repeat("orchard grafting plan\n", 290) + "\n#common #bridge"},
+		{"archive", "2020-02-01", "orchard archive #bridge"},
+		{"generic", "2020-02-01", "other #common"},
+	}
+	names := map[string]string{}
+	for _, seed := range seeds {
+		created := mcpReadResult(t, api, token, "create_note", map[string]any{
+			"idempotency_key": seed.key, "create_time": seed.date + "T00:00:00Z", "content": seed.content})
+		names[seed.key] = created["name"].(string)
+		if seed.key == "archive" {
+			mcpReadResult(t, api, token, "organize_note", map[string]any{"name": created["name"], "source_hash": created["source_hash"], "state": "ARCHIVED"})
+		}
+	}
+	args := map[string]any{"query": "orchard", "mode": "keyword", "from": "2020-01-01", "until": "2020-04-01", "buckets": 3}
+	result := mcpReadResult(t, api, token, "note_timeline", args)
+	buckets := result["buckets"].([]any)
+	if len(buckets) != 3 || buckets[0].(map[string]any)["sample"] == nil || buckets[1].(map[string]any)["sample"] != nil || buckets[2].(map[string]any)["sample"] == nil {
+		t.Fatalf("wrong time buckets: %v", result)
+	}
+	args["include_archived"] = true
+	result = mcpReadResult(t, api, token, "note_timeline", args)
+	if got := result["buckets"].([]any)[1].(map[string]any)["sample"].(map[string]any)["note"].(map[string]any)["name"]; got != names["archive"] {
+		t.Fatalf("archive not sampled: %v", got)
+	}
+	brief := mcpReadResult(t, api, token, "topic_brief", map[string]any{"query": "orchard", "mode": "keyword"})
+	if brief["matched_notes"] != float64(3) || brief["first_create_time"] != "2020-01-03T00:00:00Z" || brief["last_create_time"] != "2020-03-15T00:00:00Z" ||
+		brief["cooccurring_tags"].([]any)[0].(map[string]any)["count"] != float64(3) {
+		t.Fatalf("incorrect topic brief: %v", brief)
+	}
+	for _, item := range brief["representatives"].([]any) {
+		seen := map[string]bool{}
+		for _, value := range item.(map[string]any)["matches"].([]any) {
+			text := value.(map[string]any)["content"].(string)
+			if seen[text] {
+				t.Fatalf("duplicate topic chunk: %q", text)
+			}
+			seen[text] = true
+		}
+	}
+	clues := mcpReadResult(t, api, token, "related_clues", map[string]any{"name": names["seed"]})
+	gotNotes := clues["notes"].([]any)
+	if len(gotNotes) != 2 || len(clues["tags"].([]any)) != 2 {
+		t.Fatalf("wrong clue graph: %v", clues)
+	}
+	for i, key := range []string{"first", "second"} {
+		got := gotNotes[i].(map[string]any)
+		if got["hop"] != float64(i+1) || got["note"].(map[string]any)["name"] != names[key] {
+			t.Fatalf("wrong hop: %v", got)
+		}
+	}
+	page := mcpReadResult(t, api, token, "list_memos", map[string]any{})
+	if len(page["notes"].([]any)) != 4 {
+		t.Fatalf("default list: %v", page)
+	}
+	page = mcpReadResult(t, api, token, "list_memos", map[string]any{"include_archived": true})
+	if len(page["notes"].([]any)) != 5 {
+		t.Fatalf("archive-inclusive list: %v", page)
+	}
+}

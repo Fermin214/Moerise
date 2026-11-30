@@ -77,7 +77,7 @@ func TestReviewsAcrossRESTAndMCPAcceptance(t *testing.T) {
 		t.Fatal("MCP initialization failed")
 	}
 	wantTools := []string{"get_memo", "list_memos", "get_review_batch", "read_daily_review",
-		"semantic_search", "get_related_memos", "semantic_walk"}
+		"semantic_search", "get_related_memos", "semantic_walk", "note_timeline", "topic_brief", "related_clues"}
 	slices.Sort(wantTools)
 	for _, token := range []string{h.reader, h.operator} {
 		tools := h.mcp(token, "tools/list", map[string]any{})["tools"].([]any)

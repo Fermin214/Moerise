@@ -4,7 +4,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 1. **客户端应用接口 (`/api/app/v1`)**：面向 Moerise Web 及 Android 客户端，基于同源 Cookie 与 CSRF Token 鉴权。
 2. **外部开放接口 (`/api/ext/v1`)**：面向外部脚本与第三方集成，基于 Bearer Token 鉴权，仅开放只读接口。
-3. **MCP 协议接口 (`/mcp`)**：面向 Claude Desktop、Cursor 等支持 MCP 标准的外部 AI Agent，仅开放只读工具。
+3. **MCP 协议接口 (`/mcp`)**：面向支持 MCP 的客户端，按令牌权限开放阅读、创建、整理及编辑工具。
 
 完整接口契约以服务内置的 `/openapi.json` 及交互式文档页面 `/docs` 为准。
 
@@ -87,7 +87,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 ## 二、外部开放接口 (`/api/ext/v1`)
 
-外部接口供自动化脚本使用，使用 HTTP 请求头 `Authorization: Bearer <MOERISE_ACCESS_TOKEN>` 鉴权。未配置 `access_tokens` 时，`/api/ext/v1` 与 `/mcp` 自动关闭并返回 404；启用时受限于只读白名单：
+外部接口使用 `Authorization: Bearer <令牌>`。支持配置中的静态令牌和本人在「通用 → 数据与 AI」创建的动态令牌。没有静态令牌且没有未吊销的动态令牌时，`/api/ext/v1` 与 `/mcp` 返回 `404`；启用后未认证返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
 
 | 方法 | 路径 | 所需 Scope | 功能说明 |
 | --- | --- | --- | --- |
@@ -98,10 +98,13 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/ext/v1/reviews/daily` | `reviews:read` | 读取当天已生成的每日回顾结果（不主动触发生成）。 |
 | `GET` | `/api/ext/v1/reviews/{batch_id}` | `reviews:read` | 读取已有回顾批次，复查来源。 |
 | `GET` | `/api/ext/v1/sync` | `sync:read` | 查看本地投影与向量索引状态。 |
+| `GET` | `/api/ext/v1/sync/notes` | `notes:read` | 按 `cursor` 和 `limit` 读取全量或增量笔记与删除标记。 |
 | `GET` | `/api/ext/v1/search/index` | `notes:read` | 查看向量构建与发布代次。 |
 | `GET` | `/api/ext/v1/me` | `notes:read` | 查看实例绑定、凭据名称与 Scope。 |
 | `GET` | `/api/ext/v1/jobs/{job_id}` | `sync:read` | 查看已有同步任务。 |
 | `POST` | `/api/ext/v1/discovery/walk` | `notes:read` | 提交起点及路径，执行只读语义漫步。 |
+
+`sync:read` 只返回状态、计数和任务元数据，不返回笔记内容。列表、检索与相关候选默认只返回 `NORMAL`；以 `include_archived=true` 纳入归档，以 `state=ARCHIVED` 加该开关只查归档。POST 检索在 JSON 中传 `include_archived`。
 
 ---
 
@@ -112,16 +115,37 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使各类 AI 工具能够安全检索知识库。
 
-- **只读边界**：MCP Server 仅暴露只读工具，不提供创建、修改、删除笔记或更改系统配置的接口。
-- **传输方式**：`/mcp` 使用无会话 Streamable HTTP，返回 JSON；调用方需支持远程 HTTP MCP 并携带 Bearer Token。
+- **传输方式**：`/mcp` 使用无会话 Streamable HTTP，返回 JSON；调用方需携带 Bearer Token。`tools/list` 仅列出该令牌授权的工具，直接调用未授权工具返回 JSON-RPC 错误。
 - **暴露的 MCP 工具**：
   - `semantic_search`：多模式检索笔记，要求 `notes:read`。
   - `get_memo`：通过 `name`（如 `memos/abc123`）获取笔记，要求 `notes:read`。
   - `list_memos`：分页列出笔记，要求 `notes:read`。
   - `get_related_memos`：查找相关笔记，要求 `notes:read`。
   - `semantic_walk`：随机开始或沿语义候选前进，要求 `notes:read`。
+  - `note_timeline`：按 `query` 检索并均分时间区间，取每桶排名最高的一条笔记。可选 `from`（含）、`until`（不含，均为 UTC 日期）、`buckets`（默认 6，范围 1–12）。未指定的边界取全部命中的最早或最晚创建时间；空桶返回 `sample: null`。
+  - `topic_brief`：按 `query` 聚合命中，笔记去重后计算总数、创建时间跨度和共现标签，最多返回五条代表笔记及其去重片段。时间轴和主题摘要支持 `mode`、`tags`、`include_archived`；两者与 `related_clues` 均要求 `notes:read`。
+  - `related_clues`：按 `name` 取起点，用 IDF 排序、排除覆盖超过一半候选笔记的标签，最多沿标签扩展两跳。候选默认只含活跃笔记，显式 `include_archived: true` 可纳入归档；结果不含起点。
   - `get_review_batch`：通过 `batch_id` 读取已有批次，要求 `reviews:read`。
   - `read_daily_review`：读取已生成的当日回顾，要求 `reviews:read`。
+  - `create_note`（`notes:create`）：用 `content` 与 `idempotency_key` 创建笔记，可选历史 `create_time`（RFC 3339）。同一令牌与键的重试使用相同参数，不重复创建。
+  - `organize_note`（`notes:organize`）：用 `name`、`source_hash` 指定笔记，只允许调整 `state`（`NORMAL` / `ARCHIVED`）、`add_tags`、`remove_tags`。只移除代码和链接之外完全匹配的独立标签；新增去重标签放入末尾标签行。
+  - `edit_note`（`notes:edit`）：用 `name`、`source_hash` 和 `content` 替换正文，不改附件或归档状态。
+
+写工具返回笔记资源名、状态、时间与新 `source_hash`，不返回原正文。创建和编辑的正文上限为 64 KiB UTF-8，MCP JSON 请求上限为 512 KiB；历史长笔记仍可整理标签和归档。可用 `batch_id` 将同一令牌的多笔操作归为一批，用 `reason` 为修改记录补充说明。每次写入与修订快照同事务提交。MCP 与外部 REST 都不提供永久删除、清空回收站或回滚。
+
+### 本人管理接口
+
+以下路径相对于 `/api/app/v1`，使用本人会话，非读请求还须校验同源和 CSRF：
+
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| `GET` | `/ai/tokens` | 列出动态令牌、权限、最近使用与吊销时间，不提供明文。 |
+| `POST` | `/ai/tokens` | 接收 `name`、`scopes`，在创建响应中一次性返回 `token`。 |
+| `DELETE` | `/ai/tokens/{token_id}` | 即时吊销动态令牌。 |
+| `GET` | `/ai/revisions` | 按新增倒序列出 AI 修改，支持 `before` 游标。 |
+| `POST` | `/ai/revisions/rollback` | 用 `revision_id` 回滚一条，或 `actor_id` + `batch_id` 倒序回滚一批。 |
+
+回滚创建会将笔记移入回收站，其他修订恢复写前快照。结果按 `rolled_back`、`skipped_deleted` 和 `skipped_modified` 列出修订。批量请求可附上界面已知的 `known_revision_ids`，用于识别查看记录后被永久删除的项目；服务端不保留已清除的修订。覆盖后续修改须显式传入 `force_conflicts: true`，并在 `confirmed_conflicts` 中提交用户已确认的 `{id, source_hash}`（取自 `skipped_modified`）。未确认或确认后再次修改的冲突仍会跳过。
 
 ## 四、请求与失败处理
 
@@ -130,4 +154,4 @@ Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使�
 - 聊天创建需 `request_id`；生成需 `request_id`、`version`、`kind`，以及适用的 `content` 和 `language`。同一请求 ID 的重试复用原 turn；保存回复需携带助手消息的 `version`。
 - 模型连接检查需提交设置 `version`；设置修改后先重新读取版本。
 - `GET /api/app/v1/admin/notifications` 可按 `kind`（`review` 或 `reply`）和 `status` 组合筛选。筛选后优先返回失败记录，同一状态按创建时间倒序，最多 100 条。状态为 `pending`、`running`、`sent`、`failed`；失败记录通过 `POST /api/app/v1/admin/notifications/{id}/retry` 和空对象请求体重试，见[通知调度](NOTIFICATIONS.md)。
-- 错误响应统一为 `{"error":{"code":"...","message":"...","retryable":false,"request_id":"..."}}`。外部只读接口（`/api/ext/v1`、`/mcp`）在来源不可用时不返回缓存正文；当日回顾尚未生成时，机器 REST/MCP 返回 `REVIEW_NOT_FOUND`。
+- REST 错误响应为 `{"error":{"code":"...","message":"...","retryable":false,"request_id":"..."}}`。MCP 工具的业务错误带 `isError: true`，协议错误使用 JSON-RPC `error`。外部读接口在来源不可用时不返回缓存正文；当日回顾未生成时返回 `REVIEW_NOT_FOUND`。

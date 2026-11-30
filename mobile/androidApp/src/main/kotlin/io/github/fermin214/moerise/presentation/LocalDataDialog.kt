@@ -31,12 +31,14 @@ internal fun LocalDataDialog(target: String, client: CoreClient, strings: String
     when (target) {
         "transfer" -> TransferDialog(client, strings, onChange, onClose)
         "trash" -> TrashDialog(client, strings, onChange, onClose)
+        "ai-tokens" -> AITokensDialog(client, strings, onClose)
+        "ai-revisions" -> AIRevisionsDialog(client, strings, onChange, onClose)
         "password" -> PasswordDialog(client, strings, onClose)
     }
 }
 
 @Composable
-private fun LocalDataSheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun LocalDataSheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = close) {
         Surface(color = MoeriseColors.SheetSurface, shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(24.dp)

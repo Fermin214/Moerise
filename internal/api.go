@@ -5,11 +5,11 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 
 	"moerise/internal/telemetry"
@@ -26,10 +26,10 @@ func NewAPI(app *App) (*API, error) {
 	return api, nil
 }
 
-func (a *API) authenticate(request *http.Request, scope string) (*AccessToken, error) {
+func (a *API) authenticate(request *http.Request) (machineAccess, error) {
 	parts := strings.Fields(request.Header.Get("Authorization"))
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		return nil, failure("UNAUTHENTICATED", "A Bearer token is required", 401, false)
+		return machineAccess{}, failure("UNAUTHENTICATED", "A Bearer token is required", 401, false)
 	}
 	provided := sha256.Sum256([]byte(parts[1]))
 	var matched *AccessToken
@@ -39,13 +39,10 @@ func (a *API) authenticate(request *http.Request, scope string) (*AccessToken, e
 			matched = &a.startup.AccessTokens[i]
 		}
 	}
-	if matched == nil {
-		return nil, failure("UNAUTHENTICATED", "Invalid Bearer token", 401, false)
+	if matched != nil {
+		return machineAccess{ID: "static:" + hex.EncodeToString(provided[:]), Name: matched.Name, Scopes: matched.Scopes}, nil
 	}
-	if scope != "" && !slices.Contains(matched.Scopes, scope) {
-		return nil, failure("FORBIDDEN", "This token does not permit this operation", 403, false)
-	}
-	return matched, nil
+	return a.Store.authenticateDynamic(request.Context(), hex.EncodeToString(provided[:]))
 }
 
 func (a *API) verifySource(ctx context.Context) error {
@@ -103,8 +100,7 @@ func (a *API) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int, error) {
 	path, method := request.URL.Path, request.Method
 	_, native := a.Source.(nativeSource)
-	if native && (path == "/mcp" || path == "/hooks/feishu" ||
-		(strings.HasPrefix(path, "/api/ext/v1") && path != "/api/ext/v1/sync")) {
+	if native && path == "/hooks/feishu" {
 		if err := a.Store.requireReady(request.Context()); err != nil {
 			return nil, 0, err
 		}
@@ -112,25 +108,32 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 	if path == "/hooks/feishu" && a.Feishu != nil {
 		return a.Feishu.Receive(request)
 	}
-	if path == "/mcp" {
+	if path == "/mcp" || path == "/api/ext/v1" || strings.HasPrefix(path, "/api/ext/v1/") {
 		if len(a.startup.AccessTokens) == 0 {
-			return nil, 0, failure("NOT_FOUND", "External access is disabled", 404, false)
+			enabled, err := a.Store.hasDynamicTokens(request.Context())
+			if err != nil {
+				return nil, 0, err
+			}
+			if !enabled {
+				return nil, 0, failure("NOT_FOUND", "External access is disabled", 404, false)
+			}
 		}
-		if _, err := a.authenticate(request, ""); err != nil {
+		access, err := a.authenticate(request)
+		if err != nil {
 			return nil, 0, err
 		}
-		a.MCP.ServeHTTP(privateMCPResponse{writer}, request)
-		return nil, 0, nil
-	}
-	if path == "/api/ext/v1" || strings.HasPrefix(path, "/api/ext/v1/") {
-		if len(a.startup.AccessTokens) == 0 {
-			return nil, 0, failure("NOT_FOUND", "External access is disabled", 404, false)
-		}
-		if _, err := a.authenticate(request, ""); err != nil {
-			return nil, 0, err
-		}
-		if !externalReadOperation(method, path) {
+		if path != "/mcp" && !externalReadOperation(method, path) {
 			return nil, 0, failure("FORBIDDEN", "External API permits only read operations", 403, false)
+		}
+		if native && path != "/api/ext/v1/sync" {
+			if err := a.Store.requireReady(request.Context()); err != nil {
+				return nil, 0, err
+			}
+		}
+		request = request.WithContext(context.WithValue(request.Context(), machineAccessKey{}, access))
+		if path == "/mcp" {
+			a.MCP.ServeHTTP(privateMCPResponse{writer}, request)
+			return nil, 0, nil
 		}
 	}
 	if path == "/api/ext/v1/reviews" || strings.HasPrefix(path, "/api/ext/v1/reviews/") {
@@ -207,7 +210,7 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 			return badMethod()
 		}
 		scope = "notes:read"
-	case path == "/api/ext/v1/notes":
+	case path == "/api/ext/v1/notes" || path == "/api/ext/v1/sync/notes":
 		scope = "notes:read"
 	case path == "/api/ext/v1/me" ||
 		(strings.HasPrefix(path, "/api/ext/v1/notes/") && strings.Count(strings.TrimPrefix(path, "/api/ext/v1/notes/"), "/") == 0):
@@ -225,8 +228,8 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 	default:
 		return nil, 0, failure("NOT_FOUND", "Not Found", 404, false)
 	}
-	access, err := a.authenticate(request, scope)
-	if err != nil {
+	access := requestAccess(request.Context())
+	if err := requireScope(access, scope); err != nil {
 		return nil, 0, err
 	}
 	if isRelated {
@@ -243,6 +246,10 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 		if err := strictJSON(http.MaxBytesReader(writer, request.Body, 65536), &body); err != nil {
 			return nil, 0, failure("INVALID_ARGUMENT", "Invalid search parameters", 422, false)
 		}
+		var err error
+		if body.State, err = machineNoteState(body.State, body.IncludeArchived); err != nil {
+			return nil, 0, err
+		}
 		result, err := a.Search.Search(request.Context(), body)
 		return result, 200, err
 	case "/api/ext/v1/me":
@@ -256,6 +263,9 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 	case "/api/ext/v1/sync":
 		status, err := a.Store.Status()
 		return status, 200, err
+	case "/api/ext/v1/sync/notes":
+		result, err := a.Notes.syncPage(request)
+		return result, 200, err
 	}
 	if strings.HasPrefix(path, "/api/ext/v1/jobs/") {
 		id := strings.TrimPrefix(path, "/api/ext/v1/jobs/")
@@ -263,10 +273,27 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 			return nil, 0, failure("INVALID_ARGUMENT", "Request parameters are invalid", 422, false)
 		}
 		job, err := a.Store.Job(strings.ToLower(id))
+		job.Result = syncJobSummary(job.Result)
 		return map[string]Job{"job": job}, 200, err
 	}
 	note, err := a.Notes.Get(request.Context(), "memos/"+strings.TrimPrefix(path, "/api/ext/v1/notes/"))
 	return note, 200, err
+}
+
+func syncJobSummary(result map[string]any) map[string]any {
+	if result == nil {
+		return nil
+	}
+	summary := map[string]any{}
+	for _, key := range []string{"observed", "changed", "removed"} {
+		if count, ok := result[key].(float64); ok {
+			summary[key] = count
+		}
+	}
+	if mode, _ := result["mode"].(string); mode == "full" || mode == "incremental" {
+		summary["mode"] = mode
+	}
+	return summary
 }
 
 func (a *API) notes(request *http.Request) (any, int, error) {

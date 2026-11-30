@@ -136,7 +136,15 @@ func searchKeywordSpec(request SearchRequest) ([]string, []string) {
 }
 
 func (s *Store) lexicalCandidatesWithLimit(ctx context.Context, request SearchRequest, tags bool, limit int) ([]searchCandidate, error) {
+	return s.noteLexicalCandidates(ctx, request, tags, limit, "")
+}
+
+func (s *Store) noteLexicalCandidates(ctx context.Context, request SearchRequest, tags bool, limit int, name string) ([]searchCandidate, error) {
 	where, args := searchFilter(s.Settings, request)
+	if name != "" {
+		where += " AND m.name = ?"
+		args = append(args, name)
+	}
 	terms, tagWords := searchKeywordSpec(request)
 	from, order := "", ""
 	if tags {
