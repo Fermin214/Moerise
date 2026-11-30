@@ -114,8 +114,8 @@ const discoveryCard = (note, className, bottomTags = true) => renderReadingCard(
 });
 const pageDirty = () => settingsPage?.hasChanges();
 const dirtyEditor = () => [...editors.values()].some(editor => editor.hasChanges());
-const leaveGuard = createLeaveGuard(() => !!identity && (pageDirty() || draft.locked || readingFiles ||
-  !!draft.content.trim() || !!draft.attachments.length || dirtyEditor()));
+const leaveGuard = createLeaveGuard(() => [...pendingWrites.values()].some(operation => operation.editAttempt) ||
+  (!!identity && (pageDirty() || draft.locked || readingFiles || !!draft.content.trim() || !!draft.attachments.length || dirtyEditor())));
 const router = createRouter({
   isDirty: () => pageDirty() || dirtyEditor(), confirmLeave: () => leaveGuard.confirm(),
   beforeNavigate: (writeHistory = true) => { shell.closeNavigation(); searchInput.cancel(); rememberView(writeHistory); },
@@ -728,15 +728,13 @@ function renderNote(note, detail = false) {
   ];
   const card = renderNoteCard(note, {
     detail, formatTime, formatTimelineTime, href: detailURL(note.name, router.url), actions,
-    pending: pendingWrites.has(note.name),
     expandedNotes: !detail && !sourceTimeline().values.query.trim() && !pendingWrites.has(note.name) ? expandedNotes : null,
     onTag: tag => {
       const source = sourceTimeline();
       sidebarFilter({ tags: [...new Set([...source.values.tags, tag])] });
     },
   });
-  const failure = failures.get(note.name);
-  if (failure) appendNoteError(card, note, failure);
+  renderNoteWriteState(note, card);
   return card;
 }
 function renderList(items, entering) {
@@ -776,8 +774,11 @@ function renderList(items, entering) {
     ], 'spatial');
   }
 }
+function visibleNoteCard(name) {
+  return [...$('notes').children].find(node => node.dataset.name === name);
+}
 function replaceCard(note) {
-  const card = [...$('notes').children].find(node => node.dataset.name === note.name);
+  const card = visibleNoteCard(note.name);
   if (card) {
     const next = renderNote(note, notePath.test(location.pathname));
     if (card === next) return;
@@ -785,11 +786,21 @@ function replaceCard(note) {
     observeFoldedBodies($('notes'));
   }
 }
-function appendNoteError(card, note, err) {
+function renderNoteWriteState(note, card = visibleNoteCard(note.name)) {
+  if (!card) return;
+  const operation = pendingWrites.get(note.name);
+  for (const control of card.querySelectorAll('[data-note-mutation]')) control.disabled = !!operation;
+  card.querySelector(':scope > .note-error')?.remove();
+  const err = failures.get(note.name);
+  if (!err) return;
   const box = el('div', 'note-error'), message = el('p', 'error');
   message.setAttribute('role', 'alert'); showError(message, err); box.append(message);
-  if (pendingWrites.has(note.name)) box.append(button(l("重试原提交"), 'ghost', () => performWrite(note)));
-  box.append(button(l("刷新笔记"), 'ghost', () => refreshNote(note))); card.append(box);
+  if (operation) box.append(button(l("重试原提交"), 'ghost', () => performWrite(note)));
+  box.append(button(l("刷新笔记"), 'ghost', async () => {
+    if (operation?.editAttempt && !(await leaveGuard.confirm(true))) return;
+    if (card.isConnected) await refreshNote(note);
+  }));
+  card.append(box);
 }
 async function publishNoteWrite(note, updated) {
   const { name } = note;
@@ -801,8 +812,7 @@ async function publishNoteWrite(note, updated) {
   if (updated) {
     replaceCard(updated);
     if (editor && document.activeElement === document.body) {
-      [...$('notes').children].find(card => card.dataset.name === name)
-        ?.querySelector('.more, .note-actions button')?.focus({ preventScroll: true });
+      visibleNoteCard(name)?.querySelector('.more, .note-actions button')?.focus({ preventScroll: true });
     }
   }
   sidebarChanged(note, updated);
@@ -868,7 +878,9 @@ async function performWrite(note) {
   const currentEditor = () => editors.get(note.name);
   const editor = currentEditor();
   if (editor) editor.update();
+  else if (operation.editAttempt) renderNoteWriteState(note);
   else replaceCard(note);
+  leaveGuard.update();
   try {
     const updated = await sessionRequest(`/notes/${noteID(note.name)}`, {
       method: operation.method, body: operation.body, headers: operation.key ? { 'Idempotency-Key': operation.key } : {},
@@ -902,8 +914,15 @@ async function performWrite(note) {
     }
     if (editor) {
       editor.update(); editor.showFailure(err);
-    } else replaceCard(note);
-  } finally { if (generation === epoch) { operation.busy = false; currentEditor()?.update(); } }
+    } else if (operation.editAttempt) renderNoteWriteState(note);
+    else replaceCard(note);
+  } finally {
+    if (generation === epoch) {
+      operation.busy = false;
+      currentEditor()?.update();
+      leaveGuard.update();
+    }
+  }
 }
 function selectedFiles(box, model, locked, update) {
   box.replaceChildren();
@@ -949,7 +968,7 @@ function startEdit(note) {
     try {
       if (await leaveGuard.confirm(context.hasChanges()) && modal) {
         context.discard();
-        if (pendingWrites.has(note.name)) replaceCard(note);
+        renderNoteWriteState(note);
       }
     } finally { closing = false; }
   }

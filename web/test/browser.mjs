@@ -1595,7 +1595,7 @@ test('a sidebar 401 interrupts an in-flight edit without losing its retry or lea
   assert.deepEqual(errors, []);
 });
 
-test('leaving an in-flight edit before timeout keeps the original submission on the note card', async t => {
+test('leaving an in-flight edit preserves refreshed content and protects the original submission until confirmation', async t => {
   const { page, state, errors, url } = await fixture(t);
   await page.clock.install();
   await page.goto(url); await login(page);
@@ -1603,12 +1603,15 @@ test('leaving an in-flight edit before timeout keeps the original submission on 
   await card.locator('.note-colophon .dlink').click();
   const endpoint = '**/api/app/v1/notes/n00';
   const captured = Promise.withResolvers(), release = Promise.withResolvers();
-  t.after(() => release.resolve());
+  const retryCaptured = Promise.withResolvers(), releaseRetry = Promise.withResolvers();
+  t.after(() => { release.resolve(); releaseRetry.resolve(); });
+  let writes = 0;
   await page.route(endpoint, async route => {
     if (route.request().method() !== 'PATCH') { await route.continue(); return; }
+    const first = ++writes === 1;
     const response = await route.fetch();
-    captured.resolve();
-    await release.promise;
+    (first ? captured : retryCaptured).resolve();
+    await (first ? release : releaseRetry).promise;
     await route.fulfill({ response }).catch(() => {});
   });
   await card.getByRole('button', { name: '编辑', exact: true }).click();
@@ -1620,16 +1623,55 @@ test('leaving an in-flight edit before timeout keeps the original submission on 
   await page.getByRole('button', { name: '放弃修改' }).click();
   await page.waitForURL(`${url}/`);
   await editor.waitFor({ state: 'detached' });
+  const savedContent = card.locator('.note-content', { hasText: '返回后重试原稿' });
+  await savedContent.waitFor();
+  const refreshedCard = await card.elementHandle();
   await page.clock.fastForward(65_001);
   await card.getByText('请求超时，保存结果可能尚未确认。').waitFor();
+  assert.ok(await refreshedCard.evaluate(node => node.isConnected));
+  assert.equal(await savedContent.innerText(), '返回后重试原稿');
   release.resolve();
-  await page.unroute(endpoint);
   await card.getByRole('button', { name: '重试原提交' }).click();
-  await card.locator('.note-content', { hasText: '返回后重试原稿' }).waitFor();
+  await retryCaptured.promise;
+  assert.ok(await refreshedCard.evaluate(node => node.isConnected));
+  const rejected = page.waitForEvent('dialog', { timeout: 5_000 }).then(dialog => {
+    assert.equal(dialog.type(), 'beforeunload');
+    return dialog.dismiss();
+  });
+  await Promise.all([rejected, page.reload({ timeout: 5_000 }).catch(() => {})]);
+  assert.ok(await refreshedCard.evaluate(node => node.isConnected));
+  releaseRetry.resolve();
+  await page.locator('#sync-status').waitFor({ state: 'hidden' });
   const patches = state.requests.filter(item => item.path === '/notes/n00' && item.method === 'PATCH');
   assert.equal(patches.length, 2);
   assert.equal(patches[0].headers['idempotency-key'], patches[1].headers['idempotency-key']);
   assert.deepEqual(patches[0].body, patches[1].body);
+  assert.ok((await page.reload({ timeout: 5_000 })).ok());
+  assert.deepEqual(errors, []);
+});
+
+test('refreshing a note card requires confirmation to abandon the pending edit', async t => {
+  const { page, state, errors, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  await menu(page, 'n00', '编辑');
+  const editor = page.locator('form.editor');
+  state.unknownPatch = true;
+  await editor.locator('textarea').fill('待确认的正文');
+  await editor.locator('textarea').press('Control+Enter');
+  await editor.getByText('保存结果尚未确认。').waitFor();
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await editor.waitFor({ state: 'detached' });
+  const card = page.locator('[data-name="memos/n00"]');
+  const refresh = card.getByRole('button', { name: '刷新笔记' });
+  await refresh.click();
+  await page.getByRole('button', { name: '继续编辑' }).click();
+  assert.equal(await card.getByRole('button', { name: '重试原提交' }).isEnabled(), true);
+  await refresh.click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await card.locator('.note-error').waitFor({ state: 'detached' });
+  await card.locator('.note-content', { hasText: '待确认的正文' }).waitFor();
+  assert.ok((await page.reload({ timeout: 5_000 })).ok());
   assert.deepEqual(errors, []);
 });
 
