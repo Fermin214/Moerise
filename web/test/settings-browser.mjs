@@ -569,6 +569,57 @@ test('settings use private credential fields and report connection checks where 
   assert.deepEqual(state.patches.at(-1).secrets, { webhook_app_secret: { action: 'clear' } });
 });
 
+test('Embedding connection results belong to the saved settings version', async t => {
+  const { page, state, url } = await fixture(t);
+  Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
+  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  const editor = dialog(page);
+  const target = '/models/embedding/check';
+  const check = editor.getByRole('button', { name: '检查 Embedding 连接' });
+  const feedback = editor.locator('.settings-connection-check').getByRole('status');
+  const reload = editor.getByRole('button', { name: '重新加载设置' });
+  async function reloadUpdatedSettings() {
+    state.value.settings.embedding.model = `model-${++state.value.version}`;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await reload.click();
+    await reload.waitFor({ state: 'hidden' });
+    assert.equal(await settingsField(page, 'embedding.model').inputValue(), state.value.settings.embedding.model);
+    assert.equal(await feedback.textContent(), '');
+    assert.equal(await check.isEnabled(), true);
+  }
+  await check.click();
+  await feedback.getByText('连接正常（17 ms）').waitFor();
+  await reloadUpdatedSettings();
+
+  for (const code of [null, 'EMBEDDING_AUTH']) {
+    const { promise: hold, resolve: release } = Promise.withResolvers();
+    const { promise: arrived, resolve: captured, reject: captureFailed } = Promise.withResolvers();
+    state.checkFail = code;
+    await page.route(`**${target}`, async route => {
+      try {
+        const response = await route.fetch();
+        captured();
+        await hold;
+        await route.fulfill({ response });
+      } catch (error) { captureFailed(error); }
+    }, { times: 1 });
+    const completed = page.waitForResponse(response => response.url().endsWith(target));
+    try {
+      await check.click();
+      await arrived;
+      await reloadUpdatedSettings();
+    } finally { release(); }
+    assert.equal((await completed).status(), code ? 503 : 200);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await feedback.textContent(), '');
+    assert.equal(await check.isEnabled(), true);
+  }
+  state.checkFail = null;
+  await check.click();
+  await feedback.getByText('连接正常（17 ms）').waitFor();
+  assert.deepEqual(state.checks.map(request => request.version), [1, 2, 3, 4]);
+});
+
 test('settings conflicts preserve secrets across reload and require confirmation to discard the dialog', async t => {
   const { page, state, url } = await fixture(t);
   await login(page, url); await tab(page, 'review'); await edit(page, 'QQ 私聊');
@@ -831,6 +882,39 @@ test('reloading settings after an Embedding origin change requires explicit conf
   assert.equal(state.checks.length, checksBefore + 1);
   assert.deepEqual(state.checks.at(-1).settings, { embedding: { model: 'draft-model' } });
   assert.deepEqual(state.patches.at(-1).secrets, { embedding_api_key: { action: 'replace', value: 'draft-credential' } });
+});
+
+test('editing the Embedding origin requires confirmation before sending a replacement key', async t => {
+  const { page, state, url } = await fixture(t);
+  Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://first.example/v1' });
+  state.value.secrets.embedding_api_key.configured = true;
+  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  const editor = dialog(page);
+  const baseURL = 'https://second.example:8443/v2';
+  await settingsField(page, 'embedding.base_url').fill(baseURL);
+  await credential(page, 'Embedding API Key').fill('replacement-key');
+  const confirm = editor.getByRole('button', { name: '确认向 https://second.example:8443 发送密钥' });
+  await save(page);
+  await editor.getByRole('alert').filter({ hasText: '请确认密钥的发送地址' }).waitFor();
+  assert.deepEqual(state.checks, []);
+  assert.deepEqual(state.patches, []);
+
+  const { promise: hold, resolve: release } = Promise.withResolvers();
+  state.holdCheck = hold;
+  const probing = page.waitForRequest('**/models/embedding/check');
+  const expected = { version: 1, settings: { embedding: { base_url: baseURL } },
+    secrets: { embedding_api_key: { action: 'replace', value: 'replacement-key' } } };
+  try {
+    await confirm.click();
+    await save(page);
+    assert.deepEqual((await probing).postDataJSON(), expected);
+    assert.deepEqual(state.patches, []);
+  } finally {
+    release();
+    state.holdCheck = null;
+  }
+  await editor.waitFor({ state: 'hidden' });
+  assert.deepEqual(state.patches, [expected]);
 });
 
 test('request timeout leaves settings reload, candidate checks and PATCH retries usable', async t => {

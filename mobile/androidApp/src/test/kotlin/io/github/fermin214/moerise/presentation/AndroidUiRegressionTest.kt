@@ -1436,7 +1436,26 @@ class AndroidUiRegressionTest {
             assertEquals(SecretEdit("clear"), mobile.settings.state.value.secrets["webhook_app_secret"])
             clearWebhookKey.performClick()
             webhookKey.assertIsNotEnabled()
-            compose.onNodeWithText("Close").performClick()
+            val dialogWindow = compose.onNodeWithTag("settings_editor_window", useUnmergedTree = true)
+            val panel = compose.onNodeWithTag("settings_editor_panel", useUnmergedTree = true)
+            val discard = compose.onNodeWithText("Discard unsaved changes?")
+            panel.performTouchInput { click(Offset(8f, center.y)) }
+            panel.assertIsDisplayed()
+            dialogWindow.performTouchInput { click(Offset(8f, center.y)) }
+            panel.assertDoesNotExist()
+            discard.assertDoesNotExist()
+
+            compose.onNodeWithText("Review rules", useUnmergedTree = true).performScrollTo().performTouchInput { click(center) }
+            val count = compose.onNodeWithTag("settings_review_count")
+            count.performTextReplacement("6")
+            dialogWindow.performTouchInput { click(Offset(8f, center.y)) }
+            discard.assertIsDisplayed()
+            compose.onNodeWithText("Keep editing").performClick()
+            count.assertTextContains("6")
+            dialogWindow.performTouchInput { click(Offset(8f, center.y)) }
+            compose.onNodeWithText("Discard changes").performClick()
+            panel.assertDoesNotExist()
+            assertEquals("5", mobile.settings.state.value.values["review.count"])
         } finally {
             try {
                 try { compose.runOnUiThread { job.cancel(); session.close() } }

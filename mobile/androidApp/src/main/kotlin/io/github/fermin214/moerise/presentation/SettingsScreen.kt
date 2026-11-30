@@ -1,6 +1,7 @@
 package io.github.fermin214.moerise.presentation
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -198,8 +200,11 @@ fun SettingsScreen(
             else -> false
         }
         Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Surface(Modifier.widthIn(max = 560.dp).fillMaxWidth().platformTestTags(),
+            val dismiss by rememberUpdatedState(::close)
+            Box(Modifier.fillMaxSize().testTag("settings_editor_window"), contentAlignment = Alignment.Center) {
+                Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { dismiss() } })
+                Surface(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth()
+                    .platformTestTags().testTag("settings_editor_panel"),
                     shape = RoundedCornerShape(14.dp), color = MoeriseColors.SheetSurface) {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Text(title, style = MaterialTheme.typography.titleLarge, color = MoeriseColors.Ink)

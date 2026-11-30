@@ -561,15 +561,15 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         instruction.closest('.paper-field').hidden = generic;
       };
       protocol.addEventListener('change', update); onRebase.push(update); update();
-      let checking = false, checkRevision = 0;
+      let checking = false, checkRevision = 0, checkVersion = snapshot.version;
       const connection = el('div', 'settings-connection-check'), result = el('p', 'sub');
       result.setAttribute('role', 'status');
       const check = button(l("检查 Embedding 连接"), 'ghost settings-text-action', async () => {
         if (check.disabled || connection.hidden) return;
         const ticket = snapshot.version, stamp = ++checkRevision;
         checking = true; check.disabled = true;
-        result.classList.remove('error'); setText(result, '');
-        const active = () => !dialogRequests.signal.aborted && stamp === checkRevision;
+        result.classList.remove('error'); result.replaceChildren();
+        const active = () => !dialogRequests.signal.aborted && stamp === checkRevision && ticket === snapshot.version;
         try {
           const data = await requestWhile(dialogRequests, '/models/embedding/check', { method: 'POST', body: { version: ticket } });
           if (!active()) return;
@@ -579,18 +579,26 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         } catch (err) {
           if (!active()) return;
           if (err.code === 'SETTINGS_CONFLICT') markConflict();
-          result.classList.add('error'); failure(result, err);
+          else { result.classList.add('error'); failure(result, err); }
         } finally {
-          checking = false;
-          check.disabled = conflict;
+          if (active()) {
+            checking = false;
+            check.disabled = false;
+          }
         }
       });
       connection.append(check, result);
       container.append(connection, advanced);
       function updateCheck(dirty) {
         connection.hidden = !snapshot.settings.embedding.enabled || dirty;
+        if (connection.hidden || conflict || checkVersion !== snapshot.version) {
+          checkVersion = snapshot.version;
+          checkRevision++;
+          checking = false;
+          result.classList.remove('error');
+          result.replaceChildren();
+        }
         check.disabled = checking || conflict;
-        if (connection.hidden) { checkRevision++; setText(result, ''); }
       }
       return {
         update: updateCheck,
