@@ -98,10 +98,6 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         restoreDraft(key, note)
     }
 
-    internal suspend fun restoreHomeUnlessLoggingOut(key: String): RestoredDraft? = transaction {
-        if (hasPendingLogout(key)) null else restoreDraft(key, null)
-    }
-
     private suspend fun restoreDraft(key: String, note: Note?): RestoredDraft {
         recoverOnce(key)
         val slot = note?.name ?: "home"

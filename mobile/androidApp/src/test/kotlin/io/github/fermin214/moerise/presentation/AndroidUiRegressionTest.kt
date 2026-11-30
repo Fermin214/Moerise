@@ -34,6 +34,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -716,8 +717,12 @@ class AndroidUiRegressionTest {
             "channel":{"kind":"none","app_id":"","user_open_id":"","destination":"","qq_app_id":"",
             "feishu_mode":"websocket","webhook_images":false,"webhook_app_id":""}},"secrets":{}}"""
         val advance = java.util.concurrent.atomic.AtomicBoolean()
+        val freshTurnArrived = CountDownLatch(1)
+        val releaseFreshTurn = CountDownLatch(1)
+        val fourthRequests = java.util.concurrent.atomic.AtomicInteger()
         val syncedNotes = listOf(recent, recent.copy(name = "memos/synced", content = "Synced while the walk was open"))
         val third = recent.copy(name = "memos/third", content = "Third walk note")
+        val fourth = recent.copy(name = "memos/fourth", content = "Fourth prefetched walk note")
         val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
@@ -738,7 +743,17 @@ class AndroidUiRegressionTest {
                         } else {
                             val path = (CoreJson.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject)["path"]
                             val visited = (path as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content }
-                            MockResponse().setBody(CoreJson.encodeToString(WalkResult("continue", WalkHit(third), visited + third.name, false, emptyList())))
+                            val target = when (visited.lastOrNull()) {
+                                fourth.name -> null
+                                third.name -> fourth.also { fourthRequests.incrementAndGet() }
+                                else -> {
+                                    freshTurnArrived.countDown()
+                                    check(releaseFreshTurn.await(10, TimeUnit.SECONDS))
+                                    third
+                                }
+                            }
+                            MockResponse().setBody(CoreJson.encodeToString(WalkResult("continue", target?.let(::WalkHit),
+                                visited + listOfNotNull(target?.name), target == null, emptyList())))
                         }
                     }
                     "/api/app/v1/sync/notes" -> if (syncAvailable.get()) {
@@ -775,6 +790,7 @@ class AndroidUiRegressionTest {
             assertEquals(1, initialWalkRequests.get())
             assertEquals(listOf("user" to 1), walkRows().map { it.source to it.count })
             val reading = compose.onNodeWithTag("reading_page")
+            val cover = compose.onNodeWithTag("reading_cover", useUnmergedTree = true)
             val openingLine = compose.onNodeWithText("Walk opening paragraph 1").assertIsDisplayed()
             val openingTop = openingLine.fetchSemanticsNode().positionInRoot.y
             reading.performTouchInput { click(Offset(center.x, height * .25f)) }
@@ -833,9 +849,62 @@ class AndroidUiRegressionTest {
             assertEquals(shortTop, shortNote.fetchSemanticsNode().positionInRoot.y)
             reading.performTouchInput { click(center) }
             advance.set(true)
-            reading.performTouchInput { click(Offset(width - 2f, 2f)) }
-            waitForMainCondition("a successful turn advances the cursor") { mobile.walk.state.value.cursor == 2 }
+            reading.performTouchInput {
+                down(Offset(width * .85f, center.y))
+                moveTo(Offset(width * .30f, center.y), delayMillis = 180)
+            }
+            cover.assertDoesNotExist()
+            assertEquals(shortTop, shortNote.fetchSemanticsNode().positionInRoot.y)
+            reading.performTouchInput { up() }
+            waitForMainCondition("the next walk request awaits the response") { freshTurnArrived.count == 0L && mobile.walk.state.value.loading }
+            cover.assertDoesNotExist()
+            shortNote.assertIsDisplayed()
+            compose.mainClock.autoAdvance = false
+            try {
+                releaseFreshTurn.countDown()
+                waitForMainCondition("the delayed turn provides the next page") { mobile.walk.state.value.cursor == 2 }
+                compose.mainClock.advanceTimeBy(96)
+                cover.assertExists()
+                compose.mainClock.advanceTimeBy(320)
+            } finally { compose.mainClock.autoAdvance = true }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("immersive_hint").fetchSemanticsNodes().isEmpty() }
+            waitForMainCondition("the following note is available for a drag") { mobile.walk.adjacent(1)?.item?.note == fourth }
+            reading.performTouchInput {
+                down(Offset(width * .80f, center.y))
+                moveTo(Offset(width * .65f, center.y), delayMillis = 180)
+            }
+            assertTrue(cover.fetchSemanticsNode().boundsInRoot.width < reading.fetchSemanticsNode().boundsInRoot.width)
+            assertEquals(2, mobile.walk.state.value.cursor)
+            reading.performTouchInput { advanceEventTime(150); up() }
+            cover.assertDoesNotExist()
+            assertEquals(2, mobile.walk.state.value.cursor)
+            reading.performTouchInput {
+                down(Offset(width * .80f, center.y))
+                moveTo(Offset(width * .30f, center.y), delayMillis = 180)
+            }
+            cover.assertExists()
+            assertEquals(2, mobile.walk.state.value.cursor)
+            reading.performTouchInput { up() }
+            compose.onNodeWithText(fourth.content).assertIsDisplayed()
+            assertEquals(1, fourthRequests.get())
+            reading.performTouchInput { click(Offset(width * .15f, height * .25f)) }
+            waitForMainCondition("left tap covers the fourth step with the third") { mobile.walk.state.value.cursor == 2 }
+            reading.performTouchInput { click(center) }
+            val nextWalk = compose.onNodeWithTag("walk_next").assertIsDisplayed()
+            compose.mainClock.autoAdvance = false
+            try {
+                val bounds = nextWalk.getUnclippedBoundsInRoot()
+                nextWalk.performClick()
+                compose.mainClock.advanceTimeBy(96)
+                cover.assertExists()
+                assertEquals(bounds, nextWalk.getUnclippedBoundsInRoot())
+                assertEquals(2, mobile.walk.state.value.cursor)
+                compose.mainClock.advanceTimeBy(320)
+            } finally { compose.mainClock.autoAdvance = true }
+            waitForMainCondition("continue advances to the saved fourth step") { mobile.walk.state.value.cursor == 3 }
+            reading.performTouchInput { click(center) }
+            reading.performTouchInput { click(Offset(width * .15f, height * .25f)) }
+            waitForMainCondition("left tap restores the third step") { mobile.walk.state.value.cursor == 2 }
             reading.performTouchInput { click(center) }
             compose.onNodeWithTag("open_menu").performClick()
             compose.onNodeWithTag("nav_review").performScrollTo().performClick()
@@ -867,8 +936,80 @@ class AndroidUiRegressionTest {
             reading.performTouchInput { click(Offset(width * .85f, height * .25f)) }
             waitForMainCondition("right tap replays the next step") { mobile.walk.state.value.cursor == 2 }
             compose.runOnIdle { host.get().onBackPressedDispatcher.onBackPressed() }
+            reading.assertDoesNotExist()
+            compose.onNodeWithTag("compose_capsule").assertIsDisplayed()
             compose.onNodeWithTag("open_menu").performClick()
             compose.onNodeWithTag("nav_review").performScrollTo().performClick()
+            val reviewButton = compose.onNodeWithTag("review_next").assertIsDisplayed()
+            val reviewBounds = reading.fetchSemanticsNode().boundsInWindow
+            val firstFrame = activityBitmap()
+            try {
+                reading.performTouchInput {
+                    down(Offset(width * .80f, center.y))
+                    moveTo(Offset(width * .66f, center.y), delayMillis = 180)
+                }
+                val firstEdge = cover.fetchSemanticsNode().boundsInWindow.right
+                assertTrue(firstEdge < reviewBounds.right)
+                reading.performTouchInput { moveBy(Offset(-16f, 0f), delayMillis = 120) }
+                val movingEdge = cover.fetchSemanticsNode().boundsInWindow.right
+                assertEquals(16f, firstEdge - movingEdge, absoluteTolerance = 1f)
+                assertEquals(0, mobile.review.state.value.position)
+                val moving = activityBitmap()
+                try {
+                    val translation = kotlin.math.round(reviewBounds.right - movingEdge).toInt()
+                    val row = paragraph.fetchSemanticsNode().boundsInWindow
+                    val left = reviewBounds.left.toInt() + 20
+                    val right = movingEdge.toInt() - 20
+                    val body = row.top.toInt() - 4 until row.bottom.toInt() + 4
+                    val paper = LightMoerisePalette.ScrollPaper.toArgb()
+                    var paperSamples = 0
+                    for (column in left until right) for (line in body) {
+                        val source = column + translation
+                        if ((source - 2..source + 2).all { firstFrame.getPixel(it, line) == paper }) {
+                            assertEquals(paper, moving.getPixel(column, line), "Paper at ($column, $line)")
+                            paperSamples++
+                        }
+                    }
+                    assertTrue(paperSamples > 100)
+                    val edge = movingEdge.toInt()
+                    val shadowY = row.top.toInt() - 24
+                    assertNotEquals(paper, moving.getPixel(edge + 3, shadowY))
+                    assertEquals(paper, moving.getPixel(edge + 14, shadowY))
+                } finally { moving.recycle() }
+                reading.performTouchInput { advanceEventTime(150); up() }
+                cover.assertDoesNotExist()
+                assertEquals(0, mobile.review.state.value.position)
+            } finally { firstFrame.recycle() }
+            compose.mainClock.autoAdvance = false
+            try {
+                val bounds = reviewButton.getUnclippedBoundsInRoot()
+                reviewButton.performClick()
+                compose.mainClock.advanceTimeBy(96)
+                cover.assertExists()
+                assertEquals(bounds, reviewButton.getUnclippedBoundsInRoot())
+                assertEquals(0, mobile.review.state.value.position)
+                compose.mainClock.advanceTimeBy(320)
+            } finally { compose.mainClock.autoAdvance = true }
+            waitForMainCondition("the review button commits the second note") { mobile.review.state.value.position == 1 }
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            reading.performTouchInput { click(Offset(width * .15f, height * .25f)) }
+            waitForMainCondition("the left edge turns back to the first note") { mobile.review.state.value.position == 0 }
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            reviewButton.assertIsDisplayed()
+            reading.performTouchInput { click(Offset(width * .85f, height * .25f)) }
+            waitForMainCondition("the right edge turns to the second note in navigation mode") { mobile.review.state.value.position == 1 }
+            reviewButton.assertIsDisplayed()
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            reading.performTouchInput {
+                down(Offset(width * .25f, center.y))
+                moveTo(Offset(width * .85f, center.y), delayMillis = 180)
+            }
+            val previousCover = cover.fetchSemanticsNode().boundsInWindow
+            assertEquals(reviewBounds.left, previousCover.left, absoluteTolerance = 1f)
+            assertTrue(previousCover.width in (reviewBounds.width * .5f)..(reviewBounds.width * .65f))
+            reading.performTouchInput { up() }
+            waitForMainCondition("right drag covers the second note with the first") { mobile.review.state.value.position == 0 }
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
             reading.performTouchInput { swipe(Offset(width * .85f, center.y), Offset(width * .25f, center.y), 180) }
             compose.onNodeWithTag("immersive_progress").assertTextEquals("2 / 3").assertIsDisplayed()
             waitForMainCondition("navigation left swipe advances the review") { mobile.review.state.value.position == 1 }
@@ -878,6 +1019,11 @@ class AndroidUiRegressionTest {
             compose.onNodeWithText("Review paragraph 32").performScrollTo().assertIsDisplayed()
             date.performScrollTo().assertIsDisplayed()
             compose.onNodeWithTag("discovery_open").assertDoesNotExist()
+            reading.performTouchInput { click(Offset(center.x, height * .25f)) }
+            compose.onNodeWithTag("immersive_progress").assertIsDisplayed()
+            compose.runOnIdle { host.get().onBackPressedDispatcher.onBackPressed() }
+            reading.assertDoesNotExist()
+            compose.onNodeWithTag("compose_capsule").assertIsDisplayed()
             compose.onNodeWithTag("open_menu").performClick()
             compose.onNodeWithTag("nav_settings").performClick()
             val reload = compose.onNodeWithTag("settings_reload")
@@ -925,9 +1071,34 @@ class AndroidUiRegressionTest {
                 for (key in listOf("qq", "telegram", "feishu-app", "feishu-webhook")) compose.onNodeWithText(key, useUnmergedTree = true).assertDoesNotExist()
             }
             assertChannels(listOf("QQ private chat", "Telegram", "Feishu app bot", "Feishu group webhook"))
+            fun assertSingleUnderline(tag: String, showUnderline: Boolean = true) {
+                val field = compose.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+                val bounds = field.boundsInWindow
+                val density = field.layoutInfo.density.density
+                val window = requireNotNull(ShadowDialog.getLatestDialog().window)
+                val pixels = activityBitmap(window = window.decorView)
+                try {
+                    val sampleX = (if (showUnderline) bounds.right - 10 * density else bounds.left - 10 * density).toInt()
+                    val bottom = bounds.bottom.toInt()
+                    val paper = pixels.getPixel(sampleX, bottom + (4 * density).toInt())
+                    val start = if (showUnderline) bottom - kotlin.math.ceil(density).toInt() else bottom
+                    assertEquals(showUnderline, (start until bottom).any { pixels.getPixel(sampleX, it) != paper })
+                    assertTrue((bottom until bottom + (12 * density).toInt()).all { pixels.getPixel(sampleX, it) == paper })
+                } finally { pixels.recycle() }
+            }
+            compose.onNodeWithText("Review rules", useUnmergedTree = true).performScrollTo().performTouchInput { click(center) }
+            for (tag in listOf("settings_review_count", "settings_review_min_age_hours", "settings_review_recent_days"))
+                assertSingleUnderline(tag)
+            assertSingleUnderline("settings_review_include_archived", showUnderline = false)
+            compose.onNodeWithText("Close").performClick()
+            compose.onNodeWithText("QQ private chat", useUnmergedTree = true).performScrollTo().performTouchInput { click(center) }
+            assertSingleUnderline("settings_channel_qq_app_id")
+            assertSingleUnderline("settings_secret_qq_app_secret_value")
+            compose.onNodeWithText("Close").performClick()
             compose.runOnIdle { session.language(UiLanguage.CHINESE) }
             assertChannels(listOf("QQ 私聊", "Telegram", "飞书应用机器人", "飞书群 Webhook"))
         } finally {
+            releaseFreshTurn.countDown()
             releaseShortRetry.countDown()
             try {
                 try { compose.runOnUiThread { job.cancel(); session.close() } }
@@ -1455,6 +1626,8 @@ class AndroidUiRegressionTest {
         val note = Note("instance", "memos/restored", "Restored draft", "NORMAL", "hash")
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        val readingEditor = CompletableDeferred<Unit>()
+        val releaseEditor = CompletableDeferred<Unit>()
         runBlocking {
             secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
             database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
@@ -1462,24 +1635,41 @@ class AndroidUiRegressionTest {
             val draft = repository.restore(account, note).draft
             repository.putFeature(account, ACTIVE_NOTE_EDITOR, """{"kind":"edit","draft_id":"${draft.id}","key":"${note.name}"}""")
         }
-        val session = SessionController(secrets, true, scope)
+        val session = SessionController(secrets, true, scope, removalRepository = { repository })
         try {
+            var firstScreen = 0
             var reported = 0
-            val mobile = MobileController(session, { repository }, scope, initialForeground = true)
-            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) { reported++ } } }
+            val mobile = MobileController(session, {
+                readingEditor.complete(Unit)
+                releaseEditor.await()
+                repository
+            }, scope, initialForeground = false)
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile, { firstScreen++ }) { reported++ } } }
             val editorTag = "note_editor_${note.name}"
+            val capsule = compose.onNodeWithTag("compose_capsule")
+            waitForMainCondition("the cached home draws during editor restoration") {
+                readingEditor.isCompleted && mobile.localScreen.value == account && firstScreen == 1
+            }
+            compose.onNodeWithText(note.content).assertIsDisplayed()
+            capsule.assertIsDisplayed().assertIsNotEnabled()
+            compose.onNodeWithTag(editorTag).assertDoesNotExist()
+            compose.runOnIdle { assertNull(mobile.restoredEditors.value); assertEquals(0, reported) }
+            val dockBounds = capsule.getUnclippedBoundsInRoot()
+            releaseEditor.complete(Unit)
             compose.waitUntil(10_000) { compose.onAllNodesWithTag(editorTag).fetchSemanticsNodes().size == 1 }
             waitForMainCondition("cached timeline loads behind the restored editor") {
                 mobile.timeline.state.value.notes.any { it.name == note.name }
             }
             compose.waitForIdle()
-            compose.onNodeWithTag("compose_capsule").assertIsNotEnabled()
+            capsule.assertIsNotEnabled()
             compose.runOnIdle { assertEquals(0, reported) }
             compose.onNodeWithTag("cancel_note_${note.name}").performClick()
             waitForMainCondition("the capsule is reported after the restored editor closes") { reported == 1 }
-            compose.onNodeWithTag("compose_capsule").assertIsEnabled()
+            capsule.assertIsEnabled()
+            assertEquals(dockBounds, capsule.getUnclippedBoundsInRoot())
             compose.onNodeWithTag(editorTag).assertDoesNotExist()
         } finally {
+            releaseEditor.complete(Unit)
             compose.runOnUiThread { session.close(); job.cancel() }
             database.close()
             folder.deleteRecursively()

@@ -44,9 +44,15 @@ class AndroidSecretStore(context: Context) : SecretStore {
         return AtomicFile(File(directory, digest))
     }
 
+    private fun AtomicFile.hasCommittedValue() = baseFile.exists() || File("${baseFile.path}.bak").exists()
+
+    override suspend fun contains(key: String): Boolean = lock.withLock { withContext(Dispatchers.IO) {
+        file(key).hasCommittedValue()
+    } }
+
     override suspend fun read(key: String): String? = lock.withLock { withContext(Dispatchers.IO) {
         val file = file(key)
-        if (!file.baseFile.exists()) return@withContext null
+        if (!file.hasCommittedValue()) return@withContext null
         try {
             val bytes = file.openRead().use { it.readBytes() }
             require(bytes.size >= 29 && bytes[0] == 1.toByte())

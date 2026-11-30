@@ -4,6 +4,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import android.content.Context
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.test.core.app.ApplicationProvider
 import java.nio.file.Files
@@ -35,6 +36,13 @@ import okhttp3.mockwebserver.RecordedRequest
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
 class LocalDraftRecoveryTest {
+    @BeforeTest
+    @AfterTest
+    fun resetSelectedProfile() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(context.getSharedPreferences("session-profile", Context.MODE_PRIVATE).edit().clear().commit())
+    }
+
     private val sessionIdentity = """{"instance_id":"instance","user":{"name":"users/owner","display_name":"Owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}"""
 
     private fun unauthorizedResponse() =
@@ -50,6 +58,7 @@ class LocalDraftRecoveryTest {
         val folder = Files.createTempDirectory("moerise-cold-relogin-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
+        val profileStore = AndroidConnectionProfileStore(ApplicationProvider.getApplicationContext())
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val allow401 = CountDownLatch(1)
         val readStarted = CompletableDeferred<Unit>()
@@ -80,7 +89,7 @@ class LocalDraftRecoveryTest {
         val note = Note("instance", "memos/one", "重登后保留笔记", "NORMAL", "hash")
         repo.recordLocalNote(account, note)
         db.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
-        val session = SessionController(selectedConnection(origin), true, scope, clearProtectedDownloads = {
+        val session = SessionController(selectedConnection(origin), true, scope, profileStore = profileStore, clearProtectedDownloads = {
             cleanupStarted.complete(Unit); allowCleanup.await()
         })
         try {
@@ -96,8 +105,9 @@ class LocalDraftRecoveryTest {
             withTimeout(10_000) { mobile.localScreen.first { it == account } }
             assertEquals(account, session.state.value.profile?.accountKey)
             assertFalse(session.state.value.needsLogin)
-            assertEquals(draft.content, mobile.editor.state.value.draft?.content)
             assertEquals(listOf(note), mobile.timeline.state.value.notes)
+            withTimeout(10_000) { mobile.restoredEditors.first { it == account } }
+            assertEquals(draft.content, mobile.editor.state.value.draft?.content)
         } finally {
             allow401.countDown(); allowReads.complete(Unit); allowCleanup.complete(Unit)
             scope.coroutineContext[Job]!!.cancelAndJoin()
@@ -244,10 +254,11 @@ class LocalDraftRecoveryTest {
         val key = "$origin\u0000instance\u0000users/owner"
         val secrets = MemorySecrets()
         secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, key, "instance", "users/owner", "Owner", "UTC")))
+        val profileStore = AndroidConnectionProfileStore(context)
         val firstScope = CoroutineScope(coroutineContext + SupervisorJob())
         val coldScope = CoroutineScope(coroutineContext + SupervisorJob())
         val cleanupStarted = CompletableDeferred<Unit>()
-        val first = SessionController(secrets, true, firstScope, clearProtectedDownloads = {
+        val first = SessionController(secrets, true, firstScope, profileStore = profileStore, clearProtectedDownloads = {
             cleanupStarted.complete(Unit)
             awaitCancellation()
         })
@@ -269,7 +280,7 @@ class LocalDraftRecoveryTest {
             val resumedCleanup = CompletableDeferred<Unit>()
             val finishCleanup = CompletableDeferred<Unit>()
             var requests = 0
-            val cold = SessionController(secrets, true, coldScope, clearProtectedDownloads = {
+            val cold = SessionController(secrets, true, coldScope, profileStore = AndroidConnectionProfileStore(context), clearProtectedDownloads = {
                 resumedCleanup.complete(Unit)
                 finishCleanup.await()
                 clearAttachmentCache(context)
@@ -312,7 +323,9 @@ class LocalDraftRecoveryTest {
             var db = testDatabase(path)
             val scope = CoroutineScope(coroutineContext + SupervisorJob())
             var session: SessionController? = null
+            val profiles = AndroidConnectionProfileStore(context)
             try {
+                assertTrue(context.getSharedPreferences("session-profile", Context.MODE_PRIVATE).edit().clear().commit())
                 val repo = NoteRepository(db, files)
                 val staged = if (withAttachment) listOf(files.stage("draft.txt", "text/plain", byteArrayOf(1))) else emptyList()
                 repo.persist(DraftEntity("draft", key, "待清理", 1, attachmentsJson = CoreJson.encodeToString(AttachmentEdits(staged))))
@@ -344,7 +357,7 @@ class LocalDraftRecoveryTest {
                 val reopened = NoteRepository(db, files)
                 var requests = 0
                 var failDownloadCleanup = withAttachment
-                val restored = SessionController(secrets, true, scope, removalRepository = { reopened }, clearProtectedDownloads = {
+                val restored = SessionController(secrets, true, scope, removalRepository = { reopened }, profileStore = profiles, clearProtectedDownloads = {
                     if (failDownloadCleanup) throw java.io.IOException("cache unavailable")
                     clearAttachmentCache(context)
                 }, onNetworkRequest = { requests++ })
@@ -363,6 +376,7 @@ class LocalDraftRecoveryTest {
                 assertNull(restored.state.value.profile)
                 assertEquals(0, requests)
                 assertNull(secrets.read("selected-profile"))
+                assertNull(profiles.read())
                 assertTrue(SessionCookies(origin, secrets).get(pendingUrl).isEmpty())
                 assertEquals("keep", SessionCookies(otherOrigin, secrets).get(otherUrl).single().value)
                 assertFalse(cache.exists())

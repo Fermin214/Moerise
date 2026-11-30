@@ -31,9 +31,10 @@ class SessionController(
     private val themeStore: UiThemeStore = MemoryUiThemeStore(),
     private val onThemeChange: (UiTheme) -> Unit = {},
     private val languageStore: UiLanguageStore = MemoryUiLanguageStore(),
+    profileStore: AndroidConnectionProfileStore? = null,
     private val onNetworkRequest: () -> Unit = {},
 ) : AutoCloseable {
-    private val repository = ConnectionRepository(secrets)
+    private val repository = ConnectionRepository(secrets, profileStore)
     private val mutableState = MutableStateFlow(SessionUiState())
     val state = mutableState.asStateFlow()
     private val mutablePreferencesError = MutableStateFlow<String?>(null)
@@ -59,7 +60,7 @@ class SessionController(
     @Volatile private var generation = 0L
     private var settingsRevision = 0L
     private var operation: Job? = null
-    private var preloadedHome: Pair<String, Pair<RestoredDraft?, LocalTimelinePage?>>? = null
+    private var preloadedHome: Pair<String, LocalTimelinePage>? = null
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
     var core: CoreClient? = null
         private set
@@ -161,7 +162,7 @@ class SessionController(
 
     private suspend fun awaitInvalidation(account: String) {
         val task = invalidationLock.withLock {
-            if (secrets.read(pendingInvalidation(account)) == null) null else cleanupTaskLocked(account)
+            if (secrets.contains(pendingInvalidation(account))) cleanupTaskLocked(account) else null
         }
         task?.await()?.getOrThrow()
     }
@@ -188,7 +189,7 @@ class SessionController(
         }
     }
 
-    internal fun takePreloadedHome(account: String): Pair<RestoredDraft?, LocalTimelinePage?>? =
+    internal fun takePreloadedHome(account: String): LocalTimelinePage? =
         preloadedHome?.takeIf { it.first == account }?.second.also { preloadedHome = null }
 
     private suspend fun restoreSelection(preload: Boolean = false): ConnectionProfile? = coroutineScope {
@@ -197,15 +198,14 @@ class SessionController(
         try {
             val downloads = async { awaitInvalidation(key) }
             val notes = removalRepository?.invoke()
-            val draft = if (preload && notes != null) async(Dispatchers.IO) { readStartup { notes.restoreHomeUnlessLoggingOut(key) } } else null
             val page = if (preload && notes != null) async(Dispatchers.IO) { readStartup { notes.firstLocalTimelinePage(key) } } else null
             val pendingLogout = notes?.hasPendingLogout(key) == true
             downloads.await()
             if (!pendingLogout) {
-                if (preload) preloadedHome = key to (draft?.await() to page?.await())
+                preloadedHome = page?.await()?.let { key to it }
                 return@coroutineScope profile
             }
-            draft?.cancelAndJoin(); page?.cancelAndJoin()
+            page?.cancelAndJoin()
             clearProtectedDownloads()
             SessionCookies(profile.origin, secrets).clear()
             repository.clear()

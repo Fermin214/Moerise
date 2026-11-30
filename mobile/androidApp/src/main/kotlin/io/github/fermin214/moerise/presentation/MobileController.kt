@@ -294,18 +294,19 @@ class MobileController(
                 closeEditors()
                 if (switched) clearDownloadsAfterSessionChange()
                 if (key == null) restoreEditors(null)
-                else if (accountVisible(key)) coroutineScope {
+                else if (accountVisible(key)) {
                     cacheCleanup?.join()
-                    if (!accountVisible(key)) return@coroutineScope
-                    val (draft, page) = session.takePreloadedHome(key) ?: (null to null)
-                    val editorReady = async { restoreEditors(key, draft) }
+                    if (!accountVisible(key)) return@collectLatest
+                    val page = session.takePreloadedHome(key)
                     try { timeline.acceptStartup(key, page ?: withContext(Dispatchers.IO) { repository().firstLocalTimelinePage(key) }) }
                     catch (error: Exception) {
                         if (error is CancellationException) throw error
                         timeline.startupFailure(key)
                     }
-                    editorReady.await()
-                    if (accountVisible(key)) mutableLocalScreen.value = key
+                    if (accountVisible(key)) {
+                        mutableLocalScreen.value = key
+                        restoreEditors(key)
+                    }
                 }
             }
         }
@@ -626,13 +627,12 @@ class MobileController(
         }.toString())
     }
 
-    private suspend fun restoreEditors(account: String?, preloaded: RestoredDraft? = null) = registryLock.withLock {
+    private suspend fun restoreEditors(account: String?) = registryLock.withLock {
         editorRestoreFinished.value = null
-        if (preloaded != null && account == session.state.value.profile?.accountKey) editor.adoptDraft(preloaded)
-        else editor.open(account)
-        if (account == null || account != session.state.value.profile?.accountKey) return@withLock
+        editor.open(account)
+        if (account == null || !accountVisible(account)) return@withLock
         if (editor.state.value.let { it.accountKey == account && it.draft != null }) restoreEditing(account)
-        if (account == session.state.value.profile?.accountKey) editorRestoreFinished.value = account
+        if (accountVisible(account)) editorRestoreFinished.value = account
     }
 
     private suspend fun restoreEditing(account: String) {

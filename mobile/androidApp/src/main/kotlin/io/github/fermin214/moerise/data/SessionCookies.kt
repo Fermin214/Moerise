@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 
 interface SecretStore {
     suspend fun read(key: String): String?
+    suspend fun contains(key: String): Boolean = read(key) != null
     suspend fun write(key: String, value: String?)
 }
 

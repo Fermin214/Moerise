@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.tracing.Trace
+import io.github.fermin214.moerise.data.AndroidConnectionProfileStore
 import io.github.fermin214.moerise.data.AndroidSecretStore
 import io.github.fermin214.moerise.data.NoteRepository
 import io.github.fermin214.moerise.data.androidDatabase
@@ -69,6 +70,7 @@ class AndroidRuntime(application: MoeriseApplication) {
         themeStore = AndroidUiThemeStore(application),
         languageStore = AndroidUiLanguageStore(application),
         onThemeChange = { applyApplicationNightMode(application, it) },
+        profileStore = AndroidConnectionProfileStore(application),
     ) {
         val count = requests.incrementAndGet()
         Trace.setCounter("moerise_network_requests", count)

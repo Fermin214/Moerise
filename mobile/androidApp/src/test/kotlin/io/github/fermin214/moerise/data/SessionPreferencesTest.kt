@@ -23,6 +23,78 @@ import kotlinx.coroutines.flow.first
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
 class SessionPreferencesTest {
+    @BeforeTest
+    @AfterTest
+    fun resetSelectedProfile() {
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(context.getSharedPreferences("session-profile", Context.MODE_PRIVATE).edit().clear().commit())
+    }
+
+    @Test
+    fun connectionProfileMigratesOnceAndClearsAcrossRecreation() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val origin = "https://notes.example"
+        val profile = ConnectionProfile(origin, "$origin\u0000instance\u0000users/owner", "instance",
+            "users/owner", "笔记", "Asia/Shanghai", false)
+        val original = CoreJson.encodeToString(profile)
+        val legacy = MemorySecrets()
+        val reads = mutableListOf<String>()
+        val secrets = object : SecretStore by legacy {
+            override suspend fun read(key: String): String? {
+                reads += key
+                return legacy.read(key)
+            }
+        }
+        legacy.write("selected-profile", original)
+        legacy.write("session:$origin", "encrypted cookie fixture")
+        fun repository() = ConnectionRepository(secrets, AndroidConnectionProfileStore(context))
+        assertEquals(profile, repository().selected())
+        assertEquals(listOf("selected-profile"), reads)
+        assertNull(legacy.read("selected-profile"))
+        assertEquals(profile, repository().selected())
+        assertEquals(profile.copy(timezone = "UTC"), repository().updateSettings(profile.accountKey) { profile.copy(timezone = "UTC") })
+        assertEquals(profile.copy(timezone = "UTC"), repository().selected())
+        legacy.write("selected-profile", original)
+        repository().clear()
+        assertNull(repository().selected())
+        assertNull(legacy.read("selected-profile"))
+        assertEquals(listOf("selected-profile"), reads)
+        assertEquals("encrypted cookie fixture", legacy.read("session:$origin"))
+    }
+
+    @Test
+    fun stagedProfileSurvivesInterruptionAfterDeletingTheLegacyProfile() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val profile = ConnectionProfile("https://notes.example", "account", "instance", "users/owner", "Owner", "UTC")
+        val store = AndroidConnectionProfileStore(context)
+        store.write(CoreJson.encodeToString(profile), migrated = false)
+        val secrets = object : SecretStore {
+            override suspend fun read(key: String): String? = error("Staged profile should be authoritative")
+            override suspend fun write(key: String, value: String?) { assertNull(value) }
+        }
+        assertEquals(profile, ConnectionRepository(secrets, store).selected())
+        assertTrue(store.migrated())
+    }
+
+    @Test
+    fun protectedDownloadMarkerIsCheckedOnDiskWithoutDecryption() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val key = "protected-download-cleanup:account"
+        val id = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val directory = context.noBackupFilesDir.resolve("credentials").apply { mkdirs() }
+        val backup = directory.resolve("$id.bak")
+        val secrets = AndroidSecretStore(context)
+        assertFalse(secrets.contains(key))
+        backup.writeText("unreadable encrypted marker")
+        try {
+            assertTrue(secrets.contains(key))
+            assertTrue(backup.exists())
+            secrets.write(key, null)
+            assertFalse(secrets.contains(key))
+        } finally { backup.delete() }
+    }
+
     @Test
     @Config(sdk = [31], qualifiers = "notnight")
     fun applicationNightModeIsCalibratedFromSynchronousPreferences() {
