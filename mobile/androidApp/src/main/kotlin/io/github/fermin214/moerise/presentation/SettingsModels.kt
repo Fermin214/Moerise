@@ -237,7 +237,7 @@ internal object SettingsForm {
                     if (edit.action == "keep") continue
                     require(edit.action in setOf("keep", "replace", "clear")) { "SETTINGS_INPUT_INVALID" }
                     if (edit.action == "replace")
-                        require(edit.value.isNotBlank() && edit.value.none { it in "*•●…" }) { "SETTINGS_INPUT_INVALID" }
+                        require(edit.value.isNotBlank() && edit.value.none { it in "*•●…" }) { "SETTINGS_SECRET_INVALID" }
                     else require(edit.value.isEmpty()) { "SETTINGS_INPUT_INVALID" }
                     put(name, buildJsonObject {
                         put("action", edit.action)

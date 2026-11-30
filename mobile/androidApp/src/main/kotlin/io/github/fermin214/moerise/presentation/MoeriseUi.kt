@@ -3,6 +3,9 @@ package io.github.fermin214.moerise.presentation
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -39,11 +42,14 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -95,9 +101,7 @@ fun WebSearchPanel(query: SearchQuery, strings: Strings, onChange: (SearchQuery)
                         } })
                 }
             }
-            IconButton(onClose, Modifier.size(44.dp).testTag("search_close")) {
-                WebIcon(WebIcon.Close, strings.text("收起搜索", "Close search"))
-            }
+            LightIconButton(WebIcon.Close, strings.text("收起搜索", "Close search"), onClose, Modifier.testTag("search_close"))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text(strings.text("搜索方式", "Search mode"), style = MaterialTheme.typography.bodySmall,
@@ -198,18 +202,16 @@ fun WebToolbar(
     Column(modifier.fillMaxWidth().platformTestTags()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            IconButton(onClick = onMenu, modifier = Modifier.size(44.dp).drawerOpener().testTag("open_menu")) {
-                WebIcon(WebIcon.Menu, strings.text("打开导航", "Open navigation"), Modifier.size(20.dp))
-            }
+            LightIconButton(WebIcon.Menu, strings.text("打开导航", "Open navigation"), onMenu,
+                Modifier.drawerOpener().testTag("open_menu"))
             BrandTitle(Modifier.weight(1f).padding(start = 8.dp), title)
             if (syncAction != null && syncStatus != null && syncStatus != SyncStatus.CONNECTED && syncStatus != SyncStatus.SYNCING) {
                 SyncButton(syncStatus, strings, syncAction)
             }
-            if (onSearch != null) IconButton(onClick = onSearch, modifier = Modifier.size(44.dp).testTag("open_search").semantics {
+            if (onSearch != null) LightIconButton(WebIcon.Search, strings.text("搜索笔记", "Search notes"), onSearch,
+                Modifier.testTag("open_search").semantics {
                 stateDescription = if (searchExpanded) strings.text("已展开", "Expanded") else strings.text("已收起", "Closed")
-            }) {
-                WebIcon(WebIcon.Search, strings.text("搜索笔记", "Search notes"), Modifier.size(20.dp))
-            }
+            })
             if (onCompose != null) {
                 val label = strings.text("新建笔记", "New note")
                 val entry = Modifier.testTag("quick_compose")
@@ -218,12 +220,38 @@ fun WebToolbar(
                     contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text(strings.text("已记录", "Saved"), color = MoeriseColors.InkColophon,
                         style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("quick_compose_echo"))
-                } else IconButton(onClick = onCompose, modifier = entry.size(44.dp)) {
-                    WebIcon(WebIcon.Plus, label, Modifier.size(20.dp))
-                }
+                } else LightIconButton(WebIcon.Plus, label, onCompose, entry)
             }
         }
         LocalWebSearchPanel.current?.invoke()
+    }
+}
+
+@Composable
+internal fun LightIconButton(
+    icon: WebIcon, label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
+    enabled: Boolean = true, showFeedback: Boolean = true, glyphSize: androidx.compose.ui.unit.Dp = 20.dp,
+    tint: Color = MoeriseColors.Muted,
+) {
+    val interactions = remember { MutableInteractionSource() }
+    var touching by remember { mutableStateOf(false) }
+    val highlighted = actionHighlighted(interactions)
+    val active = (touching || highlighted) && enabled && showFeedback
+    Box(modifier.size(44.dp).pointerInput(enabled) {
+        if (!enabled) return@pointerInput
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            touching = true
+            try { waitForUpOrCancellation() }
+            finally { touching = false }
+        }
+    }
+        .clickable(interactions, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        if (active) Box(Modifier.size(30.dp).background(MoeriseColors.Ink.copy(alpha = .08f), RoundedCornerShape(8.dp))
+            .testTag("light_icon_feedback"))
+        WebIcon(icon, modifier = Modifier.size(glyphSize).testTag("light_icon_glyph"),
+            tint = if (active) MoeriseColors.Ink else tint.copy(alpha = if (enabled) tint.alpha else .5f))
     }
 }
 

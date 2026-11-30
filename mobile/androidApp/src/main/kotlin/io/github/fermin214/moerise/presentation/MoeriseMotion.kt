@@ -6,7 +6,6 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -22,7 +21,6 @@ internal object MoeriseMotion {
     fun <T> responsive() = spring<T>(dampingRatio = .88f, stiffness = 420f)
     fun <T> spatial() = spring<T>(dampingRatio = .92f, stiffness = 260f)
     fun <T> fade() = tween<T>(80)
-    val flip = tween<Float>(240, easing = CubicBezierEasing(.22f, 1f, .36f, 1f))
 }
 
 internal val LocalReducedMotion = staticCompositionLocalOf { false }

@@ -188,8 +188,9 @@ async function chooseTimezone(page, zone, key = false) {
 const edit = (page, title) => page.locator('button.settings-entry').filter({ hasText: title }).click();
 const dialog = page => page.locator('dialog.settings-edit[open]');
 const save = page => dialog(page).locator('button.save').click();
-const operation = (page, label) => dialog(page).getByRole('combobox', { name: `${label}操作`, exact: true });
-const newSecret = (page, label) => dialog(page).getByLabel(`${label}新值`, { exact: true });
+const credential = (page, label) => dialog(page).getByLabel(label, { exact: true });
+const secretButton = (page, label, name = '清除') => dialog(page).locator('.paper-field')
+  .filter({ has: page.getByLabel(label, { exact: true }) }).getByRole('button', { name, exact: true });
 const confirmation = (page, text) => page.locator('.snackbar').getByText(text, { exact: true }).waitFor();
 
 async function beginOfflineLogout(page) {
@@ -323,13 +324,25 @@ test('settings editors separate fields with space and retain a single control un
     await edit(page, title);
     const form = dialog(page).locator('.settings-edit-form');
     await form.waitFor();
-    const rows = await form.locator('.settings-row:visible').evaluateAll(nodes =>
-      nodes.map(node => {
-        const style = getComputedStyle(node);
-        return [style.borderBottomWidth, style.paddingBlockStart, style.paddingBlockEnd];
-      }));
-    if (title !== '推送时段') assert.ok(rows.length > 0, title);
-    assert.ok(rows.every(row => row.join() === '0px,8px,8px'), title);
+    const fields = await form.locator('.paper-field:visible').evaluateAll(nodes => nodes.map(node => {
+      const [label, control] = node.children;
+      const labelStyle = getComputedStyle(label), controlStyle = getComputedStyle(control);
+      const bounds = node.getBoundingClientRect(), controlBounds = control.getBoundingClientRect();
+      return { height: bounds.height, top: bounds.top, bottom: bounds.bottom,
+        innerGap: controlBounds.top - label.getBoundingClientRect().bottom + parseFloat(labelStyle.paddingBottom),
+        endPadding: parseFloat(controlStyle.paddingBottom), labelSize: parseFloat(labelStyle.fontSize),
+        inputSize: parseFloat(controlStyle.fontSize), border: getComputedStyle(node).borderBottomWidth };
+    }));
+    assert.ok(fields.length > 0, title);
+    for (const field of fields) {
+      assert.equal(field.border, '0px', title);
+      assert.ok(field.height >= 44 && field.innerGap >= 4 && field.innerGap <= 6, title);
+      assert.ok(field.labelSize < field.inputSize && field.endPadding <= 4, title);
+    }
+    for (let index = 1; index < fields.length; index++) {
+      const gap = fields[index].top - fields[index - 1].bottom;
+      assert.ok(gap >= 20 && gap > fields[index].innerGap, title);
+    }
     const control = form.locator('input:not([type=checkbox]), select').filter({ visible: true }).first();
     assert.deepEqual(await control.evaluate(node => {
       const style = getComputedStyle(node);
@@ -456,8 +469,7 @@ test('embedding tests a frozen candidate, preserves an edited draft and disables
   await settingsField(page, 'embedding.protocol').selectOption('openai-compatible');
   await settingsField(page, 'embedding.base_url').fill('https://embedding.example/v1');
   await settingsField(page, 'embedding.model').fill('fixture-embedding');
-  await operation(page, 'Embedding API Key').selectOption('replace');
-  await newSecret(page, 'Embedding API Key').fill('candidate-key');
+  await credential(page, 'Embedding API Key').fill('candidate-key');
   let release;
   state.holdCheck = new Promise(resolve => { release = resolve; });
   const checked = page.waitForResponse('**/models/embedding/check');
@@ -468,7 +480,7 @@ test('embedding tests a frozen candidate, preserves an edited draft and disables
   await dialog(page).locator('button.save:enabled').waitFor();
   assert.equal(state.patches.length, 0);
   assert.equal(state.checks[0].settings.embedding.model, 'fixture-embedding');
-  assert.equal(await newSecret(page, 'Embedding API Key').inputValue(), 'candidate-key');
+  assert.equal(await credential(page, 'Embedding API Key').inputValue(), 'candidate-key');
   state.checkFail = 'EMBEDDING_REJECTED';
   await save(page);
   await dialog(page).getByRole('alert').waitFor();
@@ -484,7 +496,7 @@ test('embedding tests a frozen candidate, preserves an edited draft and disables
   await confirmation(page, '已请求重新生成星图。');
   assert.equal(state.rebuilds, 1);
   await edit(page, '向量模型');
-  await operation(page, 'Embedding API Key').selectOption('clear');
+  await secretButton(page, 'Embedding API Key').click();
   const total = state.checks.length;
   await save(page); await dialog(page).waitFor({ state: 'hidden' });
   assert.equal(state.checks.length, total);
@@ -493,26 +505,140 @@ test('embedding tests a frozen candidate, preserves an edited draft and disables
   assert.deepEqual(errors, []);
 });
 
+test('settings use private credential fields and report connection checks where they run', async t => {
+  const { page, state, url } = await fixture(t, { mobile: true });
+  Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
+  state.value.secrets.embedding_api_key.configured = state.value.secrets.webhook_app_secret.configured = true;
+  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  const editor = dialog(page), key = credential(page, 'Embedding API Key');
+  const check = editor.getByRole('button', { name: '检查 Embedding 连接' });
+  const feedback = editor.locator('.settings-connection-check').getByRole('status');
+  const summary = editor.locator('summary');
+  assert.equal(await key.getAttribute('type'), 'password');
+  assert.equal(await key.getAttribute('placeholder'), '已保存，留空保持不变');
+  assert.equal(await key.inputValue(), '');
+  assert.equal(await check.evaluate(button => {
+    const dialog = button.closest('dialog');
+    return button.getBoundingClientRect().left === dialog.querySelector('label[for="settings-embedding-base_url"]').getBoundingClientRect().left &&
+      button.getBoundingClientRect().left === dialog.querySelector('summary').getBoundingClientRect().left &&
+      getComputedStyle(button).paddingInlineStart === '0px';
+  }), true);
+  assert.equal(await summary.locator('svg').evaluate(svg => getComputedStyle(svg).transform), 'none');
+  await summary.press('Enter');
+  assert.equal(await editor.locator('details').getAttribute('open'), '');
+  assert.notEqual(await summary.locator('svg').evaluate(svg => getComputedStyle(svg).transform), 'none');
+  await summary.press('Enter');
+  await check.click();
+  await feedback.getByText('连接正常（17 ms）').waitFor();
+  assert.equal(await page.locator('.snackbar').filter({ hasText: '连接正常' }).count(), 0);
+  state.checkFail = 'EMBEDDING_AUTH';
+  await check.click();
+  await feedback.getByText(/密钥被拒绝/).waitFor();
+  assert.equal(state.patches.length, 0);
+  await key.fill('••••');
+  await check.waitFor({ state: 'hidden' });
+  await save(page);
+  await editor.getByRole('alert').getByText('请直接粘贴完整的 Embedding API Key。').waitFor();
+  assert.equal(state.checks.length, 2);
+  await key.fill('');
+  await check.waitFor();
+  assert.equal(await feedback.textContent(), '');
+  await secretButton(page, 'Embedding API Key').click();
+  assert.equal(await key.isDisabled(), true);
+  assert.equal(await key.getAttribute('placeholder'), '保存后将清除');
+  await secretButton(page, 'Embedding API Key', '恢复').click();
+  assert.equal(await key.isEnabled(), true);
+  await check.waitFor();
+  await editor.getByRole('button', { name: '关闭' }).click();
+
+  await tab(page, 'review'); await edit(page, '飞书群 Webhook');
+  const webhook = credential(page, 'Webhook URL'), appSecret = credential(page, 'Webhook App Secret');
+  assert.equal(await webhook.getAttribute('placeholder'), '输入 Webhook URL');
+  assert.equal(await secretButton(page, 'Webhook URL').isVisible(), false);
+  assert.equal(await appSecret.isDisabled(), true);
+  assert.equal(await credential(page, 'Webhook App ID').isVisible(), false);
+  const images = settingsField(page, 'channel.webhook_images');
+  await images.check(); await appSecret.fill('discard-this-draft'); await images.uncheck();
+  assert.equal(await appSecret.isDisabled(), true);
+  assert.equal(await appSecret.inputValue(), '');
+  await secretButton(page, 'Webhook App Secret').click();
+  await secretButton(page, 'Webhook App Secret', '恢复').click();
+  assert.equal(await appSecret.isDisabled(), true);
+  await secretButton(page, 'Webhook App Secret').click();
+  await save(page); await editor.waitFor({ state: 'hidden' });
+  assert.deepEqual(state.patches.at(-1).secrets, { webhook_app_secret: { action: 'clear' } });
+});
+
+test('Embedding connection results belong to the saved settings version', async t => {
+  const { page, state, url } = await fixture(t);
+  Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
+  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  const editor = dialog(page);
+  const target = '/models/embedding/check';
+  const check = editor.getByRole('button', { name: '检查 Embedding 连接' });
+  const feedback = editor.locator('.settings-connection-check').getByRole('status');
+  const reload = editor.getByRole('button', { name: '重新加载设置' });
+  async function reloadUpdatedSettings() {
+    state.value.settings.embedding.model = `model-${++state.value.version}`;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await reload.click();
+    await reload.waitFor({ state: 'hidden' });
+    assert.equal(await settingsField(page, 'embedding.model').inputValue(), state.value.settings.embedding.model);
+    assert.equal(await feedback.textContent(), '');
+    assert.equal(await check.isEnabled(), true);
+  }
+  await check.click();
+  await feedback.getByText('连接正常（17 ms）').waitFor();
+  await reloadUpdatedSettings();
+
+  for (const code of [null, 'EMBEDDING_AUTH']) {
+    const { promise: hold, resolve: release } = Promise.withResolvers();
+    const { promise: arrived, resolve: captured, reject: captureFailed } = Promise.withResolvers();
+    state.checkFail = code;
+    await page.route(`**${target}`, async route => {
+      try {
+        const response = await route.fetch();
+        captured();
+        await hold;
+        await route.fulfill({ response });
+      } catch (error) { captureFailed(error); }
+    }, { times: 1 });
+    const completed = page.waitForResponse(response => response.url().endsWith(target));
+    try {
+      await check.click();
+      await arrived;
+      await reloadUpdatedSettings();
+    } finally { release(); }
+    assert.equal((await completed).status(), code ? 503 : 200);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await feedback.textContent(), '');
+    assert.equal(await check.isEnabled(), true);
+  }
+  state.checkFail = null;
+  await check.click();
+  await feedback.getByText('连接正常（17 ms）').waitFor();
+  assert.deepEqual(state.checks.map(request => request.version), [1, 2, 3, 4]);
+});
+
 test('settings conflicts preserve secrets across reload and require confirmation to discard the dialog', async t => {
   const { page, state, url } = await fixture(t);
   await login(page, url); await tab(page, 'review'); await edit(page, 'QQ 私聊');
   await settingsField(page, 'channel.qq_app_id').fill('12345');
-  await operation(page, 'QQ AppSecret').selectOption('replace');
-  await newSecret(page, 'QQ AppSecret').fill('uncommitted-credential');
+  await credential(page, 'QQ AppSecret').fill('uncommitted-credential');
   state.fail = 'SETTINGS_CONFLICT';
   await save(page); await dialog(page).getByRole('alert').waitFor();
   assert.equal(await dialog(page).locator('button.save').isDisabled(), true);
-  assert.equal(await newSecret(page, 'QQ AppSecret').inputValue(), 'uncommitted-credential');
+  assert.equal(await credential(page, 'QQ AppSecret').inputValue(), 'uncommitted-credential');
   await dialog(page).getByRole('button', { name: '重新加载设置' }).click();
   assert.equal(await settingsField(page, 'channel.qq_app_id').inputValue(), '12345');
   await page.keyboard.press('Escape');
   const discard = page.getByRole('dialog', { name: '放弃未保存的修改？' });
   await discard.getByRole('button', { name: '继续编辑' }).click();
-  assert.equal(await newSecret(page, 'QQ AppSecret').inputValue(), 'uncommitted-credential');
+  assert.equal(await credential(page, 'QQ AppSecret').inputValue(), 'uncommitted-credential');
   await dialog(page).getByRole('button', { name: '关闭' }).click();
   await discard.getByRole('button', { name: '放弃修改' }).click();
   await dialog(page).waitFor({ state: 'hidden' });
-  assert.equal(await page.getByLabel('QQ AppSecret新值').count(), 0);
+  assert.equal(await page.getByLabel('QQ AppSecret', { exact: true }).count(), 0);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /uncommitted-credential/);
 });
 
@@ -530,14 +656,13 @@ test('channel checks are isolated and disabling the selected destination turns o
   assert.deepEqual(state.retries, ['delivery']);
   await edit(page, 'QQ 私聊');
   await settingsField(page, 'channel.qq_app_id').fill('12345');
-  await operation(page, 'QQ AppSecret').selectOption('replace');
-  await newSecret(page, 'QQ AppSecret').fill('qq-credential');
+  await credential(page, 'QQ AppSecret').fill('qq-credential');
   await save(page); await dialog(page).waitFor({ state: 'hidden' });
   assert.deepEqual(state.checks[0], { path: '/api/app/v1/channels/check', target: 'qq', version: 1,
     settings: { channel: { qq_app_id: '12345' } }, secrets: { qq_app_secret: { action: 'replace', value: 'qq-credential' } } });
   assert.equal(state.value.secrets.app_secret.configured, true);
   await edit(page, 'Telegram');
-  await operation(page, 'Telegram Bot Token').selectOption('clear');
+  await secretButton(page, 'Telegram Bot Token').click();
   await save(page); await confirmation(page, '已保存，回顾推送已关闭。');
   assert.equal(state.checks.length, 1);
   assert.deepEqual(state.patches.at(-1), { version: 2, settings: { notifications: { enabled: false } },
@@ -616,15 +741,14 @@ test('Feishu callback token clear preserves a replacement until App Secret clear
   state.value.settings.notifications.enabled = true;
   state.value.secrets.app_secret.configured = state.value.secrets.verification_token.configured = true;
   await login(page, url); await tab(page, 'review'); await edit(page, '飞书应用机器人');
-  await operation(page, 'App Secret').selectOption('replace');
-  await newSecret(page, 'App Secret').fill('replacement-secret');
-  await operation(page, 'Verification Token').selectOption('clear');
+  await credential(page, 'App Secret').fill('replacement-secret');
+  await secretButton(page, 'Verification Token').click();
   await save(page);
   await dialog(page).getByRole('alert').getByText(/明确选择清空 App Secret/).waitFor();
-  assert.equal(await newSecret(page, 'App Secret').inputValue(), 'replacement-secret');
+  assert.equal(await credential(page, 'App Secret').inputValue(), 'replacement-secret');
   assert.deepEqual(state.patches, []);
   assert.deepEqual(state.checks, []);
-  await operation(page, 'App Secret').selectOption('clear');
+  await secretButton(page, 'App Secret').click();
   await save(page);
   await confirmation(page, '已保存，回顾推送已关闭。');
   assert.deepEqual(state.patches, [{ version: 1, settings: { notifications: { enabled: false } },
@@ -735,8 +859,7 @@ test('reloading settings after an Embedding origin change requires explicit conf
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://first.example/v1' });
   state.value.secrets.embedding_api_key.configured = true;
   await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
-  await operation(page, 'Embedding API Key').selectOption('replace');
-  await newSecret(page, 'Embedding API Key').fill('draft-credential');
+  await credential(page, 'Embedding API Key').fill('draft-credential');
   await settingsField(page, 'embedding.model').fill('draft-model');
   state.value.version++;
   Object.assign(state.value.settings.embedding, { base_url: 'https://second.example:8443/v2', batch_size: 6 });
@@ -747,7 +870,7 @@ test('reloading settings after an Embedding origin change requires explicit conf
   assert.equal(await settingsField(page, 'embedding.base_url').inputValue(), 'https://second.example:8443/v2');
   assert.equal(await settingsField(page, 'embedding.batch_size').inputValue(), '6');
   assert.equal(await settingsField(page, 'embedding.model').inputValue(), 'draft-model');
-  assert.equal(await newSecret(page, 'Embedding API Key').inputValue(), 'draft-credential');
+  assert.equal(await credential(page, 'Embedding API Key').inputValue(), 'draft-credential');
   const checksBefore = state.checks.length;
   await save(page);
   await dialog(page).getByRole('alert').filter({ hasText: '请确认密钥的发送地址' }).waitFor();
@@ -759,6 +882,39 @@ test('reloading settings after an Embedding origin change requires explicit conf
   assert.equal(state.checks.length, checksBefore + 1);
   assert.deepEqual(state.checks.at(-1).settings, { embedding: { model: 'draft-model' } });
   assert.deepEqual(state.patches.at(-1).secrets, { embedding_api_key: { action: 'replace', value: 'draft-credential' } });
+});
+
+test('editing the Embedding origin requires confirmation before sending a replacement key', async t => {
+  const { page, state, url } = await fixture(t);
+  Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://first.example/v1' });
+  state.value.secrets.embedding_api_key.configured = true;
+  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  const editor = dialog(page);
+  const baseURL = 'https://second.example:8443/v2';
+  await settingsField(page, 'embedding.base_url').fill(baseURL);
+  await credential(page, 'Embedding API Key').fill('replacement-key');
+  const confirm = editor.getByRole('button', { name: '确认向 https://second.example:8443 发送密钥' });
+  await save(page);
+  await editor.getByRole('alert').filter({ hasText: '请确认密钥的发送地址' }).waitFor();
+  assert.deepEqual(state.checks, []);
+  assert.deepEqual(state.patches, []);
+
+  const { promise: hold, resolve: release } = Promise.withResolvers();
+  state.holdCheck = hold;
+  const probing = page.waitForRequest('**/models/embedding/check');
+  const expected = { version: 1, settings: { embedding: { base_url: baseURL } },
+    secrets: { embedding_api_key: { action: 'replace', value: 'replacement-key' } } };
+  try {
+    await confirm.click();
+    await save(page);
+    assert.deepEqual((await probing).postDataJSON(), expected);
+    assert.deepEqual(state.patches, []);
+  } finally {
+    release();
+    state.holdCheck = null;
+  }
+  await editor.waitFor({ state: 'hidden' });
+  assert.deepEqual(state.patches, [expected]);
 });
 
 test('request timeout leaves settings reload, candidate checks and PATCH retries usable', async t => {
@@ -776,14 +932,13 @@ test('request timeout leaves settings reload, candidate checks and PATCH retries
   await tab(page, 'search'); await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();
   await settingsField(page, 'embedding.base_url').fill('https://embedding.example/v1');
-  await operation(page, 'Embedding API Key').selectOption('replace');
-  await newSecret(page, 'Embedding API Key').fill('draft-credential');
+  await credential(page, 'Embedding API Key').fill('draft-credential');
   state.holdCheck = new Promise(resolve => { release = resolve; });
   const probing = page.waitForRequest('**/api/app/v1/models/embedding/check');
   await save(page); await probing;
   await page.clock.fastForward(65_100);
   await dialog(page).getByRole('alert').filter({ hasText: /请求超时/ }).waitFor();
-  assert.equal(await newSecret(page, 'Embedding API Key').inputValue(), 'draft-credential');
+  assert.equal(await credential(page, 'Embedding API Key').inputValue(), 'draft-credential');
   assert.deepEqual(state.patches, []);
   release(); state.holdCheck = null;
   state.modelVersion = 1;
@@ -792,7 +947,7 @@ test('request timeout leaves settings reload, candidate checks and PATCH retries
   await save(page); await patching;
   await page.clock.fastForward(65_100);
   await dialog(page).getByRole('alert').filter({ hasText: /请求超时/ }).waitFor();
-  assert.equal(await newSecret(page, 'Embedding API Key').inputValue(), 'draft-credential');
+  assert.equal(await credential(page, 'Embedding API Key').inputValue(), 'draft-credential');
   release(); state.hold = null;
   await save(page);
   const reload = dialog(page).getByRole('button', { name: '重新加载设置' });

@@ -386,7 +386,6 @@ class SettingsController(
                     (result["duration_ms"] as? JsonPrimitive)?.takeUnless { it.isString }
                         ?.longOrNull?.let { it >= 0 } == true) { "MODEL_CHECK_PROTOCOL" }
                 mutable.update { it.copy(checks = it.checks + (group to result), checkErrors = it.checkErrors - group) }
-                onFeedback("SETTINGS_MODEL_CONNECTED")
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
                 if (owns(stamp, active, key) && checkJobs[group] === currentCoroutineContext()[Job]) {
@@ -498,7 +497,7 @@ class SettingsController(
     private fun ownsSession(active: CoreClient, key: String) =
         owner == key && client === active && key == account() && active === core()
 
-    private fun cancelCheck(group: String) {
+    internal fun cancelCheck(group: String) {
         checkJobs.remove(group)?.cancel()
         mutable.update { it.copy(checking = it.checking - group, checks = it.checks - group, checkErrors = it.checkErrors - group) }
     }

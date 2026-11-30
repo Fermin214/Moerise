@@ -23,26 +23,8 @@
 .memos-mark stop:first-child { stop-color:var(--brand-start); }
 .memos-mark stop:last-child { stop-color:var(--brand-end); }
 .memos-brand span { font-family:var(--font-brand); font-size:1.4375rem; letter-spacing:.07em; padding-inline-start:.07em; font-weight:400; color:var(--brand-ink); }
-.memos-login form { display: flex; flex-direction: column; gap: 18px; width: 100%; margin-top: 36px; }
-.memos-login form > [type="submit"] { margin-block-start:10px; }
-.memos-login form > div { display: flex; flex-direction: column; gap: 6px; }
-.memos-login label { font-size:var(--t4); color:var(--muted); line-height: 18px; }
-.memos-login input {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  height: 44px;
-  border: 0;
-  border-bottom: 1px solid var(--field-border);
-  border-radius: 0;
-  padding: 4px 0;
-  background: transparent;
-  color: inherit;
-  font-size:1rem;
-  line-height: 20px;
-}
-.memos-login input::placeholder { color: var(--ink-colophon); }
-.memos-login input:focus { border-color:var(--accent); }
+.memos-login form { width:100%; margin-top:36px; }
+.memos-login form > [type="submit"] { margin-block-start:6px; }
 .memos-login button {
   display: inline-flex;
   align-items: center;

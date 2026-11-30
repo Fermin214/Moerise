@@ -176,7 +176,7 @@ async function login(page) {
     const preceding = document.querySelector('#auth-error').hidden ? '.memos-brand' : '#auth-error';
     return [form.getBoundingClientRect().top - rect(preceding).bottom,
       rect('label[for="password"]').top - rect('#username').bottom, rect('#login').top - rect('#password').bottom];
-  }), [36, 18, 28]);
+  }), [36, 22, 28]);
   await page.locator('#username').fill('test');
   await page.locator('#password').fill('test');
   await page.locator('#login').click();
@@ -373,8 +373,16 @@ test('paper login disables incomplete and submitting forms, retaining rejected i
     getComputedStyle(node.querySelector('.memos-login')).backgroundColor]), ['rgb(247, 246, 242)', 'rgba(0, 0, 0, 0)']);
   assert.deepEqual(await password.evaluate(node => {
     const style = getComputedStyle(node);
-    return [style.backgroundColor, style.borderTopWidth, style.borderBottomColor, style.height];
-  }), ['rgba(0, 0, 0, 0)', '0px', 'rgb(145, 139, 128)', '44px']);
+    return [style.backgroundColor, style.borderTopWidth, style.borderBottomColor, style.paddingBottom];
+  }), ['rgba(0, 0, 0, 0)', '0px', 'rgb(145, 139, 128)', '4px']);
+  assert.ok(await form.evaluate(node => {
+    const [first, second] = node.querySelectorAll('.paper-field');
+    const [label, input] = first.children;
+    const field = first.getBoundingClientRect(), caption = label.getBoundingClientRect();
+    const inner = input.getBoundingClientRect().top - caption.bottom + parseFloat(getComputedStyle(label).paddingBottom);
+    const outer = second.getBoundingClientRect().top - field.bottom;
+    return field.height >= 44 && inner >= 4 && inner <= 6 && outer >= 20 && outer > inner;
+  }));
   assert.equal(await submit.isDisabled(), true);
   await username.evaluate(node => { node.value = ' owner '; });
   assert.equal(await submit.isDisabled(), true);

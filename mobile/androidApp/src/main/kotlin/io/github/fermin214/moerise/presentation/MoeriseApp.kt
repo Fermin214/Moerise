@@ -405,7 +405,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                         Box(if (reducedMotion || !initialListDrawn) Modifier else Modifier.animateItem(
                                             fadeInSpec = MoeriseMotion.tactile(),
                                             placementSpec = null,
-                                            fadeOutSpec = MoeriseMotion.tactile(),
+                                            fadeOutSpec = null,
                                         )) {
                                         val remote = (entry as? TimelineEntry.Remote)?.note
                                         val stateAction = remote?.name?.let(stateActions::get)

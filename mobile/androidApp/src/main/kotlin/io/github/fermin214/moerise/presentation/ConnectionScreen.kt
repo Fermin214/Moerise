@@ -3,26 +3,18 @@ package io.github.fermin214.moerise.presentation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontFamily
@@ -72,31 +64,29 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                 Text("Moerise", modifier = Modifier.padding(start = 1.6.dp, top = 12.dp), fontFamily = FontFamily.Serif,
                     fontSize = 23.sp, letterSpacing = 1.6.sp, color = MoeriseColors.BrandInk)
                 Spacer(Modifier.height(36.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    if (changingServer) ConnectionField(
+                Column(verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
+                    if (changingServer) PaperTextField(
                         origin, { origin = it }, strings.text("服务地址", "Server address"),
                         "server_origin", !state.busy, placeholder = "https://notes.example.org",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     ) else TextButton(onClick = { changingServer = true }, enabled = !state.busy, modifier = Modifier.testTag("server_change")) {
                         Text(strings.text("更换服务器", "Change server"))
                     }
-                    ConnectionField(
+                    PaperTextField(
                         username, { username = it }, strings.text("用户名", "Username"),
                         "server_username", !state.busy,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
                     )
-                    ConnectionField(
+                    PaperTextField(
                         password, { password = it }, strings.text("密码", "Password"),
                         "server_password", !state.busy,
                         visualTransformation = if (passwordShown && !state.busy) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         onSubmit = ::submitLogin,
                         trailing = {
-                            IconButton(onClick = { passwordShown = !passwordShown }, enabled = !state.busy,
-                                modifier = Modifier.size(44.dp).testTag("toggle_password")) {
-                                WebIcon(if (passwordShown) WebIcon.EyeOff else WebIcon.Eye,
-                                    if (passwordShown) strings.text("隐藏密码", "Hide password") else strings.text("显示密码", "Show password"))
-                            }
+                            LightIconButton(if (passwordShown) WebIcon.EyeOff else WebIcon.Eye,
+                                if (passwordShown) strings.text("隐藏密码", "Hide password") else strings.text("显示密码", "Show password"),
+                                { passwordShown = !passwordShown }, Modifier.testTag("toggle_password"), enabled = !state.busy)
                         },
                     )
                 }
@@ -131,42 +121,6 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                 }) }, onClick = { languageMenu = false; controller.language(choice) }) }
             }
         }
-    }
-}
-
-@Composable
-private fun ConnectionField(
-    value: String, onValueChange: (String) -> Unit, label: String, tag: String, enabled: Boolean,
-    placeholder: String? = null, keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    onSubmit: (() -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    val focus = LocalFocusManager.current
-    val textStyle = MaterialTheme.typography.bodyLarge
-    var focused by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
-        BasicTextField(
-            value = value, onValueChange = onValueChange, singleLine = true, enabled = enabled,
-            keyboardOptions = keyboardOptions.copy(imeAction = if (onSubmit != null) ImeAction.Done else ImeAction.Next),
-            keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Next) }, onDone = { onSubmit?.invoke() }),
-            visualTransformation = visualTransformation,
-            textStyle = textStyle.copy(color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f)),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).onFocusChanged { focused = it.isFocused }.paperFieldUnderline(focused)
-                .testTag(tag).semantics { contentDescription = label },
-            decorationBox = { innerTextField ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f).padding(vertical = 8.dp)
-                            .testTag(if (value.isEmpty()) "${tag}_empty" else "${tag}_filled")) {
-                            if (value.isEmpty() && placeholder != null) Text(placeholder, style = textStyle, color = MoeriseColors.InkColophon)
-                            innerTextField()
-                        }
-                        trailing?.invoke()
-                    }
-            },
-        )
     }
 }
 

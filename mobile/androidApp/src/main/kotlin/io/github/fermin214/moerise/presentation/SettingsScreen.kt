@@ -1,11 +1,10 @@
 package io.github.fermin214.moerise.presentation
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -16,10 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -29,12 +27,15 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.time.ZoneId
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -198,25 +199,38 @@ fun SettingsScreen(
                 state.snapshot.settingsObject("secrets").settingsObject(primarySecret).settingsBoolean("configured")
             else -> false
         }
-        AlertDialog(onDismissRequest = ::close, title = { Text(title) }, text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                when (target) {
-                    "review" -> SettingsReviewFields(controller, state, strings)
-                    "times" -> SettingsTimes(controller, state, strings)
-                    "embedding" -> SettingsModel(controller, state, strings)
-                    else -> SettingsChannelFields(target, controller, state, strings)
+        Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            val dismiss by rememberUpdatedState(::close)
+            Box(Modifier.fillMaxSize().testTag("settings_editor_window"), contentAlignment = Alignment.Center) {
+                Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { dismiss() } })
+                Surface(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth()
+                    .platformTestTags().testTag("settings_editor_panel"),
+                    shape = RoundedCornerShape(14.dp), color = MoeriseColors.SheetSurface) {
+                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleLarge, color = MoeriseColors.Ink)
+                        Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
+                            when (target) {
+                                "review" -> SettingsReviewFields(controller, state, strings)
+                                "times" -> SettingsTimes(controller, state, strings)
+                                "embedding" -> SettingsModel(controller, state, strings)
+                                else -> SettingsChannelFields(target, controller, state, strings)
+                            }
+                            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
+                            if (state.conflict) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
+                                controller::reload, enabled = !state.loading, modifier = Modifier.testTag("settings_reload"))
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                            SettingsGhost(strings.text("关闭", "Close"), ::close, enabled = !state.busy)
+                            WebAction(if (check) strings.text("测试并保存", "Test and save") else strings.text("保存", "Save"),
+                                { haptic(); controller.save(target.takeIf { it == "embedding" || it in SettingsForm.channelSecrets }) },
+                                enabled = !state.busy && !state.conflict && !state.loading, modifier = Modifier.testTag("settings_save"))
+                        }
+                    }
                 }
-                if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
-                if (state.conflict) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
-                    controller::reload, enabled = !state.loading, modifier = Modifier.testTag("settings_reload"))
             }
-        }, confirmButton = {
-            WebAction(if (check) strings.text("测试并保存", "Test and save") else strings.text("保存", "Save"),
-                { haptic(); controller.save(target.takeIf { it == "embedding" || it in SettingsForm.channelSecrets }) },
-                enabled = !state.busy && !state.conflict && !state.loading, modifier = Modifier.testTag("settings_save"))
-        }, dismissButton = { SettingsGhost(strings.text("关闭", "Close"), ::close, enabled = !state.busy) })
+        }
     }
     if (discard) AlertDialog(onDismissRequest = { discard = false },
         title = { Text(strings.text("放弃未保存的修改？", "Discard unsaved changes?")) },
@@ -296,20 +310,21 @@ private fun SettingsReviewFields(controller: SettingsController, state: Settings
 
 @Composable
 private fun SettingsTimes(controller: SettingsController, state: SettingsUiState, strings: Strings) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
             state.times.forEachIndexed { index, value ->
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    SettingsInput(
+                    PaperTextField(
                         value,
                         { controller.changeTime(index, it) },
                         strings.text("推送时段 ${index + 1}", "Delivery time ${index + 1}"),
+                        tag = "settings_time_$index",
                         enabled = !state.busy,
-                        keyboard = KeyboardType.Ascii,
-                        modifier = Modifier.weight(1f).testTag("settings_time_$index"),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
+                        modifier = Modifier.weight(1f),
                     )
                     SettingsGhost(
                         strings.text("移除", "Remove"),
@@ -378,7 +393,8 @@ private fun SettingsModel(
     strings: Strings,
 ) {
     var advanced by remember { mutableStateOf(false) }
-    LaunchedEffect(state.error) { if (state.error != null && !state.conflict) advanced = true }
+    DisposableEffect(controller) { onDispose { controller.cancelCheck("embedding") } }
+    LaunchedEffect(state.error) { if (state.error != null && !state.conflict && state.error != "SETTINGS_SECRET_INVALID") advanced = true }
     SettingsCheckbox(controller, state, "embedding.enabled", strings.text("启用 Embedding", "Enable embeddings"),
         separator = false)
     SettingsChoiceField(
@@ -389,12 +405,31 @@ private fun SettingsModel(
     SettingsField(controller, state, "embedding.base_url", strings.text("API 地址", "API URL"), keyboard = KeyboardType.Uri)
     SettingsField(controller, state, "embedding.model", strings.text("模型名称", "Model name"))
     SettingsSecret(controller, state, strings, "embedding_api_key", "Embedding API Key")
-    if (state.snapshot.settingsObject("settings").settingsObject("embedding").settingsBoolean("enabled")) {
-        SettingsGhost(strings.text("检查 Embedding 连接", "Check Embedding connection"),
-            { controller.checkModel("embedding") }, enabled = controller.canCheckModel("embedding"))
-        state.checkErrors["embedding"]?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
+    if (state.snapshot.settingsObject("settings").settingsObject("embedding").settingsBoolean("enabled") && !controller.dirty()) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SettingsGhost(strings.text("检查 Embedding 连接", "Check Embedding connection"),
+                { controller.checkModel("embedding") }, Modifier.testTag("settings_embedding_check"),
+                enabled = controller.canCheckModel("embedding"), flush = true)
+            val failure = state.checkErrors["embedding"]
+            val duration = state.checks["embedding"].settingsText("duration_ms")
+            when {
+                state.checking.contains("embedding") -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                failure != null -> SettingsMessage(settingsMessage(failure, strings), error = true,
+                    modifier = Modifier.testTag("settings_embedding_check_result"))
+                duration != null -> SettingsMessage(strings.text("连接正常（$duration ms）", "Connection successful ($duration ms)"),
+                    modifier = Modifier.testTag("settings_embedding_check_result"))
+            }
+        }
     }
-    SettingsGhost(strings.text("高级参数", "Advanced settings"), { advanced = !advanced })
+    TextButton({ advanced = !advanced }, Modifier.fillMaxWidth().testTag("settings_embedding_advanced").semantics {
+        stateDescription = if (advanced) strings.text("已展开", "Expanded") else strings.text("已收起", "Closed")
+    }, contentPadding = PaddingValues(0.dp), colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Ink)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(strings.text("高级参数", "Advanced settings"), Modifier.weight(1f))
+            WebIcon(WebIcon.ChevronRight, modifier = Modifier.size(16.dp).rotate(if (advanced) -90f else 90f)
+                .testTag("settings_embedding_advanced_arrow"))
+        }
+    }
     if (!advanced) return
     SettingsField(
         controller, state, "embedding.timeout_seconds", strings.text("请求超时（秒）", "Request timeout (seconds)"),
@@ -589,24 +624,6 @@ private fun SettingsStatusAction(label: String, status: String, action: @Composa
 }
 
 @Composable
-private fun SettingsRow(
-    label: String,
-    hint: String = "",
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
-            if (hint.isNotBlank()) SettingsHint(hint)
-        }
-        content()
-    }
-}
-
-@Composable
 private fun SettingsField(
     controller: SettingsController,
     state: SettingsUiState,
@@ -618,14 +635,9 @@ private fun SettingsField(
     minLines: Int = if (multiline) 3 else 1,
     enabled: Boolean = true,
 ) {
-    SettingsRow(label, hint) {
-        SettingsInput(
-            state.values[path].orEmpty(), { controller.change(path, it) }, label,
-            enabled = enabled && !state.busy,
-            keyboard = keyboard, multiline = multiline, minLines = minLines,
-            modifier = Modifier.fillMaxWidth().testTag("settings_${path.replace('.', '_')}"),
-        )
-    }
+    PaperTextField(state.values[path].orEmpty(), { controller.change(path, it) }, label,
+        tag = "settings_${path.replace('.', '_')}", enabled = enabled && !state.busy, hint = hint,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false), minLines = minLines)
 }
 
 @Composable
@@ -640,12 +652,8 @@ private fun SettingsChoiceField(
     val options = if (choices.none { it.first == value }) {
         choices + (value to value.ifEmpty { "—" })
     } else choices
-    SettingsRow(label) {
-        SettingsSelect(
-            value, options, label, enabled = !state.busy,
-            tag = "settings_${path.replace('.', '_')}",
-        ) { controller.change(path, it) }
-    }
+    SettingsSelect(value, options, label, enabled = !state.busy,
+        tag = "settings_${path.replace('.', '_')}") { controller.change(path, it) }
 }
 
 @Composable
@@ -684,90 +692,24 @@ private fun SettingsSecret(
     allowReplace: Boolean = true,
 ) {
     val edit = state.secrets[name]
-    val action = edit?.action ?: "keep"
+    val clearing = edit?.action == "clear"
     val configured = state.snapshot.settingsObject("secrets").settingsObject(name).settingsBoolean("configured")
-    val direct = !configured && !name.endsWith("_api_key")
-    SettingsRow(label) {
-        if (!direct) Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsHint(if (configured) strings.text("已配置", "Configured") else strings.text("未配置", "Not configured"))
-            SettingsSelect(
-                action,
-                listOf(
-                    "keep" to strings.text("保持", "Keep"),
-                    "replace" to strings.text("替换", "Replace"),
-                    "clear" to strings.text("清空", "Clear"),
-                ).filter { allowReplace || it.first != "replace" },
-                strings.text("${label}操作", "$label operation"),
-                enabled = !state.busy,
-                tag = "settings_secret_${name}_action",
-                modifier = Modifier.width(116.dp),
-            ) { controller.secret(name, it) }
-        }
-        if (direct || action == "replace") SettingsInput(
-            edit?.value.orEmpty(),
-            { controller.secret(name, if (direct && it.isEmpty()) "keep" else "replace", it) },
-            strings.text("${label}新值", "New $label value"),
-            enabled = !state.busy,
-            keyboard = KeyboardType.Password,
-            password = true,
-            placeholder = strings.text("填写真实的新值", "Enter the new value"),
-            autofocus = !direct,
-            modifier = Modifier.fillMaxWidth().testTag("settings_secret_${name}_value"),
-        )
-    }
-}
-
-@Composable
-private fun SettingsInput(
-    value: String,
-    onChange: (String) -> Unit,
-    label: String,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    keyboard: KeyboardType = KeyboardType.Text,
-    multiline: Boolean = false,
-    minLines: Int = 1,
-    password: Boolean = false,
-    placeholder: String = "",
-    autofocus: Boolean = false,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(autofocus) { if (autofocus) focus.requestFocus() }
-    BasicTextField(
-        value, onChange,
-        enabled = enabled,
-        singleLine = !multiline,
-        minLines = minLines,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(
-            color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
-        ),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false),
-        visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-        cursorBrush = SolidColor(MoeriseColors.Accent),
-        modifier = modifier.drawerGestureRegion()
-            .focusRequester(focus)
-            .onFocusChanged { focused = it.isFocused }
-            .then(if (multiline) Modifier.background(MoeriseColors.SurfaceMuted, RoundedCornerShape(8.dp))
-                else Modifier.paperFieldUnderline(focused))
-            .semantics { contentDescription = label },
-        decorationBox = { input ->
-            Box(
-                Modifier.fillMaxWidth().heightIn(min = if (multiline) 90.dp else 44.dp)
-                    .padding(horizontal = if (multiline) 10.dp else 0.dp, vertical = 8.dp),
-                contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
-            ) {
-                if (value.isEmpty() && placeholder.isNotEmpty()) Text(
-                    placeholder, style = MaterialTheme.typography.bodyLarge, color = MoeriseColors.InkColophon,
-                )
-                input()
+    val inputLabel = if (name == "embedding_api_key") "API Key" else label
+    PaperTextField(edit?.value.orEmpty(), { controller.secret(name, if (it.isEmpty()) "keep" else "replace", it) },
+        label, "settings_secret_${name}_value", enabled = !state.busy && !clearing && allowReplace,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        visualTransformation = PasswordVisualTransformation(),
+        placeholder = when {
+            clearing -> strings.text("保存后将清除", "Clears on save")
+            configured -> strings.text("已保存，留空保持不变", "Saved · leave blank to keep")
+            else -> strings.text("输入 $inputLabel", "Enter $inputLabel")
+        }, trailing = if (configured || clearing) {
+            {
+                SettingsGhost(if (clearing) strings.text("恢复", "Restore") else strings.text("清除", "Clear"),
+                    { controller.secret(name, if (clearing) "keep" else "clear") },
+                    Modifier.widthIn(min = 44.dp).testTag("settings_secret_${name}_clear"), enabled = !state.busy, flush = true)
             }
-        },
-    )
+        } else null)
 }
 
 @Composable
@@ -798,21 +740,10 @@ private fun SettingsSelect(
                     .semantics { contentDescription = label }
                     .clickable(enabled = enabled, role = Role.Button) { expanded = true },
             ) {
-                Row(
-                    Modifier.heightIn(min = 44.dp).padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        options.firstOrNull { it.first == value }?.second ?: value,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
-                        modifier = Modifier.weight(1f),
-                    )
-                    WebIcon(
-                        WebIcon.ChevronRight, modifier = Modifier.size(16.dp),
-                        tint = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f),
-                    )
+                val ink = MoeriseColors.Ink.copy(alpha = if (enabled) 1f else .5f)
+                PaperFormField(label, tag, trailing = { WebIcon(WebIcon.ChevronRight, modifier = Modifier.size(16.dp), tint = ink) }) {
+                    Text(options.firstOrNull { it.first == value }?.second ?: value,
+                        style = MaterialTheme.typography.bodyLarge, color = ink)
                 }
             }
         }
@@ -836,8 +767,10 @@ private fun SettingsGhost(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    flush: Boolean = false,
 ) {
-    TextButton(onClick, modifier, enabled = enabled,
+    TextButton(onClick, modifier.heightIn(min = 44.dp), enabled = enabled,
+        contentPadding = if (flush) PaddingValues(0.dp) else ButtonDefaults.TextButtonContentPadding,
         colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Ink)) { Text(label) }
 }
 
@@ -848,11 +781,11 @@ private fun SettingsHint(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SettingsMessage(text: String, error: Boolean = false) {
+private fun SettingsMessage(text: String, error: Boolean = false, modifier: Modifier = Modifier) {
     Text(
         text, color = if (error) MaterialTheme.colorScheme.error else MoeriseColors.Muted,
         style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.semantics {
+        modifier = modifier.semantics {
             liveRegion = if (error) LiveRegionMode.Assertive else LiveRegionMode.Polite
         },
     )
@@ -874,6 +807,7 @@ internal fun settingsMessage(code: String, strings: Strings): String = when (cod
             "To clear the Feishu verification token, explicitly choose to clear the App Secret and disable the bot.")
     "INVALID_ARGUMENT", "SETTINGS_INPUT_INVALID" ->
         strings.text("设置不合法，请检查字段、时段和密钥配置。", "Check your settings, delivery times and secrets.")
+    "SETTINGS_SECRET_INVALID" -> strings.text("请直接粘贴完整密钥。", "Paste the full credential.")
     "SETTINGS_RESPONSE_INVALID" ->
         strings.text("服务返回的设置不完整，请重新加载。", "The server returned incomplete settings. Reload settings.")
     "SETTINGS_SAVED" -> strings.text("设置已保存。", "Settings saved.")
@@ -885,7 +819,6 @@ internal fun settingsMessage(code: String, strings: Strings): String = when (cod
         strings.text("没有需要保存的修改。", "No changes to save.")
     "SETTINGS_MAP_REBUILT" ->
         strings.text("已请求重新生成星图。", "Star map rebuild requested.")
-    "SETTINGS_MODEL_CONNECTED" -> strings.text("连接正常。", "Connection successful.")
     "EMBEDDING_DISABLED" ->
         strings.text("请先启用并保存 Embedding。", "Enable embeddings and save your settings first.")
     "EMBEDDING_AUTH" -> strings.text("Embedding 密钥被拒绝，请检查密钥和模型权限。", "The embedding API key was rejected. Check the key and model permissions.")
