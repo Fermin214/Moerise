@@ -111,6 +111,34 @@ class DiscoveryRecoveryTest {
     }
 
     @Test
+    fun reviewKeepsItsSelectionAndUsesTheLatestReplicaBody() = runBlocking<Unit> {
+        val folder = java.nio.file.Files.createTempDirectory("moerise-review-replica-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val original = CoreJson.decodeFromString<Note>(note("a"))
+        val item = ReviewItem(original.name, original.sourceHash, "2026-11-14T20:00:00Z", false, original)
+        val batch = ReviewBatch("batch", "2026-11-15", "UTC", listOf(item))
+        val updated = original.copy(content = "更新后的正文", revision = 1)
+        try {
+            repo.putCachedSnapshot(key, "review", CoreJson.encodeToString(batch))
+            repo.recordLocalNote(key, updated)
+            val review = ReviewController({ null }, { key }, scope, repository = { repo })
+            review.visible(true)
+            val loaded = withTimeout(10_000) { review.state.first { it.batch != null } }
+            assertEquals(listOf(item.copy(note = updated)), loaded.batch?.items)
+            val newer = updated.copy(content = "再次更新", revision = 2)
+            repo.recordLocalNote(key, newer)
+            review.projectionChanged(key)
+            assertEquals(listOf(item.copy(note = newer)), review.state.value.batch?.items)
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun reviewUsesServiceDatePreservesPositionAndDiscardsAccountResponse() = runBlocking<Unit> {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)

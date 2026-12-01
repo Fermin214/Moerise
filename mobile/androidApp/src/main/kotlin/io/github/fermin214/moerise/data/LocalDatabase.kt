@@ -7,6 +7,8 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.room.RoomRawQuery
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
 import androidx.room.migration.Migration
@@ -57,9 +59,6 @@ data class PendingWriteEntity(
     @ColumnInfo(defaultValue = "NULL") val submittedDraftJson: String? = null,
 )
 
-@Entity(tableName = "snapshots", primaryKeys = ["accountKey", "filterKey"])
-data class SnapshotEntity(val accountKey: String, val filterKey: String, val body: String, val fetchedAt: Long)
-
 @Entity(tableName = "feature_states", primaryKeys = ["accountKey", "feature"])
 data class FeatureStateEntity(val accountKey: String, val feature: String, val body: String)
 
@@ -81,6 +80,7 @@ data class NoteEntity(
     val createTime: String,
     val updateTime: String,
     val noteJson: String,
+    @ColumnInfo(defaultValue = "0") val revision: Long = 0,
 )
 
 @Entity(
@@ -117,8 +117,6 @@ interface LocalDao {
     suspend fun drafts(key: String): List<DraftEntity>
     @Query("SELECT draftId FROM pending_writes WHERE accountKey = :key AND status != 'conflict'")
     suspend fun pendingDraftIds(key: String): List<String>
-    @Query("SELECT EXISTS(SELECT 1 FROM pending_writes WHERE accountKey = :key AND method = 'POST' AND path = '/notes' AND status != 'conflict')")
-    suspend fun hasPendingCreation(key: String): Boolean
     @Query("SELECT pending_writes.* FROM pending_writes INNER JOIN drafts ON drafts.id = pending_writes.draftId WHERE pending_writes.accountKey = :key AND pending_writes.status IN ('prepared', 'unknown') ORDER BY pending_writes.rowid")
     suspend fun queuedWrites(key: String): List<PendingWriteEntity>
     @Query("SELECT * FROM drafts WHERE id = :id") suspend fun draft(id: String): DraftEntity?
@@ -136,12 +134,6 @@ interface LocalDao {
     @Query("DELETE FROM pending_writes WHERE id = :id") suspend fun deleteWrite(id: String)
     @Query("UPDATE pending_writes SET status = 'unknown' WHERE accountKey = :key AND status = 'sending'")
     suspend fun recoverSending(key: String)
-    @Upsert suspend fun putSnapshot(snapshot: SnapshotEntity)
-    @Query("SELECT * FROM snapshots WHERE accountKey = :key AND filterKey = :filter")
-    suspend fun snapshot(key: String, filter: String): SnapshotEntity?
-    @Query("DELETE FROM snapshots WHERE accountKey = :key") suspend fun deleteSnapshots(key: String)
-    @Query("DELETE FROM snapshots WHERE accountKey = :key AND (filterKey GLOB '*:tags:*' OR filterKey GLOB '*:calendar:*')")
-    suspend fun deleteFilterSnapshots(key: String)
     @Upsert suspend fun putFeature(state: FeatureStateEntity)
     @Query("SELECT body FROM feature_states WHERE accountKey = :key AND feature = :feature")
     suspend fun feature(key: String, feature: String): String?
@@ -154,33 +146,31 @@ interface LocalDao {
     @Query("DELETE FROM feature_states WHERE accountKey = :key") suspend fun deleteFeatures(key: String)
     @Query("DELETE FROM profiles WHERE accountKey = :key") suspend fun deleteProfile(key: String)
     @Upsert suspend fun putNotes(notes: List<NoteEntity>)
-    @Upsert suspend fun putNote(note: NoteEntity)
+    @Query("SELECT name, revision FROM notes WHERE accountKey = :key AND name IN (:names) AND revision != 0")
+    suspend fun noteRevisions(key: String, names: List<String>): List<NoteRevision>
     @Query("DELETE FROM notes WHERE accountKey = :key AND name IN (:names)") suspend fun deleteNotesByName(key: String, names: List<String>)
     @Query("DELETE FROM notes WHERE accountKey = :key") suspend fun deleteAllNotes(key: String)
     @Upsert suspend fun putNoteTags(tags: List<NoteTagEntity>)
     @Query("DELETE FROM note_tags WHERE accountKey = :key AND name IN (:names)") suspend fun deleteNoteTagsByName(key: String, names: List<String>)
     @Query("DELETE FROM note_tags WHERE accountKey = :key") suspend fun deleteAllNoteTags(key: String)
     @Query("SELECT * FROM notes WHERE accountKey = :key AND name = :name LIMIT 1") suspend fun note(key: String, name: String): NoteEntity?
+    @Query("SELECT * FROM notes WHERE accountKey = :key AND name IN (:names)")
+    suspend fun notesByName(key: String, names: List<String>): List<NoteEntity>
     @Query("SELECT * FROM notes WHERE accountKey = :key AND state = :state ORDER BY createTime DESC, name DESC LIMIT :limit OFFSET :offset")
     suspend fun notesPage(key: String, state: String, limit: Int, offset: Int): List<NoteEntity>
     @Query("SELECT * FROM notes WHERE accountKey = :key AND state = 'NORMAL' AND name NOT IN (:visited) ORDER BY RANDOM() LIMIT 1")
     suspend fun walkNote(key: String, visited: List<String>): NoteEntity?
     @Query("SELECT COUNT(*) FROM notes WHERE accountKey = :key AND state = :state") suspend fun countNotes(key: String, state: String): Int
-    @Query("SELECT * FROM notes WHERE accountKey = :key AND (:state = 'ALL' OR state = :state) ORDER BY createTime DESC, name DESC")
-    suspend fun notesByState(key: String, state: String): List<NoteEntity>
+    @RawQuery
+    suspend fun searchCandidates(query: RoomRawQuery): List<NoteEntity>
     @Query("SELECT createTime FROM notes WHERE accountKey = :key AND state = :state AND createTime >= :start AND createTime < :end")
     suspend fun noteTimes(key: String, state: String, start: String, end: String): List<String>
     @Query("SELECT createTime FROM notes WHERE accountKey = :key AND createTime >= :start AND createTime < :end")
     suspend fun noteTimes(key: String, start: String, end: String): List<String>
-    @Query("""
-        SELECT createTime FROM notes
-        WHERE accountKey = :key AND (:state = 'ALL' OR state = :state) AND substr(createTime, 21, 1) = '.'
-          AND CAST(ltrim(substr(createTime, 1, 20), '0') AS INTEGER) >= :start
-          AND CAST(ltrim(substr(createTime, 1, 20), '0') AS INTEGER) < :end
-    """)
-    suspend fun historicNoteTimes(key: String, state: String, start: Long, end: Long): List<String>
     @Query("SELECT * FROM pending_writes WHERE accountKey = :key")
     suspend fun accountWrites(key: String): List<PendingWriteEntity>
+    @Query("SELECT EXISTS(SELECT 1 FROM pending_writes WHERE accountKey = :key AND status = 'unknown' AND NOT EXISTS (SELECT 1 FROM drafts WHERE id = pending_writes.draftId))")
+    suspend fun hasUnsettledActions(key: String): Boolean
     @Query("SELECT note_tags.tag AS tag, COUNT(*) AS count FROM note_tags INNER JOIN notes ON notes.accountKey = note_tags.accountKey AND notes.name = note_tags.name WHERE notes.accountKey = :key AND (:state = 'ALL' OR notes.state = :state) GROUP BY note_tags.tag ORDER BY count DESC, note_tags.tag ASC")
     suspend fun tagCounts(key: String, state: String): List<LocalTagRow>
     @Query("SELECT * FROM sync_state WHERE accountKey = :key") suspend fun syncState(key: String): SyncStateEntity?
@@ -197,15 +187,16 @@ interface LocalDao {
 @Database(
     entities = [
         ProfileEntity::class, DraftEntity::class, PendingWriteEntity::class,
-        SnapshotEntity::class, FeatureStateEntity::class, NoteEntity::class,
+        FeatureStateEntity::class, NoteEntity::class,
         NoteTagEntity::class, SyncStateEntity::class, CachedSnapshotEntity::class,
     ],
-    version = 2,
+    version = 3,
 )
 abstract class LocalDatabase : RoomDatabase() {
     abstract fun dao(): LocalDao
 }
 
+data class NoteRevision(val name: String, val revision: Long)
 
 val LOCAL_DB_MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(connection: SQLiteConnection) {
@@ -221,5 +212,23 @@ val LOCAL_DB_MIGRATION_1_2 = object : Migration(1, 2) {
 
 fun RoomDatabase.Builder<LocalDatabase>.configureDatabase(): LocalDatabase =
     setDriver(AndroidSQLiteDriver())
-        .addMigrations(LOCAL_DB_MIGRATION_1_2)
+        .addMigrations(LOCAL_DB_MIGRATION_1_2, LOCAL_DB_MIGRATION_2_3)
         .setQueryCoroutineContext(Dispatchers.IO).build()
+
+val LOCAL_DB_MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `notes` ADD COLUMN `revision` INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("""
+            INSERT OR IGNORE INTO cached_snapshots (accountKey, kind, body, fetchedAt)
+            SELECT accountKey, filterKey, body, fetchedAt FROM snapshots WHERE filterKey = 'map'
+        """.trimIndent())
+        connection.execSQL("DROP TABLE IF EXISTS `snapshots`")
+        for (column in listOf("createTime", "updateTime")) {
+            connection.execSQL("""
+                UPDATE notes SET $column = printf('-%019d', 1000000000000000000 +
+                    CAST(ltrim(substr($column, 1, 20), '0') AS INTEGER)) || substr($column, 21)
+                WHERE substr($column, 21, 1) = '.' AND CAST(ltrim(substr($column, 1, 20), '0') AS INTEGER) < 0
+            """.trimIndent())
+        }
+    }
+}

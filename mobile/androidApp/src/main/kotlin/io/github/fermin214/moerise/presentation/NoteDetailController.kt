@@ -17,7 +17,7 @@ data class NoteDetailState(
 class NoteDetailController(
     private val repository: suspend () -> NoteRepository, private val account: () -> String?,
     private val core: () -> CoreClient?, private val scope: CoroutineScope,
-    private val onChanged: (String, Note?, Note?) -> Unit,
+    private val onChanged: (String, Note?, Note?) -> Unit = { _, _, _ -> },
 ) {
     private val mutable = MutableStateFlow(NoteDetailState())
     val state = mutable.asStateFlow()
@@ -49,11 +49,13 @@ class NoteDetailController(
             try {
                 previous?.join()
                 val restored = repository().action(key, name)?.takeIf { it.method == "DELETE" }
+                val local = repository().localNote(key, name) ?: fallback
                 if (stamp != generation) return@launch
                 pending = restored
-                mutable.update { it.copy(note = fallback, cached = fallback != null, snapshotAt = snapshotAt,
-                    deleteUnknown = restored?.method == "DELETE", pendingAction = restored != null, loading = online && active != null) }
-                if (!online || active == null) return@launch
+                val fetch = online && active != null && (local == null || restored != null)
+                mutable.update { it.copy(note = local, cached = local != null, snapshotAt = snapshotAt,
+                    deleteUnknown = restored != null, pendingAction = restored != null, loading = fetch) }
+                if (!fetch) return@launch
                 val note = CoreJson.decodeFromString<Note>(active.api(HttpMethod.Get, path(name)))
                 require(note.name == name && note.instanceId == key.split('\u0000')[1])
                 if (stamp == generation) mutable.value = NoteDetailState(name = name, note = note,
@@ -178,9 +180,38 @@ class NoteDetailController(
     private fun missing(error: Exception) = error is CoreException && error.status == 404 &&
         error.detail.code in setOf("SOURCE_NOT_FOUND", "NOT_FOUND")
 
-    fun acceptSaved(key: String, note: Note) {
-        if (key == account() && state.value.name == note.name) mutable.update {
-            it.copy(note = note, cached = false, snapshotAt = epochMillis())
+    internal suspend fun projectionChanged(key: String) {
+        val name = state.value.name ?: return
+        val stamp = generation
+        val repo = repository()
+        val note = repo.localNote(key, name)
+        val unsettled = repo.action(key, name)?.takeIf { it.method == "DELETE" }
+        if (key != account() || stamp != generation || state.value.busy) return
+        pending = unsettled
+        if (note == null && repo.isNotesSynced(key)) {
+            if (key == account() && stamp == generation && !state.value.busy) mutable.value = NoteDetailState()
+        } else mutable.update {
+            it.copy(note = note ?: it.note, snapshotAt = epochMillis(), pendingAction = unsettled != null,
+                deleteUnknown = unsettled?.status == "unknown")
         }
     }
+
+    internal suspend fun reconcileDeletions(key: String, active: CoreClient) {
+        val repo = repository()
+        for (write in repo.unknownDeletions(key)) {
+            if (key != account() || active !== core()) return
+            val name = "memos/${write.path.substringAfterLast('/')}"
+            val note = lookupDeletion(active, key, name)
+            if (key == account() && active === core()) repo.finishAction(write, note, name)
+        }
+    }
+
+    private suspend fun lookupDeletion(active: CoreClient, key: String, name: String): Note? =
+        try {
+            CoreJson.decodeFromString<Note>(active.api(HttpMethod.Get, path(name))).also {
+                require(it.name == name && it.instanceId == key.split('\u0000')[1])
+            }
+        } catch (error: CoreException) {
+            if (missing(error)) null else throw error
+        }
 }

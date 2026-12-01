@@ -2,21 +2,20 @@ package io.github.fermin214.moerise.data
 
 import androidx.room.immediateTransaction
 import androidx.room.useWriterConnection
-import io.github.fermin214.moerise.domain.CoreException
+import androidx.room.RoomRawQuery
 import io.github.fermin214.moerise.domain.Note
-import io.github.fermin214.moerise.domain.NotePage
 import io.github.fermin214.moerise.presentation.CalendarPage
 import io.github.fermin214.moerise.presentation.DayCount
 import io.github.fermin214.moerise.presentation.SearchQuery
 import io.github.fermin214.moerise.presentation.TagCount
 import io.github.fermin214.moerise.presentation.TagPage
-import io.github.fermin214.moerise.presentation.displayServiceTime
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import kotlinx.serialization.json.*
 import kotlinx.serialization.Serializable
-import kotlin.time.Instant
 import kotlin.time.ExperimentalTime
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -45,7 +44,7 @@ internal data class StateAction(val write: PendingWriteEntity, val intent: State
     val visibleState: String get() = if (intent?.undo == true) "NORMAL" else target
 }
 
-enum class SyncNotesOutcome { UPDATED, NO_CHANGES, UNSUPPORTED_LEGACY }
+enum class SyncNotesOutcome { UPDATED, NO_CHANGES }
 
 data class LocalRemovalCounts(val queued: Int, val conflicts: Int, val attachments: Int) {
     val requiresConfirmation: Boolean get() = queued > 0 || conflicts > 0 || attachments > 0
@@ -61,6 +60,7 @@ private fun Note.toEntity(accountKey: String): NoteEntity = NoteEntity(
     createTime = sortableTime(createTime),
     updateTime = sortableTime(updateTime),
     noteJson = CoreJson.encodeToString(this),
+    revision = revision,
 )
 
 private fun Note.tagEntities(accountKey: String): List<NoteTagEntity> =
@@ -71,13 +71,17 @@ private fun NoteEntity.toNote(): Note = CoreJson.decodeFromString(noteJson)
 class NoteRepository(private val db: LocalDatabase, private val files: AttachmentFiles? = null) {
     private val recoveredAccounts = mutableSetOf<String>()
     private val syncLock = Mutex()
+    private val localWrites = AtomicLong()
     private val removalLock = Mutex()
     private val pendingRemoval = "pending-account-attachment-removal"
     private val pendingLogout = "pending-account-logout"
     private val mutableProjection = MutableStateFlow(0L)
     internal val projection = mutableProjection.asStateFlow()
 
-    private suspend fun <T> transaction(publishesNotes: Boolean = false, block: suspend () -> T): T {
+    private suspend fun <T> transaction(
+        publishesNotes: Boolean = false, localWrite: Boolean = publishesNotes,
+        changed: (T) -> Boolean = { true }, block: suspend () -> T,
+    ): T {
         val caller = currentCoroutineContext()
         return db.useWriterConnection { connection ->
             if (!publishesNotes) connection.immediateTransaction { block() }
@@ -85,7 +89,10 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
                 caller.ensureActive()
                 val result = withContext(NonCancellable) {
                     val committed = connection.immediateTransaction { block() }
-                    mutableProjection.update { it + 1 }
+                    if (changed(committed)) {
+                        if (localWrite) localWrites.incrementAndGet()
+                        mutableProjection.update { it + 1 }
+                    }
                     committed
                 }
                 caller.ensureActive()
@@ -124,6 +131,14 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
 
     suspend fun persist(draft: DraftEntity) { db.dao().putDraft(draft) }
 
+    internal suspend fun persistActiveCapture(draft: DraftEntity) = transaction {
+        db.dao().putDraft(draft)
+        putFeature(draft.accountKey, ACTIVE_NOTE_EDITOR, buildJsonObject {
+            put("kind", "new")
+            put("draft_id", draft.id)
+        }.toString())
+    }
+
     suspend fun storedDraft(key: String, id: String): RestoredDraft =
         requireNotNull(storedDraftOrNull(key, id)) { "DRAFT_NOT_FOUND" }
 
@@ -143,7 +158,6 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         }
     }
     suspend fun pendingDraftIds(key: String): List<String> = db.dao().pendingDraftIds(key)
-    suspend fun hasPendingCreation(key: String): Boolean = db.dao().hasPendingCreation(key)
 
     suspend fun queuedNotes(key: String): List<DraftEntity> {
         val pending = db.dao().pendingDraftIds(key).toSet()
@@ -200,8 +214,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         require(remote.instanceId == write.accountKey.split('\u0000')[1])
         db.dao().deleteWrite(write.id)
         db.dao().deleteDraft(write.draftId)
-        upsertLocalNoteLocked(write.accountKey, remote)
-        updateSnapshot(write.accountKey, remote)
+        applyNote(write.accountKey, remote)
     }
 
     suspend fun forkConflict(draft: DraftEntity, content: String, attachments: AttachmentEdits): RestoredDraft = transaction {
@@ -252,7 +265,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             val attachments = pendingAttachmentRemoval(key) +
                 accountAttachments(db.dao().drafts(key), db.dao().accountWrites(key)).map { it.id }
             val logout = signOut || hasPendingLogout(key)
-            db.dao().deleteWrites(key); db.dao().deleteDrafts(key); db.dao().deleteSnapshots(key)
+            db.dao().deleteWrites(key); db.dao().deleteDrafts(key)
             db.dao().deleteFeatures(key); db.dao().deleteProfile(key)
             db.dao().deleteAllNoteTags(key); db.dao().deleteAllNotes(key)
             db.dao().deleteSyncState(key); db.dao().deleteCachedSnapshots(key)
@@ -344,32 +357,45 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             db.dao().putDraft(next)
             if (conflict) db.dao().putWrite(write.copy(status = "conflict"))
             else db.dao().deleteWrite(write.id)
-            if (remote != null) {
-                upsertLocalNoteLocked(write.accountKey, remote)
-                updateSnapshot(write.accountKey, remote)
-            }
+            if (remote != null) applyNote(write.accountKey, remote)
         }
 
-    private suspend fun upsertLocalNoteLocked(key: String, note: Note) {
-        if (!isNotesSynced(key)) db.dao().deleteFilterSnapshots(key)
-        db.dao().deleteNoteTagsByName(key, listOf(note.name))
-        db.dao().putNote(note.toEntity(key))
-        val tags = note.tagEntities(key)
-        if (tags.isNotEmpty()) db.dao().putNoteTags(tags)
+    private suspend fun applyNote(key: String, note: Note) =
+        applyNotes(key, listOf(note.toEntity(key) to note.tagEntities(key)))
+
+    private suspend fun applyNotes(
+        key: String, upserts: List<Pair<NoteEntity, List<NoteTagEntity>>> = emptyList(),
+        deletions: Collection<String> = emptyList(), reset: Boolean = false,
+    ): Boolean {
+        val dao = db.dao()
+        if (reset) {
+            dao.deleteAllNoteTags(key)
+            dao.deleteAllNotes(key)
+        } else deletions.chunked(200).forEach { names ->
+            dao.deleteNoteTagsByName(key, names)
+            dao.deleteNotesByName(key, names)
+        }
+        var changed = reset || deletions.isNotEmpty()
+        upserts.chunked(200).forEach { batch ->
+            val names = batch.map { it.first.name }
+            val revisions = if (reset) emptyMap() else dao.noteRevisions(key, names).associate { it.name to it.revision }
+            val accepted = batch.filter { (row, _) -> row.revision >= (revisions[row.name] ?: 0) }
+            if (accepted.isNotEmpty()) {
+                if (!reset) dao.deleteNoteTagsByName(key, accepted.map { it.first.name })
+                dao.putNotes(accepted.map { it.first })
+                accepted.flatMap { it.second }.chunked(200).forEach { dao.putNoteTags(it) }
+                changed = true
+            }
+        }
+        return changed
     }
 
-    private suspend fun deleteLocalNoteLocked(key: String, name: String) {
-        if (!isNotesSynced(key)) db.dao().deleteFilterSnapshots(key)
-        db.dao().deleteNoteTagsByName(key, listOf(name))
-        db.dao().deleteNotesByName(key, listOf(name))
+    suspend fun recordLocalNote(key: String, note: Note) {
+        transaction(publishesNotes = true) { applyNote(key, note) }
     }
 
-    suspend fun recordLocalNote(key: String, note: Note) = transaction(publishesNotes = true) {
-        upsertLocalNoteLocked(key, note)
-    }
-
-    suspend fun deleteLocalNote(key: String, name: String) = transaction(publishesNotes = true) {
-        deleteLocalNoteLocked(key, name)
+    suspend fun deleteLocalNote(key: String, name: String) {
+        transaction(publishesNotes = true) { applyNotes(key, deletions = listOf(name)) }
     }
 
     suspend fun isNotesSynced(key: String): Boolean = db.dao().syncState(key)?.initialized == true
@@ -377,52 +403,38 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
 
     suspend fun syncNotes(key: String, core: CoreClient): SyncNotesOutcome = syncLock.withLock {
         val instance = key.split('\u0000').getOrNull(1).orEmpty()
-        val initial = db.dao().syncState(key)
-        var cursor = initial?.cursor.orEmpty()
-        val changes = NoteSyncChanges(instance, initial?.initialized == true, initial?.syncGeneration.orEmpty())
-        try {
-            while (true) {
+        while (true) {
+            val writesAtStart = localWrites.get()
+            val initial = db.dao().syncState(key)
+            var cursor = initial?.cursor.orEmpty()
+            val changes = NoteSyncChanges(instance, initial?.initialized == true, initial?.syncGeneration.orEmpty())
+            do {
                 val page = core.syncNotes(cursor, limit = 100)
                 changes.accept(page)
-                if (!page.hasMore) {
-                    cursor = page.nextCursor
-                    break
-                }
                 cursor = page.nextCursor
+            } while (page.hasMore)
+            val upserts = withContext(Dispatchers.Default) {
+                changes.upserts.values.map { it.toEntity(key) to it.tagEntities(key) }
             }
-        } catch (error: CoreException) {
-            if (error.status == 404 && initial == null) return@withLock SyncNotesOutcome.UNSUPPORTED_LEGACY
-            throw error
+            val result = transaction(publishesNotes = true, localWrite = false, changed = { it == SyncNotesOutcome.UPDATED }) {
+                if (localWrites.get() != writesAtStart) return@transaction null
+                val changed = applyNotes(key, upserts, changes.deletions, changes.reset)
+                db.dao().putSyncState(SyncStateEntity(key, cursor, changes.generation, initialized = true, updatedAt = epochMillis()))
+                if (changed) SyncNotesOutcome.UPDATED else SyncNotesOutcome.NO_CHANGES
+            }
+            if (result != null) return@withLock result
         }
-        val reset = changes.reset
-        val upserts = changes.upserts
-        val deletions = changes.deletions
-        val generation = changes.generation
-        val now = epochMillis()
-        val projectionChanged = reset || upserts.isNotEmpty() || deletions.isNotEmpty()
-        transaction(publishesNotes = projectionChanged) {
-            if (reset) {
-                db.dao().deleteAllNoteTags(key)
-                db.dao().deleteAllNotes(key)
-            } else {
-                val clearedNames = (deletions + upserts.keys).distinct()
-                clearedNames.chunked(200).forEach { chunk -> db.dao().deleteNoteTagsByName(key, chunk) }
-                deletions.toList().chunked(200).forEach { chunk -> db.dao().deleteNotesByName(key, chunk) }
-            }
-            if (upserts.isNotEmpty()) {
-                val entities = upserts.values.map { it.toEntity(key) }
-                entities.chunked(200).forEach { chunk -> db.dao().putNotes(chunk) }
-                val tags = upserts.values.flatMap { it.tagEntities(key) }
-                tags.chunked(200).forEach { chunk -> db.dao().putNoteTags(chunk) }
-            }
-            db.dao().putSyncState(SyncStateEntity(key, cursor, generation, initialized = true, updatedAt = now))
-        }
-        if (projectionChanged) SyncNotesOutcome.UPDATED else SyncNotesOutcome.NO_CHANGES
+        @Suppress("UNREACHABLE_CODE")
+        error("SYNC_PROTOCOL")
     }
 
     suspend fun localWalkNote(key: String, visited: List<String>): Note? = db.dao().walkNote(key, visited)?.toNote()
 
     suspend fun localNote(key: String, name: String): Note? = db.dao().note(key, name)?.toNote()
+    internal suspend fun localNotes(key: String, names: List<String>): Map<String, Note> {
+        val rows = names.chunked(200).flatMap { db.dao().notesByName(key, it) }
+        return withContext(Dispatchers.Default) { rows.associate { it.name to it.toNote() } }
+    }
 
     suspend fun localNotesPage(key: String, state: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> {
         val rows = db.dao().notesPage(key, state, limit + 1, offset)
@@ -433,34 +445,51 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     suspend fun localTagPage(key: String, state: String): TagPage =
         TagPage(db.dao().tagCounts(key, state).map { TagCount(it.tag, it.count) })
 
+    @OptIn(ExperimentalTime::class)
     suspend fun localCalendarPage(key: String, state: String, month: String, timezone: String): CalendarPage {
         val yearMonth = YearMonth.parse(month)
         val zone = ZoneId.of(timezone)
         val start = yearMonth.atDay(1).atStartOfDay(zone).toInstant()
         val end = yearMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant()
-        val times = if (start.epochSecond < 0) db.dao().historicNoteTimes(key, state, start.epochSecond, end.epochSecond)
-        else {
-            val lower = sortableTime(start.toString())
-            val upper = sortableTime(end.toString())
-            if (state == "ALL") db.dao().noteTimes(key, lower, upper) else db.dao().noteTimes(key, state, lower, upper)
-        }
+        val lower = sortableTime(start.toString())
+        val upper = sortableTime(end.toString())
+        val times = if (state == "ALL") db.dao().noteTimes(key, lower, upper) else db.dao().noteTimes(key, state, lower, upper)
         val counts = times.groupingBy { time ->
-            val seconds = time.substringBefore('.').trimStart('0').ifEmpty { "0" }.toLong()
-            val nanos = time.substringAfter('.').toLong()
-            java.time.Instant.ofEpochSecond(seconds, nanos).atZone(zone).toLocalDate().toString()
+            val instant = parseSortableTime(time)
+            java.time.Instant.ofEpochSecond(instant.epochSeconds, instant.nanosecondsOfSecond.toLong()).atZone(zone).toLocalDate().toString()
         }.eachCount()
         return CalendarPage(month, counts.toSortedMap().map { (date, count) -> DayCount(date, count) })
     }
 
     suspend fun localSearch(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> {
-        val filtered = db.dao().notesByState(key, query.state).asSequence()
-            .map { it.toNote() }
-            .filter { note -> query.matchesScope(note, timezone) && query.matchesKeyword(note) }
-            .drop(offset)
-            .take(limit + 1)
-            .toList()
-        val hasMore = filtered.size > limit
-        return filtered.take(limit) to hasMore
+        val arguments = mutableListOf(key)
+        val sql = buildString {
+            append("SELECT notes.* FROM notes WHERE accountKey = ?")
+            if (query.state != "ALL") {
+                append(" AND state = ?")
+                arguments += query.state
+            }
+            if (query.date.isNotEmpty()) {
+                val date = runCatching { LocalDate.parse(query.date) }.getOrNull() ?: return emptyList<Note>() to false
+                val zone = ZoneId.of(timezone)
+                append(" AND createTime >= ? AND createTime < ?")
+                arguments += sortableTime(date.atStartOfDay(zone).toInstant().toString())
+                arguments += sortableTime(date.plusDays(1).atStartOfDay(zone).toInstant().toString())
+            }
+            for (tag in query.tags) {
+                append(" AND EXISTS (SELECT 1 FROM note_tags WHERE accountKey = notes.accountKey AND name = notes.name AND tag = ?)")
+                arguments += tag
+            }
+            append(" ORDER BY createTime DESC, name DESC")
+        }
+        val candidates = db.dao().searchCandidates(RoomRawQuery(sql) { statement ->
+            arguments.forEachIndexed { index, value -> statement.bindText(index + 1, value) }
+        })
+        return withContext(Dispatchers.Default) {
+            val filtered = candidates.asSequence().filter { it.content.contains(query.text.trim(), ignoreCase = true) }
+                .drop(offset).take(limit + 1).toList()
+            filtered.take(limit).map { it.toNote() } to (filtered.size > limit)
+        }
     }
 
     suspend fun readCachedSnapshot(key: String, kind: String): CachedSnapshotEntity? = db.dao().cachedSnapshot(key, kind)
@@ -468,28 +497,6 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         db.dao().putCachedSnapshot(CachedSnapshotEntity(key, kind, body, fetchedAt))
     suspend fun deleteCachedSnapshot(key: String, kind: String) = db.dao().deleteCachedSnapshot(key, kind)
 
-    private suspend fun updateSnapshot(key: String, remote: Note) {
-        val previous = snapshot(key)?.notes ?: emptyList()
-        val notes = orderedNotes((previous.filter { it.name != remote.name } + remote).filter { it.state == "NORMAL" }).take(100)
-        db.dao().putSnapshot(SnapshotEntity(key, "home", CoreJson.encodeToString(NotePage(notes)), epochMillis()))
-    }
-
-    suspend fun snapshot(key: String): NotePage? =
-        db.dao().snapshot(key, "home")?.let { CoreJson.decodeFromString(it.body) }
-    suspend fun datedSnapshot(key: String): Pair<NotePage, Long>? =
-        db.dao().snapshot(key, "home")?.let { CoreJson.decodeFromString<NotePage>(it.body) to it.fetchedAt }
-
-    suspend fun cache(key: String, page: NotePage) {
-        db.dao().putSnapshot(SnapshotEntity(key, "home", CoreJson.encodeToString(page.copy(notes = page.notes.take(100))), epochMillis()))
-    }
-
-    suspend fun clearCache(key: String) { db.dao().deleteSnapshots(key) }
-    suspend fun readSnapshot(key: String, filter: String) = db.dao().snapshot(key, filter)
-    suspend fun putSnapshot(snapshot: SnapshotEntity) = db.dao().putSnapshot(snapshot)
-    internal suspend fun putFilterSnapshot(snapshot: SnapshotEntity, projectionVersion: Long) = transaction {
-        if (projection.value != projectionVersion) throw CancellationException()
-        db.dao().putSnapshot(snapshot)
-    }
     suspend fun feature(key: String, feature: String): String? = db.dao().feature(key, feature)
     suspend fun putFeature(key: String, feature: String, body: String) { db.dao().putFeature(FeatureStateEntity(key, feature, body)) }
 
@@ -522,6 +529,16 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         db.dao().accountWrites(key).filter {
             it.method == "PATCH" && it.draftId.startsWith("$key\u0000action:") && it.status != "conflict"
         }.map { stateAction(it) }
+    }
+
+    internal suspend fun unknownDeletions(key: String): List<PendingWriteEntity> = transaction {
+        recoverOnce(key)
+        db.dao().accountWrites(key).filter { it.method == "DELETE" && it.status == "unknown" }
+    }
+
+    internal suspend fun hasUnsettledActions(key: String): Boolean = transaction {
+        recoverOnce(key)
+        db.dao().hasUnsettledActions(key)
     }
 
     private fun stateWrite(key: String, note: Note, target: String) =
@@ -562,8 +579,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             db.dao().deleteWrite(write.id)
             db.dao().deleteFeature(key, intentSlot(action.name))
             if (remote == null) return@transaction null
-            upsertLocalNoteLocked(key, remote)
-            updateSnapshot(key, remote)
+            applyNote(key, remote)
             if (action.target != "ARCHIVED" || remote.state != "ARCHIVED" || intent?.undo != true) return@transaction null
             val restore = stateWrite(key, remote, "NORMAL")
             val restoreIntent = StateActionIntent(remote, undo = true)
@@ -578,6 +594,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     }
 
     suspend fun prepareDeletion(key: String, name: String, body: String): PendingWriteEntity = transaction {
+        recoverOnce(key)
         require(Regex("^memos/[A-Za-z0-9_-]+$").matches(name))
         val slot = actionSlot(key, name)
         db.dao().pending(slot)?.let {
@@ -589,15 +606,10 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     }
 
     suspend fun finishAction(write: PendingWriteEntity, remote: Note?, name: String) = transaction(publishesNotes = true) {
+        if (write.method == "DELETE" && db.dao().pending(write.draftId)?.id != write.id) return@transaction
         db.dao().deleteWrite(write.id)
-        if (remote != null) {
-            upsertLocalNoteLocked(write.accountKey, remote)
-            updateSnapshot(write.accountKey, remote)
-        } else {
-            deleteLocalNoteLocked(write.accountKey, name)
-            val notes = snapshot(write.accountKey)?.notes?.filter { it.name != name } ?: emptyList()
-            db.dao().putSnapshot(SnapshotEntity(write.accountKey, "home", CoreJson.encodeToString(NotePage(notes)), epochMillis()))
-        }
+        if (remote != null) applyNote(write.accountKey, remote)
+        else applyNotes(write.accountKey, deletions = listOf(name))
     }
 
     private suspend fun recoverOnce(key: String) {

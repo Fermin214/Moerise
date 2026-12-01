@@ -1,10 +1,8 @@
 package io.github.fermin214.moerise.presentation
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -17,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -33,8 +30,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import java.time.ZoneId
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -224,13 +219,8 @@ fun SettingsScreen(
                 state.snapshot.settingsObject("secrets").settingsObject(primarySecret).settingsBoolean("configured")
             else -> false
         }
-        Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            val dismiss by rememberUpdatedState(::close)
-            Box(Modifier.fillMaxSize().testTag("settings_editor_window"), contentAlignment = Alignment.Center) {
-                Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { dismiss() } })
-                Surface(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth()
-                    .platformTestTags().testTag("settings_editor_panel"),
-                    shape = RoundedCornerShape(14.dp), color = MoeriseColors.SheetSurface) {
+        PaperDialog(::close, Modifier.testTag("settings_editor_panel"), windowPadding = 24.dp,
+            windowTag = "settings_editor_window") {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Text(title, style = MaterialTheme.typography.titleLarge, color = MoeriseColors.Ink)
                         Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -253,15 +243,13 @@ fun SettingsScreen(
                                 enabled = state.ready && !state.busy && !state.conflict, modifier = Modifier.testTag("settings_save"))
                         }
                     }
-                }
-            }
         }
     }
-    if (discard) AlertDialog(onDismissRequest = { discard = false },
-        title = { Text(strings.text("放弃未保存的修改？", "Discard unsaved changes?")) },
-        confirmButton = { TextButton({ controller.discardDraft(); discard = false; editor = null }) {
-            Text(strings.text("放弃修改", "Discard changes"))
-        } }, dismissButton = { SettingsGhost(strings.text("继续编辑", "Keep editing"), { discard = false }) })
+    if (discard) PaperPrompt(strings.text("放弃未保存的修改？", "Discard unsaved changes?"), { discard = false }) {
+        PaperPromptAction(strings.text("继续编辑", "Keep editing"), { discard = false })
+        PaperPromptAction(strings.text("放弃修改", "Discard changes"),
+            { controller.discardDraft(); discard = false; editor = null }, danger = true)
+    }
 }
 
 @Composable
@@ -277,7 +265,7 @@ private fun SettingsTimezone(controller: SettingsController, state: SettingsUiSt
     val title = strings.text("时区", "Timezone")
     var choosing by remember { mutableStateOf(false) }
     SettingsBookRow(title, value, { choosing = true }, Modifier.testTag("settings_timezone"), state.ready && !state.busy && !state.conflict)
-    if (choosing && state.ready) AlertDialog(onDismissRequest = { choosing = false }, title = { Text(title) }, text = {
+    if (choosing && state.ready) PaperPrompt(title, { choosing = false }, scrollBody = false, body = {
         LazyColumn(Modifier.heightIn(max = 360.dp), state = rememberLazyListState(zones.indexOf(value).coerceAtLeast(0))) {
             items(zones, key = { it }) { zone ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
@@ -286,7 +274,7 @@ private fun SettingsTimezone(controller: SettingsController, state: SettingsUiSt
                 }, verticalAlignment = Alignment.CenterVertically) { Text(zone, color = MoeriseColors.Ink) }
             }
         }
-    }, confirmButton = {}, dismissButton = { TextButton({ choosing = false }) { Text(strings.text("关闭", "Close")) } })
+    }) { PaperPromptAction(strings.text("关闭", "Close"), { choosing = false }) }
 }
 
 @Composable

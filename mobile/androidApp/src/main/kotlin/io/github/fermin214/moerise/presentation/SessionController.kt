@@ -20,7 +20,9 @@ data class SessionUiState(
     val busy: Boolean = false,
     val error: String? = null,
     val setupOrigin: String? = null,
-)
+) {
+    val captureAccount: String? get() = profile?.accountKey?.takeUnless { loading || busy || needsLogin }
+}
 
 class SessionController(
     private val secrets: SecretStore,
@@ -62,7 +64,6 @@ class SessionController(
     @Volatile private var generation = 0L
     private var settingsRevision = 0L
     private var operation: Job? = null
-    private var preloadedHome: Pair<String, LocalTimelinePage>? = null
     private var startupFrameRequired = false
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
     internal var clearSettingsSnapshot: suspend (String) -> Unit = { account ->
@@ -72,7 +73,7 @@ class SessionController(
         private set
 
     init {
-        operation = scope.launch { restore(preload = true) }
+        operation = scope.launch { restore(waitForFrame = true) }
         if (initialLanguage == null) scope.launch {
             try {
                 state.first { !it.loading }
@@ -175,18 +176,17 @@ class SessionController(
         task?.await()?.getOrThrow()
     }
 
-    private suspend fun restore(preload: Boolean = false) {
+    private suspend fun restore(waitForFrame: Boolean = false) {
         val stamp = ++generation
-        preloadedHome = null
         val timeStamp = settingsRevision
         val previousCore = core
         core = null
         try {
             previousCore?.retire()
             currentCoroutineContext().ensureActive()
-            val profile = restoreSelection(preload)
+            val profile = restoreSelection()
             if (stamp != generation) return
-            val waitingForStartupFrame = preload && preloadedHome?.second?.let { it.confirmed || it.notes.isNotEmpty() } == true
+            val waitingForStartupFrame = waitForFrame && profile != null
             if (!waitingForStartupFrame && profile != null) core = client(profile.origin, stamp).also { it.bindAccount(profile.accountKey) }
             startupFrameRequired = waitingForStartupFrame
             try {
@@ -206,30 +206,23 @@ class SessionController(
         }
     }
 
-    internal fun takePreloadedHome(account: String): LocalTimelinePage? =
-        preloadedHome?.takeIf { it.first == account }?.second.also { preloadedHome = null }
-
-    private suspend fun restoreSelection(preload: Boolean = false): ConnectionProfile? = coroutineScope {
+    private suspend fun restoreSelection(): ConnectionProfile? = coroutineScope {
         val profile = repository.selected() ?: return@coroutineScope null
         val key = profile.accountKey
         try {
             val downloads = async { awaitInvalidation(key) }
             val credential = async { repository.hasRestoreCredential(profile) }
             val notes = removalRepository?.invoke()
-            val page = if (preload && notes != null) async(Dispatchers.IO) { readStartup { notes.firstLocalTimelinePage(key) } } else null
             val pendingLogout = notes?.hasPendingLogout(key) == true
             downloads.await()
             if (!pendingLogout) {
                 if (!credential.await()) {
-                    page?.cancelAndJoin()
                     clearSettingsSnapshot(key)
                     repository.clear()
                     return@coroutineScope null
                 }
-                preloadedHome = page?.await()?.let { key to it }
                 return@coroutineScope profile
             }
-            page?.cancelAndJoin()
             clearProtectedDownloads()
             clearSettingsSnapshot(key)
             SessionCookies(profile.origin, secrets).clear()
@@ -242,15 +235,9 @@ class SessionController(
         null
     }
 
-    private suspend fun <T> readStartup(read: suspend () -> T): T? = try { read() } catch (error: Exception) {
-        if (error is CancellationException) throw error
-        null
-    }
-
     fun login(originText: String, username: String, password: String, setupToken: String = "") {
         if (state.value.busy) return
         val stamp = ++generation
-        preloadedHome = null
         val previousCore = core
         core = null
         mutableState.update { it.copy(busy = true, error = null, connected = false) }

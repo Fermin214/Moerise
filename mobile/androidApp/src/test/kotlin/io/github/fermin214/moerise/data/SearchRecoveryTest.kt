@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
@@ -22,34 +23,26 @@ class SearchRecoveryTest {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val key = "https://notes.example\u0000one\u0000users/owner"
-        val requests = CopyOnWriteArrayList<Parameters>()
+        val requests = CopyOnWriteArrayList<JsonObject>()
         val oldArrived = CompletableDeferred<Unit>()
         val releaseOld = CompletableDeferred<Unit>()
         val oldEnded = CompletableDeferred<Unit>()
         val engine = MockEngine { request ->
             when (request.url.encodedPath.substringAfter("/api/app/v1")) {
                 "/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}""")
-                "/tags" -> {
-                    assertEquals("ARCHIVED", request.url.parameters["state"])
-                    respond("""{"tags":[{"tag":"C++","count":1}]}""")
-                }
-                "/calendar" -> {
-                    assertEquals("NORMAL", request.url.parameters["state"])
-                    respond("""{"month":"2026-11","days":[{"date":"2026-11-14","count":2}]}""")
-                }
-                "/notes" -> {
-                    assertEquals(HttpMethod.Get, request.method)
-                    val parameters = request.url.parameters
+                "/search" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    val parameters = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
                     requests += parameters
-                    val query = parameters["query"]
+                    val query = parameters.getValue("query").jsonPrimitive.content
                     if (query == "old") {
                         oldArrived.complete(Unit)
                         withContext(NonCancellable) { releaseOld.await() }
                         oldEnded.complete(Unit)
                     }
-                    if (parameters["page_token"] == "cursor") {
+                    if (parameters["page_token"]?.jsonPrimitive?.content == "cursor") {
                         respond("""{"error":{"code":"INVALID_PAGE_TOKEN"}}""", HttpStatusCode.UnprocessableEntity)
-                    } else respond("""{"notes":[{"instance_id":"one","name":"memos/$query","content":"$query","state":"NORMAL","source_hash":"hash"}],"next_page_token":"cursor"}""")
+                    } else respond("""{"mode":"hybrid","semantic":{"used":true},"notes":[{"instance_id":"one","name":"memos/$query","content":"$query","state":"NORMAL","source_hash":"hash"}],"next_page_token":"cursor"}""")
                 }
                 else -> error("Unexpected request: ${request.url.encodedPath}")
             }
@@ -57,9 +50,12 @@ class SearchRecoveryTest {
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             val controller = SearchController({ core }, { key }, scope)
-            withContext(dispatcher) { controller.change(SearchQuery(text = "old")); controller.search() }
+            withContext(dispatcher) { controller.change(SearchQuery(text = "old", mode = "hybrid")); controller.search() }
             withTimeout(10_000) { oldArrived.await() }
-            withContext(dispatcher) { controller.change(SearchQuery(text = "new", tags = setOf("C++"), date = "2026-11-14")); controller.search() }
+            withContext(dispatcher) {
+                controller.change(SearchQuery(text = "new", mode = "hybrid", tags = setOf("C++"), date = "2026-11-14"))
+                controller.search()
+            }
             withTimeout(10_000) { controller.state.first { !it.loading && it.notes.firstOrNull()?.name == "memos/new" } }
             releaseOld.complete(Unit)
             withTimeout(10_000) { oldEnded.await() }
@@ -70,13 +66,9 @@ class SearchRecoveryTest {
             assertEquals("memos/new", controller.state.value.notes.single().name)
             withContext(dispatcher) { controller.search() }
             withTimeout(10_000) { controller.state.first { !it.loading && it.error == null } }
-            assertEquals("", requests.last()["page_token"].orEmpty())
-            assertEquals(listOf("C++"), requests.last().getAll("tag"))
-            assertEquals("2026-11-14", requests.last()["date"])
-            withContext(dispatcher) { controller.change(controller.state.value.query.copy(state = "ARCHIVED")); controller.filters("2026-11") }
-            withTimeout(10_000) { controller.state.first { !it.filtersLoading && it.calendar != null } }
-            assertEquals("C++", controller.state.value.tags.single().tag)
-            assertEquals(2, controller.state.value.calendar?.days?.single()?.count)
+            assertEquals("", requests.last().getValue("page_token").jsonPrimitive.content)
+            assertEquals(listOf("C++"), requests.last().getValue("tags").jsonArray.map { it.jsonPrimitive.content })
+            assertEquals("2026-11-14", requests.last().getValue("date").jsonPrimitive.content)
         } finally {
             releaseOld.complete(Unit)
             scope.cancel(); core.close(); dispatcher.close()

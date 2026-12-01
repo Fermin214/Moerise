@@ -145,7 +145,7 @@ class AttachmentRecoveryTest {
             assertEquals(requests[0], requests[1])
             assertTrue(repo.queuedNotes(key).isEmpty())
             assertEquals("Unfinished input", editor.state.value.draft?.content)
-            assertEquals(listOf(remote.name), repo.snapshot(key)?.notes?.map { it.name })
+            assertEquals(remote.name, repo.localNote(key, remote.name)?.name)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close(); db.close(); folder.deleteRecursively()

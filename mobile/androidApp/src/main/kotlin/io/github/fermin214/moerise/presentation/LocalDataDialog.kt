@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,7 +16,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.domain.DataImportReport
 import kotlinx.coroutines.CancellationException
@@ -40,30 +38,26 @@ internal fun LocalDataDialog(target: String, lists: SettingsLists, strings: Stri
 
 @Composable
 internal fun LocalDataSheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Dialog(onDismissRequest = close) {
-        Surface(color = MoeriseColors.SheetSurface, shape = RoundedCornerShape(14.dp)) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(24.dp)
+    PaperDialog(close) {
+            Column(Modifier.fillMaxWidth().padding(24.dp)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 content()
             }
-        }
     }
 }
 
 @Composable
 internal fun LocalDataListSheet(title: String, close: () -> Unit, footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit) {
-    Dialog(onDismissRequest = close) {
-        Surface(color = MoeriseColors.SheetSurface, shape = RoundedCornerShape(14.dp)) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().height(400.dp).padding(24.dp),
+    PaperDialog(close) {
+            Column(Modifier.fillMaxWidth().height(400.dp).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                     .testTag("settings_data_list"), verticalArrangement = Arrangement.spacedBy(paperFormSpacing), content = content)
                 footer()
             }
-        }
     }
 }
 

@@ -21,17 +21,16 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [29])
 class SidebarFilterTest {
     @Test
-    fun coldWritingSuggestionsUseOnlyInitializedAccountLocalTags() = runBlocking<Unit> {
+    fun coldWritingSuggestionsUseOnlyTheSelectedAccountsLocalTags() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-writing-tags-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val repository = NoteRepository(db)
         var owner = "https://notes.example\u0000instance\u0000users/owner"
         val first = owner
-        val reads = FilterReads({ repository }, { error("Cold autocomplete must not use Core") }, { owner }, { "UTC" }, scope)
+        val reads = FilterReads({ repository }, { owner }, { "UTC" }, scope)
         try {
             assertTrue(reads.writingTags(first).isEmpty())
-            db.dao().putSyncState(SyncStateEntity(first, "cursor", "generation", true, 1))
             val note = Note("instance", "memos/tagged", "#work", "NORMAL", "hash", tags = listOf("work"))
             repository.recordLocalNote(first, note)
             repository.recordLocalNote(first, note.copy(name = "memos/archived", state = "ARCHIVED", tags = listOf("archived")))
@@ -52,8 +51,8 @@ class SidebarFilterTest {
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         try {
             suspend fun date(account: String, stamp: String, state: String = "NORMAL") {
-                db.dao().putNote(NoteEntity(account, "$stamp:$state", "instance", "", state, "hash",
-                    sortableTime(stamp), sortableTime(stamp), "unused JSON"))
+                db.dao().putNotes(listOf(NoteEntity(account, "$stamp:$state", "instance", "", state, "hash",
+                    sortableTime(stamp), sortableTime(stamp), "unused JSON")))
             }
             date("account", "2026-03-01T04:59:59.999999999Z")
             date("account", "2026-03-01T05:00:00Z")
@@ -104,7 +103,7 @@ class SidebarFilterTest {
             var account = "account"
             var zone = "UTC"
             var readsFromRepository = 0
-            val reads = FilterReads({ readsFromRepository++; repository }, { null }, { account }, { zone }, scope)
+            val reads = FilterReads({ readsFromRepository++; repository }, { account }, { zone }, scope)
             val sidebar = SearchController({ null }, { account }, scope, reads)
             val month = "2026-03"
             val prewarmed = reads.filters("NORMAL", month)
@@ -117,17 +116,15 @@ class SidebarFilterTest {
             assertEquals(1, readsFromRepository)
 
             val retagged = original.copy(tags = listOf("new"))
-            repository.recordLocalNote(account, retagged)
             val revision = reads.revision.value
-            reads.changed(original, retagged)
-            assertTrue(reads.revision.value > revision)
+            repository.recordLocalNote(account, retagged)
+            withTimeout(5_000) { reads.revision.first { it > revision } }
             assertNull(reads.cached("NORMAL", month))
             sidebar.filters(month)
             withTimeout(5_000) { sidebar.state.first { !it.filtersLoading && it.tags == listOf(TagCount("new", 1)) } }
 
             val archived = retagged.copy(state = "ARCHIVED")
             repository.recordLocalNote(account, archived)
-            reads.changed(retagged, archived)
             assertTrue(reads.filters("NORMAL", month).calendar.days.isEmpty())
             val archivePage = reads.filters("ARCHIVED", month)
             assertEquals(listOf(TagCount("new", 1)), archivePage.tags.tags)
@@ -150,8 +147,8 @@ class SidebarFilterTest {
     }
 
     @Test
-    fun remoteAndOfflineCalendarShareNormalSnapshotsAcrossTagScopes() = runBlocking<Unit> {
-        val folder = Files.createTempDirectory("moerise-calendar-snapshots").toFile()
+    fun offlineCalendarSharesNormalNotesAcrossTagScopesBeforeTheFirstSync() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-calendar-replica").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repository = NoteRepository(db)
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
@@ -159,39 +156,24 @@ class SidebarFilterTest {
         val month = "2026-03"
         val expected = CalendarPage(month, listOf(DayCount("$month-01", 2)))
         val archiveTags = TagPage(listOf(TagCount("archived", 1)))
-        val requests = mutableListOf<String>()
-        val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), MockEngine { request ->
-            val state = request.url.parameters["state"]
-            if (state != null) requests += "${request.url.encodedPath}:$state"
-            respond(when (request.url.encodedPath) {
-                "/api/app/v1/session" -> """{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}"""
-                "/api/app/v1/tags" -> CoreJson.encodeToString(if (state == "ARCHIVED") archiveTags else TagPage(listOf(TagCount("normal", 2))))
-                "/api/app/v1/calendar" -> {
-                    assertEquals("NORMAL", state)
-                    assertEquals(month, request.url.parameters["month"])
-                    CoreJson.encodeToString(expected)
-                }
-                else -> error(request.url.encodedPath)
-            })
-        })
         try {
-            repository.putSnapshot(SnapshotEntity(owner, "UTC:calendar:ARCHIVED:$month",
-                CoreJson.encodeToString(CalendarPage(month, listOf(DayCount("$month-02", 99)))), epochMillis()))
-            val reads = FilterReads({ repository }, { core }, { owner }, { "UTC" }, scope)
+            for (name in listOf("first", "second")) repository.recordLocalNote(owner,
+                Note("instance", "memos/$name", name, "NORMAL", "hash", "$month-01T02:00:00Z", tags = listOf("normal")))
+            repository.recordLocalNote(owner,
+                Note("instance", "memos/archived", "archived", "ARCHIVED", "hash", "$month-02T02:00:00Z", tags = listOf("archived")))
+            val reads = FilterReads({ repository }, { owner }, { "UTC" }, scope)
             val archived = reads.filters("ARCHIVED", month)
             assertEquals(FilterPage(archiveTags, expected), archived)
             assertSame(archived.calendar, reads.filters("NORMAL", month).calendar)
-            assertEquals(listOf("/api/app/v1/tags:ARCHIVED", "/api/app/v1/calendar:NORMAL", "/api/app/v1/tags:NORMAL"), requests)
-            val offline = FilterReads({ repository }, { null }, { owner }, { "UTC" }, scope)
-            assertEquals(archived, offline.filters("ARCHIVED", month))
+            assertEquals(listOf(TagCount("normal", 2)), reads.filters("NORMAL", month).tags.tags)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
-            core.close(); db.close(); folder.deleteRecursively()
+            db.close(); folder.deleteRecursively()
         }
     }
 
     @Test
-    fun archivedSidebarPublishesTheOfflineNormalCalendarWithoutATagSnapshot() = runBlocking<Unit> {
+    fun archivedSidebarPublishesTheOfflineNormalCalendarWithNoArchivedNotes() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-calendar-only").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
@@ -199,14 +181,13 @@ class SidebarFilterTest {
         val month = "2026-03"
         val normal = CalendarPage(month, listOf(DayCount("$month-01", 2)))
         try {
-            repo.putSnapshot(SnapshotEntity("owner", "UTC:calendar:NORMAL:$month", CoreJson.encodeToString(normal), 1))
-            repo.putSnapshot(SnapshotEntity("owner", "UTC:calendar:ARCHIVED:$month",
-                CoreJson.encodeToString(CalendarPage(month, listOf(DayCount("$month-02", 9)))), 1))
-            val reads = FilterReads({ repo }, { null }, { "owner" }, { "UTC" }, scope)
+            for (name in listOf("first", "second")) repo.recordLocalNote("owner",
+                Note("instance", "memos/$name", name, "NORMAL", "hash", "$month-01T02:00:00Z"))
+            val reads = FilterReads({ repo }, { "owner" }, { "UTC" }, scope)
             val sidebar = SearchController({ null }, { "owner" }, scope, reads)
             sidebar.change(SearchQuery(state = "ARCHIVED"))
             sidebar.filters(month)
-            val visible = withTimeout(5_000) { sidebar.state.first { !it.filtersLoading && it.filtersError != null } }
+            val visible = withTimeout(5_000) { sidebar.state.first { !it.filtersLoading && it.calendar != null } }
             assertEquals(normal, visible.calendar)
             assertTrue(visible.tags.isEmpty())
             assertEquals(normal, reads.cachedCalendar(month))
@@ -240,7 +221,7 @@ class SidebarFilterTest {
         try {
             db.dao().putSyncState(SyncStateEntity(account, "first", "generation", true, 1))
             repository.recordLocalNote(account, original)
-            val reads = FilterReads({ repository }, { null }, { account }, { "UTC" }, scope)
+            val reads = FilterReads({ repository }, { account }, { "UTC" }, scope)
             val sidebar = SearchController({ null }, { account }, scope, reads)
             val month = "2026-03"
             suspend fun refreshSidebar(expected: Set<String>) {
@@ -281,7 +262,7 @@ class SidebarFilterTest {
     }
 
     @Test
-    fun cancelledArchiveCannotReviveServerFilterSnapshotsBeforeTheFirstSync() = runBlocking<Unit> {
+    fun cancelledArchiveStillUpdatesLocalFiltersBeforeTheFirstSync() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-filter-archive").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repository = NoteRepository(db)
@@ -301,18 +282,13 @@ class SidebarFilterTest {
             })
         })
         try {
-            val tags = SnapshotEntity(account, "UTC:tags:NORMAL",
-                CoreJson.encodeToString(TagPage(listOf(TagCount("old", 1)))), epochMillis())
-            val calendar = SnapshotEntity(account, "UTC:calendar:NORMAL:$month",
-                CoreJson.encodeToString(CalendarPage(month, listOf(DayCount("$month-01", 1)))), epochMillis())
-            val other = tags.copy(accountKey = otherAccount)
-            for (snapshot in listOf(tags, calendar, other)) repository.putSnapshot(snapshot)
+            repository.recordLocalNote(account, original)
+            repository.recordLocalNote(otherAccount, original)
             assertFalse(repository.isNotesSynced(account))
-            val reads = FilterReads({ repository }, { null }, { account }, { "UTC" }, scope)
+            val reads = FilterReads({ repository }, { account }, { "UTC" }, scope)
             val sidebar = SearchController({ null }, { account }, scope, reads)
             sidebar.filters(month)
             withTimeout(5_000) { sidebar.state.first { it.tags == listOf(TagCount("old", 1)) } }
-            val version = repository.projection.value
             var changed = false
             val controller = NoteStateActions({ repository }, { account }, { core }, scope, { _, _, _ -> changed = true },
                 { _, _ -> }, {})
@@ -324,15 +300,12 @@ class SidebarFilterTest {
             withTimeout(5_000) { interrupt.join() }
             assertEquals(archived, repository.localNote(account, original.name))
             assertFalse(changed)
-            assertNull(repository.readSnapshot(account, tags.filterKey))
-            assertNull(repository.readSnapshot(account, calendar.filterKey))
-            assertEquals(other, repository.readSnapshot(otherAccount, other.filterKey))
-            assertFailsWith<CancellationException> { repository.putFilterSnapshot(tags, version) }
+            assertNull(reads.cached("NORMAL", month))
+            assertEquals(listOf(TagCount("old", 1)), repository.localTagPage(otherAccount, "NORMAL").tags)
             sidebar.filters(month)
-            assertTrue(sidebar.state.value.tags.isEmpty())
-            val unavailable = withTimeout(5_000) { sidebar.state.first { it.filtersError != null } }
-            assertTrue(unavailable.tags.isEmpty())
-            assertNull(unavailable.calendar)
+            val updated = withTimeout(5_000) { sidebar.state.first { !it.filtersLoading && it.calendar != null } }
+            assertTrue(updated.tags.isEmpty())
+            assertEquals(CalendarPage(month, emptyList()), updated.calendar)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close(); db.close(); folder.deleteRecursively()

@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +47,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -95,8 +97,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val pickAttachments = AttachmentPicker(mobile)
     val noteEditors by mobile.noteEditors.collectAsState()
     val composerOpen by mobile.composerOpen.collectAsState()
-    val restoredEditors by mobile.restoredEditors.collectAsState()
-    val localScreen by mobile.localScreen.collectAsState()
     val home by mobile.timeline.state.collectAsState()
     val archive by mobile.archive.state.collectAsState()
     val homeNote by mobile.homeNote.state.collectAsState()
@@ -204,16 +204,16 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val homeStatusVisible = homeNote.loading || homeNote.error != null || localError != null
     val focusTarget = homeNote.name
     var targetPositioned by remember(focusTarget, account, page) { mutableStateOf(false) }
-    val composerReady = !connection.loading && account != null && restoredEditors == account &&
-        composer.accountKey == account && composer.draft != null && !connection.needsLogin && !clearing
+    val composerReady = connection.captureAccount != null && !clearing
     val editingEntry = noteEditors.entries.firstOrNull { editorStates[it.key]?.draft != null }
-    val writing = composerReady && (composerOpen || editingEntry != null)
-    val canDraw = !connection.loading && (account == null || connection.needsLogin || localScreen == account)
+    val writing = composerReady && (composerOpen && composer.accountKey == account || editingEntry != null)
+    val canDraw = !connection.loading
     val capsuleVisible = page == "home" && canDraw && account != null && !connection.needsLogin && !clearing
     val capsuleEnabled = capsuleVisible && composerReady && !writing && !drawerVisible && conflictKey == null && logout == null
     val firstContent = canDraw && (account == null || connection.needsLogin || page == "connect" ||
         page == "home" && !filtered && (entries.isNotEmpty() || home.fresh))
-    val firstScreenReady = canDraw && (firstContent || page != "home" || filtered)
+    val firstScreenReady = canDraw && (firstContent || home.snapshotAt != 0L || home.error != null ||
+        writing || page != "home" || filtered)
     var homeReported by remember(account) { mutableStateOf(false) }
     var initialListDrawn by remember(account) { mutableStateOf(false) }
     var savedEcho by remember(account, page) { mutableIntStateOf(0) }
@@ -475,13 +475,14 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                         val next = if (filtered) search.next else timeline.nextPageToken
                                         if (loading && (filtered || entries.isEmpty() || timeline.loadingMore)) LinearProgressIndicator(Modifier.fillMaxWidth())
                                         else if (next.isNotBlank() && error == null) {
-                                            LaunchedEffect(next, connection.connected, loading) {
-                                                if (connection.connected && !loading) {
+                                            val canLoadMore = connection.connected || next.startsWith("local:")
+                                            LaunchedEffect(next, canLoadMore, loading) {
+                                                if (canLoadMore && !loading) {
                                                     if (filtered) mobile.search.search(true) else timelineController.more()
                                                 }
                                             }
                                             TextButton(onClick = { if (filtered) mobile.search.search(true) else timelineController.more() },
-                                                enabled = connection.connected || !filtered && timeline.canPageOffline) {
+                                                enabled = canLoadMore) {
                                             Text(strings.text("加载更多", "Load more"))
                                             }
                                         } else if (entries.isEmpty() && (if (filtered) search.responseMode != null else timeline.fresh)) {
@@ -493,7 +494,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                             }
                             if (capsuleVisible) ComposerDock(composer.draft?.takeIf { composerReady }?.content.orEmpty(), echoVisible, strings,
                                 capsuleEnabled, mobile::openComposer, onPlaced = {
-                                    if (firstContent && capsuleEnabled && !homeReported && mobile.isHomeCapsuleAvailable(account)) {
+                                    if (capsuleEnabled && !homeReported && mobile.isHomeCapsuleAvailable(account)) {
                                         homeReported = true
                                         onHomeReady()
                                     }
@@ -848,7 +849,7 @@ private fun SheetEditor(
 }
 
 @Composable
-private fun ConflictDialog(state: EditorUiState, controller: EditorController, strings: Strings,
+internal fun ConflictDialog(state: EditorUiState, controller: EditorController, strings: Strings,
     onFork: (String, AttachmentEdits) -> Unit, onClose: () -> Unit) {
     val draft = state.draft ?: return
     val body = draft.conflictJson?.let { runCatching { CoreJson.parseToJsonElement(it).jsonObject }.getOrNull() } ?: return
@@ -858,10 +859,7 @@ private fun ConflictDialog(state: EditorUiState, controller: EditorController, s
     val attachments = draft.attachmentEdits()
     var selectedFiles by remember(draft.id, draft.conflictJson) { mutableStateOf(attachments.staged.map { it.id }.toSet()) }
     var selectedRemovals by remember(draft.id, draft.conflictJson) { mutableStateOf(attachments.removed.toSet()) }
-    AlertDialog(
-        onDismissRequest = onClose, title = { Text(strings.text("合并笔记", "Merge note")) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    PaperPrompt(strings.text("合并笔记", "Merge note"), onClose, body = {
                 Text(strings.text("提交的版本", "Submitted version"), style = MaterialTheme.typography.titleSmall)
                 SelectionContainer { Text(submitted) }
                 if (submitted != draft.content) {
@@ -873,41 +871,42 @@ private fun ConflictDialog(state: EditorUiState, controller: EditorController, s
                 if (remote == null && draft.targetName != null) TextButton(onClick = controller::refreshConflict) {
                     Text(strings.text("重新读取", "Read again"))
                 }
-                OutlinedTextField(merged, { merged = it }, label = { Text(strings.text("合并后的正文", "Merged content")) }, modifier = Modifier.fillMaxWidth())
+                PaperTextField(merged, { merged = it }, strings.text("合并后的正文", "Merged content"), "conflict_merge_content",
+                    enabled = !state.busy, minLines = 3)
                 attachments.staged.forEach { file ->
-                    Row(Modifier.fillMaxWidth().clickable { selectedFiles = if (file.id in selectedFiles) selectedFiles - file.id else selectedFiles + file.id }) {
-                        Checkbox(file.id in selectedFiles, onCheckedChange = { selectedFiles = if (it) selectedFiles + file.id else selectedFiles - file.id })
-                        Text(strings.text("重新添加：", "Add again: ") + file.filename, modifier = Modifier.padding(top = 12.dp))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("conflict_add_${file.id}")
+                        .toggleable(file.id in selectedFiles, role = Role.Checkbox) {
+                            selectedFiles = if (it) selectedFiles + file.id else selectedFiles - file.id
+                        }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Checkbox(file.id in selectedFiles, onCheckedChange = null)
+                        Text(strings.text("重新添加：", "Add again: ") + file.filename)
                     }
                 }
                 remote?.attachments?.forEach { item ->
                     val name = item["name"]?.jsonPrimitive?.content ?: return@forEach
-                    Row(Modifier.fillMaxWidth().clickable { selectedRemovals = if (name in selectedRemovals) selectedRemovals - name else selectedRemovals + name }) {
-                        Checkbox(name in selectedRemovals, onCheckedChange = { selectedRemovals = if (it) selectedRemovals + name else selectedRemovals - name })
-                        Text(strings.text("移除：", "Remove: ") + (item["filename"]?.jsonPrimitive?.content ?: name), modifier = Modifier.padding(top = 12.dp))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("conflict_remove_$name")
+                        .toggleable(name in selectedRemovals, role = Role.Checkbox) {
+                            selectedRemovals = if (it) selectedRemovals + name else selectedRemovals - name
+                        }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Checkbox(name in selectedRemovals, onCheckedChange = null)
+                        Text(strings.text("移除：", "Remove: ") + (item["filename"]?.jsonPrimitive?.content ?: name))
                     }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = remote != null && draft.targetName == remote.name, onClick = {
+        }, actions = {
+            PaperPromptAction(strings.text("返回", "Back"), onClose)
+            PaperPromptAction(strings.text("作为新笔记编辑", "Edit as a new note"), enabled = !state.busy, onClick = {
+                onFork(merged, AttachmentEdits(staged = attachments.staged.filter { it.id in selectedFiles }))
+            }, modifier = Modifier.testTag("conflict_fork"))
+            PaperPromptAction(strings.text("应用合并", "Apply merge"), primary = true,
+                enabled = !state.busy && remote != null && draft.targetName == remote.name, onClick = {
                 if (remote != null) {
                     val remoteNames = remote.attachments.mapNotNull { it["name"]?.jsonPrimitive?.content }.toSet()
                     controller.merge(merged, remote, AttachmentEdits(attachments.staged.filter { it.id in selectedFiles },
                         selectedRemovals.filter { it in remoteNames }))
                     onClose()
                 }
-            }) { Text(strings.text("应用合并", "Apply merge")) }
-        },
-        dismissButton = {
-            Column {
-                TextButton(enabled = !state.busy, onClick = {
-                    onFork(merged, AttachmentEdits(staged = attachments.staged.filter { it.id in selectedFiles }))
-                }, modifier = Modifier.testTag("conflict_fork")) { Text(strings.text("作为新笔记编辑", "Edit as a new note")) }
-                TextButton(onClick = onClose) { Text(strings.text("返回", "Back")) }
-            }
-        },
-    )
+            }, modifier = Modifier.testTag("conflict_apply"))
+        })
 }
 
 fun editorError(code: String, strings: Strings): String = when (code) {

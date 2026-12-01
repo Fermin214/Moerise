@@ -20,6 +20,8 @@ class EditorController(
     val state = mutable.asStateFlow()
     private var editJob: Job? = null
     private var generation = 0L
+    private var activeCapture: String? = null
+    private var deferredEmptyCapture = false
     private var lastEdit = TimeSource.Monotonic.markNow()
     private val importJob = SupervisorJob(scope.coroutineContext[Job])
     val attachmentScope = CoroutineScope(scope.coroutineContext + importJob)
@@ -35,6 +37,39 @@ class EditorController(
     suspend fun openStored(key: String, id: String, onRestored: () -> Unit = {}) =
         openDraft(key, onRestored) { it.storedDraft(key, id) }
 
+    internal fun startCapture(account: String, restoring: Boolean) {
+        val current = state.value
+        val draft = current.draft?.takeIf { it.accountKey == account }
+            ?: DraftEntity(newLocalId(), account, "", 0, createdAt = epochMillis())
+        if (current.draft !== draft) {
+            ++generation
+            mutable.value = EditorUiState(account, draft)
+        }
+        activeCapture = draft.id
+        deferredEmptyCapture = restoring && draft.revision == 0L && draft.content.isEmpty()
+        if (!deferredEmptyCapture) scheduleFlush(immediate = true)
+    }
+
+    internal fun canRestoreCapture(account: String): Boolean {
+        val current = state.value
+        val draft = current.draft ?: return true
+        return draft.accountKey != account || (activeCapture == draft.id && deferredEmptyCapture &&
+            draft.revision == 0L && !current.busy && !current.importing)
+    }
+
+    internal fun acceptRestored(restored: RestoredDraft, captureOpen: Boolean) {
+        val draft = restored.draft
+        ++generation
+        activeCapture = draft.id.takeIf { captureOpen }
+        deferredEmptyCapture = false
+        mutable.value = EditorUiState(draft.accountKey, draft, restored.pending, savedRevision = draft.revision)
+        if (captureOpen) scheduleFlush(immediate = true)
+    }
+
+    internal suspend fun stopCapture() = localLock.withLock {
+        activeCapture = null
+    }
+
     private suspend fun openDraft(
         key: String?,
         onRestored: () -> Unit,
@@ -48,6 +83,7 @@ class EditorController(
                 if (generation != stamp) return@withLock
                 flushLatestLocked()
                 if (generation != stamp) return@withLock
+                activeCapture = null
                 mutable.value = EditorUiState(accountKey = key)
                 if (key == null) return@withLock
                 val restored = restore(repository())
@@ -74,6 +110,7 @@ class EditorController(
             localLock.withLock {
                 if (persist) flushLatestLocked()
                 ++generation
+                activeCapture = null
                 mutable.value = EditorUiState()
             }
             true
@@ -174,7 +211,9 @@ class EditorController(
     private suspend fun flushLocked() {
         val before = mutable.value
         val draft = before.draft ?: return
-        repository().persist(draft)
+        if (activeCapture == draft.id && deferredEmptyCapture && draft.revision == 0L) return
+        val repo = repository()
+        if (activeCapture == draft.id) repo.persistActiveCapture(draft) else repo.persist(draft)
         mutable.update { latest ->
             if (latest.draft?.id != draft.id || latest.accountKey != before.accountKey) latest
             else latest.copy(savedRevision = draft.revision)
@@ -186,6 +225,7 @@ class EditorController(
             flushLocked()
             val latest = state.value
             val draft = latest.draft ?: return
+            if (activeCapture == draft.id && deferredEmptyCapture && draft.revision == 0L) return
         } while (draft.revision != latest.savedRevision)
     }
 
@@ -217,6 +257,7 @@ class EditorController(
                 if (generation != stamp) return false
                 flushLatestLocked()
                 clearMarker(draft)
+                if (activeCapture == draft.id) activeCapture = null
             }
             onClosed()
             true
@@ -262,6 +303,7 @@ class EditorController(
                         .copy(queuedRevisionJson = null)
                     else submitted
                 val committed = repo.submit(frozen)
+                if (activeCapture == submitted.id) activeCapture = null
                 val next = committed.home
                 val delivery = runCatching { onEnqueued(committed.frozen) }
                 mutable.update { latest ->

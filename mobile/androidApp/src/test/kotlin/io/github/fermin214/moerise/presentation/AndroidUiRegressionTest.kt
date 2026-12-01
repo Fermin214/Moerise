@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.width
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.fermin214.moerise.MainActivity
 import io.github.fermin214.moerise.data.ACTIVE_NOTE_EDITOR
+import io.github.fermin214.moerise.data.AttachmentEdits
 import io.github.fermin214.moerise.data.AndroidConnectionProfileStore
 import io.github.fermin214.moerise.data.ConnectionProfile
 import io.github.fermin214.moerise.data.CoreClient
@@ -71,7 +72,6 @@ import io.github.fermin214.moerise.data.attachmentEdits
 import io.github.fermin214.moerise.data.epochMillis
 import io.github.fermin214.moerise.data.testDatabase
 import io.github.fermin214.moerise.domain.Note
-import io.github.fermin214.moerise.domain.NotePage
 import io.github.fermin214.moerise.domain.SyncNotesResponse
 import io.github.fermin214.moerise.domain.StarMap
 import io.github.fermin214.moerise.domain.StarPoint
@@ -96,7 +96,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -694,7 +696,7 @@ class AndroidUiRegressionTest {
         try {
             val mobile = MobileController(session, { repository }, scope)
             compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
-            waitForMainCondition("the local account is ready") { mobile.localScreen.value == account }
+            waitForMainCondition("the local account is ready") { session.state.value.captureAccount == account }
             compose.onNodeWithTag("open_menu").performClick()
             compose.onNodeWithTag("nav_archive").performScrollTo().performClick()
             waitForMainCondition("the archived notes are loaded") { mobile.archive.state.value.notes.size == 14 }
@@ -761,7 +763,7 @@ class AndroidUiRegressionTest {
             }
             val mobile = MobileController(session, { repository }, scope)
             compose.runOnIdle { session.language(UiLanguage.ENGLISH); session.login(origin, "owner", "test-password") }
-            waitForMainCondition("the account is connected") { session.state.value.connected && mobile.localScreen.value == account }
+            waitForMainCondition("the account is connected") { session.state.value.connected && session.state.value.captureAccount == account }
             compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
             fun move(label: String, sibling: Note, release: CountDownLatch) {
                 val card = compose.onNodeWithTag("note_card_${original.name}").assertIsDisplayed()
@@ -858,6 +860,65 @@ class AndroidUiRegressionTest {
         toggle.assertDoesNotExist()
         compose.onNodeWithTag("logout_cleanup_counts").assertTextEquals("2 queued notes, 3 conflict copies, 1 staged attachments.")
         confirm.assertTextEquals("Delete and sign out")
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun conflictPromptAppliesMultilineTextAndSelectedAttachments() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-conflict-prompt").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val editor = EditorController({ repo }, { null }, scope)
+        val account = "http://127.0.0.1:1\u0000instance\u0000users/owner"
+        val file = StagedAttachment("local-a", "a.txt", "text/plain", 1, "hash-a")
+        val unused = file.copy(id = "local-b", filename = "b.txt")
+        val remote = Note("instance", "memos/one", "Server text", "NORMAL", "server-hash",
+            attachments = listOf(buildJsonObject { put("name", "attachments/remote"); put("filename", "remote.txt") }))
+        val draft = DraftEntity("conflict", account, "Local text", 1, targetName = remote.name, sourceHash = "old-hash",
+            attachmentsJson = CoreJson.encodeToString(AttachmentEdits(staged = listOf(file, unused))),
+            conflictJson = buildJsonObject {
+                put("submitted", buildJsonObject { put("content", "Submitted text") })
+                put("remote", CoreJson.encodeToJsonElement(kotlinx.serialization.serializer<Note>(), remote))
+            }.toString())
+        val open = mutableStateOf(false)
+        try {
+            runBlocking { repo.persist(draft); editor.openStored(account, draft.id) }
+            compose.runOnUiThread {
+                host.get().setContent {
+                    MoeriseTheme {
+                        Button(onClick = { open.value = true }) { Text("Open merge") }
+                        if (open.value)
+                            ConflictDialog(editor.state.value, editor, strings, { _, _ -> error("Unexpected fork") }, { open.value = false })
+                    }
+                }
+            }
+            compose.onNodeWithText("Open merge").performClick()
+            val field = compose.onNodeWithTag("conflict_merge_content", useUnmergedTree = true).performScrollTo()
+            val label = compose.onNodeWithTag("conflict_merge_content_label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val input = compose.onNodeWithTag("conflict_merge_content_filled", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue(field.getUnclippedBoundsInRoot().height >= 44.dp)
+            assertTrue(input.top - label.bottom in 3.dp..6.dp)
+            field.performTextReplacement("合并正文\n第二行\n第三行")
+            compose.onNodeWithTag("conflict_add_local-a").performScrollTo().assertIsOn()
+            compose.onNodeWithTag("conflict_add_local-b").performScrollTo().assertIsOn().performClick().assertIsOff()
+            compose.onNodeWithTag("conflict_remove_attachments/remote").performScrollTo().assertIsOff().performClick().assertIsOn()
+            compose.onNodeWithTag("conflict_apply").performClick()
+            assertFalse(open.value)
+            waitForMainCondition("the merged text and attachments are committed") {
+                editor.state.value.savedRevision == draft.revision + 1
+            }
+            val saved = runBlocking { repo.storedDraft(account, draft.id).draft }
+            assertEquals("合并正文\n第二行\n第三行", saved.content)
+            assertEquals(AttachmentEdits(staged = listOf(file), removed = listOf("attachments/remote")), saved.attachmentEdits())
+            assertEquals(remote.sourceHash, saved.sourceHash)
+            assertNull(saved.conflictJson)
+        } finally {
+            compose.runOnUiThread { scope.cancel() }
+            db.close()
+            folder.deleteRecursively()
+        }
     }
 
     private fun assertButtonPalette(node: SemanticsNodeInteraction, fill: Color, frame: Color, window: View = host.get().window.decorView) {
@@ -968,10 +1029,13 @@ class AndroidUiRegressionTest {
                                 visited + listOfNotNull(target?.name), target == null, emptyList())))
                         }
                     }
-                    "/api/app/v1/sync/notes" -> if (syncAvailable.get()) {
+                    "/api/app/v1/sync/notes" -> {
+                        val available = syncAvailable.get()
                         MockResponse().setBody(CoreJson.encodeToString(SyncNotesResponse(
-                            mode = "full", items = syncedNotes, nextCursor = "synced", hasMore = false, syncGeneration = "walk-test")))
-                    } else MockResponse().setResponseCode(404)
+                            mode = if (request.requestUrl?.queryParameter("cursor") == null) "full" else "delta",
+                            items = if (available) syncedNotes else emptyList(),
+                            nextCursor = if (available) "synced" else "empty", syncGeneration = "walk-test")))
+                    }
                     "/api/app/v1/reviews/daily" -> MockResponse().setBody(CoreJson.encodeToString(review))
                     "/api/app/v1/settings" -> if (settingsAvailable.get()) MockResponse().setBody(settingsPayload(timezone)) else MockResponse().setResponseCode(404)
                     else -> MockResponse().setResponseCode(404)
@@ -980,6 +1044,9 @@ class AndroidUiRegressionTest {
             start()
         }
         try {
+            val origin = server.url("/").toString().removeSuffix("/")
+            val owner = "$origin\u0000instance\u0000users/owner"
+            runBlocking { database.dao().putSyncState(SyncStateEntity(owner, "empty", "walk-test", true, 1)) }
             val preferences = MemoryInstallPreferences().apply { write("choice-v1", "on") }
             val mobile = MobileController(session, { repository }, scope, installPreferences = preferences)
             fun walkRows() = preferences.read("aggregate")?.let { CoreJson.decodeFromString<UsageWindow>(it) }
@@ -1170,6 +1237,7 @@ class AndroidUiRegressionTest {
             reading.performTouchInput { click(Offset(width * .15f, height * .25f)) }
             assertFoot("Step 3", "Oct 29, 2026")
             reading.performTouchInput { click(center) }
+            runBlocking { repository.recordLocalNote(account, longReview) }
             compose.onNodeWithTag("open_menu").performClick()
             compose.onNodeWithTag("nav_review").performScrollTo().performClick()
             waitForMainCondition("the review batch loads") { mobile.review.state.value.batch?.id == review.id }
@@ -2243,7 +2311,7 @@ class AndroidUiRegressionTest {
             fun install(onFirstScreen: () -> Unit = {}) {
                 host.get().setContent { MoeriseApp(mobile, onFirstScreen, onHomeReady = { homeReported = true }) }
             }
-            waitForMainCondition("the offline account is ready") { mobile.localScreen.value == account }
+            waitForMainCondition("the offline account is ready") { session.state.value.captureAccount == account }
             compose.runOnUiThread { install() }
             compose.onNodeWithTag("open_menu").performClick()
             compose.onNodeWithTag("nav_settings").performClick()
@@ -2267,88 +2335,120 @@ class AndroidUiRegressionTest {
     }
 
     @Test
-    fun coldStartWithAnActiveEditLoadsTheTimelineBeforeReportingTheCapsuleReady() {
+    fun coldCaptureAcceptsInputWhileTheInitialTimelineReadIsSuspended() = coldCapture(blockTimeline = true)
+
+    @Test
+    fun coldCapturePreservesTheActiveEditWhileItsRestoreIsSuspended() = coldCapture(blockTimeline = false)
+
+    @Test
+    fun offlineTagFilterLoadsAllFortyNotesFromTheReplica() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-offline-filter-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val origin = "http://127.0.0.1:1"
+        val account = "$origin\u0000instance\u0000users/owner"
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val network = CompletableDeferred<Unit>()
+        val notes = (40 downTo 1).map { index ->
+            Note("instance", "memos/n${index.toString().padStart(2, '0')}", "Filtered note $index", "NORMAL", "hash",
+                "2026-01-01T00:00:00Z", tags = listOf("local"))
+        }
+        val secrets = MemorySecrets()
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
+            db.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+            for (note in notes) repo.recordLocalNote(account, note)
+            repo.recordLocalNote(account, notes.first().copy(name = "memos/nonmatching", tags = emptyList()))
+        }
+        val session = SessionController(secrets, true, scope, beforeStartupConnection = { network.await() },
+            languageStore = MemoryUiLanguageStore().apply { write(UiLanguage.ENGLISH) })
+        try {
+            val mobile = MobileController(session, { repo }, scope, initialForeground = false)
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            waitForMainCondition("the local replica is ready") { mobile.timeline.state.value.fresh }
+            compose.runOnIdle {
+                mobile.search.change(SearchQuery(tags = setOf("local")))
+                mobile.search.search()
+            }
+            waitForMainCondition("the first filter page is ready") { mobile.search.state.value.next == "local:20" }
+            assertFalse(session.state.value.connected)
+            val list = compose.onNodeWithTag("home_timeline")
+            list.performScrollToIndex(22)
+            waitForMainCondition("the last filter page arrived offline") { mobile.search.state.value.notes.size == 40 }
+            assertEquals(notes, mobile.search.state.value.notes)
+            assertEquals("", mobile.search.state.value.next)
+            list.performScrollToKey(notes.last().name)
+            compose.onNodeWithTag("note_card_${notes.last().name}").assertIsDisplayed()
+        } finally {
+            compose.runOnUiThread { session.close(); scope.cancel() }
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    private fun coldCapture(blockTimeline: Boolean) {
         createHost()
         val folder = Files.createTempDirectory("moerise-restored-editor").toFile()
         val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repository = NoteRepository(database)
-        val legacy = MemorySecrets()
-        val secretReads = java.util.concurrent.atomic.AtomicInteger()
-        val secrets = object : SecretStore by legacy {
-            override suspend fun read(key: String): String? {
-                secretReads.incrementAndGet()
-                return legacy.read(key)
-            }
-        }
+        val secrets = MemorySecrets()
         val origin = "http://127.0.0.1:1"
         val account = "$origin\u0000instance\u0000users/owner"
         val note = Note("instance", "memos/restored", "Restored draft", "NORMAL", "hash")
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.Main.immediate)
-        val readingEditor = CompletableDeferred<Unit>()
-        val releaseEditor = CompletableDeferred<Unit>()
-        val firstDraw = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val network = CompletableDeferred<Unit>()
         val profiles = AndroidConnectionProfileStore(host.get())
         runBlocking {
             profiles.write(CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
-            legacy.write("session:$origin", "cookie fixture")
+            secrets.write("session:$origin", "cookie fixture")
             database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
             repository.recordLocalNote(account, note)
-            val draft = repository.restore(account, note).draft
-            repository.putFeature(account, ACTIVE_NOTE_EDITOR, """{"kind":"edit","draft_id":"${draft.id}","key":"${note.name}"}""")
-            repository.persist(DraftEntity("startup-conflict", account, "Conflict", 1,
-                slot = "conflict:startup", conflictJson = "{}"))
+            val draft = repository.restore(account, note).draft.copy(content = "尚未提交的旧编辑", revision = 1)
+            repository.persist(draft)
+            if (!blockTimeline) repository.putFeature(account, ACTIVE_NOTE_EDITOR,
+                """{"kind":"edit","draft_id":"${draft.id}","key":"${note.name}"}""")
         }
-        var requests = 0
         val session = SessionController(secrets, true, scope, removalRepository = { repository }, profileStore = profiles,
             languageStore = MemoryUiLanguageStore().apply { write(UiLanguage.ENGLISH) },
-            beforeStartupConnection = { firstDraw.await() },
-            onNetworkRequest = { requests++ })
+            beforeStartupConnection = { network.await() })
         try {
-            var firstScreen = 0
-            var reported = 0
-            val mobile = MobileController(session, {
-                readingEditor.complete(Unit)
-                releaseEditor.await()
-                repository
-            }, scope, initialForeground = false)
-            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile, { firstScreen++ }) { reported++ } } }
-            val editorTag = "note_editor_${note.name}"
+            val mobile = MobileController(session, { repository }, scope, initialForeground = false,
+                readHomePage = { repo, key, state, size ->
+                    if (blockTimeline) { started.complete(Unit); release.await() }
+                    repo.localNotesPage(key, state, size, 0)
+                }, loadDrafts = {
+                    if (!blockTimeline) { started.complete(Unit); release.await() }
+                    repository
+                })
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
             val capsule = compose.onNodeWithTag("compose_capsule")
-            waitForMainCondition("the cached home draws during editor restoration") {
-                readingEditor.isCompleted && mobile.localScreen.value == account && firstScreen == 1
+            waitForMainCondition("the blocked read has started and security checks have passed") {
+                started.isCompleted && session.state.value.captureAccount == account
             }
-            compose.onNodeWithText(note.content).assertIsDisplayed()
-            capsule.assertIsDisplayed().assertIsNotEnabled()
-            compose.onNodeWithTag(editorTag).assertDoesNotExist()
-            compose.runOnIdle { assertNull(mobile.restoredEditors.value); assertEquals(0, reported) }
-            assertEquals(0, secretReads.get())
-            assertEquals(0, requests)
-            firstDraw.complete(Unit)
-            waitForMainCondition("the session probes after the first draw") { requests > 0 && secretReads.get() > 0 }
-            val dockBounds = capsule.getUnclippedBoundsInRoot()
-            compose.runOnIdle { mobile.askLogout(); mobile.confirmLogout(clearLocal = true) }
-            assertTrue(mobile.clearing.value)
-            releaseEditor.complete(Unit)
-            waitForMainCondition("the second logout confirmation is available") {
-                !mobile.clearing.value && mobile.logoutState.value?.counts?.requiresConfirmation == true
+            capsule.assertIsDisplayed().assertIsEnabled().performClick()
+            val editor = compose.onNodeWithTag("quick_editor")
+            compose.waitUntil(10_000) { editor.isDisplayed() }
+            editor.performTextReplacement("冷启即写\n第二行")
+            assertFalse(release.isCompleted)
+            if (blockTimeline) assertTrue(mobile.timeline.state.value.notes.isEmpty())
+            else assertNull(mobile.restoredEditors.value)
+            release.complete(Unit)
+            waitForMainCondition("both startup reads have completed") {
+                mobile.restoredEditors.value == account && mobile.timeline.state.value.notes == listOf(note)
             }
-            compose.runOnIdle { mobile.dismissLogout() }
-            compose.waitUntil(10_000) { compose.onAllNodesWithTag(editorTag).fetchSemanticsNodes().size == 1 }
-            waitForMainCondition("cached timeline loads behind the restored editor") {
-                mobile.timeline.state.value.notes.any { it.name == note.name }
-            }
-            compose.waitForIdle()
-            capsule.assertIsNotEnabled()
-            compose.runOnIdle { assertEquals(0, reported) }
-            compose.onNodeWithTag("cancel_note_${note.name}").performClick()
-            waitForMainCondition("the capsule is reported after the restored editor closes") { reported == 1 }
-            capsule.assertIsEnabled()
-            assertEquals(dockBounds, capsule.getUnclippedBoundsInRoot())
-            compose.onNodeWithTag(editorTag).assertDoesNotExist()
+            editor.assertTextContains("冷启即写\n第二行")
+            compose.onNodeWithTag("note_editor_${note.name}").assertDoesNotExist()
+            compose.onNodeWithTag("quick_cancel").performClick()
+            waitForMainCondition("the new capture has been persisted") { !mobile.composerOpen.value }
+            assertEquals(setOf("冷启即写\n第二行", "尚未提交的旧编辑"),
+                runBlocking { repository.drafts(account).map { it.content }.toSet() })
         } finally {
-            firstDraw.complete(Unit)
-            releaseEditor.complete(Unit)
+            network.complete(Unit)
+            release.complete(Unit)
             compose.runOnUiThread { session.close(); job.cancel() }
             database.close()
             folder.deleteRecursively()
@@ -2602,7 +2702,7 @@ class AndroidUiRegressionTest {
             val confirmed = note.copy(name = "memos/confirmed", content = queuedBody, tags = emptyList(), sourceHash = "confirmed")
             runBlocking { repository.recordLocalNote(account, confirmed) }
             compose.runOnIdle {
-                mobile.timeline.onSaved(account, confirmed, displayKey = queuedKey)
+                mobile.timeline.keepDisplayKey(account, confirmed.name, queuedKey)
                 mobile.sync.confirmEnqueued(queued.id, null)
             }
             waitForTag("note_card_${confirmed.name}")
@@ -2618,7 +2718,6 @@ class AndroidUiRegressionTest {
             compose.waitUntil(10_000) { toggle("Expand", "queued_note_${edited.id}").isDisplayed() }
             runBlocking { repository.recordLocalNote(account, confirmed.copy(content = edited.content, sourceHash = "edited")) }
             compose.runOnIdle {
-                mobile.timeline.onSaved(account, confirmed.copy(content = edited.content, sourceHash = "edited"), displayKey = queuedKey)
                 mobile.sync.confirmEnqueued(edited.id, null)
             }
             waitForTag("note_card_${confirmed.name}")

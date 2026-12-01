@@ -3,7 +3,6 @@ package io.github.fermin214.moerise.presentation
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.Note
 import io.ktor.http.HttpMethod
-import io.ktor.http.encodeURLQueryComponent
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
@@ -103,30 +102,44 @@ class SearchController(
         if (query == state.value.query) visibleCards = names
     }
 
-    internal fun replaceNote(note: Note, refresh: Boolean, hit: SearchHit? = null, edited: Boolean = false) {
-        val zone = timezone()
+    internal fun refreshIfNeeded() {
+        if (refreshPending && request?.isActive != true) search()
+    }
+
+    internal suspend fun projectionChanged(key: String, refreshRanked: Boolean, awaitLocal: Boolean = false) {
+        val current = state.value
+        val query = current.query
+        if (!query.filtered || key != account()) return
+        val local = query.text.isBlank() || query.mode == "keyword"
+        if (!local) {
+            val stamp = generation
+            val rows = withReplica(key, query, current.notes)
+            if (key != account() || stamp != generation || rows == current.notes) return
+            val prior = current.notes.associateBy { it.name }
+            editedAnchor = rows.firstOrNull {
+                it != prior[it.name] && (visibleCards.isEmpty() || it.name in visibleCards)
+            }?.name
+            mutable.update { it.copy(notes = rows, next = "") }
+        }
         ++generation
         request?.cancel()
         request = null
-        refreshPending = state.value.query.filtered
-        mutable.update { current ->
-            val matches = current.query.matchesScope(note, zone) &&
-                (current.query.mode != "keyword" || current.query.matchesKeyword(note))
-            val replaced = current.notes.mapNotNull { previous ->
-                if (previous.name != note.name) previous else note.takeIf { matches }
-            }
-            val notes = if (matches && hit?.query == current.query && replaced.none { it.name == note.name }) {
-                replaced.toMutableList().apply { add(hit.index.coerceIn(0, size), note) }
-            } else replaced
-            current.copy(notes = notes, next = "", loading = false)
-        }
-        if (edited && (visibleCards.isEmpty() || note.name in visibleCards) &&
-            state.value.notes.any { it.name == note.name }) editedAnchor = note.name
-        if (refresh) refreshIfNeeded()
+        mutable.update { it.copy(loading = false) }
+        refreshPending = true
+        if (local || refreshRanked) search()
+        if (local && awaitLocal) while (request?.isActive == true) request?.join()
     }
 
-    internal fun refreshIfNeeded() {
-        if (refreshPending && request?.isActive != true) search()
+    private suspend fun withReplica(key: String, query: SearchQuery, notes: List<Note>): List<Note> {
+        if (notes.isEmpty()) return notes
+        val repo = repository?.invoke() ?: return notes
+        val replica = repo.localNotes(key, notes.map { it.name })
+        val hydrated = repo.isNotesSynced(key)
+        val zone = timezone()
+        return notes.mapNotNull { note ->
+            val local = replica[note.name] ?: return@mapNotNull note.takeUnless { hydrated }
+            local.takeIf { query.matchesScope(it, zone) }
+        }
     }
 
     fun search(append: Boolean = false) {
@@ -139,70 +152,49 @@ class SearchController(
         val stamp = ++generation
         request?.cancel()
         val effectiveMode = if (query.text.isBlank()) "keyword" else query.mode
-        val localCandidate = effectiveMode == "keyword" && repository != null
+        val localCandidate = effectiveMode == "keyword"
         val operation = "search_${if (query.text.isBlank()) "keyword" else query.mode}"
         val started = epochMillis()
-        if (!localCandidate) mutable.update { it.copy(loading = true, error = null) }
+        mutable.update { it.copy(loading = !localCandidate || append, error = null) }
         request = scope.launch {
             try {
                 require(query.mode in setOf("keyword", "semantic", "hybrid")) { "SEARCH_MODE_INVALID" }
                 if (localCandidate) {
-                    val repo = repository!!.invoke()
-                    if (repo.isNotesSynced(key)) {
-                        val offset = if (append && token.startsWith("local:")) token.removePrefix("local:").toIntOrNull() ?: 0 else 0
-                        val (rows, hasMore) = repo.localSearch(key, query, timezone(), 20 * pagesToRead, offset)
-                        if (stamp != generation || key != account()) return@launch
-                        val next = if (hasMore) "local:${offset + rows.size}" else ""
-                        loadedPages = if (append) loadedPages + 1 else maxOf(1, (rows.size + 19) / 20)
-                        if (!append) {
-                            refreshPending = false
-                            editedAnchor = null
-                        }
-                        mutable.update {
-                            it.copy(
-                                notes = (if (append) it.notes + rows else rows).distinctBy { note -> note.name },
-                                next = next,
-                                responseMode = "keyword",
-                                semantic = SearchSemantic(),
-                                loading = false,
-                                error = null,
-                            )
-                        }
-                        if (!append) privacy?.record(operation, started = started)
-                        return@launch
-                    }
+                    val repo = requireNotNull(repository).invoke()
+                    val offset = if (append) token.removePrefix("local:").toInt() else 0
+                    val (rows, hasMore) = repo.localSearch(key, query, timezone(), 20 * pagesToRead, offset)
                     if (stamp != generation || key != account()) return@launch
-                    if (core() == null) return@launch
-                    mutable.update { it.copy(loading = true, error = null) }
+                    val next = if (hasMore) "local:${offset + rows.size}" else ""
+                    loadedPages = if (append) loadedPages + 1 else maxOf(1, (rows.size + 19) / 20)
+                    if (!append) refreshPending = false
+                    mutable.update {
+                        it.copy(
+                            notes = (if (append) it.notes + rows else rows).distinctBy { note -> note.name },
+                            next = next,
+                            responseMode = "keyword",
+                            semantic = SearchSemantic(),
+                            loading = false,
+                            error = null,
+                        )
+                    }
+                    if (!append) privacy?.record(operation, started = started)
+                    return@launch
                 }
                 val active = core() ?: return@launch
                 suspend fun readPage(cursor: String): SearchPage {
-                    val page = if (effectiveMode == "keyword") {
-                        val parameters = buildList {
-                            add("state" to query.state); add("order" to "created_desc"); add("page_size" to "20")
-                            if (query.text.isNotEmpty()) add("query" to query.text)
-                            query.tags.sorted().forEach { add("tag" to it) }
-                            if (query.date.isNotEmpty()) add("date" to query.date)
-                            if (cursor.isNotEmpty()) add("page_token" to cursor)
-                        }.joinToString("&") { (name, value) -> "$name=${value.encodeURLQueryComponent(encodeFull = true)}" }
-                        val response = active.api(HttpMethod.Get, "/notes?$parameters")
-                        val notes = withContext(Dispatchers.Default) { CoreJson.decodeFromString<io.github.fermin214.moerise.domain.NotePage>(response) }
-                        SearchPage(notes.notes, notes.nextPageToken, "keyword", SearchSemantic())
-                    } else {
-                        val body = buildJsonObject {
-                            put("query", query.text); put("mode", effectiveMode); put("state", query.state)
-                            put("tags", JsonArray(query.tags.sorted().map(::JsonPrimitive)))
-                            put("date", query.date); put("page_size", 20); put("page_token", cursor)
-                        }.toString()
-                        val response = active.api(HttpMethod.Post, "/search", body)
-                        withContext(Dispatchers.Default) { CoreJson.decodeFromString<SearchPage>(response) }
-                    }
+                    val body = buildJsonObject {
+                        put("query", query.text); put("mode", effectiveMode); put("state", query.state)
+                        put("tags", JsonArray(query.tags.sorted().map(::JsonPrimitive)))
+                        put("date", query.date); put("page_size", 20); put("page_token", cursor)
+                    }.toString()
+                    val response = active.api(HttpMethod.Post, "/search", body)
+                    val page = withContext(Dispatchers.Default) { CoreJson.decodeFromString<SearchPage>(response) }
                     require(page.mode in setOf("keyword", "semantic", "hybrid")) { "INCOMPATIBLE_CORE" }
                     require(page.notes.all { it.instanceId == key.split('\u0000')[1] &&
                         Regex("^memos/[A-Za-z0-9_-]+$").matches(it.name) && it.sourceHash.isNotBlank() &&
                         it.state in setOf("NORMAL", "ARCHIVED") && (query.state == "ALL" || it.state == query.state)
                     }) { "ACCOUNT_CHANGED" }
-                    return page
+                    return page.copy(notes = withReplica(key, query, page.notes))
                 }
                 val visited = if (append) cursors.toMutableSet() else mutableSetOf()
                 val pages = mutableListOf<SearchPage>()
@@ -242,19 +234,18 @@ class SearchController(
     }
 
     fun filters(month: String) {
-        val active = core()
-        if (reads == null && active == null) return
+        val reads = reads ?: return
         val key = account() ?: return
         val sourceState = state.value.query.state
         val stamp = ++filterGeneration
         filters?.cancel()
-        val tags = reads?.cachedTags(sourceState)
-        val calendar = reads?.cachedCalendar(month)
+        val tags = reads.cachedTags(sourceState)
+        val calendar = reads.cachedCalendar(month)
         fun current() = stamp == filterGeneration && key == account() && sourceState == state.value.query.state
         mutable.update {
             it.copy(
-                tags = tags?.tags ?: if (reads == null) it.tags else emptyList(),
-                calendar = calendar ?: it.calendar?.takeIf { page -> reads == null && page.month == month },
+                tags = tags?.tags ?: it.tags,
+                calendar = calendar ?: it.calendar?.takeIf { page -> page.month == month },
                 filtersLoading = tags == null || calendar == null,
                 filtersError = null,
             )
@@ -272,19 +263,10 @@ class SearchController(
             }
             coroutineScope {
                 if (tags == null) launch {
-                    publish(load = {
-                        reads?.tags(sourceState) ?: CoreJson.decodeFromString<TagPage>(
-                            requireNotNull(active).api(HttpMethod.Get, "/tags?state=$sourceState"))
-                    }) { page -> copy(tags = page.tags) }
+                    publish(load = { reads.tags(sourceState) }) { page -> copy(tags = page.tags) }
                 }
                 if (calendar == null) launch {
-                    publish(load = {
-                        val page = reads?.calendar(month) ?: CoreJson.decodeFromString<CalendarPage>(
-                            requireNotNull(active).api(HttpMethod.Get,
-                                "/calendar?state=NORMAL&month=${month.encodeURLQueryComponent(encodeFull = true)}"))
-                        require(page.month == month)
-                        page
-                    }) { page -> copy(calendar = page) }
+                    publish(load = { reads.calendar(month) }) { page -> copy(calendar = page) }
                 }
             }
             if (current()) mutable.update { it.copy(filtersLoading = false) }

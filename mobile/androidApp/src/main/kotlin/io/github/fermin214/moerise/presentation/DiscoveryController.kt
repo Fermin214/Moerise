@@ -43,6 +43,7 @@ class ReviewController(
     private var generation = 0L
     private var request: Job? = null
     private var images: Job? = null
+    private var sourceBatch: ReviewBatch? = null
 
     fun visible(value: Boolean) {
         if (value == visible) return
@@ -50,7 +51,7 @@ class ReviewController(
         if (value) { warmImages(); refresh() } else leave()
     }
 
-    fun clear() { visible = false; leave(); mutable.value = ReviewState() }
+    fun clear() { visible = false; leave(); sourceBatch = null; mutable.value = ReviewState() }
     private fun leave() { ++generation; request?.cancel(); images?.cancel(); mutable.update { it.copy(loading = false) } }
 
     fun select(position: Int) {
@@ -82,14 +83,40 @@ class ReviewController(
         return batch
     }
 
+    internal suspend fun projectionChanged(key: String) {
+        val source = sourceBatch ?: return
+        val repo = repository?.invoke() ?: return
+        val batch = withReplica(source, key, repo)
+        if (key == account() && sourceBatch === source) mutable.update { it.copy(batch = batch) }
+    }
+
+    private suspend fun withReplica(batch: ReviewBatch, key: String, repo: NoteRepository?, fetched: Boolean = false): ReviewBatch {
+        if (repo == null) return batch
+        val local = repo.localNotes(key, batch.items.map { it.name })
+        val synced = !fetched && repo.isNotesSynced(key)
+        return batch.copy(items = batch.items.map { item ->
+            val note = local[item.name]
+            when {
+                item.unavailable -> item
+                note != null -> item.copy(note = note)
+                synced -> item.copy(note = null, unavailable = true)
+                else -> item
+            }
+        })
+    }
+
     suspend fun prefetch() {
         val key = account() ?: return
         val repo = repository?.invoke() ?: return
         val cached = repo.readCachedSnapshot(key, "review")
         if (cached != null && state.value.batch == null) {
-            runCatching { validateBatch(CoreJson.decodeFromString(cached.body), key) }.getOrNull()?.let { batch ->
+            runCatching { validateBatch(CoreJson.decodeFromString(cached.body), key) }.getOrNull()?.let { source ->
+                val batch = withReplica(source, key, repo)
                 if (key == account()) {
-                    mutable.update { it.copy(batch = it.batch ?: batch) }
+                    if (state.value.batch == null) {
+                        sourceBatch = source
+                        mutable.update { it.copy(batch = batch) }
+                    }
                     warmImages()
                 }
             }
@@ -97,11 +124,14 @@ class ReviewController(
         val active = core() ?: return
         if (visible || state.value.loading) return
         val response = runCatching { active.api(HttpMethod.Get, "/reviews/daily") }.getOrNull() ?: return
-        val batch = runCatching {
+        val source = runCatching {
             withContext(Dispatchers.Default) { validateBatch(CoreJson.decodeFromString(response), key) }
         }.getOrNull() ?: return
+        val batch = withReplica(source, key, repo, fetched = true)
         if (key == account() && active === core()) {
             repo.putCachedSnapshot(key, "review", response)
+            if (key != account() || active !== core()) return
+            sourceBatch = source
             mutable.update { it.copy(batch = batch, position =
                 if (it.batch?.id == batch.id) it.position.coerceAtMost((batch.items.size - 1).coerceAtLeast(0)) else 0) }
             warmImages()
@@ -120,8 +150,10 @@ class ReviewController(
                 val repo = repository?.invoke()
                 if (state.value.batch == null && repo != null) {
                     repo.readCachedSnapshot(key, "review")?.let { cached ->
-                        runCatching { validateBatch(CoreJson.decodeFromString(cached.body), key) }.getOrNull()?.let { batch ->
+                        runCatching { validateBatch(CoreJson.decodeFromString(cached.body), key) }.getOrNull()?.let { source ->
+                            val batch = withReplica(source, key, repo)
                             if (stamp == generation && key == account()) {
+                                sourceBatch = source
                                 mutable.update { it.copy(batch = batch, loading = active != null) }
                                 warmImages()
                             }
@@ -130,9 +162,12 @@ class ReviewController(
                 }
                 val client = active ?: return@launch
                 val response = client.api(HttpMethod.Get, "/reviews/daily")
-                val batch = withContext(Dispatchers.Default) { validateBatch(CoreJson.decodeFromString(response), key) }
+                val source = withContext(Dispatchers.Default) { validateBatch(CoreJson.decodeFromString(response), key) }
+                val batch = withReplica(source, key, repo, fetched = true)
                 if (stamp != generation || key != account() || client !== core()) return@launch
                 repo?.putCachedSnapshot(key, "review", response)
+                if (stamp != generation || key != account() || client !== core()) return@launch
+                sourceBatch = source
                 mutable.update { it.copy(batch = batch, position =
                     if (it.batch?.id == batch.id) it.position.coerceAtMost((batch.items.size - 1).coerceAtLeast(0)) else 0,
                     loading = false) }

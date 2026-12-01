@@ -62,6 +62,10 @@ class MobileController(
     initialForeground: Boolean = true,
     installPreferences: InstallPreferences? = null,
     preheatImages: suspend (CoreClient, List<Note>) -> Unit = { _, _ -> },
+    readHomePage: suspend (NoteRepository, String, String, Int) -> Pair<List<Note>, Boolean> = { repo, key, state, size ->
+        repo.localNotesPage(key, state, size, 0)
+    },
+    private val loadDrafts: suspend () -> NoteRepository = repository,
 ) {
     val privacy = PrivacyController(installPreferences, session, scope)
     private val editorLock = Mutex()
@@ -83,9 +87,9 @@ class MobileController(
     private fun accountVisible(account: String) = session.state.value.let {
         it.profile?.accountKey == account && !it.needsLogin && !clearing.value
     }
-    val timeline = TimelineController(repository, { session.core }, scope, visible = ::accountVisible)
+    val timeline = TimelineController(repository, { session.core }, scope, visible = ::accountVisible, localPage = readHomePage)
     val archive = TimelineController(repository, { session.core }, scope, "ARCHIVED", ::accountVisible)
-    val filterReads = FilterReads(repository, { session.core?.takeIf { session.state.value.connected } }, { session.state.value.profile?.takeUnless { session.state.value.needsLogin }?.accountKey },
+    val filterReads = FilterReads(repository, { session.state.value.profile?.accountKey?.takeIf(::accountVisible) },
         { session.state.value.profile?.timezone ?: "UTC" }, scope)
     val search = SearchController({ session.core }, { session.state.value.profile?.accountKey?.takeIf(::accountVisible) }, scope, filterReads, privacy, repository) {
         session.state.value.profile?.timezone ?: "UTC"
@@ -121,14 +125,12 @@ class MobileController(
         synchronize()
         scope.launch { if (settingsLists()?.let { it === lists } == true) lists.refreshNotes() }
     }
-    val homeNote = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
-        onChanged = ::noteChanged)
-    val noteActions = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
-        onChanged = ::noteChanged)
+    val homeNote = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope)
+    val noteActions = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope)
     internal val stateActions = NoteStateActions(repository,
         { session.state.value.profile?.accountKey?.takeIf(::accountVisible) },
-        { session.core?.takeIf { session.state.value.connected } }, scope, ::noteChanged, ::notice,
-        { refreshTimelines(); if (search.state.value.query.filtered) search.search() })
+        { session.core?.takeIf { session.state.value.connected } }, scope, onNotice = ::notice,
+        onRefresh = { sync.request(SyncTrigger.ENQUEUED) }, awaitReplica = ::awaitStateActionProjection)
     private fun settingsChanged(before: JsonObject, after: JsonObject, changedSecrets: Set<String>) {
         val key = session.state.value.profile?.accountKey ?: return
         val previous = before.getValue("settings").jsonObject
@@ -152,63 +154,32 @@ class MobileController(
         if ((zoneChanged || embeddingChanged) && search.state.value.query != SearchQuery()) search.search()
         if (zoneChanged || starsChanged || embeddingChanged) updateDiscovery()
     }
-    private fun noteChanged(name: String, previous: Note?, note: Note?) {
-        val key = session.state.value.profile?.accountKey ?: return
-        walk.invalidatePrefetch()
-        filterReads.changed(previous ?: (timeline.state.value.notes + archive.state.value.notes).find { it.name == name }, note)
-        if (note?.state == "NORMAL") homeNote.acceptSaved(session.state.value.profile?.accountKey.orEmpty(), note)
-        else if (homeNote.state.value.name == name) homeNote.clear()
-        for (list in listOf(timeline, archive)) {
-            if (note == null) list.remove(name) else list.onSaved(key, note)
-        }
-        if (note != null) {
-            val progress = stateActions.state.value[name]
-            val hit = progress?.hit?.takeIf { progress.action.intent?.undo == true }
-            search.replaceNote(note, refresh = inForeground && visiblePage in setOf("home", "archive"), hit = hit)
-        } else {
-            settingsLists?.second?.takeIf { it.trash.state.value != null }?.let { lists ->
-                scope.launch { if (settingsLists() === lists) lists.refreshTrash() }
-            }
-        }
-    }
     private fun newEditor() = EditorController(repository, { session.core }, scope, editorLock)
     val editor = newEditor()
     private val writes = NoteWriteQueue(repository, editorLock, { listOf(editor) + mutableNoteEditors.value.values },
-        { session.state.value.profile?.accountKey?.takeIf { key ->
-            editor.state.value.let { it.accountKey == key && it.draft != null }
-        } }, privacy, onProjected = { key, previous, note ->
-            if (session.state.value.profile?.accountKey == key) filterReads.changed(previous, note)
-        }, onSaved = ::noteSaved, onCommitted = ::writeCommitted)
-    val sync: SyncController = SyncController(session, repository, writes, scope, { refreshTimelines() }, initialForeground, privacy,
-        draftLock = editorLock, onProjectionChanged = { key -> if (accountVisible(key)) walk.invalidatePrefetch() })
-    private fun noteSaved(key: String, note: Note, draftId: String?) {
-        if (!accountVisible(key)) return
-        walk.invalidatePrefetch()
-        val stableKey = if (draftId != null) {
-            sync.state.value.notes.firstOrNull { it.id == draftId }?.targetName?.let { previous ->
-                timeline.state.value.displayKeys[previous] ?: previous
-            } ?: "queued:$draftId"
-        } else null
-        timeline.onSaved(key, note, displayKey = stableKey)
-        archive.onSaved(key, note, displayKey = stableKey)
-        search.replaceNote(note, refresh = inForeground && visiblePage in setOf("home", "archive"), edited = draftId != null)
-        homeNote.acceptSaved(key, note)
-    }
+        { session.state.value.captureAccount?.takeIf(::accountVisible) }, privacy, onCommitted = ::writeCommitted)
+    val sync: SyncController = SyncController(session, repository, writes, scope, {}, initialForeground, privacy,
+        draftLock = editorLock, reconcileActions = { key, client ->
+            stateActions.recover(key).joinAll()
+            noteActions.reconcileDeletions(key, client)
+        })
 
     fun prefetchWalk() {
         val state = session.state.value
         if (inForeground && !clearing.value && !state.needsLogin && state.connected) walk.prefetchInitial()
     }
 
-    private fun writeCommitted(key: String, remaining: DraftEntity?, write: PendingWriteEntity) {
-        if (accountVisible(key)) sync.confirmEnqueued(write.draftId, remaining)
+    private fun writeCommitted(key: String, remaining: DraftEntity?, write: PendingWriteEntity, remote: Note?) {
+        if (!accountVisible(key)) return
+        if (write.method == "POST" && remote != null && remaining?.conflictJson == null) {
+            timeline.keepDisplayKey(key, remote.name, "queued:${write.draftId}")
+        }
+        sync.confirmEnqueued(write.draftId, remaining)
     }
     private val mutableEditing = MutableStateFlow(false)
     val editing = mutableEditing.asStateFlow()
     private val editorRestoreFinished = MutableStateFlow<String?>(null)
     val restoredEditors = editorRestoreFinished.asStateFlow()
-    private val mutableLocalScreen = MutableStateFlow<String?>(null)
-    val localScreen = mutableLocalScreen.asStateFlow()
     private val editorFrameAccount = MutableStateFlow<String?>(null)
     private val mutableClearing = MutableStateFlow(false)
     val clearing = mutableClearing.asStateFlow()
@@ -223,15 +194,22 @@ class MobileController(
     private val filterSource = MutableStateFlow("NORMAL")
     private var refreshJob: Job? = null
 
+    private suspend fun awaitStateActionProjection(key: String) {
+        if (!accountVisible(key)) return
+        try {
+            if (visiblePage == "archive") archive.refreshProjection() else timeline.refreshProjection()
+            search.projectionChanged(key, refreshRanked = false, awaitLocal = true)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            notice("LOCAL_READ_FAILED")
+        }
+    }
+
     private fun refreshTimelines(active: String? = visiblePage) {
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            suspend fun refresh(list: TimelineController, legacyFallback: Boolean) {
-                try { list.refreshProjection(legacyFallback) }
-                catch (error: Exception) { if (error is CancellationException) throw error }
-            }
-            if (editorFrameAccount.value != null || active != null && active != "home") refresh(timeline, active != "archive")
-            refresh(archive, active == "archive" || archive.state.value.fresh)
+            timeline.refreshProjection()
+            if (active == "archive" || archive.state.value.snapshotAt != 0L) archive.refreshProjection()
         }
     }
 
@@ -265,7 +243,6 @@ class MobileController(
     }
     private fun updateDiscovery() {
         val available = session.state.value.profile != null && !session.state.value.needsLogin && inForeground && !clearing.value
-        val connected = available && session.state.value.connected
         review.visible(available && visiblePage == "review")
         walk.connectivityChanged()
         walk.visible(available && visiblePage == "walk")
@@ -287,7 +264,6 @@ class MobileController(
         }
         scope.launch {
             var previousAccount: String? = null
-            var cacheCleanup: Job? = null
             session.state.map { it.profile?.accountKey to it.needsLogin }.distinctUntilChanged().collectLatest { (account, rejected) ->
                 val key = account.takeUnless { rejected }
                 val switched = previousAccount != null && account != null && previousAccount != account
@@ -298,7 +274,6 @@ class MobileController(
                 filterReads.clear(); sidebar.clear()
                 if (logoutState.value?.account != key) mutableLogout.value = null
                 editorRestoreFinished.value = null
-                mutableLocalScreen.value = null
                 editorFrameAccount.value = null
                 timeline.reset(key)
                 archive.reset(key)
@@ -311,45 +286,36 @@ class MobileController(
                 homeNote.clear()
                 noteActions.clear()
                 stateActions.clear()
-                if (rejected && account != null) {
-                    val pendingCleanup = cacheCleanup
-                    cacheCleanup = scope.launch {
-                        pendingCleanup?.join()
-                        try {
-                            repository().clearCache(account)
-                        } catch (error: Exception) {
-                            if (error is CancellationException) throw error
-                            notice("LOCAL_WRITE_FAILED")
-                        }
-                    }
-                }
                 closeEditors()
+                if (editor.state.value.accountKey != key) editor.close()
                 if (switched) clearDownloadsAfterSessionChange()
-                if (key == null) restoreEditors(null)
-                else if (accountVisible(key)) {
-                    cacheCleanup?.join()
-                    if (!accountVisible(key)) return@collectLatest
-                    val page = session.takePreloadedHome(key)
-                    try { timeline.acceptStartup(key, page ?: withContext(Dispatchers.IO) { repository().firstLocalTimelinePage(key) }) }
-                    catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        timeline.startupFailure(key)
-                    }
-                    if (accountVisible(key)) {
-                        mutableLocalScreen.value = key
-                        restoreEditors(key)
+                if (key != null && accountVisible(key)) coroutineScope {
+                    launch { restoreEditors(key) }
+                    launch {
+                        val repo = repository()
+                        repo.projection.collect { revision ->
+                            if (!accountVisible(key)) return@collect
+                            if (revision != 0L) {
+                                walk.invalidatePrefetch()
+                                launch { search.projectionChanged(key, inForeground && visiblePage in setOf("home", "archive")) }
+                                launch { homeNote.projectionChanged(key) }
+                                launch { noteActions.projectionChanged(key) }
+                                launch { review.projectionChanged(key) }
+                                launch { stars.projectionChanged(key) }
+                            }
+                            timeline.refreshProjection()
+                            if (visiblePage == "archive" || archive.state.value.snapshotAt != 0L) archive.refreshProjection()
+                        }
                     }
                 }
             }
         }
         scope.launch {
-            combine(editorRestoreFinished, session.state.map {
-                Triple(it.profile?.accountKey, it.connected, it.needsLogin)
-            }.distinctUntilChanged(), clearing) { restored, connection, removing ->
-                connection.takeIf { restored != null && restored == it.first && !it.third && !removing }
-            }.distinctUntilChanged().collectLatest { connection ->
-                val key = connection?.first ?: return@collectLatest
-                try { stateActions.recover(key) }
+            combine(session.state.map { it.captureAccount }.distinctUntilChanged(), clearing) { account, removing ->
+                account.takeUnless { removing }
+            }.distinctUntilChanged().collectLatest { key ->
+                if (key == null) return@collectLatest
+                try { stateActions.recover(key, sendPending = false) }
                 catch (error: Exception) {
                     if (error is CancellationException) throw error
                     notice("LOCAL_READ_FAILED")
@@ -392,9 +358,7 @@ class MobileController(
         scope.launch {
             combine(
                 session.state.map { Triple(it.profile, it.connected, it.needsLogin) }.distinctUntilChanged(),
-                combine(editor.state, editorFrameAccount) { editor, frame ->
-                    editor.accountKey.takeIf { editor.draft != null && it == frame }
-                }.distinctUntilChanged(),
+                editorFrameAccount,
             ) { connection, ready -> connection to ready }.collect { (connection, ready) ->
                 if (!connection.third && !clearing.value && connection.second && connection.first?.accountKey == ready && ready != null)
                     refreshTimelines()
@@ -413,7 +377,7 @@ class MobileController(
         if (clearing.value) return
         val account = logoutState.value?.account ?: return
         mutableLogout.value = null
-        if (localScreen.value == account && editorRestoreFinished.value != account)
+        if (accountVisible(account) && editorRestoreFinished.value != account)
             scope.launch { restoreEditors(account, ifPending = true) }
     }
 
@@ -437,28 +401,15 @@ class MobileController(
         if (key != null && getNoteEditor(key) != null) saveNote(key) else saveComposer()
     }
     fun openComposer() {
-        val revision = editorFocusRevision
-        scope.launch {
-            registryLock.withLock {
-                val draft = editor.state.value.draft ?: return@withLock
-                if (!accountVisible(draft.accountKey) || revision != editorFocusRevision) return@withLock
-                try {
-                    mutableLocalError.value = null
-                    openComposer(draft)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    mutableLocalError.value = "LOCAL_WRITE_FAILED"
-                }
-            }
-        }
-    }
-
-    private suspend fun openComposer(draft: DraftEntity) {
-        rememberEditing(draft.accountKey, "new", draft.id)
+        val account = session.state.value.captureAccount?.takeIf(::accountVisible) ?: return
+        if (logoutState.value != null || mutableComposerOpen.value || mutableNoteEditors.value.isNotEmpty()) return
+        mutableLocalError.value = null
+        editor.startCapture(account, restoring = editorRestoreFinished.value != account)
         mutableComposerOpen.value = true
     }
 
     fun closeComposer() {
+        leaveWriting()
         scope.launch {
             registryLock.withLock {
                 if (clearing.value) return@withLock
@@ -471,6 +422,7 @@ class MobileController(
     }
 
     fun saveComposer(onResult: (SaveOutcome) -> Unit = {}) {
+        leaveWriting()
         scope.launch {
             if (clearing.value) { onResult(SaveOutcome.NOT_COMMITTED); return@launch }
             registryLock.withLock {
@@ -533,8 +485,7 @@ class MobileController(
         else if (homeNote.state.value.name == name) homeNote.checkDeletion()
     }
     fun timelineFrameReady(account: String) {
-        if (accountVisible(account) && editor.state.value.accountKey == account)
-            editorFrameAccount.value = account
+        if (accountVisible(account)) editorFrameAccount.value = account
     }
 
     internal fun isHomeCapsuleAvailable(account: String): Boolean =
@@ -602,7 +553,7 @@ class MobileController(
         onComposer: () -> Unit,
         onOpened: () -> Unit,
     ) {
-        val focusRevision = editorFocusRevision
+        val focusRevision = ++editorFocusRevision
         scope.launch {
             if (clearing.value) return@launch
             registryLock.withLock {
@@ -611,13 +562,15 @@ class MobileController(
                     mutableLocalError.value = null
                     if (!editor.flushForLifecycle()) return@withLock
                     val repo = repository()
-                    val stored = if (draftId != null) repo.storedDraftOrNull(account, draftId)?.draft
-                    else repo.queuedNotes(account).firstOrNull { it.targetName == note?.name }
+                    val restored = draftId?.let { repo.storedDraftOrNull(account, it) }
+                    val stored = restored?.draft ?: if (draftId == null) repo.queuedNotes(account).firstOrNull { it.targetName == note?.name } else null
                     if (!accountVisible(account) || focusRevision != editorFocusRevision) return@withLock
                     if (stored?.slot == "home" || note != null && editor.state.value.draft?.let {
                             it.accountKey == account && it.targetName == note.name
                         } == true) {
-                        openComposer(requireNotNull(editor.state.value.draft))
+                        if (restored != null && !editor.adoptDraft(restored, preservePrevious = true)) return@withLock
+                        editor.startCapture(account, restoring = false)
+                        mutableComposerOpen.value = true
                         onComposer()
                         return@withLock
                     }
@@ -644,6 +597,7 @@ class MobileController(
                         removeEditor(active)
                         return@withLock
                     }
+                    editor.stopCapture()
                     rememberEditing(account, "edit", requireNotNull(active.state.value.draft).id, key)
                     focusedEditor = key
                     mutableNoteEditors.value = mapOf(key to active)
@@ -666,43 +620,42 @@ class MobileController(
         }.toString())
     }
 
-    private suspend fun restoreEditors(account: String?, ifPending: Boolean = false) = registryLock.withLock {
-        if (ifPending && (account == null || !accountVisible(account) || editorRestoreFinished.value == account))
-            return@withLock
-        editorRestoreFinished.value = null
-        editor.open(account)
-        if (account == null || !accountVisible(account) || logoutState.value?.account == account) return@withLock
-        if (editor.state.value.let { it.accountKey == account && it.draft != null }) restoreEditing(account)
-        if (accountVisible(account) && logoutState.value?.account != account) editorRestoreFinished.value = account
-    }
-
-    private suspend fun restoreEditing(account: String) {
+    private suspend fun restoreEditors(account: String?, ifPending: Boolean = false) {
+        if (account == null || !accountVisible(account) || ifPending && editorRestoreFinished.value == account) return
+        val focus = editorFocusRevision
         try {
-            if (mutableNoteEditors.value.isNotEmpty()) return
-            val saved = repository().feature(account, ACTIVE_NOTE_EDITOR)
-                ?.let { CoreJson.parseToJsonElement(it).jsonObject } ?: return
-            val id = saved["draft_id"]?.jsonPrimitive?.content ?: return
-            val kind = saved["kind"]?.jsonPrimitive?.content
-            val stored = repository().storedDraftOrNull(account, id)
+            val repo = loadDrafts()
+            val marker = repo.feature(account, ACTIVE_NOTE_EDITOR)
+            val parsed = runCatching { marker?.let { CoreJson.parseToJsonElement(it).jsonObject } }
+            val saved = parsed.getOrNull()
+            val id = saved?.get("draft_id")?.jsonPrimitive?.content
+            val stored = id?.let { repo.storedDraftOrNull(account, it) }
+            val homeActive = stored?.draft?.slot == "home" && saved?.get("kind")?.jsonPrimitive?.content != "edit"
+            val home = if (homeActive) requireNotNull(stored) else repo.restore(account)
             if (!accountVisible(account) || logoutState.value?.account == account) return
-            if (stored == null) {
-                repository().clearActiveEditor(account, id)
-                return
+            if (focus == editorFocusRevision && mutableNoteEditors.value.isEmpty() && editor.canRestoreCapture(account)) {
+                val restoreEdit = stored != null && !homeActive
+                val captureOpen = !restoreEdit && (mutableComposerOpen.value || homeActive)
+                editor.acceptRestored(home, captureOpen)
+                mutableComposerOpen.value = captureOpen
+                if (restoreEdit) {
+                    val draft = requireNotNull(stored).draft
+                    val key = saved?.get("key")?.jsonPrimitive?.content ?: draft.targetName ?: draft.id
+                    val active = newEditor()
+                    active.acceptRestored(stored, captureOpen = false)
+                    mutableNoteEditors.value = mapOf(key to active)
+                    focusedEditor = key
+                    mutableEditing.value = true
+                }
             }
-            if (stored.draft.slot == "home" && kind != "edit") {
-                mutableComposerOpen.value = editor.state.value.draft?.id == id
-                return
-            }
-            val key = saved["key"]?.jsonPrimitive?.content ?: stored.draft.targetName ?: id
-            val active = newEditor()
-            active.openStored(account, id) { mutableNoteEditors.value = mapOf(key to active) }
-            if (active.state.value.draft != null) {
-                focusedEditor = key
-                mutableEditing.value = true
-            } else mutableLocalError.value = "LOCAL_READ_FAILED"
+            if (id != null && stored == null) repo.clearActiveEditor(account, id)
+            if (accountVisible(account) && parsed.isFailure) mutableLocalError.value = "LOCAL_READ_FAILED"
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            mutableLocalError.value = "LOCAL_READ_FAILED"
+            if (accountVisible(account)) mutableLocalError.value = "LOCAL_READ_FAILED"
+        } finally {
+            if (currentCoroutineContext().isActive && accountVisible(account) && logoutState.value?.account != account)
+                editorRestoreFinished.value = account
         }
     }
 

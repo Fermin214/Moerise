@@ -52,12 +52,13 @@ internal fun PaperPasswordField(
 @Composable
 internal fun PaperFormField(
     label: String, tag: String, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null,
+    showLabel: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     Row(modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f).padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(label, Modifier.testTag("${tag}_label"), style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
+            if (showLabel) Text(label, Modifier.testTag("${tag}_label"), style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
             content()
         }
         trailing?.invoke()
@@ -70,6 +71,7 @@ internal fun PaperTextField(
     modifier: Modifier = Modifier, placeholder: String = "", hint: String = "",
     keyboardOptions: KeyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
     visualTransformation: VisualTransformation = VisualTransformation.None, minLines: Int = 1,
+    showLabel: Boolean = true,
     onSubmit: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null,
 ) {
     val focus = LocalFocusManager.current
@@ -92,11 +94,10 @@ internal fun PaperTextField(
                 .then(if (multiline) Modifier else Modifier.paperFieldUnderline(focused))
                 .testTag(tag).semantics { contentDescription = label },
             decorationBox = { input ->
-                PaperFormField(label, tag, trailing = trailing) {
+                PaperFormField(label, tag, trailing = trailing, showLabel = showLabel) {
                     val surface = if (multiline) Modifier.background(MoeriseColors.SurfaceMuted, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp) else Modifier
-                    Box(Modifier.fillMaxWidth().then(surface)
-                        .testTag(if (value.isEmpty()) "${tag}_empty" else "${tag}_filled")) {
+                    Box(Modifier.fillMaxWidth().testTag(if (value.isEmpty()) "${tag}_empty" else "${tag}_filled").then(surface)) {
                         if (value.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, style = style,
                             color = MoeriseColors.InkColophon, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         input()

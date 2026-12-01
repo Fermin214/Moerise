@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.first
 @Config(manifest = Config.NONE, sdk = [29])
 class StarMapRecoveryTest {
     @Test
-    fun offlineReopenRestoresRoomSnapshotAndReadsMatchingLocalNote() = runBlocking<Unit> {
+    fun offlineReopenReadsTheLatestLocalNoteEvenWhenTheMapStillHasItsOldHash() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("offline-stars-").toFile()
         val path = folder.resolve("data.sqlite3").absolutePath
         var db = testDatabase(path)
@@ -32,7 +32,7 @@ class StarMapRecoveryTest {
         val map = CoreJson.decodeFromString<StarMap>(body)
         try {
             repo.putCachedSnapshot(key, "map", CoreJson.encodeToString(map))
-            repo.recordLocalNote(key, Note("one", "memos/fixture", "离线正文", "NORMAL", map.points.single().sourceHash))
+            repo.recordLocalNote(key, Note("one", "memos/fixture", "离线正文", "NORMAL", "latest-hash"))
             db.close()
             db = testDatabase(path); repo = NoteRepository(db)
             val stars = StarMapController({ repo }, { null }, { key }, scope, online = { false })
@@ -148,7 +148,7 @@ class StarMapRecoveryTest {
     }
 
     @Test
-    fun clearedExcerptInvalidatesReaderAndIgnoresStaleLocalData() = runBlocking<Unit> {
+    fun onlineSelectionUsesRoomAndClearingTheExcerptStillClosesTheReader() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-stars-cleared-").toFile()
         val path = folder.resolve("data.sqlite3").absolutePath
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -178,7 +178,7 @@ class StarMapRecoveryTest {
             withContext(dispatcher) { controller.size(800.0, 600.0); controller.visible(true) }
             withTimeout(10_000) { controller.state.first { !it.loading && it.snapshot != null } }
             withContext(dispatcher) { controller.select("memos/fixture") }
-            withTimeout(10_000) { controller.state.first { it.reader?.content == "old reader body" } }
+            withTimeout(10_000) { controller.state.first { it.reader?.content == "old room body" } }
             withContext(dispatcher) { controller.excerpts(listOf("memos/fixture")) }
             assertEquals("initial excerpt", controller.state.value.excerpts["memos/fixture"])
 
@@ -190,7 +190,7 @@ class StarMapRecoveryTest {
 
             withContext(dispatcher) { controller.excerpts(listOf("memos/fixture")) }
             assertFalse("memos/fixture" in controller.state.value.excerpts)
-            assertEquals(1, noteCalls.get())
+            assertEquals(0, noteCalls.get())
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin(); core.close(); db.close(); dispatcher.close(); folder.deleteRecursively()
         }

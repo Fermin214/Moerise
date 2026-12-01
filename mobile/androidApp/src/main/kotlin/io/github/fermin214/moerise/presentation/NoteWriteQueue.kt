@@ -16,9 +16,7 @@ internal class NoteWriteQueue(
     private val editors: () -> Collection<EditorController>,
     private val account: () -> String?,
     private val privacy: PrivacyController? = null,
-    private val onProjected: (String, Note?, Note) -> Unit = { _, _, _ -> },
-    private val onSaved: (String, Note, String?) -> Unit = { _, _, _ -> },
-    private val onCommitted: (String, DraftEntity?, PendingWriteEntity) -> Unit = { _, _, _ -> },
+    private val onCommitted: (String, DraftEntity?, PendingWriteEntity, Note?) -> Unit = { _, _, _, _ -> },
 ) {
     private val sendLock = Mutex()
     private var received: WriteResult? = null
@@ -45,14 +43,11 @@ internal class NoteWriteQueue(
             try {
                 val result = received?.takeIf { it.write.id == write.id } ?: send(repo, client, write).also { received = it }
                 draftLock.withLock {
-                    val previous = result.remote?.let { repo.localNote(key, it.name) }
                     currentCoroutineContext().ensureActive()
                     withContext(NonCancellable) {
                         val next = commit(repo, result)
                         if (key == account()) {
-                            result.remote?.let { onProjected(key, previous, it) }
-                            if (result.error == null) result.remote?.let { onSaved(key, it, write.draftId.takeIf { write.method == "POST" }) }
-                            onCommitted(key, next, write)
+                            onCommitted(key, next, write, result.remote.takeIf { result.matches })
                         }
                         received = null
                     }

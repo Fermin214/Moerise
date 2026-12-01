@@ -37,7 +37,7 @@ class SyncController internal constructor(
     private val draftLock: Mutex = Mutex(),
     private val checkConnection: suspend () -> Boolean = session::checkConnection,
     private val core: () -> CoreClient? = { session.core },
-    private val onProjectionChanged: (String) -> Unit = {},
+    private val reconcileActions: suspend (String, CoreClient) -> Unit = { _, _ -> },
 ) {
     private val mutable = MutableStateFlow(SyncUiState())
     val state = mutable.asStateFlow()
@@ -165,11 +165,12 @@ class SyncController internal constructor(
             val started = epochMillis()
             try {
                 val repo = repository()
+                suspend fun pendingWrites() = repo.automaticWritesPending(key) || repo.hasUnsettledActions(key)
                 when (trigger) {
-                    SyncTrigger.BACKGROUND_JOB -> if (!repo.automaticWritesPending(key)) return@cycle true
-                    SyncTrigger.ENQUEUED -> if (!repo.automaticWritesPending(key) &&
+                    SyncTrigger.BACKGROUND_JOB -> if (!pendingWrites()) return@cycle true
+                    SyncTrigger.ENQUEUED -> if (!pendingWrites() &&
                         (!foregroundResume || !resumeDue())) return@cycle true
-                    SyncTrigger.FOREGROUND_RESUME -> if (!resumeDue() && !repo.automaticWritesPending(key)) return@cycle true
+                    SyncTrigger.FOREGROUND_RESUME -> if (!resumeDue() && !pendingWrites()) return@cycle true
                     else -> Unit
                 }
                 if (!shouldRun() || !currentAccount(key)) return@cycle true
@@ -189,12 +190,13 @@ class SyncController internal constructor(
                 val active = core() ?: return@cycle false
                 val drain = writes.drain(key, active)
                 if (!currentAccount(key)) return@cycle false
+                reconcileActions(key, active)
+                if (!currentAccount(key)) return@cycle false
                 val outcome = if (drain.drained) repo.syncNotes(key, active) else null
                 if (!currentAccount(key)) return@cycle false
-                if (outcome == SyncNotesOutcome.UPDATED) onProjectionChanged(key)
                 val pending = draftLock.withLock {
                     val notes = repo.queuedNotes(key)
-                    val pending = repo.automaticWritesPending(key)
+                    val pending = pendingWrites()
                     val lastSyncAt = repo.lastNoteSync(key)
                     if (!currentAccount(key)) return@cycle false
                     mutable.value = SyncUiState(
