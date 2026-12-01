@@ -115,7 +115,7 @@ class SettingsController(
         return (draft ?: SettingsUiState()).copy(snapshot = snapshot, values = SettingsForm.values(snapshot) + retained,
             secrets = draft?.secrets ?: SettingsForm.secretNames.associateWith { SecretEdit() },
             times = draft?.times?.takeIf { original != null && it != SettingsForm.times(original) } ?: SettingsForm.times(snapshot),
-            models = state.value.models?.takeIf { versionMatches(it, SettingsForm.version(snapshot, positive = false)) },
+            models = null,
             checkErrors = draft?.checkErrors.orEmpty() - "models",
             loading = false, ready = ready, error = null, conflict = false)
     }
@@ -178,7 +178,7 @@ class SettingsController(
         cancelWork()
         mutable.update { it.copy(loading = false, ready = false, busy = false,
             secrets = it.secrets.mapValues { SecretEdit() }, checking = emptySet(), resending = emptySet(),
-            models = it.models?.takeIf { result -> indexStatus(result) in setOf("ready", "disabled") },
+            models = null,
             checks = emptyMap(), checkErrors = emptyMap(), status = null, atomicValues = emptyMap()) }
     }
 
@@ -570,9 +570,8 @@ class SettingsController(
         polling?.start()
     }
 
-    private fun indexStatus(models: JsonObject?): String? = (models?.get("index_status") as? JsonPrimitive)?.contentOrNull
-
-    private fun retryIndexStatus(models: JsonObject?): Boolean = indexStatus(models) in setOf("waiting", "building", "unavailable")
+    private fun retryIndexStatus(models: JsonObject): Boolean =
+        (models["index_status"] as? JsonPrimitive)?.contentOrNull in setOf("waiting", "building", "unavailable")
 
     private fun conflict() {
         cancelModels()

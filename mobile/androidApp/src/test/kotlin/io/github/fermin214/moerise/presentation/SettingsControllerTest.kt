@@ -381,10 +381,17 @@ class SettingsControllerTest {
             assertEquals("ready", currentStatus())
             controller.selectTab(0)
             controller.selectTab(1)
-            controller.leave()
-            controller.load()
             tick(10_000)
             assertEquals(1, modelReads)
+
+            controller.leave()
+            assertNull(currentStatus())
+            indexStatus = "unavailable"
+            controller.load()
+            scheduler.runCurrent()
+            assertEquals("unavailable", currentStatus())
+            assertEquals(2, modelReads)
+            assertEquals(2L, SettingsForm.version(assertNotNull(controller.state.value.snapshot)))
 
             controller.change("embedding.model", "new-model")
             indexStatus = "waiting"
@@ -411,7 +418,7 @@ class SettingsControllerTest {
             assertEquals("ready", currentStatus())
             assertNull(controller.state.value.checkErrors["models"])
             tick(10_000)
-            assertEquals(6, modelReads)
+            assertEquals(7, modelReads)
 
             indexStatus = "disabled"
             controller.rebuildMap()
@@ -419,7 +426,7 @@ class SettingsControllerTest {
             controller.selectTab(0)
             controller.selectTab(1)
             tick(10_000)
-            assertEquals(7, modelReads)
+            assertEquals(8, modelReads)
         } finally {
             controller.clear()
             core.close()

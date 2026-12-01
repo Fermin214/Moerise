@@ -564,6 +564,32 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(state.modelReads, 8);
 });
 
+test('reopening settings reads index failures at the same settings version', async t => {
+  const { page, state, url } = await fixture(t);
+  const version = state.value.version;
+  state.value.settings.embedding.enabled = true;
+  state.index = 'waiting';
+  await page.clock.install();
+  await login(page, url); await tab(page, 'search');
+  const status = page.locator('#settings-index-status');
+  await status.filter({ hasText: '等待同步或构建' }).waitFor();
+  state.index = 'ready';
+  await page.clock.fastForward(5000);
+  await status.waitFor({ state: 'hidden' });
+
+  await page.locator('nav a[href="/"]').click();
+  await page.locator('#settings-page').waitFor({ state: 'detached' });
+  state.index = 'unavailable';
+  const reentry = page.waitForResponse('**/api/app/v1/models');
+  await page.locator('#account-settings').click();
+  const models = await (await reentry).json();
+  assert.equal(models.version, version);
+  assert.equal(models.index_status, 'unavailable');
+  await tab(page, 'search');
+  await status.filter({ hasText: '构建失败' }).waitFor();
+  assert.equal(await page.locator('#settings-panel-search progress').isVisible(), true);
+});
+
 test('embedding tests a frozen candidate, preserves an edited draft and disables with a cleared key', async t => {
   const { page, state, url, errors } = await fixture(t, { mobile: true });
   await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');

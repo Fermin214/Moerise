@@ -282,7 +282,7 @@ try {
   });
   await check('索引重建保留设置、密钥与真实浏览器会话', async () => {
     const before = await api('GET', '/settings');
-    await page.locator('a[data-route][href="/"]').click();
+    await page.goto('about:blank');
     await docker(['stop', core]);
     containers.add(`${name}-rebuild`);
     await docker(['run', ...dockerUser, '--name', `${name}-rebuild`, '--network', name, '--mount', `type=bind,source=${root},target=/data`,
@@ -291,9 +291,17 @@ try {
     await wait('重建后 Core', async () => { try { await request(coreURL, '/health/ready'); return true; } catch { return false; } });
     const active = await readyIndex(); assert.notEqual(active.id, initialID);
     const after = await api('GET', '/settings'); assert.equal(after.version, before.version); assert.deepEqual(after.secrets, before.secrets);
-    await settingPage();
+    const [response] = await Promise.all([
+      page.waitForResponse(response => response.url() === `${url}/api/app/v1/models` && response.request().method() === 'GET'),
+      settingPage(),
+    ]);
+    assert.equal(response.status(), 200);
+    const browserModels = await response.json();
+    assert.equal(browserModels.version, after.version);
+    assert.equal(browserModels.index_status, 'ready');
     await page.locator('#settings-embedding-status').filter({ hasText: 'embedding-b' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
+    await page.locator('#settings-panel-search progress').waitFor({ state: 'hidden' });
     await page.screenshot({ path: resolve(root, 'models-desktop.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

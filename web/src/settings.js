@@ -964,7 +964,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     selectTab(currentTab);
   }
 
-  async function reloadSettings({ retainModels = false } = {}) {
+  async function reloadSettings() {
     if (pending || reloading) return;
     const owner = lifecycle;
     reloading = owner;
@@ -985,8 +985,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         if (!form) render();
         return;
       }
-      if (!retainModels || data.version !== previous?.version ||
-          !['ready', 'disabled'].includes(modelsStatus)) resetIndexStatus();
+      resetIndexStatus();
       snapshot = data; conflict = false;
       if (previous) onSaved(data, previous);
       if (!form) render();
@@ -1028,10 +1027,11 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       root.append(el('p', 'sub', l("正在加载设置…")), accountGroup); container.append(root);
       document.addEventListener('visibilitychange', () => document.hidden ? stopPoll() : refresh(), { signal: lifecycle.signal });
       if (pending) await queue;
-      if (!owner.signal.aborted) return reloadSettings({ retainModels: true });
+      if (!owner.signal.aborted) return reloadSettings();
     },
     destroy() {
       lifecycle?.abort(); reloading = null; stopPoll(); editor?.modal.destroy(); timezonePicker?.destroy(); unbindPrivacy?.();
+      resetIndexStatus();
       dataDialog?.destroy();
       root?.remove(); root = form = pageError = reload = history = indexText = indexProgress = unbindPrivacy = account = null;
       tabs.clear(); panels.clear(); summaries.clear();
