@@ -40,7 +40,7 @@ func TestTelemetryIsolatedForwardingAndFailure(t *testing.T) {
 	defer receiver.Close()
 	api.telemetryClient.Transport = receiver.Client().Transport
 	const body = `{"schema":1,"platform":"web","client_version":"0.3.0","core_version":"unknown","system_major":"unknown","rows":[{"operation":"save_ack","result":"unknown","source":"user","duration":"unknown","count":2},{"operation":"insight","result":"success","source":"user","duration":"lt3s","count":1}]}`
-	origin := fixture.settings.Web.PublicOrigin
+	origin := fixture.Web.PublicOrigin
 	post := func(data string, session *http.Cookie, csrf string, status int) {
 		t.Helper()
 		response := clientCall(api, "POST", "/api/app/v1/telemetry", data, session, origin, csrf)

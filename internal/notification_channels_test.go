@@ -34,18 +34,13 @@ func TestSettingsChannelChangePreservesNotificationRecovery(t *testing.T) {
 				_, _ = io.WriteString(w, `{"code":0}`)
 			}))
 			defer newChannel.Close()
-			reviews, _ := reviewFixture(t, 12)
-			store, source := reviews.Store, reviews.Source
-			store.Settings.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
-			store.Settings.Channel.Kind = "feishu-webhook"
-			store.Settings.Channel.WebhookURL = &oldChannel.URL
-			store.Settings.Notifications.Enabled = true
-			if err := store.initializeProductSettings(); err != nil {
-				t.Fatal(err)
-			}
-			deployment := store.Settings
-			app := NewApp(deployment, store, source)
-			defer app.Close()
+			deployment := testSettings(t)
+			deployment.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+			deployment.Channel.Kind = "feishu-webhook"
+			deployment.Channel.WebhookURL = &oldChannel.URL
+			deployment.Notifications.Enabled = true
+			app := reviewAppFixture(t, deployment, 12)
+			store := app.Store
 			at := time.Date(2026, 10, 26, 2, 0, 0, 0, time.UTC)
 			if count, err := app.Notifications.Schedule(t.Context(), at); err != nil || count != 1 {
 				t.Fatalf("initial schedule: %d %v", count, err)
@@ -89,12 +84,8 @@ func TestSettingsChannelChangePreservesNotificationRecovery(t *testing.T) {
 				t.Fatal("old channel credentials escaped encrypted settings")
 			}
 			app.Close()
-			if err := store.Close(); err != nil {
-				t.Fatal(err)
-			}
-			store = testStore(t, deployment)
-			app = NewApp(deployment, store, source)
-			defer app.Close()
+			app = openTestApp(t, deployment)
+			store = app.Store
 			if count, err := app.Notifications.Schedule(t.Context(), at.Add(time.Hour)); err != nil || count != 0 {
 				t.Fatalf("channel change duplicated a processed slot: %d %v", count, err)
 			}
@@ -146,19 +137,12 @@ func TestSettingsChannelChangePreservesNotificationRecovery(t *testing.T) {
 }
 
 func TestBoundFeishuReviewCompletesAfterDestinationChange(t *testing.T) {
-	reviews, _ := reviewFixture(t, 4)
-	store := reviews.Store
-	config := feishuSettings(t)
-	store.Settings.Web.StateEncryptionKey = config.Web.StateEncryptionKey
-	store.Settings.Channel = config.Channel
-	store.Settings.Channel.FeishuMode, store.Settings.Channel.UserOpenID = "websocket", nil
-	store.Settings.Notifications.Enabled = true
-	if err := store.initializeProductSettings(); err != nil {
-		t.Fatal(err)
-	}
-	startup := store.Settings
-	app := NewApp(startup, store, reviews.Source)
-	defer app.Close()
+	startup := feishuSettings(t)
+	config := startup
+	startup.Channel.FeishuMode, startup.Channel.UserOpenID = "websocket", nil
+	startup.Notifications.Enabled = true
+	app := reviewAppFixture(t, startup, 4)
+	store := app.Store
 	if err := transaction(store.state, func(tx *sql.Tx) error {
 		_, err := store.bindBotPeer(tx, "feishu-app", configured(config.Channel.AppID), "ou_bound", time.Now())
 		return err
@@ -195,12 +179,8 @@ func TestBoundFeishuReviewCompletesAfterDestinationChange(t *testing.T) {
 		t.Fatalf("released %d Feishu transports on settings change", closed)
 	}
 	app.Close()
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store = testStore(t, startup)
-	app = NewApp(startup, store, reviews.Source)
-	defer app.Close()
+	app = openTestApp(t, startup)
+	store = app.Store
 	app.Feishu.Client = platform
 	for range 10 {
 		worked, err := app.Notifications.Deliver(t.Context())

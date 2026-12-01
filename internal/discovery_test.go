@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -74,33 +73,30 @@ func TestDiscoveryStartWalkRechecksSourceAndIdentity(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			reads, identities := 0, 0
-			service.Source = fakeClient(service.Store.Settings, func(r *http.Request) (int, any, error) {
-				if strings.HasSuffix(r.URL.Path, "/auth/me") {
-					identities++
-					if change == "identity" && identities == 2 {
-						return 200, map[string]any{"user": map[string]string{"name": "users/other"}}, nil
-					}
+			service.Source = testSource{identity: func(ctx context.Context) (string, error) {
+				identities++
+				if change == "identity" && identities == 2 {
+					return "", upstreamError("IDENTITY_MISMATCH", "Source author changed")
 				}
-				if status, body, ok := identityResponse(r); ok {
-					return status, body, nil
-				}
+				return Version, ctx.Err()
+			}, get: func(ctx context.Context, name string) (*Memo, error) {
 				reads++
 				if reads == 2 {
 					switch change {
 					case "content":
 						memos["memos/a"]["content"] = "changed at start"
 					case "delete":
-						return 404, nil, nil
+						return nil, nil
 					case "author":
 						memos["memos/a"]["creator"] = "users/other"
 					case "offline":
-						return 503, nil, nil
+						return nil, upstreamError("UPSTREAM_UNAVAILABLE", "Source unavailable")
 					case "cancel":
 						cancel()
 					}
 				}
-				return 200, memos["memos/a"], nil
-			})
+				return testSourceMemo(ctx, memos["memos/a"])
+			}}
 			result, err := service.StartWalk(ctx, "memos/a")
 			code := map[string]string{"content": "SOURCE_CHANGED", "delete": "SOURCE_NOT_FOUND",
 				"author": "SOURCE_NOT_FOUND", "identity": "IDENTITY_MISMATCH", "offline": "UPSTREAM_UNAVAILABLE"}[change]
@@ -255,15 +251,12 @@ func TestDiscoveryRandomBoundsSourceRequests(t *testing.T) {
 		refreshIndexMemo(t, store, raw)
 	}
 	finishIndex(t, index)
-	client := index.Source.(*MemosClient)
-	transport := client.client.Transport
+	original := index.Source
 	reads := 0
-	client.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if strings.Contains(r.URL.Path, "/memos/") {
-			reads++
-		}
-		return transport.RoundTrip(r)
-	})
+	client := testSource{get: func(ctx context.Context, name string) (*Memo, error) {
+		reads++
+		return original.Get(ctx, name)
+	}}
 	service := NewSearchService(store, client, nil)
 	candidates, err := service.randomWalkCandidates(context.Background(), WalkRequest{}, nil)
 	if err != nil || len(candidates) != 124 {
@@ -359,24 +352,20 @@ func TestDiscoveryCancellationAndDeadlineDoNotReportExhaustion(t *testing.T) {
 			if stage == "before" {
 				cancel()
 			}
-			client := service.Source.(*MemosClient)
-			transport := client.client.Transport
+			original := service.Source
 			identities := 0
-			client.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if strings.HasSuffix(r.URL.Path, "/auth/me") {
-					identities++
-					if stage == "finish" && identities == 2 {
-						cancel()
-					}
-				}
-				if stage == "candidate" && strings.HasSuffix(r.URL.Path, "/memos/b") {
+			service.Source = testSource{identity: func(ctx context.Context) (string, error) {
+				identities++
+				if stage == "finish" && identities == 2 {
 					cancel()
 				}
-				if stage == "scan" && strings.HasSuffix(r.URL.Path, "/memos/a") {
+				return original.Identity(ctx)
+			}, get: func(ctx context.Context, name string) (*Memo, error) {
+				if stage == "candidate" && name == "memos/b" || stage == "scan" && name == "memos/a" {
 					cancel()
 				}
-				return transport.RoundTrip(r)
-			})
+				return original.Get(ctx, name)
+			}}
 			result, err := service.walk(ctx, WalkRequest{Name: "memos/a"}, func(int) int { return 0 })
 			if !errors.Is(err, want) || result.Item != nil || result.Exhausted {
 				t.Fatalf("interruption became success or exhaustion: %+v %v, want %v", result, err, want)
@@ -426,17 +415,14 @@ func TestDiscoverySourceChangesAndFailuresAreAtomic(t *testing.T) {
 		t.Run(test.change, func(t *testing.T) {
 			service, _, memos := discoveryFixture(t)
 			identityCalls := 0
-			service.Source = fakeClient(service.Store.Settings, func(r *http.Request) (int, any, error) {
-				if strings.HasSuffix(r.URL.Path, "/auth/me") {
-					identityCalls++
-					if test.change == "identity" && identityCalls >= 2 {
-						return 200, map[string]any{"user": map[string]string{"name": "users/other"}}, nil
-					}
+			service.Source = testSource{identity: func(ctx context.Context) (string, error) {
+				identityCalls++
+				if test.change == "identity" && identityCalls >= 2 {
+					return "", upstreamError("IDENTITY_MISMATCH", "Source author changed")
 				}
-				if status, body, ok := identityResponse(r); ok {
-					return status, body, nil
-				}
-				if strings.HasSuffix(r.URL.Path, "/memos/b") {
+				return Version, ctx.Err()
+			}, get: func(ctx context.Context, name string) (*Memo, error) {
+				if name == "memos/b" {
 					switch test.change {
 					case "content":
 						memos["memos/a"]["content"] = "changed while selecting"
@@ -447,14 +433,14 @@ func TestDiscoverySourceChangesAndFailuresAreAtomic(t *testing.T) {
 					case "author":
 						memos["memos/a"]["creator"] = "users/other"
 					case "offline":
-						return 503, nil, nil
+						return nil, upstreamError("UPSTREAM_UNAVAILABLE", "Source unavailable")
 					}
 				}
-				if raw := memos[strings.TrimPrefix(r.URL.Path, "/api/v1/")]; raw != nil {
-					return 200, raw, nil
+				if raw := memos[name]; raw != nil {
+					return testSourceMemo(ctx, raw)
 				}
-				return 404, nil, nil
-			})
+				return nil, nil
+			}}
 			result, err := service.walk(context.Background(), WalkRequest{Name: "memos/a"}, func(int) int { return 0 })
 			if errorCode(err) != test.code || result.Item != nil {
 				t.Fatalf("source failure exposed a partial result: %+v %v", result, err)

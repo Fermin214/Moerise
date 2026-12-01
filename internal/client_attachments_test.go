@@ -1,95 +1,44 @@
 package moerise
 
 import (
-	"bytes"
-	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-type clientFileSource struct {
-	Source
-	parent  *Memo
-	file    map[string]any
-	content []byte
-	opened  int
-	method  string
-	ranged  string
-	onOpen  func()
-}
-
-func (s *clientFileSource) Get(_ context.Context, name string) (*Memo, error) {
-	if s.parent == nil || s.parent.Name != name {
-		return nil, nil
-	}
-	parent := *s.parent
-	return &parent, nil
-}
-
-func (s *clientFileSource) GetAttachment(_ context.Context, name string) (map[string]any, error) {
-	if s.file["name"] != name {
-		return nil, nil
-	}
-	return s.file, nil
-}
-
-func (s *clientFileSource) OpenAttachment(_ context.Context, _ map[string]any, method, byteRange string) (*http.Response, error) {
-	s.opened++
-	s.method, s.ranged = method, byteRange
-	if s.onOpen != nil {
-		s.onOpen()
-	}
-	data, status := s.content, http.StatusOK
-	header := http.Header{"Content-Length": {"8"}}
-	if byteRange == "bytes=2-4" {
-		data, status = data[2:5], http.StatusPartialContent
-		header.Set("Content-Length", "3")
-		header.Set("Content-Range", "bytes 2-4/8")
-	}
-	return &http.Response{
-		StatusCode: status, Header: header, ContentLength: int64(len(data)), Body: io.NopCloser(bytes.NewReader(data)),
-	}, nil
-}
-
 func TestClientProtectedAttachmentBoundary(t *testing.T) {
-	for _, scenario := range []string{"get", "head", "range", "active-content", "unrelated", "foreign", "changed", "invalid-range", "anonymous", "bearer"} {
+	for _, scenario := range []string{"get", "head", "range", "active-content", "unrelated", "deleted", "invalid-range", "anonymous", "bearer"} {
 		t.Run(scenario, func(t *testing.T) {
 			api, _ := clientFixture(t)
-			rawID, _, err := api.app.Sessions.Login(t.Context(), "owner", "correct")
+			rawID, _, err := api.app.localSessions.Login(t.Context(), "owner", "correct")
 			if err != nil {
 				t.Fatal(err)
 			}
-			file := map[string]any{"name": "attachments/picture", "memo": "memos/parent", "filename": "picture.png", "type": "image/png"}
-			raw := liveRawMemo("parent", "")
-			raw["attachments"] = []map[string]any{file}
-			parent, err := normalizeMemo(raw)
-			if err != nil {
-				t.Fatal(err)
+			file := CreateAttachment{"picture.png", "image/png", []byte("01234567")}
+			if scenario == "active-content" {
+				file.Type, file.Filename = "image/svg+xml", "untrusted.svg"
 			}
-			source := &clientFileSource{Source: api.app.Notes.Source, parent: &parent, file: file, content: []byte("01234567")}
-			api.app.Notes.Source = source
-			method, target, want := http.MethodGet, "/api/app/v1/notes/parent/attachments/picture/content", 200
+			if scenario == "get" {
+				file.Content = imageFixture(t)
+			}
+			parent := writeTestNote(t, api.app.Store, rawMemo("parent", ""), file)
+			method, want := http.MethodGet, 200
 			if scenario == "head" {
 				method = http.MethodHead
 			}
-			if scenario == "active-content" {
-				file["type"], file["filename"] = "image/svg+xml", "untrusted.svg"
-				parent.Attachments[0]["type"], parent.Attachments[0]["filename"] = file["type"], file["filename"]
-			}
+			parentID := "parent"
 			if scenario == "unrelated" {
-				file = map[string]any{"name": "attachments/picture", "memo": "memos/other", "filename": "picture.png", "type": "image/png"}
-				source.file, want = file, 404
+				writeTestNote(t, api.app.Store, rawMemo("other", "unrelated body"))
+				parentID, want = "other", 404
 			}
-			if scenario == "foreign" {
-				source.parent.Creator, want = "users/other", 404
+			if scenario == "deleted" {
+				if err := api.app.Notes.Delete(t.Context(), parent.Name, parent.SourceHash); err != nil {
+					t.Fatal(err)
+				}
+				want = 404
 			}
-			if scenario == "changed" {
-				source.onOpen = func() { source.parent.SourceHash = "changed" }
-				want = 409
-			}
+			target := "/api/app/v1/notes/" + parentID + "/" + parent.Files[0].Name + "/content"
 			request := httptest.NewRequest(method, "https://notes.example.com"+target, nil)
 			if scenario != "anonymous" {
 				request.AddCookie(&http.Cookie{Name: api.cookieName(), Value: rawID})
@@ -114,15 +63,14 @@ func TestClientProtectedAttachmentBoundary(t *testing.T) {
 				t.Fatalf("status=%d want=%d body=%s", response.Code, want, response.Body.String())
 			}
 			if want >= 400 {
-				if strings.Contains(response.Body.String(), "01234567") ||
-					(scenario != "changed" && source.opened != 0) {
+				if strings.Contains(response.Body.String(), "01234567") {
 					t.Fatal("file opened or returned outside the parent/session boundary")
 				}
 				return
 			}
-			if response.Header().Get("Cache-Control") != "no-store" ||
-				response.Header().Get("X-Content-Type-Options") != "nosniff" || source.method != method {
-				t.Fatalf("file response headers/method: %v %s", response.Header(), source.method)
+			if response.Header().Get("Cache-Control") != "private, no-store" ||
+				response.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("file response headers: %v", response.Header())
 			}
 			if scenario == "active-content" {
 				if response.Header().Get("Content-Type") != "application/octet-stream" ||
@@ -134,7 +82,7 @@ func TestClientProtectedAttachmentBoundary(t *testing.T) {
 				t.Fatal("HEAD returned a file body")
 			}
 			if scenario == "range" && (response.Body.String() != "234" ||
-				source.ranged != "bytes=2-4" || response.Header().Get("Content-Range") != "bytes 2-4/8") {
+				response.Header().Get("Content-Range") != "bytes 2-4/8") {
 				t.Fatal("range was not preserved")
 			}
 		})

@@ -195,7 +195,7 @@ python3 scripts/performance/evaluate-search.py --config .local/config.json --cre
 
 PR 按改动范围运行 Linux 发布预演。AMD64 和 ARM64 各自构建安装包和 Core、Layout 镜像，并验证镜像启动与服务探测。AMD64 还验证打包与外部布局服务两种 Compose 部署。手动运行 `Android release` 使用临时密钥，验证 APK 构建、签名、16 KiB 对齐和发布附件。
 
-合并后，`Main CI` 并行运行两个 Linux 架构任务和一个 Android 任务。Linux 任务保存安装包和镜像摘要。Android 任务使用生产密钥签名，校验签名证书与 `v0.4.0` 一致、`versionCode` 高于 `v0.4.0`，并保存 APK、校验和及构建附件。发布前用该次运行的正式签名 APK 完成[发版前真机检查](android/RELEASE-CHECKLIST.md)。
+合并后，`Main CI` 并行运行两个 Linux 架构任务和一个 Android 任务。Linux 任务保存安装包和镜像摘要。Android 任务使用生产密钥签名，校验产物的签名证书与 `v0.5.0` 正式 APK 一致、`versionCode` 严格高于该包，并保存 APK、校验和及构建附件。发布前用该次运行的正式签名 APK 完成[发版前真机检查](android/RELEASE-CHECKLIST.md)。
 
 准备联合发版时，通过一个 PR 对齐 Core、Web 和 Android 的版本号，同时更新 OpenAPI、npm 锁文件、Compose 和 `.env.example` 中的版本。Core 与 Web 的版本以 `internal/config.go` 和 `web/package.json` 为准。Android 在 `mobile/androidApp/build.gradle.kts` 中更新 `versionName` 并递增 `versionCode`。
 

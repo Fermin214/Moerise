@@ -2,7 +2,6 @@ package moerise
 
 import (
 	"context"
-	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -26,12 +25,7 @@ func TestRelatedFullSourceAndDistinctPassages(t *testing.T) {
 	for _, raw := range memos {
 		refreshIndexMemo(t, store, raw)
 	}
-	client := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		return 200, memos[strings.TrimPrefix(r.URL.Path, "/api/v1/")], nil
-	})
+	client := memoTestSource(memos)
 	service := NewSearchService(store, client, nil)
 	result, err := service.Related(context.Background(), RelatedRequest{Name: "memos/seed"})
 	if err != nil || len(result.Results) != 2 || result.Semantic.Reason != "EMBEDDING_DISABLED" ||
@@ -62,20 +56,17 @@ func TestRelatedSourceChangesAreAtomic(t *testing.T) {
 			refreshIndexMemo(t, store, seed)
 			refreshIndexMemo(t, store, candidate)
 			identities, seedReads := 0, 0
-			client := fakeClient(settings, func(r *http.Request) (int, any, error) {
-				if strings.HasSuffix(r.URL.Path, "/auth/me") {
-					identities++
-					if mode == "identity" && identities > 1 {
-						return 200, map[string]any{"user": map[string]string{"name": "users/other"}}, nil
-					}
+			client := testSource{identity: func(ctx context.Context) (string, error) {
+				identities++
+				if mode == "identity" && identities > 1 {
+					return "", upstreamError("IDENTITY_MISMATCH", "Source author changed")
 				}
-				if status, body, ok := identityResponse(r); ok {
-					return status, body, nil
-				}
-				if strings.HasSuffix(r.URL.Path, "/seed") {
+				return Version, ctx.Err()
+			}, get: func(ctx context.Context, name string) (*Memo, error) {
+				if name == "memos/seed" {
 					seedReads++
 					if mode == "missing" || mode == "delete" && seedReads > 1 {
-						return 404, nil, nil
+						return nil, nil
 					}
 					if mode == "edit" && seedReads > 1 {
 						seed["content"] = "来源正文改变了"
@@ -83,13 +74,13 @@ func TestRelatedSourceChangesAreAtomic(t *testing.T) {
 					if mode == "foreign" {
 						seed["creator"] = "users/other"
 					}
-					return 200, seed, nil
+					return testSourceMemo(ctx, seed)
 				}
 				if mode == "candidate-outage" {
-					return 503, nil, nil
+					return nil, upstreamError("UPSTREAM_UNAVAILABLE", "Source unavailable")
 				}
-				return 200, candidate, nil
-			})
+				return testSourceMemo(ctx, candidate)
+			}}
 			result, err := NewSearchService(store, client, nil).Related(context.Background(), RelatedRequest{Name: "memos/seed"})
 			expected := map[string]string{"edit": "SOURCE_CHANGED", "delete": "SOURCE_NOT_FOUND", "identity": "IDENTITY_MISMATCH",
 				"candidate-outage": "UPSTREAM_UNAVAILABLE", "foreign": "SOURCE_NOT_FOUND", "missing": "SOURCE_NOT_FOUND"}[mode]
@@ -201,19 +192,10 @@ func TestRelatedSemanticWeightsDistinctPassagesEqually(t *testing.T) {
 func TestRelatedRESTInputAndPermissions(t *testing.T) {
 	settings := testSettings(t)
 	settings.AccessTokens[1].Scopes = []string{"sync:read"}
-	store := testStore(t, settings)
-	raw := rawMemo("seed", "虚构笔记")
-	refreshIndexMemo(t, store, raw)
-	client := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		if strings.HasSuffix(r.URL.Path, "/memos/related") {
-			return 200, rawMemo("related", "资源名与相关路由同名"), nil
-		}
-		return 200, raw, nil
-	})
-	api, err := NewAPI(NewApp(settings, store, client))
+	app := openTestApp(t, settings)
+	writeTestNote(t, app.Store, rawMemo("seed", "虚构笔记"))
+	writeTestNote(t, app.Store, rawMemo("related", "资源名与相关路由同名"))
+	api, err := NewAPI(app)
 	if err != nil {
 		t.Fatal(err)
 	}

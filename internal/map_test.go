@@ -3,9 +3,7 @@ package moerise
 import (
 	"context"
 	"errors"
-	"net/http"
 	"reflect"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -289,40 +287,9 @@ func clientMapIndex(t *testing.T, api *ClientAPI) *atomic.Int32 {
 		if name == "archived" {
 			raw["state"] = "ARCHIVED"
 		}
-		memo, _ := normalizeMemo(raw)
-		if err := store.Refresh(memo.Name, &memo); err != nil {
-			t.Fatal(err)
-		}
+		writeTestNote(t, store, raw)
 	}
-	if err := store.Advance(nowText(), true); err != nil {
-		t.Fatal(err)
-	}
-	source := fakeClient(store.Settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		if r.URL.Path == "/api/v1/memos" {
-			items := []any{}
-			for _, name := range []string{"a", "b", "archived"} {
-				raw := rawMemo(name, "private body "+name)
-				if name == "archived" {
-					raw["state"] = "ARCHIVED"
-				}
-				if raw["state"] == r.URL.Query().Get("state") {
-					items = append(items, raw)
-				}
-			}
-			return 200, map[string]any{"memos": items}, nil
-		}
-		name := strings.TrimPrefix(r.URL.Path, "/api/v1/memos/")
-		raw := rawMemo(name, "private body "+name)
-		if name == "archived" {
-			raw["state"] = "ARCHIVED"
-		}
-		return 200, raw, nil
-	})
-	t.Cleanup(source.Close)
-	api.app.Notes.Source = source
+	source := nativeSource{store}
 	index := NewVectorIndexService(store, source, &indexEmbedding{dimensions: store.Settings.Embedding.Dimensions})
 	finishIndex(t, index)
 	if err := api.app.Map.Update(t.Context()); err != nil {

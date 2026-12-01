@@ -27,7 +27,7 @@ func validModelName(value string) bool {
 		len(value) <= 200 && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
-const Version = "0.5.0"
+const Version = "0.5.1"
 
 type MemosConfig struct {
 	InstanceID     string  `json:"instance_id"`

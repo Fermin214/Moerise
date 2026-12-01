@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,13 +18,8 @@ type botReplyProbe struct {
 
 func TestFeishuRecipientChangeRetiresWorkAndRebinds(t *testing.T) {
 	settings := feishuSettings(t)
-	store := testStore(t, settings)
-	client := fakeClient(settings, func(*http.Request) (int, any, error) {
-		t.Error("retired private message reached Memos")
-		return 500, nil, nil
-	})
-	app := NewApp(settings, store, client)
-	defer app.Close()
+	app := openTestApp(t, settings)
+	store := app.Store
 	accept := func(id, peer string) {
 		t.Helper()
 		var event feishuEvent
@@ -75,15 +69,10 @@ func TestFeishuStartupUsesConfiguredRecipientForMigratedWork(t *testing.T) {
 		VALUES('migrated',?,?,'feishu-app',?,'ou_owner','migrated','event','digest','feishu-legacy',0,0,'reply','help')`, settings.Memos.InstanceID, settings.Memos.User, configured(settings.Channel.AppID)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.initializeBots(); err != nil {
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	client := fakeClient(settings, func(*http.Request) (int, any, error) {
-		t.Error("migrated help contacted Memos")
-		return 500, nil, nil
-	})
-	app := NewApp(settings, store, client)
-	defer app.Close()
+	app := openTestApp(t, settings)
 	probe := &botReplyProbe{}
 	if worked, err := app.processBotMessage(t.Context(), "feishu-app", configured(settings.Channel.AppID), probe); err != nil || !worked || probe.peer != "ou_owner" {
 		t.Fatalf("configured recipient's migrated task did not run: %v %v %s", worked, err, probe.peer)
@@ -96,11 +85,10 @@ func (probe *botReplyProbe) Send(_ context.Context, peer, message, text string) 
 }
 
 func TestBotReviewKeepsRequestDayAndRechecksSource(t *testing.T) {
-	reviews, notes := reviewFixture(t, 4)
-	store := reviews.Store
-	store.Settings.Channel = ChannelConfig{Kind: "none", BotToken: new("147:" + strings.Repeat("s", 30))}
-	app := NewApp(store.Settings, store, reviews.Source)
-	defer app.Close()
+	settings := testSettings(t)
+	settings.Channel = ChannelConfig{Kind: "none", BotToken: new("147:" + strings.Repeat("s", 30))}
+	app := reviewAppFixture(t, settings, 4)
+	store, reviews := app.Store, app.Reviews
 	location, err := time.LoadLocation(store.Settings.Timezone)
 	if err != nil {
 		t.Fatal(err)
@@ -133,8 +121,9 @@ func TestBotReviewKeepsRequestDayAndRechecksSource(t *testing.T) {
 		t.Fatalf("command did not reuse the request day's plan: %v", err)
 	}
 	deleted := plan.Items[0]
-	delete(notes, deleted.Name)
-	refreshReviewFixture(t, store, notes)
+	if err := app.Notes.Delete(t.Context(), deleted.Name, deleted.Note.SourceHash); err != nil {
+		t.Fatal(err)
+	}
 	step()
 	if probe.peer != "35" || !strings.Contains(probe.text, requested.Format(time.DateOnly)) ||
 		strings.Contains(probe.text, deleted.Note.Content) || !strings.Contains(probe.text, plan.Items[1].Note.Content) {
@@ -143,17 +132,12 @@ func TestBotReviewKeepsRequestDayAndRechecksSource(t *testing.T) {
 }
 
 func TestQQRestoreAndReplacementRetirePendingWork(t *testing.T) {
-	reviews, _ := reviewFixture(t, 3)
-	store := reviews.Store
-	store.Settings.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("m", 32)))
-	store.Settings.Channel = ChannelConfig{Kind: "qq", QQAppID: new("9101"), QQAppSecret: new("qq-test-secret")}
-	store.Settings.Notifications.Enabled = true
-	if err := store.initializeProductSettings(); err != nil {
-		t.Fatal(err)
-	}
-	settings := store.Settings
-	app := NewApp(settings, store, reviews.Source)
-	defer app.Close()
+	settings := testSettings(t)
+	settings.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("m", 32)))
+	settings.Channel = ChannelConfig{Kind: "qq", QQAppID: new("9101"), QQAppSecret: new("qq-test-secret")}
+	settings.Notifications.Enabled = true
+	app := reviewAppFixture(t, settings, 3)
+	store := app.Store
 	msg := botMessage{ID: "first", Peer: "owner", Bind: true, Kind: "text", Text: "/review", At: time.Now().Add(-time.Second)}
 	if err := (botReceiverStore{store}).Accept(t.Context(), "qq", "9101", botCursor{"gateway", 20}, &msg); err != nil {
 		t.Fatal(err)
@@ -166,7 +150,7 @@ func TestQQRestoreAndReplacementRetirePendingWork(t *testing.T) {
 		t.Fatalf("bound QQ slot: count=%d err=%v", count, err)
 	}
 	snapshot := filepath.Join(t.TempDir(), "snapshot")
-	if _, err := Backup(settings, snapshot); err != nil {
+	if _, err := store.Backup(snapshot); err != nil {
 		t.Fatal(err)
 	}
 	change := settingsChange(store.productVersion, `{"channel":{"qq_app_id":"9102"}}`)
@@ -230,7 +214,7 @@ func TestQQRestoreAndReplacementRetirePendingWork(t *testing.T) {
 			t.Fatalf("restore cutoff +%dms: accepted=%v %v", offset, accepted, err)
 		}
 	}
-	queue := NewNotificationService(restored, NewReviewService(restored, reviews.Source), nil)
+	queue := NewNotificationService(restored, NewReviewService(restored, nativeSource{restored}), nil)
 	for _, test := range []struct {
 		at   time.Time
 		want bool
@@ -338,9 +322,8 @@ func TestBotUnreadableMessageDoesNotBlockInbox(t *testing.T) {
 	settings := testSettings(t)
 	settings.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
 	settings.Channel = ChannelConfig{Kind: "none", BotToken: new(telegramTestToken)}
-	store := testStore(t, settings)
-	app := NewApp(settings, store, nil)
-	defer app.Close()
+	app := openTestApp(t, settings)
+	store := app.Store
 	botID := settings.Channel.botID("telegram")
 	receiver := botReceiverStore{store}
 	for _, id := range []string{"short", "damaged", "next"} {

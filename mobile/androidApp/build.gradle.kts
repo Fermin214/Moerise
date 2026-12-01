@@ -15,9 +15,9 @@ android {
         applicationId = "io.github.fermin214.moerise"
         minSdk = providers.gradleProperty("moerise.minSdk").get().toInt()
         targetSdk = 36
-        versionCode = providers.gradleProperty("moeriseVersionCode").orElse("123").get().toInt()
+        versionCode = providers.gradleProperty("moeriseVersionCode").orElse("124").get().toInt()
             .also { require(it > 0) { "moeriseVersionCode 必须为正整数" } }
-        versionName = "0.5.0"
+        versionName = "0.5.1"
         manifestPlaceholders["appLabel"] = "Moerise"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("boolean", "ALLOW_LOOPBACK_HTTP", "false")

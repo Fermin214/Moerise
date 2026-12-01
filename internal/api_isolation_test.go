@@ -2,7 +2,6 @@ package moerise
 
 import (
 	"encoding/json"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -13,12 +12,9 @@ func TestExternalAPIRejectsWritesBeforeParsingOrSourceAccess(t *testing.T) {
 	scopes := []string{"notes:read", "sync:read", "reviews:read"}
 	settings.AccessTokens = append(settings.AccessTokens,
 		AccessToken{"all", strings.Repeat("f", 40), slices.Clone(scopes)})
-	store := testStore(t, settings)
-	source := fakeClient(settings, func(*http.Request) (int, any, error) {
-		t.Error("forbidden external operation reached Memos")
-		return 500, nil, nil
-	})
-	api, err := NewAPI(NewApp(settings, store, source))
+	app := openTestApp(t, settings)
+	store := app.Store
+	api, err := NewAPI(app)
 	if err != nil {
 		t.Fatal(err)
 	}

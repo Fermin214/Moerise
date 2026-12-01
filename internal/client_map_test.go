@@ -1,14 +1,11 @@
 package moerise
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -30,7 +27,7 @@ func TestClientStargazingTogglePreservesIndexAndSnapshot(t *testing.T) {
 	toggle := func(enabled bool) {
 		t.Helper()
 		body := fmt.Sprintf(`{"version":%d,"settings":{"stargazing":{"enabled":%t}}}`, version, enabled)
-		reply := clientCall(api, "PATCH", clientSettingsPath, body, cookie, fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+		reply := clientCall(api, "PATCH", clientSettingsPath, body, cookie, fixture.Web.PublicOrigin, identity.CSRFToken)
 		if reply.Code != 200 {
 			t.Fatalf("toggle: %d %s", reply.Code, reply.Body)
 		}
@@ -46,7 +43,7 @@ func TestClientStargazingTogglePreservesIndexAndSnapshot(t *testing.T) {
 	}
 	validateAPISchema(t, clientSchema(t, "MapResponse"), reply.Body.Bytes())
 	assertSettingsError(t, clientCall(api, "POST", "/api/app/v1/map/rebuild", "", cookie,
-		fixture.settings.Web.PublicOrigin, identity.CSRFToken), 409, "STARGAZING_DISABLED")
+		fixture.Web.PublicOrigin, identity.CSRFToken), 409, "STARGAZING_DISABLED")
 	if err := api.app.Map.Update(t.Context()); err != nil || calls.Load() != 1 {
 		t.Fatalf("disabled stars scheduled a layout: %d %v", calls.Load(), err)
 	}
@@ -56,7 +53,7 @@ func TestClientStargazingTogglePreservesIndexAndSnapshot(t *testing.T) {
 		t.Fatalf("disabled session: %d %s", reply.Code, reply.Body)
 	}
 	validateAPISchema(t, clientSchema(t, "ClientSession"), reply.Body.Bytes())
-	loaded, err := loadPersistedProduct(fixture.settings)
+	loaded, err := loadPersistedProduct(fixture)
 	if err != nil || loaded.Stargazing.Enabled || !loaded.Embedding.Enabled {
 		t.Fatalf("persisted independent toggle: %+v %v", loaded.Stargazing, err)
 	}
@@ -74,7 +71,7 @@ func TestClientStargazingTogglePreservesIndexAndSnapshot(t *testing.T) {
 func TestClientMapContractAndMachineIsolation(t *testing.T) {
 	api, fixture := clientFixture(t)
 	cookie, identity := settingsSession(t, api)
-	path, origin := "/api/app/v1/map", fixture.settings.Web.PublicOrigin
+	path, origin := "/api/app/v1/map", fixture.Web.PublicOrigin
 	assertSettingsError(t, clientCall(api, "GET", path, "", nil, "", ""), 401, "SESSION_UNAUTHORIZED")
 	response := clientCall(api, "GET", path, "", cookie, "", "")
 	var result MapResponse
@@ -91,7 +88,7 @@ func TestClientMapContractAndMachineIsolation(t *testing.T) {
 		t.Fatalf("map contract: %d %s %v", response.Code, response.Body, response.Header())
 	}
 	validateAPISchema(t, clientSchema(t, "MapResponse"), response.Body.Bytes())
-	for _, secret := range []string{fixture.settings.Memos.Token, fixture.settings.Web.StateEncryptionKey, "vector_hash", "base_url"} {
+	for _, secret := range []string{fixture.Memos.Token, fixture.Web.StateEncryptionKey, "vector_hash", "base_url"} {
 		if strings.Contains(response.Body.String(), secret) {
 			t.Fatalf("map leaked credential or internal field: %s", secret)
 		}
@@ -109,7 +106,7 @@ func TestClientMapContractAndMachineIsolation(t *testing.T) {
 	assertSettingsError(t, clientCall(api, "POST", path, `{}`, cookie, origin, identity.CSRFToken), 405, "METHOD_NOT_ALLOWED")
 	request := httptest.NewRequest("GET", path, nil)
 	request.AddCookie(cookie)
-	request.Header.Set("Authorization", "Bearer "+fixture.settings.AccessTokens[0].Token)
+	request.Header.Set("Authorization", "Bearer "+fixture.AccessTokens[0].Token)
 	response = httptest.NewRecorder()
 	api.ServeHTTP(response, request)
 	assertSettingsError(t, response, 403, "FORBIDDEN")
@@ -120,92 +117,12 @@ func TestClientMapContractAndMachineIsolation(t *testing.T) {
 	for _, scope := range []string{"notes:read", "sync:read"} {
 		machine.startup.AccessTokens[0].Scopes = []string{scope}
 		request := httptest.NewRequest("GET", "/api/ext/v1/map", nil)
-		request.Header.Set("Authorization", "Bearer "+fixture.settings.AccessTokens[0].Token)
+		request.Header.Set("Authorization", "Bearer "+fixture.AccessTokens[0].Token)
 		response := httptest.NewRecorder()
 		machine.ServeHTTP(response, request)
 		if response.Code != 403 {
 			t.Fatalf("machine map enabled by %s scope: %d", scope, response.Code)
 		}
-	}
-}
-
-func TestClientMapAuthenticationAndSourceShareDeadline(t *testing.T) {
-	api, _ := clientFixture(t)
-	cookie, _ := settingsSession(t, api)
-	clientMapIndex(t, api)
-	var deadlines []time.Time
-	for _, client := range []*http.Client{api.app.Sessions.(*SessionService).auth.client, api.app.Source.(*MemosClient).client,
-		api.app.Notes.Source.(*MemosClient).client} {
-		client.Timeout = 0
-		transport := client.Transport
-		client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			deadline, ok := r.Context().Deadline()
-			if !ok {
-				t.Error("map authentication or source has no deadline")
-			}
-			deadlines = append(deadlines, deadline)
-			if err := runtimePause(r.Context(), time.Millisecond); err != nil {
-				return nil, err
-			}
-			return transport.RoundTrip(r)
-		})
-	}
-	started := time.Now()
-	cached := clientCall(api, "GET", "/api/app/v1/map", "", cookie, "", "")
-	if cached.Code != 200 || len(deadlines) != 0 {
-		t.Fatalf("warm map read unexpectedly called upstream: %d %s %v", cached.Code, cached.Body, deadlines)
-	}
-	api.app.Sessions.(*SessionService).ClearCache()
-	response := clientCall(api, "GET", "/api/app/v1/map", "", cookie, "", "")
-	if response.Code != 200 || len(deadlines) < 2 {
-		t.Fatalf("uncached map auth did not use bounded deadline: %d %s %v", response.Code, response.Body, deadlines)
-	}
-	for _, deadline := range deadlines {
-		if !deadline.Equal(deadlines[0]) || deadline.Before(started) || deadline.After(started.Add(mapRequestTimeout+100*time.Millisecond)) {
-			t.Fatalf("authentication and map used different budgets: %v", deadlines)
-		}
-	}
-}
-
-func TestClientMapDeadlineCoversAuthenticationAndLocks(t *testing.T) {
-	for _, stage := range []string{"authentication", "runtime_lock", "session_lock"} {
-		t.Run(stage, func(t *testing.T) {
-			api, _ := clientFixture(t)
-			cookie, _ := settingsSession(t, api)
-			unlock := func() {}
-			switch stage {
-			case "authentication":
-				api.app.Sessions.(*SessionService).ClearCache()
-				api.app.Sessions.(*SessionService).auth.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					<-r.Context().Done()
-					return nil, r.Context().Err()
-				})
-			case "runtime_lock":
-				api.app.runtimeMu.Lock()
-				unlock = api.app.runtimeMu.Unlock
-			case "session_lock":
-				api.app.Sessions.(*SessionService).ClearCache()
-				hash, _ := sessionHash(cookie.Value)
-				var err error
-				unlock, err = api.app.Sessions.(*SessionService).lock(t.Context(), hash)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			var once sync.Once
-			defer once.Do(unlock)
-			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
-			defer cancel()
-			request := httptest.NewRequest("GET", "/api/app/v1/map", nil).WithContext(ctx)
-			request.AddCookie(cookie)
-			response := httptest.NewRecorder()
-			start := time.Now()
-			api.ServeHTTP(response, request)
-			if time.Since(start) > 500*time.Millisecond {
-				t.Fatal("map budget did not interrupt lock or authentication")
-			}
-			assertSettingsError(t, response, 503, "MAP_RESOURCE_LIMIT")
-		})
 	}
 }
 
@@ -230,7 +147,7 @@ func TestClientMapLogoutCancelsColdSnapshotRead(t *testing.T) {
 	if db.Stats().WaitCount == before {
 		t.Fatal("snapshot read did not reach the held connection")
 	}
-	if err := api.app.Sessions.Logout(t.Context(), cookie.Value); err != nil {
+	if err := api.app.localSessions.Logout(t.Context(), cookie.Value); err != nil {
 		t.Fatal(err)
 	}
 	select {

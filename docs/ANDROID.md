@@ -38,7 +38,7 @@ Gradle Wrapper 固定为 8.13，并校验发行包 SHA-256。依赖版本见 [�
 
 `scripts/android/check.sh` 运行纯 Kotlin 模块测试、Android 单元测试、lint 和 debug APK 构建，并检查非零执行数量。Android 单元测试使用 Robolectric 与系统 SQLite 文件数据库，覆盖关闭重开后草稿、冻结请求、游标和账号隔离。
 
-Room 当前版本为 2（基线 [schema 1](../mobile/androidApp/schemas/io.github.fermin214.moerise.data.LocalDatabase/1.json) 经 `LOCAL_DB_MIGRATION_1_2` 升级），包含账号、草稿、冻结请求、功能恢复记录及本地笔记同步表。正式发行后发生结构变化时递增 Room 版本并新增迁移，保留已发行的 schema 文件。
+Room 使用 [schema 3](../mobile/androidApp/schemas/io.github.fermin214.moerise.data.LocalDatabase/3.json)。从 schema 2 升级时为笔记增加 `revision`，保留账号、确认笔记、草稿、冻结请求和功能恢复记录。结构变化时递增 Room 版本并新增迁移，保留已发行的 schema 文件。
 
 共享检查覆盖数据库关闭重开、创建与编辑的丢失响应恢复、保存确认事务期间续写，以及原键重放返回外部修改时的冲突合并。队列保存每次点击时的内容快照；后续输入只在本机保存，继续提交的修订在创建确认后绑定远端笔记。
 
@@ -307,6 +307,6 @@ scripts/android/release.sh --unsigned
 
 Android 与 Linux 联合发布在同一个 `v<版本>` Release。合并后 `Main CI` 从 GitHub Actions Secrets 读取
 `ANDROID_SIGNING_KEYSTORE`（Base64 keystore）、`ANDROID_KEY_ALIAS`、
-`ANDROID_STORE_PASSWORD` 和 `ANDROID_KEY_PASSWORD`。正式 APK 的 `versionCode` 必须高于 `v0.4.0`，签名证书必须与该版本一致。手动运行 `Android release` 时使用临时密钥签名，并验证 APK 与发布附件。
+`ANDROID_STORE_PASSWORD` 和 `ANDROID_KEY_PASSWORD`。工作流下载 `v0.5.0` 正式 APK，读取其 `versionCode` 作为构建下限，再核对正式签名产物的证书一致、`versionCode` 严格高于基线。手动运行 `Android release` 时使用临时密钥签名，并验证 APK 与发布附件。
 
 发布前使用当次 `Main CI` 的正式签名 APK 按[发版前真机检查](android/RELEASE-CHECKLIST.md)验证覆盖升级和主要交互。`Publish release` 核对 APK 摘要、构建提交和产物完整性，再用原产物发布。具体步骤见[发布](DEVELOPMENT.md#发布)，随 APK 分发的说明见[安装与升级](android/INSTALL.md)。

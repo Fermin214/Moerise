@@ -12,7 +12,7 @@ const clientSettingsPath = "/api/app/v1/settings"
 
 func settingsSession(t *testing.T, api *ClientAPI) (*http.Cookie, *SessionIdentity) {
 	t.Helper()
-	rawID, identity, err := api.app.Sessions.Login(t.Context(), "owner", "correct")
+	rawID, identity, err := api.app.localSessions.Login(t.Context(), "owner", "correct")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func assertSettingsError(t *testing.T, response *httptest.ResponseRecorder, stat
 func TestClientSettingsSessionAndMachineIsolation(t *testing.T) {
 	api, fixture := clientFixture(t)
 	cookie, identity := settingsSession(t, api)
-	origin := fixture.settings.Web.PublicOrigin
+	origin := fixture.Web.PublicOrigin
 	body := `{"version":1,"settings":{"timezone":"UTC"}}`
 	for _, method := range []string{"GET", "PATCH"} {
 		response := clientCall(api, method, clientSettingsPath, body, nil, origin, identity.CSRFToken)
@@ -69,12 +69,12 @@ func TestClientSettingsSessionAndMachineIsolation(t *testing.T) {
 		method, path, token, code string
 		status                    int
 	}{
-		{"GET", clientSettingsPath, fixture.settings.AccessTokens[0].Token, "FORBIDDEN", 403},
-		{"PATCH", clientSettingsPath, fixture.settings.AccessTokens[0].Token, "FORBIDDEN", 403},
+		{"GET", clientSettingsPath, fixture.AccessTokens[0].Token, "FORBIDDEN", 403},
+		{"PATCH", clientSettingsPath, fixture.AccessTokens[0].Token, "FORBIDDEN", 403},
 		{"GET", "/api/ext/v1/settings", "", "UNAUTHENTICATED", 401},
 		{"PATCH", "/api/ext/v1/settings", "", "UNAUTHENTICATED", 401},
-		{"GET", "/api/ext/v1/settings", fixture.settings.AccessTokens[0].Token, "FORBIDDEN", 403},
-		{"PATCH", "/api/ext/v1/settings", fixture.settings.AccessTokens[0].Token, "FORBIDDEN", 403},
+		{"GET", "/api/ext/v1/settings", fixture.AccessTokens[0].Token, "FORBIDDEN", 403},
+		{"PATCH", "/api/ext/v1/settings", fixture.AccessTokens[0].Token, "FORBIDDEN", 403},
 	} {
 		request := httptest.NewRequest(item.method, "https://notes.example.com"+item.path, strings.NewReader(body))
 		request.AddCookie(cookie)
@@ -88,16 +88,11 @@ func TestClientSettingsSessionAndMachineIsolation(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		assertSettingsError(t, response, item.status, item.code)
 	}
-	fixture.mu.Lock()
-	fixture.userName = "users/another"
-	fixture.mu.Unlock()
-	cached := clientCall(api, "GET", clientSettingsPath, "", cookie, "", "")
-	if cached.Code != 200 {
-		t.Fatalf("warm cache should not hit Memos per read: %d %s", cached.Code, cached.Body.String())
+	if _, err := api.app.Store.state.Exec("UPDATE local_sessions SET binding_hash=? WHERE session_hash=?", "other-instance", identity.sessionHash); err != nil {
+		t.Fatal(err)
 	}
-	api.app.Sessions.(*SessionService).ExpireCache()
 	response := clientCall(api, "GET", clientSettingsPath, "", cookie, "", "")
-	assertSettingsError(t, response, 403, "ACCOUNT_NOT_BOUND")
+	assertSettingsError(t, response, 401, "SESSION_UNAUTHORIZED")
 	if api.app.Store.productVersion != 1 {
 		t.Fatal("rejected settings request changed the version")
 	}
@@ -140,8 +135,8 @@ func TestClientSettingsViewHidesEverySecret(t *testing.T) {
 	}
 	if response.Header().Get("Cache-Control") != "no-store" ||
 		response.Header().Get("X-Content-Type-Options") != "nosniff" ||
-		strings.Contains(response.Body.String(), fixture.settings.Memos.Token) ||
-		strings.Contains(response.Body.String(), fixture.settings.Web.StateEncryptionKey) {
+		strings.Contains(response.Body.String(), fixture.Memos.Token) ||
+		strings.Contains(response.Body.String(), fixture.Web.StateEncryptionKey) {
 		t.Fatal("settings response exposes infrastructure credentials or lacks private response headers")
 	}
 }
@@ -151,7 +146,7 @@ func TestClientSettingsSaveConflictAndSecretOperations(t *testing.T) {
 	cookie, identity := settingsSession(t, api)
 	call := func(body string) *httptest.ResponseRecorder {
 		return clientCall(api, "PATCH", clientSettingsPath, body, cookie,
-			fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+			fixture.Web.PublicOrigin, identity.CSRFToken)
 	}
 	body := `{"version":1,"settings":{"timezone":"UTC","review":{"count":6},"notifications":{"times":["18:00"]}},"secrets":{"embedding_api_key":{"action":"replace","value":"private-new-embedding-key"}}}`
 	response := call(body)
@@ -169,7 +164,7 @@ func TestClientSettingsSaveConflictAndSecretOperations(t *testing.T) {
 	for _, method := range []string{"GET", "POST"} {
 		login := `{"username":"owner","password":"correct"}`
 		session := clientCall(api, method, "/api/app/v1/session", login, cookie,
-			fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+			fixture.Web.PublicOrigin, identity.CSRFToken)
 		var result SessionIdentity
 		if session.Code != 200 || json.Unmarshal(session.Body.Bytes(), &result) != nil || result.Timezone != "UTC" {
 			t.Fatalf("%s session timezone: %d %s", method, session.Code, session.Body.String())
@@ -240,10 +235,10 @@ func TestClientSettingsRejectInvalidJSONAndFields(t *testing.T) {
 		"{\"version\":1,\"settings\":{\"timezone\":\"\xff\"}}",
 	} {
 		response := clientCall(api, "PATCH", clientSettingsPath, body, cookie,
-			fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+			fixture.Web.PublicOrigin, identity.CSRFToken)
 		assertSettingsError(t, response, 422, "INVALID_ARGUMENT")
 		if strings.Contains(response.Body.String(), "private-injected-secret") ||
-			api.app.Store.productVersion != 1 || api.app.Store.Settings.Timezone != fixture.settings.Timezone {
+			api.app.Store.productVersion != 1 || api.app.Store.Settings.Timezone != fixture.Timezone {
 			t.Fatal("invalid request leaked input or published partial settings")
 		}
 	}
@@ -251,7 +246,7 @@ func TestClientSettingsRejectInvalidJSONAndFields(t *testing.T) {
 		strings.NewReader(`{"version":1,"settings":{"timezone":"UTC"}}`))
 	request.AddCookie(cookie)
 	request.Header.Set("Content-Type", "text/plain")
-	request.Header.Set("Origin", fixture.settings.Web.PublicOrigin)
+	request.Header.Set("Origin", fixture.Web.PublicOrigin)
 	request.Header.Set("X-CSRF-Token", identity.CSRFToken)
 	response := httptest.NewRecorder()
 	api.ServeHTTP(response, request)
@@ -259,7 +254,7 @@ func TestClientSettingsRejectInvalidJSONAndFields(t *testing.T) {
 	response = clientCall(api, "GET", clientSettingsPath+"?version=1", "", cookie, "", "")
 	assertSettingsError(t, response, 422, "INVALID_ARGUMENT")
 	response = clientCall(api, "POST", clientSettingsPath, `{}`, cookie,
-		fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+		fixture.Web.PublicOrigin, identity.CSRFToken)
 	assertSettingsError(t, response, 405, "METHOD_NOT_ALLOWED")
 }
 
@@ -276,7 +271,7 @@ func TestClientSettingsBodyLimit(t *testing.T) {
 	} {
 		body := item.body + strings.Repeat(" ", item.size-len(item.body))
 		response := clientCall(api, "PATCH", clientSettingsPath, body, cookie,
-			fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+			fixture.Web.PublicOrigin, identity.CSRFToken)
 		if item.code == 422 {
 			assertSettingsError(t, response, item.code, "INVALID_ARGUMENT")
 		} else if response.Code != item.code {
@@ -285,41 +280,5 @@ func TestClientSettingsBodyLimit(t *testing.T) {
 	}
 	if api.app.Store.productVersion != 2 || api.app.Store.Settings.Timezone != "UTC" {
 		t.Fatal("oversized request published settings")
-	}
-}
-
-func TestClientSettingsRuntimeLockCoversAuthentication(t *testing.T) {
-	api, fixture := clientFixture(t)
-	cookie, identity := settingsSession(t, api)
-	for _, method := range []string{"GET", "PATCH"} {
-		api.app.Sessions.(*SessionService).ClearCache()
-		observed := make(chan bool, 1)
-		fixture.mu.Lock()
-		fixture.refreshHook = func() {
-			unlocked := api.app.runtimeMu.TryLock()
-			if unlocked {
-				api.app.runtimeMu.Unlock()
-			}
-			observed <- unlocked
-		}
-		fixture.mu.Unlock()
-		response := clientCall(api, method, clientSettingsPath, `{"version":1}`, cookie,
-			fixture.settings.Web.PublicOrigin, identity.CSRFToken)
-		expectedStatus := map[string]int{"GET": 200, "PATCH": 422}[method]
-		if response.Code != expectedStatus {
-			t.Fatalf("%s: %d %s", method, response.Code, response.Body.String())
-		}
-		select {
-		case unlocked := <-observed:
-			if unlocked != (method == "PATCH") {
-				t.Fatalf("%s authentication runtime lock: unlocked=%v", method, unlocked)
-			}
-		default:
-			t.Fatal("request did not refresh its session")
-		}
-		if !api.app.runtimeMu.TryLock() {
-			t.Fatal("request did not release its runtime lock")
-		}
-		api.app.runtimeMu.Unlock()
 	}
 }

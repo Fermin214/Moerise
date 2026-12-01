@@ -128,16 +128,13 @@ func TestEnvironmentOnlyConfiguration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				store := testStore(t, settings)
-				app := NewApp(settings, store, nil)
+				app := openTestApp(t, settings)
+				store := app.Store
 				if app.Feishu == nil || store.Settings.Channel.FeishuMode != "websocket" ||
 					!store.settingsView().Secrets["app_secret"].Configured || store.Settings.Channel.Kind != kind {
 					t.Fatal("initial or persisted deployment lost the private Feishu app")
 				}
 				app.Close()
-				if err := store.Close(); err != nil {
-					t.Fatal(err)
-				}
 				t.Setenv("MOERISE_FEISHU_APP_SECRET", "")
 			}
 		})

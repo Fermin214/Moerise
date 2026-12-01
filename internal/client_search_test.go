@@ -40,7 +40,7 @@ func clientSearchFixture(t *testing.T) (*SearchService, *NoteService, map[string
 	}
 	finishIndex(t, index)
 	provider := &clientSearchEmbedding{dimensions: store.Settings.Embedding.Dimensions}
-	return NewSearchService(store, index.Source, provider), newFixtureNoteService(store.Settings, store, index.Source), memos, provider
+	return NewSearchService(store, index.Source, provider), NewNoteService(store.Settings, store, index.Source), memos, provider
 }
 
 func TestClientSearchPagesKeepRankFiltersAndDoNotRepeatModel(t *testing.T) {
@@ -131,16 +131,13 @@ func TestClientSearchSourceFailureNeverReturnsPartialOrStaleNotes(t *testing.T) 
 			var upstreamHits int
 			orig := memos
 			_ = orig
-			notes.Source = fakeClient(notes.Settings, func(r *http.Request) (int, any, error) {
-				if status, body, ok := identityResponse(r); ok {
-					return status, body, nil
-				}
+			notes.Source = testSource{get: func(ctx context.Context, name string) (*Memo, error) {
 				upstreamHits++
-				if kind == "outage" && strings.HasSuffix(r.URL.Path, "/rank-01") {
-					return 503, nil, nil
+				if kind == "outage" && name == "memos/rank-01" {
+					return nil, upstreamError("UPSTREAM_UNAVAILABLE", "Source unavailable")
 				}
-				return 200, memos[strings.TrimPrefix(r.URL.Path, "/api/v1/")], nil
-			})
+				return testSourceMemo(ctx, memos[name])
+			}}
 			switch kind {
 			case "changed":
 				memos["memos/rank-01"]["content"] = "PRIVATE_CHANGED_CONTENT"
@@ -201,10 +198,10 @@ func TestClientSearchRequiresSessionOriginAndCSRF(t *testing.T) {
 		origin, csrf string
 		status       int
 	}{
-		{nil, fixture.settings.Web.PublicOrigin, "", 401},
+		{nil, fixture.Web.PublicOrigin, "", 401},
 		{cookie, "", identity.CSRFToken, 403},
-		{cookie, fixture.settings.Web.PublicOrigin, "", 403},
-		{cookie, fixture.settings.Web.PublicOrigin, identity.CSRFToken, 503},
+		{cookie, fixture.Web.PublicOrigin, "", 403},
+		{cookie, fixture.Web.PublicOrigin, identity.CSRFToken, 503},
 	} {
 		response := clientCall(api, "POST", path, body, test.cookie, test.origin, test.csrf)
 		if response.Code != test.status || response.Header().Get("Cache-Control") != "no-store" {
@@ -212,7 +209,7 @@ func TestClientSearchRequiresSessionOriginAndCSRF(t *testing.T) {
 		}
 	}
 	request := httptest.NewRequest("POST", path, strings.NewReader(body))
-	request.Header.Set("Authorization", "Bearer "+fixture.settings.AccessTokens[0].Token)
+	request.Header.Set("Authorization", "Bearer "+fixture.AccessTokens[0].Token)
 	response := httptest.NewRecorder()
 	api.ServeHTTP(response, request)
 	if response.Code != 403 {

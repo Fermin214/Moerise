@@ -3,46 +3,32 @@ package moerise
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
+func reviewTestMemos(count int) map[string]map[string]any {
+	memos := map[string]map[string]any{}
+	for index := range count {
+		id := fmt.Sprintf("review-%02d", index)
+		raw := rawMemo(id, "review content "+id)
+		raw["tags"] = []string{fmt.Sprintf("topic-%d/child", index%3)}
+		memos["memos/"+id] = raw
+	}
+	return memos
+}
+
 func reviewFixture(t *testing.T, count int) (*ReviewService, map[string]map[string]any) {
 	t.Helper()
-	settings := testSettings(t)
-	store := testStore(t, settings)
-	memos := map[string]map[string]any{}
-	for i := range count {
-		id := fmt.Sprintf("review-%02d", i)
-		raw := rawMemo(id, "review content "+id)
-		raw["tags"] = []string{fmt.Sprintf("topic-%d/child", i%3)}
-		memos["memos/"+id] = raw
-		memo, err := normalizeMemo(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.Refresh(memo.Name, &memo); err != nil {
-			t.Fatal(err)
-		}
-	}
+	memos := reviewTestMemos(count)
+	store, source := sourceFixture(t, memos)
 	if _, err := store.state.Exec("UPDATE sync_state SET last_full = ?", nowText()); err != nil {
 		t.Fatal(err)
 	}
-	client := fakeClient(settings, func(request *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(request); ok {
-			return status, body, nil
-		}
-		if raw := memos[strings.TrimPrefix(request.URL.Path, "/api/v1/")]; raw != nil {
-			return 200, raw, nil
-		}
-		return 404, nil, nil
-	})
-	return NewReviewService(store, client), memos
+	return NewReviewService(store, source), memos
 }
 
 func TestReviewBatchesHistoryAndRecovery(t *testing.T) {
@@ -157,10 +143,9 @@ func TestReviewRulesDatesAndSourceBoundary(t *testing.T) {
 	if err != nil || changed.ID != batch.ID {
 		t.Fatal("changing rules replaced a fixed daily batch")
 	}
-	client := service.Source.(*MemosClient)
-	client.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, fmt.Errorf("offline")
-	})
+	service.Source = testSource{identity: func(context.Context) (string, error) {
+		return "", upstreamError("UPSTREAM_UNAVAILABLE", "Source unavailable")
+	}}
 	failed, err := service.Get(ctx, batch.ID)
 	if err == nil || len(failed.Items) != 0 {
 		t.Fatal("source outage exposed review content")

@@ -79,7 +79,7 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | 数据契约 | `models.go`、`client_models.go` 定义请求与响应；`openapi_gen.go` 与 `openapi.go` 由 Go DTO 生成 OpenAPI 规范并嵌入 `docs.html` |
 | Memos 迁移 | `migrate_memos.go` 拉取并校验迁移数据；`native_transfer_formats.go` 读取 Memos ZIP 和 flomo。 |
 | 会话与设置 | `local_auth.go` 管理本地账号、会话和 CSRF。`settings.go` 加密持久设置，`settings_runtime.go` 热更新服务配置。 |
-| 笔记与附件 | `notes.go`、`notes_live.go` 读取原文和时间线；`records.go` 处理创建幂等；`notes_mutations.go` 处理编辑、归档和删除；`attachments.go` 管理附件写入 |
+| 笔记与附件 | `notes.go`、`notes_list.go` 提供正文和列表读取；`records.go`、`notes_mutations.go` 校验创建、编辑与删除；`native_notes.go` 提交权威数据；`attachments.go` 管理附件；`native_legacy_writes.go` 续接迁移前的写入记录 |
 | 客户端适配 | `client_notes.go`、`client_attachments.go`、`client_search.go`、`client_discovery.go`、`client_map.go` 将共享服务接到本人会话接口 |
 | 同步与存储 | `native_index.go` 重建本地投影；`store_local.go` 提供查询与增量变更；`native_backup.go` 处理状态快照和附件恢复。 |
 | 检索与漫步 | `chunks.go` 分块并保留原文偏移；`search_index.go` 维护 FTS5；`search.go` 混合排序；`related.go` 查找相关笔记；`discovery.go` 选择漫步候选；`discovery_api.go` 适配只读接口 |
@@ -96,7 +96,7 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | 路径 | 用途 |
 | --- | --- |
 | `web/src/app.js` | 页面启动、会话、笔记卡片、编辑与附件交互 |
-| `timeline.js` | 主页和归档的分页、请求取消、重试与返回列表时的阅读位置 |
+| `store.js`、`timeline.js` | 会话内存副本与增量同步；主页和归档的筛选、分页与阅读位置恢复 |
 | `shell.js` | 桌面与手机布局切换、导航侧栏、搜索展开与触控手势 |
 | `client.js`、`router.js`、`routes.js` | 会话请求、超时与取消；URL、历史、路由焦点与筛选 |
 | `draft.js`、`leave-guard.js`、`search-input.js`、`errors.js` | 冻结写入、会话内草稿、输入离开确认、输入法保护与错误文案 |

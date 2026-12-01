@@ -187,16 +187,10 @@ func (s *NoteService) Update(ctx context.Context, name, key string, input Update
 	if err != nil {
 		return Note{}, err
 	}
-	if s.fixtureUpdate != nil {
-		return s.fixtureUpdate(ctx, name, key, input, files)
-	}
 	return s.updateNative(ctx, name, key, input, files)
 }
 
 func (s *NoteService) Delete(ctx context.Context, name, sourceHash string) error {
-	if s.fixtureDelete != nil {
-		return s.fixtureDelete(ctx, name, sourceHash)
-	}
 	if !memoPattern.MatchString(name) {
 		return failure("INVALID_RESOURCE", "Invalid note resource name", 422, false)
 	}

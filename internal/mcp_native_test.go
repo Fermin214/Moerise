@@ -77,14 +77,13 @@ func TestNativeMCPTokenScopesAndRestore(t *testing.T) {
 	if got := externalCall(api, "GET", "/api/ext/v1/sync/notes", writer.Token, ""); got.Code != 200 || !strings.Contains(got.Body.String(), "private-body-中文") {
 		t.Fatalf("note sync: %d %s", got.Code, got.Body)
 	}
-	job, err := api.Store.Enqueue("full", true)
-	if err != nil {
+	jobID := newID()
+	if _, err := api.Store.state.Exec(`INSERT INTO jobs (id,instance_id,kind,mode,status,available_at,created_at,result_json)
+		VALUES (?,?,'sync','full','succeeded',0,?,?)`, jobID, api.Store.Settings.Memos.InstanceID,
+		nowText(), `{"items":["private-body"],"changed":1}`); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.Store.Complete(job.ID, map[string]any{"items": []string{"private-body"}, "changed": 1}); err != nil {
-		t.Fatal(err)
-	}
-	if got := externalCall(api, "GET", "/api/ext/v1/jobs/"+job.ID, static, ""); got.Code != 200 || strings.Contains(got.Body.String(), "private-body") || !strings.Contains(got.Body.String(), `"changed":1`) {
+	if got := externalCall(api, "GET", "/api/ext/v1/jobs/"+jobID, static, ""); got.Code != 200 || strings.Contains(got.Body.String(), "private-body") || !strings.Contains(got.Body.String(), `"changed":1`) {
 		t.Fatalf("job status: %d %s", got.Code, got.Body)
 	}
 	listed, err := api.Store.listAPITokens(ctx)

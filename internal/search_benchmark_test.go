@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,7 +49,7 @@ func (p *benchmarkEmbedding) Embed(ctx context.Context, texts []string, purpose 
 	return result, ctx.Err()
 }
 
-func searchBenchmarkFixture(b *testing.B, batch int) (*Store, *MemosClient, *benchmarkEmbedding) {
+func searchBenchmarkFixture(b *testing.B, batch int) (*Store, Source, *benchmarkEmbedding) {
 	b.Helper()
 	settings := DefaultSettings()
 	settings.Memos.InstanceID, settings.Memos.User = "benchmark", "users/owner"
@@ -77,21 +76,10 @@ func searchBenchmarkFixture(b *testing.B, batch int) (*Store, *MemosClient, *ben
 			b.Fatal(err)
 		}
 	}
-	if err := store.Advance(nowText(), true); err != nil {
+	if _, err := store.state.Exec("UPDATE sync_state SET last_full = ?, source_ok = 1", nowText()); err != nil {
 		b.Fatal(err)
 	}
-	source := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		raw := memos[strings.TrimPrefix(r.URL.Path, "/api/v1/")]
-		if raw == nil {
-			return 404, nil, nil
-		}
-		return 200, raw, nil
-	})
-	b.Cleanup(source.Close)
-	return store, source, &benchmarkEmbedding{dimensions: settings.Embedding.Dimensions}
+	return store, memoTestSource(memos), &benchmarkEmbedding{dimensions: settings.Embedding.Dimensions}
 }
 
 func buildSearchBenchmarkIndex(b *testing.B, store *Store, source Source, provider *benchmarkEmbedding) {

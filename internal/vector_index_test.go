@@ -3,7 +3,6 @@ package moerise
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -82,32 +81,10 @@ func indexFixture(t *testing.T) (*Store, *VectorIndexService, map[string]map[str
 			t.Fatal(err)
 		}
 	}
-	if err := store.Advance(nowText(), true); err != nil {
+	if _, err := store.state.Exec("UPDATE sync_state SET last_full = ?, source_ok = 1", nowText()); err != nil {
 		t.Fatal(err)
 	}
-	source := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		if r.URL.Path == "/api/v1/memos" {
-			names := make([]string, 0, len(memos))
-			for name := range memos {
-				names = append(names, name)
-			}
-			slices.Sort(names)
-			items := []any{}
-			for _, name := range names {
-				if memos[name]["state"] == r.URL.Query().Get("state") {
-					items = append(items, memos[name])
-				}
-			}
-			return 200, map[string]any{"memos": items, "nextPageToken": ""}, nil
-		}
-		if raw := memos[strings.TrimPrefix(r.URL.Path, "/api/v1/")]; raw != nil {
-			return 200, raw, nil
-		}
-		return 404, nil, nil
-	})
+	source := memoTestSource(memos)
 	provider := &indexEmbedding{dimensions: settings.Embedding.Dimensions}
 	return store, NewVectorIndexService(store, source, provider), memos, provider
 }
@@ -191,9 +168,9 @@ func TestVectorIndexSourceChecksAndInvalidVectors(t *testing.T) {
 			case "changed":
 				memos["memos/a"]["content"] = "fresh source"
 			case "identity":
-				service.Source = fakeClient(store.Settings, func(*http.Request) (int, any, error) {
-					return 200, map[string]string{"version": "0.31.0"}, nil
-				})
+				service.Source = testSource{identity: func(context.Context) (string, error) {
+					return "", upstreamError("IDENTITY_MISMATCH", "Source author changed")
+				}}
 			case "invalid-vector":
 				provider.dimensions = 2
 			}

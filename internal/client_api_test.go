@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -101,7 +102,7 @@ func TestOpenAPIOperationIDsAreUnique(t *testing.T) {
 
 func TestClientNotificationRecoveryUsesBoundSession(t *testing.T) {
 	api, fixture := clientFixture(t)
-	rawID, identity, err := api.app.Sessions.Login(t.Context(), "owner", "correct")
+	rawID, identity, err := api.app.localSessions.Login(t.Context(), "owner", "correct")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,12 +156,12 @@ func TestClientNotificationRecoveryUsesBoundSession(t *testing.T) {
 		}
 	}
 	response := clientCall(api, "POST", path+"/retry", `{}`,
-		cookie, fixture.settings.Web.PublicOrigin, "")
+		cookie, fixture.Web.PublicOrigin, "")
 	if response.Code != 403 {
 		t.Fatalf("recovery accepted missing CSRF: %d %s", response.Code, response.Body.String())
 	}
 	response = clientCall(api, "POST", path+"/retry", `{}`,
-		cookie, fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+		cookie, fixture.Web.PublicOrigin, identity.CSRFToken)
 	if response.Code != 200 {
 		t.Fatalf("recovery: %d %s", response.Code, response.Body.String())
 	}
@@ -186,20 +187,16 @@ func (r *observedBody) Read(data []byte) (int, error) {
 	return r.Reader.Read(data)
 }
 
-func clientFixture(t *testing.T) (*ClientAPI, *sessionAuthFixture) {
+func clientFixture(t *testing.T) (*ClientAPI, Settings) {
 	t.Helper()
-	fixture := newSessionAuthFixture(t)
-	store := testStore(t, fixture.settings)
-	source := NewMemosClient(fixture.settings.Memos)
-	t.Cleanup(source.Close)
-	sessions, err := NewSessionService(store, source)
-	if err != nil {
+	settings := testSettings(t)
+	settings.Web = nativeTestSettings(t).Web
+	settings.Web.PublicOrigin = "https://notes.example.com"
+	app := openTestApp(t, settings)
+	if err := app.localSessions.claim(t.Context(), accountSetup{Username: "owner", Password: "correct", SetupToken: app.localSessions.setupToken}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(sessions.Close)
-	app := NewApp(fixture.settings, store, source)
-	app.Sessions = sessions
-	return NewClientAPI(app), fixture
+	return NewClientAPI(app), settings
 }
 
 func clientCall(api *ClientAPI, method, path, body string, cookie *http.Cookie, origin, csrf string) *httptest.ResponseRecorder {
@@ -219,7 +216,7 @@ func clientCall(api *ClientAPI, method, path, body string, cookie *http.Cookie, 
 	return response
 }
 
-func TestClientOriginCredentialsAndOfflineLogout(t *testing.T) {
+func TestClientOriginCredentialsAndLogout(t *testing.T) {
 	api, fixture := clientFixture(t)
 	login := `{"username":"owner","password":"correct"}`
 	for _, origin := range []string{"", "null", "https://foreign.example"} {
@@ -228,7 +225,7 @@ func TestClientOriginCredentialsAndOfflineLogout(t *testing.T) {
 			t.Fatalf("origin %q: %d %s", origin, response.Code, response.Body.String())
 		}
 	}
-	response := clientCall(api, "POST", "/api/app/v1/session", login, nil, fixture.settings.Web.PublicOrigin, "")
+	response := clientCall(api, "POST", "/api/app/v1/session", login, nil, fixture.Web.PublicOrigin, "")
 	if response.Code != 200 || len(response.Result().Cookies()) != 1 {
 		t.Fatalf("login: %d %s", response.Code, response.Body.String())
 	}
@@ -237,7 +234,7 @@ func TestClientOriginCredentialsAndOfflineLogout(t *testing.T) {
 		cookie.SameSite != http.SameSiteLaxMode || cookie.Domain != "" || cookie.Path != "/" {
 		t.Fatalf("cookie attributes: %v", cookie)
 	}
-	identity, err := api.app.Sessions.LocalIdentity(t.Context(), cookie.Value)
+	identity, err := api.app.localSessions.LocalIdentity(t.Context(), cookie.Value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,25 +243,17 @@ func TestClientOriginCredentialsAndOfflineLogout(t *testing.T) {
 	}{
 		{"", identity.CSRFToken},
 		{"https://foreign.example", identity.CSRFToken},
-		{fixture.settings.Web.PublicOrigin, ""},
-		{fixture.settings.Web.PublicOrigin, "wrong"},
+		{fixture.Web.PublicOrigin, ""},
+		{fixture.Web.PublicOrigin, "wrong"},
 	} {
 		response = clientCall(api, "DELETE", "/api/app/v1/session", "", cookie, item.origin, item.csrf)
 		if response.Code != 403 {
 			t.Fatalf("logout CSRF: %d %s", response.Code, response.Body.String())
 		}
 	}
-	fixture.mu.Lock()
-	fixture.userStatus, fixture.patStatus, fixture.signoutStatus = 503, 503, 503
-	fixture.mu.Unlock()
-	api.app.Sessions.(*SessionService).ExpireCache()
-	response = clientCall(api, "GET", "/api/app/v1/session", "", cookie, "", "")
-	if response.Code != 503 {
-		t.Fatalf("uncached upstream identity: %d %s", response.Code, response.Body.String())
-	}
-	response = clientCall(api, "DELETE", "/api/app/v1/session", "", cookie, fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+	response = clientCall(api, "DELETE", "/api/app/v1/session", "", cookie, fixture.Web.PublicOrigin, identity.CSRFToken)
 	if response.Code != 204 || response.Result().Cookies()[0].MaxAge != -1 {
-		t.Fatalf("offline logout: %d %s", response.Code, response.Body.String())
+		t.Fatalf("logout: %d %s", response.Code, response.Body.String())
 	}
 	response = clientCall(api, "GET", "/api/app/v1/session", "", cookie, "", "")
 	if response.Code != 401 || response.Header().Get("WWW-Authenticate") != "" {
@@ -281,12 +270,12 @@ func TestClientStrictRequestsAndIdentityIsolation(t *testing.T) {
 		`{"username":"owner","password":"correct","token":"machine"}`,
 		`{"username":"owner","password":"correct"} {}`,
 	} {
-		response := clientCall(api, "POST", "/api/app/v1/session", body, nil, fixture.settings.Web.PublicOrigin, "")
+		response := clientCall(api, "POST", "/api/app/v1/session", body, nil, fixture.Web.PublicOrigin, "")
 		if response.Code != 422 {
 			t.Fatalf("login JSON: %d %s", response.Code, response.Body.String())
 		}
 	}
-	rawID, identity, err := api.app.Sessions.Login(t.Context(), "owner", "correct")
+	rawID, identity, err := api.app.localSessions.Login(t.Context(), "owner", "correct")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +293,7 @@ func TestClientStrictRequestsAndIdentityIsolation(t *testing.T) {
 		}
 	}
 	response := clientCall(api, "POST", "/api/app/v1/notes", `{"content":"text","tags":["hidden"]}`,
-		cookie, fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+		cookie, fixture.Web.PublicOrigin, identity.CSRFToken)
 	if response.Code != 422 {
 		t.Fatalf("native create accepted tags: %d %s", response.Code, response.Body.String())
 	}
@@ -317,7 +306,7 @@ func TestClientStrictRequestsAndIdentityIsolation(t *testing.T) {
 		token string
 		code  int
 	}{
-		{"/api/app/v1/session", fixture.settings.AccessTokens[0].Token, 403},
+		{"/api/app/v1/session", fixture.AccessTokens[0].Token, 403},
 		{"/api/ext/v1/notes", "", 401},
 	} {
 		request := httptest.NewRequest("GET", "https://notes.example.com"+item.path, nil)
@@ -335,19 +324,21 @@ func TestClientStrictRequestsAndIdentityIsolation(t *testing.T) {
 
 func TestClientLogoutCancelsQueuedCreation(t *testing.T) {
 	api, fixture := clientFixture(t)
-	rawID, identity, err := api.app.Sessions.Login(t.Context(), "owner", "correct")
+	rawID, identity, err := api.app.localSessions.Login(t.Context(), "owner", "correct")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cookie := &http.Cookie{Name: api.cookieName(), Value: rawID}
-	api.app.Records.gate <- struct{}{}
-	defer func() { <-api.app.Records.gate }()
+	api.app.Store.noteMu.Lock()
+	var release sync.Once
+	unlock := func() { release.Do(api.app.Store.noteMu.Unlock) }
+	t.Cleanup(unlock)
 	started := make(chan struct{})
 	request := httptest.NewRequest("POST", "https://notes.example.com/api/app/v1/notes",
 		&observedBody{strings.NewReader(`{"content":"queued private note"}`), started})
 	request.AddCookie(cookie)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Origin", fixture.settings.Web.PublicOrigin)
+	request.Header.Set("Origin", fixture.Web.PublicOrigin)
 	request.Header.Set("X-CSRF-Token", identity.CSRFToken)
 	request.Header.Set("Idempotency-Key", "queued-logout")
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -362,10 +353,11 @@ func TestClientLogoutCancelsQueuedCreation(t *testing.T) {
 		t.Fatal("creation request did not authenticate")
 	}
 	response := clientCall(api, "DELETE", "/api/app/v1/session", "", cookie,
-		fixture.settings.Web.PublicOrigin, identity.CSRFToken)
+		fixture.Web.PublicOrigin, identity.CSRFToken)
 	if response.Code != 204 {
 		t.Fatalf("logout: %d %s", response.Code, response.Body.String())
 	}
+	unlock()
 	select {
 	case result := <-done:
 		if result.Header().Get("Set-Cookie") != "" {
@@ -375,7 +367,7 @@ func TestClientLogoutCancelsQueuedCreation(t *testing.T) {
 			t.Fatal("queued creation succeeded after logout")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("logout did not cancel creation while the write queue remained blocked")
+		t.Fatal("logout did not cancel creation before it could commit")
 	}
 	var count int
 	if err := api.app.Store.state.QueryRow("SELECT COUNT(*) FROM note_writes").Scan(&count); err != nil || count != 0 {
