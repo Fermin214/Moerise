@@ -365,17 +365,22 @@ test('writing live preview, original text and shortcuts work under the Core CSP'
   }), ['rgba(0, 0, 0, 0)', '0px']);
   assert.equal(await dialog.locator('.save').textContent(), '保存');
   await edit.press('End');
+  const suffix = ' **原文**。';
+  await page.keyboard.insertText(suffix);
   if (browserType.name() === 'chromium') {
+    const compositionMarker = edit.locator('.cm-line').last().locator('.cm-md-marker').first();
     const input = await context.newCDPSession(page);
     await input.send('Input.imeSetComposition', { text: 'yibianji', selectionStart: 8, selectionEnd: 8 });
-    assert.equal(await editorValue(edit), `${raw}yibianji`);
+    assert.equal(await editorValue(edit), `${raw}${suffix}yibianji`);
+    await compositionMarker.waitFor();
     await input.send('Input.insertText', { text: '已编辑' });
     await input.detach();
-    await edit.locator('.cm-line').filter({ hasText: /^末行已编辑$/ }).waitFor();
+    await compositionMarker.waitFor({ state: 'detached' });
   } else await page.keyboard.insertText('已编辑');
+  assert.equal(await editorValue(edit), `${raw}${suffix}已编辑`);
   await edit.press('Meta+Enter');
   await dialog.waitFor({ state: 'detached' });
-  assert.equal(state.notes.get('created-1').content, `${raw}已编辑`);
+  assert.equal(state.notes.get('created-1').content, `${raw}${suffix}已编辑`);
   assert.equal(await page.locator('style').count(), 0);
   assert.deepEqual(errors, { violations: [], pageErrors: [], consoleErrors: [] });
 });
