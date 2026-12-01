@@ -1,4 +1,27 @@
 import { l } from './i18n.js';
+
+function draftKey(owner, name) {
+  return `moerise.draft:${encodeURIComponent(owner)}${name ? `:${encodeURIComponent(name)}` : ''}`;
+}
+
+export function readDraft(owner, name) {
+  if (!owner) return null;
+  try {
+    const value = localStorage.getItem(draftKey(owner, name));
+    if (!name || value === null) return value;
+    const draft = JSON.parse(value);
+    return typeof draft?.content === 'string' && typeof draft.baselineSourceHash === 'string' ? draft : null;
+  } catch { return null; }
+}
+
+export function writeDraft(owner, name, value) {
+  if (!owner) return;
+  try {
+    const key = draftKey(owner, name);
+    if (value == null || value === '') localStorage.removeItem(key);
+    else localStorage.setItem(key, name ? JSON.stringify(value) : value);
+  } catch {}
+}
 export const attachmentLimit = 8 * 1024 * 1024;
 export const attachmentCountLimit = 10;
 export const rejectedDraft = code => ['INVALID_ARGUMENT', 'UNSUPPORTED_MEDIA_TYPE', 'ATTACHMENT_REFERENCED', 'ATTACHMENT_DELETE_REJECTED'].includes(code);

@@ -92,8 +92,6 @@
           </select>
         </label>
       </section>
-      <p id="sidebar-error" class="error sub" role="alert" hidden></p>
-      <button id="sidebar-retry" class="dlink" type="button" hidden data-i18n="重试加载筛选">重试加载筛选</button>
       <section id="sidebar-tags" aria-label="标签" class="tg" data-i18n-aria-label="标签">
         <div class="lab"><span data-i18n="标签">标签</span></div>
         <div id="tags"></div>
@@ -126,6 +124,7 @@
             <div id="draft-attachments" class="attachment-list"></div>
             <div class="bar"><div class="composer-tools"><button id="add-attachment" class="btn" type="button" aria-label="添加附件" data-i18n-aria-label="添加附件"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button><input id="attachment-input" class="sr" type="file" multiple tabindex="-1"></div><button id="save" class="save" type="submit" data-i18n="保存">保存</button></div>
             <p id="save-error" class="error" role="alert" hidden></p>
+            <div id="create-failures"></div>
           </form>
           <div id="filters" class="fbar" hidden></div>
           <p id="empty" class="sub" hidden data-i18n="没有匹配的笔记">没有匹配的笔记</p>

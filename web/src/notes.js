@@ -1,19 +1,10 @@
 import { l, setAttr, setText } from './i18n.js';
 import { el, button, icon } from './dom.js';
-import { attachmentURL, rasterImage, noteID } from './routes.js';
+import { attachmentURL, rasterImage } from './routes.js';
 import { renderMarkdown } from './markdown.js';
 import { bindMenu } from './menus.js';
 import { prepareImage } from './media.js';
 import { snackbar } from './snackbar.js';
-
-export function validNote(note) {
-  return note && noteID(note.name) && typeof note.content === 'string' &&
-    ['NORMAL', 'ARCHIVED'].includes(note.state) && typeof note.source_hash === 'string' && !!note.source_hash;
-}
-
-export function compareNotes(a, b) {
-  return Date.parse(b.create_time) - Date.parse(a.create_time) || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
-}
 
 export function renderAttachments(note, referenced = new Set()) {
   const box = el('div', 'attachment-list');

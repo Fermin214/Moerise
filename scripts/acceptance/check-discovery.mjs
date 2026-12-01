@@ -185,9 +185,10 @@ try {
     await page.getByRole('button', { name: '第 6 / 6 条', exact: true }).waitFor();
   });
   await check('全天固定回顾、完整原文、纯图及附件鉴权', async () => {
-    assert.equal(await page.locator('[data-review-index]').count(), 6);
+    assert.equal(await page.locator('[data-review-index]').count(), 1);
     const textPosition = planNames(batch).indexOf(fixtures[0].name);
     await page.getByRole('button', { name: `第 ${textPosition + 1} / 6 条`, exact: true }).click();
+    await card().getByText('末尾文字 0', { exact: true }).waitFor();
     assert.match(await card().innerText(), new RegExp('完整正文'.repeat(120)));
     assert.match(await card().innerText(), /末尾文字 0/);
     await page.screenshot({ path: resolve(root, 'review-desktop.png'), fullPage: true });

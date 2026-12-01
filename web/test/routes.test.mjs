@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filters, timelineURL, listQuery, enhancedSearch, searchBody, detailURL, safeFrom, attachmentURL, rasterImage } from '../src/routes.js';
+import { filters, timelineURL, enhancedSearch, searchBody, detailURL, safeFrom, attachmentURL, rasterImage } from '../src/routes.js';
 import { safeLink } from '../src/markdown.js';
 
-test('combines URL keyword, AND tags, date and opaque page token without losing encoding', () => {
+test('combines URL keyword, AND tags and date without losing encoding', () => {
   const values = filters('?query=%23%E6%83%B3%E6%B3%95&tag=a%2Fb&tag=c%26d&tag=a%2Fb&date=2026-10-29');
-  const query = listQuery('/archived', values, 'opaque+/=&');
-  assert.equal(query.get('state'), 'ARCHIVED');
-  assert.equal(query.get('order'), 'created_desc');
-  assert.equal(query.get('page_size'), '20');
-  assert.equal(query.get('query'), '#想法');
-  assert.deepEqual(query.getAll('tag'), ['a/b', 'c&d']);
-  assert.equal(query.get('date'), '2026-10-29');
-  assert.equal(query.get('page_token'), 'opaque+/=&');
+  assert.deepEqual(values, { query: '#想法', tags: ['a/b', 'c&d'], date: '2026-10-29', mode: 'keyword' });
+  assert.deepEqual(filters(timelineURL('/archived', values).split('?')[1]), values);
   assert.equal(filters('?date=2026-02-31').date, '');
 });
 
@@ -43,7 +37,6 @@ test('enhanced search preserves mode and filters across pagination and detail re
   assert.equal(filters('?mode=unknown').mode, 'keyword');
   assert.equal(enhancedSearch(filters('?mode=hybrid&query=%20')), false);
   assert.equal(enhancedSearch(filters('?query=garden')), false);
-  assert.equal(listQuery('/', values).has('mode'), false);
 });
 
 test('only protected content URLs belonging to the note are rendered as attachments', () => {

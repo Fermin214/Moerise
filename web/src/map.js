@@ -116,10 +116,11 @@ function node(tag, className = '', text = '') {
   return element;
 }
 
-export function createMapPage({ request, handleFailure, validNote, renderNote, initialView, onViewChange, pushLayer, initialData, onData = () => {} }) {
+export function createMapPage({ request, handleFailure, getNote, hydrated, renderNote, initialView, onViewChange, pushLayer, initialData, onData = () => {} }) {
   const lifecycle = new AbortController();
-  let alive = true, mapSequence = 0, noteSequence = 0, mapController = null, noteController = null, timer = null, animation = null;
-  let result = null, view = null, overviewScale = 100, selected = initialView?.selected || '', readName = '', loading = false, rebuilding = false;
+  let alive = true, mapSequence = 0, mapController = null, timer = null, animation = null;
+  let result = null, view = null, overviewScale = 100, selected = initialView?.selected || '', reading = false, loading = false, rebuilding = false;
+  let readerContent, displayedNote, displayingMissing, updating = false;
   let candidate = '', dragged = false, origin = null;
   let scene = null, hovered = '', hoverTimer = null;
   const points = new Map(), pointers = new Map();
@@ -149,7 +150,6 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
   setAttr(reader, 'aria-label', l("笔记详情"));
   message.hidden = true; reader.hidden = true; root.append(field, message, reader);
   const activeMap = ticket => alive && mapSequence === ticket;
-  const activeNote = ticket => alive && noteSequence === ticket;
   let openedAt;
 
   function saveView() {
@@ -159,10 +159,10 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
     setText(message, text); message.hidden = !text;
     message.className = error ? 'error' : 'sub'; message.setAttribute('role', error ? 'alert' : 'status');
   }
-  function busy() { root.setAttribute('aria-busy', String(loading || !!noteController)); field.setAttribute('aria-busy', String(loading)); }
+  function busy() { root.setAttribute('aria-busy', String(loading)); field.setAttribute('aria-busy', String(loading)); }
   function clearReader() {
-    noteSequence++; noteController?.abort(); noteController = null; readName = '';
-    reader.replaceChildren(); reader.hidden = true; root.classList.remove('reading'); busy();
+    reading = false; displayedNote = displayingMissing = undefined;
+    reader.replaceChildren(); reader.hidden = true; root.classList.remove('reading');
   }
   function openReader(kind) {
     if (!history.state?.mapReader) {
@@ -303,11 +303,9 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
     clearTimeout(timer);
     if (alive && !document.hidden) timer = setTimeout(() => load(false), delay);
   }
-  let wasHidden = document.hidden;
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { clearTimeout(timer); timer = null; }
-    else if (alive && wasHidden) load(false);
-    wasHidden = document.hidden;
+    else if (alive && updating && !loading) load(false);
   }, { signal: lifecycle.signal });
   const errorMessages = {
     MAP_RESPONSE_INVALID: l("服务返回的地图格式无效，请刷新页面。"),
@@ -321,26 +319,27 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
     if (text && error.status !== 401) say(text, true);
     else { say('', true); handleFailure(message, error); }
   }
-  async function readPoint(name) {
-    const point = points.get(name);
-    if (!alive || !point) return;
-    if (selected === name && !reader.hidden && (noteController || readName === name)) return;
+  function updateNote() {
+    if (!reading) return;
+    const note = getNote(selected), missing = !note && hydrated();
+    if (displayedNote === note && displayingMissing === missing) return;
+    displayedNote = note; displayingMissing = missing;
+    const content = note ? renderNote(note) : node('p', 'sub', missing ?
+      l("这条笔记已不存在或无法访问。") : l("正在读取笔记…"));
+    if (!note) content.setAttribute('role', 'status');
+    readerContent.replaceWith(content);
+    readerContent = content;
+  }
+  function readPoint(name) {
+    if (!alive || !points.has(name) || (selected === name && reading)) return;
     setHover('');
-    openReader(true); const ticket = noteSequence;
-    selected = name; saveView(); positionMarkers(); noteController = new AbortController(); busy();
-    const header = node('div', 'map-reader-tools'), content = node('p', 'sub', l("正在读取笔记…"));
-    content.setAttribute('role', 'status');
+    openReader(true); reading = true;
+    selected = name; saveView(); positionMarkers();
+    const header = node('div', 'map-reader-tools');
     tool(l("关闭笔记详情"), 'M6 6l12 12M18 6L6 18', dismissReader, header);
-    reader.replaceChildren(header, content);
-    try {
-      const note = await request(`/notes/${name.slice(6)}`, { controller: noteController });
-      if (!activeNote(ticket)) return;
-      if (!validNote(note) || note.name !== name) throw Object.assign(new Error('Invalid map note'), { code: 'MAP_RESPONSE_INVALID' });
-      content.replaceWith(renderNote(note)); readName = name;
-    } catch (error) {
-      if (!activeNote(ticket) || error.name === 'AbortError') return;
-      handleFailure(content, error);
-    } finally { if (activeNote(ticket)) { noteController = null; busy(); } }
+    readerContent = node('p');
+    reader.replaceChildren(header, readerContent);
+    updateNote();
   }
   function resetPointers() {
     for (const id of pointers.keys()) if (field.hasPointerCapture(id)) field.releasePointerCapture(id);
@@ -353,6 +352,9 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
   }
   function unavailable(next) {
     return next.status === 'unavailable' || next.update_state === 'unavailable' || Boolean(next.unavailable_reason);
+  }
+  function mapUpdating(data) {
+    return ['waiting', 'building'].includes(data?.status) || ['waiting', 'building'].includes(data?.update_state);
   }
   function display(next) {
     if (openedAt != null && ['ready', 'empty'].includes(next.status)) {
@@ -373,7 +375,6 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
       say(unavailable(next) ? unavailableMessage(next) :
         { disabled: next.disabled_reason === 'stargazing' ? l("观星已关闭。") : l("请在设置中启用 Embedding。"), waiting: l("语义索引正在等待同步或构建。"),
           building: l("正在生成观星布局…") }[next.status], unavailable(next));
-      if (next.status !== 'disabled') refreshLater(next.status === 'unavailable' ? 10000 : 3000);
       return;
     }
     if (!view || initialView?.frame !== next.layout_frame) {
@@ -395,7 +396,7 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
     say(unavailable(next) ? unavailableMessage(next) :
       next.status === 'empty' ? l("还没有可显示的笔记。") : '', unavailable(next));
     if (selected && points.has(selected)) {
-      if (readName !== selected && !noteController) readPoint(selected);
+      if (!reading) readPoint(selected);
     } else if (history.state?.mapReader === 'unplaced' && !unplaced.hidden) openUnplaced();
     else { selected = ''; clearReader(); saveView(); }
   }
@@ -408,7 +409,8 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
       if (!activeMap(ticket)) return;
       if (!validMap(next)) throw Object.assign(new Error('Invalid map response'), { code: 'MAP_RESPONSE_INVALID' });
       retry.hidden = !unavailable(next);
-      refreshLater(!retry.hidden ? 10000 : ['waiting', 'building'].includes(next.status) ? 3000 : 60000);
+      updating = mapUpdating(next);
+      if (updating) refreshLater(3000);
       if (['ready', 'empty'].includes(result?.status) && ['building', 'waiting', 'unavailable'].includes(next.status)) {
         say(!retry.hidden ? unavailableMessage(next) : '', !retry.hidden);
         return;
@@ -424,12 +426,10 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
           result.layout_version === next.layout_version && result.layout_frame === next.layout_frame &&
           result.vector_generation === next.vector_generation && result.projection_revision === next.projection_revision &&
           samePoints(result.points, next.points)) {
+        result = next;
         say(!retry.hidden ? unavailableMessage(next) : next.status === 'empty' ? l("还没有可显示的笔记。") : '', !retry.hidden);
         return;
       }
-      // A changed selected source must never retain its old reading card.
-      const previousPoint = result?.points.find(point => point.name === selected), nextPoint = next.points.find(point => point.name === selected);
-      if (!nextPoint || previousPoint?.source_hash !== nextPoint.source_hash) clearReader();
       display(next);
     } catch (error) {
       if (!activeMap(ticket) || error.name === 'AbortError') return;
@@ -440,7 +440,7 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
       fail(error);
       if (openedAt != null) { usage('stars', resultOf(error), performance.now() - openedAt); openedAt = null; }
       retry.hidden = false;
-      if (alive && error.retryable) refreshLater(3000);
+      if (updating && error.retryable) refreshLater(3000);
     } finally { if (activeMap(ticket)) { mapController = null; loading = false; busy(); } }
   }
 
@@ -519,11 +519,11 @@ export function createMapPage({ request, handleFailure, validNote, renderNote, i
     async mount(parent) {
       openedAt = performance.now();
       parent.append(root); resize.observe(field);
-      applyFullscreen();
+      applyFullscreen(); busy();
       if (validMap(initialData)) display(initialData);
-      await load(!result);
+      if (!result || mapUpdating(result)) await load(!result);
     },
-    refresh() { clearReader(); setHover(''); return load(false); },
+    updateNote,
     destroy() {
       alive = false; lifecycle.abort(); mapSequence++; clearTimeout(timer); mapController?.abort(); setHover(''); clearReader(); resetPointers(); resize.disconnect(); scene?.destroy();
       if (animation !== null) cancelAnimationFrame(animation);

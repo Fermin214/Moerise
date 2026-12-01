@@ -1,11 +1,12 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
-import { Draft, readAttachments, rejectedDraft } from './draft.js';
+import { Draft, readAttachments, readDraft, rejectedDraft, writeDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
-import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, attachmentURL, rasterImage } from './routes.js';
+import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, validNote } from './routes.js';
 import { el, button } from './dom.js';
-import { validNote, observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
+import { observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
 import { createMarkdownEditor } from './editor.js';
-import { createTimeline, readTimeline, storeTimelineSnapshot } from './timeline.js';
+import { createTimeline } from './timeline.js';
+import { createNoteStore } from './store.js';
 import { createClient, validIdentity, sessionOwner } from './client.js';
 import { closeMenus } from './menus.js';
 import { bindSearchInput } from './search-input.js';
@@ -35,10 +36,15 @@ function setLogoutCSRF(token) {
   } catch {}
 }
 const shell = initShell(loadSidebar);
-const draft = new Draft(), snapshots = new Map();
+const draft = new Draft(), viewports = new Map(), createQueue = new Map();
 const composerEditor = createMarkdownEditor({
   host: $('composer-editor'), id: 'content', ariaLabel: l("写点什么"), placeholder: l("此刻……"),
-  onChange: value => { draft.content = value; updateComposer(); },
+  onChange: value => {
+    if (!identity || draft.content === value) return;
+    draft.content = value;
+    writeDraft(sessionOwner(identity), null, value);
+    updateComposer();
+  },
   onSubmit: () => { if (!$('save').disabled) $('composer').requestSubmit(); },
 });
 const editors = new Map(), pendingWrites = new Map(), failures = new Map();
@@ -70,12 +76,11 @@ const cardObserver = new ResizeObserver(entries => {
     measuredCards.clear();
   });
 });
-const sidebarTags = new Map(), sidebarCalendars = new Map(), sidebarCommits = new Map();
-let preloadController = null, preloadTimer = null, serviceDay = '', serviceDayTimer = null;
-let sidebarTagState = '', sidebarCalendarKey = '';
-let sidebarFocusTimer = null, sidebarFocusRefresh = null;
-let epoch = 0, viewSequence = 0, sidebarTagSequence = 0, sidebarCalendarSequence = 0;
-let identity = null, authBusy = false, saving = false, readingFiles = false;
+const sidebarCommits = new Map();
+let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null;
+let epoch = 0, viewSequence = 0;
+let identity = null, authBusy = false, readingFiles = false, store = null;
+let activeCreate = null, backgroundSync = null;
 let loginAutofillTimer;
 let savedEcho;
 let draftOwner = null;
@@ -83,8 +88,7 @@ let timeline = null;
 let month = '', routeReturnKey = null;
 let monthDirection = 0, lastSyncAt = null;
 let moduleReload = false;
-let lastTimeline = { key: null, url: '/', path: '/', values: filters('') };
-let projectionRevision = 0, timelineRefresh = null;
+let lastTimeline = { path: '/', values: filters('') };
 let settingsPage = null, sessionSettings = null;
 let settingsAccount = null;
 let mapPage = null, mapView = null, mapSnapshot = null;
@@ -96,7 +100,8 @@ const client = createClient({
     identity = value; updateStargazing();
     if (timezoneChanged) {
       refreshServiceDay(true); month = sidebarDate().slice(0, 7) || serviceDay.slice(0, 7);
-      dirtySnapshots(); invalidateSidebar(); loadSidebar();
+      loadSidebar();
+      timeline?.update({});
     }
   },
   onOwnerChange: () => expire({ code: 'SESSION_UNAUTHORIZED' }, false),
@@ -120,15 +125,15 @@ const discoveryCard = (note, className, bottomTags = true) => renderReadingCard(
 });
 const pageDirty = () => settingsPage?.hasChanges();
 const dirtyEditor = () => [...editors.values()].some(editor => editor.hasChanges());
-const leaveGuard = createLeaveGuard(() => [...pendingWrites.values()].some(operation => operation.editAttempt) ||
-  (!!identity && (pageDirty() || draft.locked || readingFiles || !!draft.content.trim() || !!draft.attachments.length || dirtyEditor())));
+const leaveGuard = createLeaveGuard(() => createQueue.size || [...pendingWrites.values()].some(operation => operation.editAttempt) ||
+  (!!identity && (pageDirty() || readingFiles || !!draft.content || !!draft.attachments.length || dirtyEditor())));
 const router = createRouter({
   isDirty: () => pageDirty() || dirtyEditor(), confirmLeave: () => leaveGuard.confirm(),
   beforeNavigate: (writeHistory = true) => { shell.closeNavigation(); searchInput.cancel(); rememberView(writeHistory); },
   onChange: kind => {
     if (!identity) return;
     for (const editor of editors.values()) editor.discard();
-    showRoute({ focus: kind !== 'filter', returning: kind === 'return' });
+    showRoute({ focus: kind !== 'filter' });
   },
 });
 
@@ -144,16 +149,16 @@ function invalidate() {
   syncStatus.reset();
   dismissSnackbar(); lastSyncAt = null;
   capabilitiesRequest = null;
-  stopPreload();
+  clearTimeout(focusSyncTimer); backgroundSync = null; store = null;
   timeline?.destroy(); timeline = null;
   sessionSettings?.dispose(); settingsPage = sessionSettings = null;
   settingsAccount?.remove(); settingsAccount = null;
   mapPage?.destroy(); mapPage = null;
   discoveryPage?.destroy(); discoveryPage = null;
-  invalidateSidebar();
+  sidebarCommits.clear();
   client.cancel();
   searchInput.cancel();
-  saving = readingFiles = false;
+  activeCreate = null; readingFiles = false;
   return epoch;
 }
 function updateStargazing(enabled = identity?.stargazing_enabled !== false) {
@@ -169,12 +174,20 @@ function updateStargazing(enabled = identity?.stargazing_enabled !== false) {
     setText($('capability'), l("观星已关闭。")); $('capability').hidden = false;
   }
 }
-function clearDrafts() {
-  for (const editor of editors.values()) editor.discard();
+function clearDrafts({ discard = false } = {}) {
+  if (discard) {
+    const owner = sessionOwner(identity);
+    writeDraft(owner, null, null);
+    for (const [name, operation] of pendingWrites) {
+      if (operation.editAttempt) writeDraft(owner, name, null);
+    }
+  }
+  for (const editor of editors.values()) editor.discard(discard);
   editors.clear(); pendingWrites.clear(); failures.clear(); draft.clear();
+  createQueue.clear();
   draftOwner = null;
 }
-function hidePrivate({ resume = false, probing = false } = {}) {
+function hidePrivate({ resume = false, probing = false, discard = false } = {}) {
   shell.reset();
   clearTimeout(savedEcho);
   $('composer-status').classList.remove('shown'); setText($('composer-status'), '');
@@ -186,26 +199,28 @@ function hidePrivate({ resume = false, probing = false } = {}) {
       failures.set(name, { code: 'NOTE_SAVE_UNCONFIRMED' });
     }
     for (const editor of editors.values()) editor.suspend();
-  } else clearDrafts();
+    for (const task of createQueue.values()) if (task.status === 'sending') {
+      task.status = 'failed'; task.error = { code: 'NOTE_SAVE_UNCONFIRMED' };
+    }
+  } else clearDrafts({ discard });
   $('app').hidden = $('workspace').hidden = true;
   $('auth').hidden = probing;
   $('retry-session').hidden = true;
-  for (const id of ['notes', 'tags', 'filters', 'calendar', 'draft-attachments']) $(id).replaceChildren();
-  sidebarTagState = sidebarCalendarKey = '';
+  for (const id of ['notes', 'tags', 'filters', 'calendar', 'draft-attachments', 'create-failures']) $(id).replaceChildren();
   composerEditor.setValue('');
   for (const id of ['q', 'attachment-input', 'username', 'password']) $(id).value = '';
   for (const update of authEyes) update(true);
-  for (const id of ['save-error', 'list-error', 'sidebar-error']) showError($(id), null);
+  for (const id of ['save-error', 'list-error']) showError($(id), null);
   $('empty').hidden = $('account').hidden = true;
   setText($('account-name'), setText($('calendar-title'), ''));
   cardObserver.disconnect(); observeFoldedBodies($('notes')); noteSizes.clear(); expandedNotes.clear(); measuredCards.clear(); clearMedia();
   $('search-mode').value = 'keyword';
-  snapshots.clear();
+  viewports.clear();
   discovery?.clear();
   mapView = mapSnapshot = null;
   clearTimeout(serviceDayTimer);
   month = serviceDay = ''; identity = null; routeReturnKey = null;
-  lastTimeline = { key: null, url: '/', path: '/', values: filters('') };
+  lastTimeline = { path: '/', values: filters('') };
   closeMenus(); leaveGuard.update();
 }
 function loginReady() { return !!$('username').value.trim() && !!$('password').value; }
@@ -305,8 +320,7 @@ function sourceTimeline() {
   const source = detail ? safeFrom(new URLSearchParams(location.search).get('from')) : router.url;
   const url = new URL(source, location.origin);
   if (!['/', '/archived'].includes(url.pathname)) return lastTimeline;
-  return { key: detail ? history.state?.returnKey : router.key, url: url.pathname + url.search,
-    path: url.pathname, values: filters(url.search) };
+  return { path: url.pathname, values: filters(url.search) };
 }
 function sidebarFilter(change) {
   const source = sourceTimeline();
@@ -319,19 +333,6 @@ function sidebarTagContext() {
     if (from.pathname === '/' || from.pathname === '/archived') return { path: from.pathname, values: filters(from.search) };
   }
   return { path: '/', values: filters('') };
-}
-function setSidebarTagScope(path) {
-  const state = path === '/archived' ? 'ARCHIVED' : 'NORMAL';
-  if (sidebarTagState !== state) {
-    sidebarTagSequence++;
-    const host = $('tags');
-    sidebarCommits.delete(host);
-    sidebarTagState = state;
-    const cached = sidebarTags.get(state)?.data;
-    if (Array.isArray(cached?.tags)) renderTags(cached.tags, sidebarTagContext().values.tags);
-    else host.inert = true;
-  }
-  return state;
 }
 const sidebarDate = () => location.pathname === '/' ? filters(location.search).date : '';
 function recordSync() {
@@ -347,18 +348,29 @@ function rememberView(writeHistory = true) {
 }
 function navigate(url, options) { return router.navigate(url, options); }
 function openNote(note) { navigate(detailURL(note.name, router.url), { returnKey: router.key }); }
-function dirtySnapshots() {
-  projectionRevision++;
-  for (const snapshot of snapshots.values()) snapshot.dirty = true;
-  discovery?.invalidate(); mapSnapshot = null;
-  discoveryPage?.refresh();
-  mapPage?.refresh();
+function renderDetail() {
+  const detail = notePath.exec(location.pathname);
+  if (!detail || !store) return;
+  const note = store.getNote(`memos/${detail[1]}`);
+  $('notes').setAttribute('aria-busy', String(!note && !store.hydrated));
+  renderList(note ? [note] : []);
+  $('empty').hidden = !!note || !store.hydrated;
+}
+function replicaChanged(change) {
+  const visible = timeline?.update(change);
+  if (change.entering && timeline && !visible && !$('composer').hidden) echoSaved();
+  renderDetail();
+  loadSidebar(null, { preserveFocus: true });
+  discoveryPage?.updateNotes();
+  mapPage?.updateNote();
 }
 async function enter(value, restored = false) {
   identity = validIdentity(value);
   updateStargazing();
   if (draftOwner && draftOwner !== sessionOwner(identity)) clearDrafts();
+  draft.content = readDraft(sessionOwner(identity)) ?? draft.content;
   draftOwner = null;
+  store = createNoteStore({ request, onChange: replicaChanged });
   $('auth').hidden = true;
   $('app').hidden = $('workspace').hidden = false;
   $('password').value = '';
@@ -368,9 +380,11 @@ async function enter(value, restored = false) {
   $('account').hidden = false;
   refreshServiceDay(); month = serviceDay.slice(0, 7);
   composerEditor.setValue(draft.content);
-  updateComposer();
+  updateComposer(); renderCreateFailures(); sendCreates();
   connectPrivacy(identity, sessionRequest, restored && location.pathname === '/' ? performance.now() : null, readCapabilities);
-  await showRoute();
+  const opened = showRoute();
+  syncReplica();
+  await opened;
   if (identity) for (const editor of editors.values()) editor.show();
 }
 async function restore() {
@@ -470,7 +484,7 @@ async function logout() {
   disconnectPrivacy(true);
   history.replaceState({ ...history.state, mapView: null }, '');
   const generation = invalidate();
-  hidePrivate(); authControls({ busy: true, login: false }); showError($('auth-error'), null);
+  hidePrivate({ discard: true }); authControls({ busy: true, login: false }); showError($('auth-error'), null);
   try {
     await request('/session', { method: 'DELETE', headers: { 'X-CSRF-Token': token } });
   } catch (err) {
@@ -520,152 +534,20 @@ function renderFilters() {
       .finished.catch(() => {}).then(() => chip.remove());
   }
 }
-function invalidateSidebar() {
-  sidebarTagSequence++; sidebarCalendarSequence++;
-  sidebarCommits.clear();
-  clearTimeout(sidebarFocusTimer);
-  sidebarFocusTimer = sidebarFocusRefresh = null;
-  for (const cache of [sidebarTags, sidebarCalendars]) {
-    for (const entry of cache.values()) entry.controller?.abort();
-    cache.clear();
-  }
-}
-function discard(cache, key) {
-  cache.get(key)?.controller?.abort();
-  cache.delete(key);
-}
-function readTags(state, owner) { return sidebarData(sidebarTags, state, `/tags?${new URLSearchParams({ state })}`, owner); }
-function readCalendar(month, owner) {
-  return sidebarData(sidebarCalendars, `NORMAL:${month}`, `/calendar?${new URLSearchParams({ state: 'NORMAL', month })}`, owner);
-}
-function sidebarChanged(before, after) {
-  const dayOf = note => note && resolveText(formatTime(note.create_time)).slice(0, 10);
-  const oldDay = dayOf(before), newDay = dayOf(after);
-  const changedState = before?.state !== after?.state;
-  const tagsOf = note => JSON.stringify([...(note?.tags || [])].sort());
-  for (const [note, day] of [[before, oldDay], [after, newDay]]) {
-    if (!note) continue;
-    if (note.state === 'NORMAL' && (changedState || oldDay !== newDay)) discard(sidebarCalendars, `NORMAL:${day.slice(0, 7)}`);
-    if ((changedState && note.tags?.length) || tagsOf(before) !== tagsOf(after)) discard(sidebarTags, note.state);
-  }
-  loadSidebar();
-}
-function sidebarData(cache, key, path, owner) {
-  const cached = cache.get(key);
-  if (owner?.signal?.aborted) return Promise.reject(aborted());
-  if (cached && !cached.controller && Date.now() - cached.loadedAt >= 60_000) cache.delete(key);
-  if (!cache.has(key)) {
-    const entry = { controller: new AbortController(), owner };
-    const cancel = () => { if (entry.owner === owner && cache.get(key) === entry) discard(cache, key); };
-    owner?.signal?.addEventListener('abort', cancel, { once: true });
-    entry.promise = request(path, { controller: entry.controller }).then(data => {
-      entry.controller = null;
-      entry.loadedAt = Date.now();
-      entry.data = data;
-      return data;
-    }).catch(err => {
-      if (cache.get(key) === entry) cache.delete(key);
-      throw err;
-    }).finally(() => owner?.signal?.removeEventListener('abort', cancel));
-    cache.set(key, entry);
-    if (cache.size > 36) discard(cache, cache.keys().next().value);
-  } else if (!owner) cache.get(key).owner = null;
-  return cache.get(key).promise;
-}
-function stopPreload() {
-  clearTimeout(preloadTimer); preloadController?.abort(); preloadController = null;
-}
-function schedulePreload() {
-  stopPreload();
-  if (!identity || !isTimeline() || document.hidden) return;
-  const generation = epoch;
-  preloadTimer = setTimeout(async () => {
-    const owner = preloadController = new AbortController();
-    try {
-      await Promise.all([loadSidebar(owner), readTags('ARCHIVED', owner).catch(error => {
-        if (error.status === 401) throw error;
-      })]);
-      if (owner.signal.aborted || document.hidden || mapSnapshot || identity?.stargazing_enabled === false) return;
-      const started = performance.now();
-      const snapshot = await request('/map', { controller: owner, maxBytes: 8 * 1024 * 1024 }).then(value => {
-        usage('stars', 'success', performance.now() - started, 'prefetch'); return value;
-      }, error => { usage('stars', resultOf(error), performance.now() - started, 'prefetch'); throw error; });
-      if (!owner.signal.aborted && generation === epoch && identity?.stargazing_enabled !== false &&
-          ['ready', 'empty'].includes(snapshot?.status)) mapSnapshot = snapshot;
-    } catch (error) { if (generation === epoch && error.status === 401) expire(error); }
-    finally { if (preloadController === owner) preloadController = null; }
-  }, 250);
-}
-function refreshSidebarOnFocus() {
-  refreshServiceDay();
-  if (document.hidden) { stopPreload(); return; }
-  if (!identity || sidebarFocusRefresh) return;
-  clearTimeout(sidebarFocusTimer);
-  sidebarFocusTimer = setTimeout(() => {
-    sidebarFocusTimer = null;
-    if (!identity || document.visibilityState !== 'visible') return;
-    const pending = loadSidebar(null, { preserveFocus: true });
-    sidebarFocusRefresh = pending;
-    pending.finally(() => { if (sidebarFocusRefresh === pending) sidebarFocusRefresh = null; });
-  }, 100);
-}
-function commitSidebar(host, preserveFocus, current, render) {
-  const commit = () => { if (current()) render(); };
-  if (preserveFocus && host.contains(document.activeElement)) sidebarCommits.set(host, commit);
+function commitSidebar(host, preserveFocus, render) {
+  if (preserveFocus && host.contains(document.activeElement)) sidebarCommits.set(host, render);
   else {
     sidebarCommits.delete(host);
-    commit();
+    render();
   }
 }
-async function loadSidebar(owner, { calendarOnly = false, preserveFocus = false } = {}) {
-  if (!(owner instanceof AbortController)) owner = null;
-  if (!identity) return;
-  const generation = epoch;
-  const { path } = sidebarTagContext();
-  const state = setSidebarTagScope(path), selectedMonth = month;
-  const calendarKey = `NORMAL:${selectedMonth}`;
-  const tagsHost = $('tags'), calendarHost = $('calendar');
-  calendarOnly = calendarOnly && tagsHost.hasChildNodes() && !tagsHost.inert;
-  const tagSequence = calendarOnly ? null : ++sidebarTagSequence;
-  const calendarSequence = ++sidebarCalendarSequence;
-  const contextCurrent = () => generation === epoch && sidebarTagContext().path === path;
-  const tagsCurrent = () => tagSequence === sidebarTagSequence && contextCurrent();
-  const calendarCurrent = () => calendarSequence === sidebarCalendarSequence && selectedMonth === month && generation === epoch;
-  showError($('sidebar-error'), null); $('sidebar-retry').hidden = true;
-  if (sidebarCalendarKey !== calendarKey && (!preserveFocus || !calendarHost.contains(document.activeElement))) {
-    renderCalendar([], sidebarDate(), true);
-    sidebarCalendarKey = calendarKey;
-  }
-  async function receive(read, current, publish) {
-    if (!current()) return;
-    try {
-      const data = await read();
-      if (current()) publish(data);
-    } catch (err) {
-      if (!current() || err.name === 'AbortError') return;
-      handleFailure($('sidebar-error'), err);
-      if (identity) $('sidebar-retry').hidden = false;
-    }
-  }
-  const invalidData = () => Object.assign(new Error('Invalid sidebar data'), { code: 'NOTE_LIST_INVALID' });
-  const tags = () => receive(() => readTags(state, owner), tagsCurrent, data => {
-    if (!Array.isArray(data?.tags)) { sidebarTags.delete(state); throw invalidData(); }
-    commitSidebar(tagsHost, preserveFocus, tagsCurrent, () => renderTags(data.tags, sidebarTagContext().values.tags));
-  });
-  const calendar = () => receive(() => readCalendar(selectedMonth, owner), calendarCurrent, data => {
-    if (!Array.isArray(data?.days) || data.month !== selectedMonth) { sidebarCalendars.delete(calendarKey); throw invalidData(); }
-    commitSidebar(calendarHost, preserveFocus, calendarCurrent, () => {
-      renderCalendar(data.days, sidebarDate());
-      sidebarCalendarKey = calendarKey;
-    });
-  });
-  if (calendarOnly) await calendar();
-  else if (owner) {
-    await tags();
-    await calendar();
-  } else {
-    await Promise.all([tags(), calendar()]);
-  }
+function loadSidebar(_event, { calendarOnly = false, preserveFocus = false } = {}) {
+  if (!store) return;
+  const { path, values } = sidebarTagContext();
+  if (!calendarOnly) commitSidebar($('tags'), preserveFocus, () =>
+    renderTags(store.selectTags(path === '/archived' ? 'ARCHIVED' : 'NORMAL'), values.tags));
+  commitSidebar($('calendar'), preserveFocus, () =>
+    renderCalendar(store.selectCalendar('NORMAL', month, identity.timezone), sidebarDate()));
 }
 function renderTags(items, selectedTags) {
   const host = $('tags');
@@ -676,7 +558,6 @@ function renderTags(items, selectedTags) {
   for (const item of matches) {
     const on = selected.has(item.tag);
     const link = button('', `ent tag-row${on ? ' on' : ''}`, () => {
-      if (host.inert) return;
       const { path, values } = sidebarTagContext();
       const tags = values.tags.includes(item.tag) ? values.tags.filter(tag => tag !== item.tag) : [...values.tags, item.tag];
       navigate(timelineURL(path, { ...values, query: isTimeline() ? $('q').value : values.query, tags }));
@@ -685,11 +566,10 @@ function renderTags(items, selectedTags) {
     link.append(el('span', '', `#${item.tag}`), el('em', '', String(item.count)));
     fragment.append(link);
   }
-  if (!matches.length) fragment.append(el('p', 'sub', l("暂无标签")));
+  if (!matches.length && store.hydrated) fragment.append(el('p', 'sub', l("暂无标签")));
   host.replaceChildren(fragment);
-  host.inert = false;
 }
-function renderCalendar(days, selected, disabled = false) {
+function renderCalendar(days, selected) {
   const [year, number] = month.split('-').map(Number);
   setText($('calendar-title'), monthLabel(year, number, true));
   const calendar = $('calendar');
@@ -706,7 +586,6 @@ function renderCalendar(days, selected, disabled = false) {
       () => navigate(timelineURL('/', location.pathname === '/'
         ? { ...filters(location.search), query: $('q').value, date: sidebarDate() === date ? '' : date }
         : { date })));
-    cell.disabled = disabled;
     cell.dataset.date = date;
     setAttr(cell, 'aria-label', l("{0}，{1} 条笔记", { 0: date, 1: count }));
     cell.setAttribute('aria-pressed', String(selected === date));
@@ -720,7 +599,6 @@ function renderCalendar(days, selected, disabled = false) {
 function changeMonth(delta) {
   const [year, number] = month.split('-').map(Number), date = new Date(year, number - 1 + delta, 1);
   if (date.getFullYear() < 1000 || date.getFullYear() > 9999) return;
-  if (sidebarCalendars.get(sidebarCalendarKey)?.controller) discard(sidebarCalendars, sidebarCalendarKey);
   month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
   monthDirection = delta;
   loadSidebar();
@@ -809,27 +687,26 @@ function renderNoteWriteState(note, card = visibleNoteCard(note.name)) {
   }));
   card.append(box);
 }
-async function publishNoteWrite(note, updated) {
+function publishNoteWrite(note, updated) {
   const { name } = note;
   const editor = editors.get(name);
   pendingWrites.delete(name); failures.delete(name);
   editor?.discard();
   syncStatus.clear(name);
-  leaveGuard.update(); dirtySnapshots();
+  leaveGuard.update();
   if (updated) {
-    replaceCard(updated);
+    store.applyNote(updated);
+    renderNoteWriteState(store.getNote(name));
     if (editor && document.activeElement === document.body) {
       visibleNoteCard(name)?.querySelector('.more, .note-actions button')?.focus({ preventScroll: true });
     }
+  } else {
+    store.applyDeleted(name);
+    if (location.pathname === `/notes/${noteID(name)}`) navigate(safeFrom(new URLSearchParams(location.search).get('from')));
   }
-  sidebarChanged(note, updated);
-  if (timeline) await timeline.update(name, updated);
-  else if (location.pathname === `/notes/${noteID(name)}`) {
-    if (updated) renderList([updated]);
-    else navigate(safeFrom(new URLSearchParams(location.search).get('from')));
-  }
+  if (store.pendingSync) syncReplica();
 }
-async function refreshNote(note, { missingOnly = false } = {}) {
+async function refreshNote(note) {
   const generation = epoch, sequence = viewSequence;
   const { name } = note, operation = pendingWrites.get(name);
   if (operation?.busy) return;
@@ -838,15 +715,23 @@ async function refreshNote(note, { missingOnly = false } = {}) {
   const current = () => generation === epoch && sequence === viewSequence && noteRefreshes.get(name) === attempt;
   const unconfirmedDelete = operation?.method === 'DELETE' && operation.unconfirmed;
   try {
-    const updated = await request(`/notes/${noteID(name)}`);
-    if (!current() || unconfirmedDelete || missingOnly) return;
-    if (!validNote(updated)) throw Object.assign(new Error('Invalid note'), { code: 'NOTE_LIST_INVALID' });
-    await publishNoteWrite(note, updated);
+    await store.sync();
+    if (!current()) return;
+    const updated = store.getNote(name);
+    if (unconfirmedDelete && updated) return;
+    if (!updated && !unconfirmedDelete) throw { code: 'SOURCE_NOT_FOUND', status: 404 };
+    const editor = editors.get(name);
+    if (editor) {
+      pendingWrites.delete(name); failures.delete(name); syncStatus.clear(name);
+      editor.rebase(updated);
+    } else {
+      if (operation?.editAttempt) writeDraft(sessionOwner(identity), name, null);
+      publishNoteWrite(note, updated);
+    }
   } catch (err) {
     if (!current()) return;
-    if (unconfirmedDelete && err.status === 404 && err.code === 'SOURCE_NOT_FOUND') await publishNoteWrite(note, null);
-    else if (err.status !== 401 && editors.has(name)) editors.get(name).showFailure(err);
-    else if (!missingOnly || err.status === 401) handleFailure($('list-error'), err);
+    if (err.status !== 401 && editors.has(name)) editors.get(name).showFailure(err);
+    else handleFailure($('list-error'), err);
   } finally {
     if (noteRefreshes.get(name) === attempt) noteRefreshes.delete(name);
   }
@@ -904,7 +789,8 @@ async function performWrite(note) {
     });
     else if (operation.body.state === 'NORMAL') snackbar(l("笔记已恢复。"));
     if (operation.editAttempt) { usage('edit', 'success'); usage('save_ack', 'success', performance.now() - started); }
-    await publishNoteWrite(note, updated);
+    if (operation.editAttempt && !currentEditor()) writeDraft(sessionOwner(identity), note.name, null);
+    publishNoteWrite(note, updated);
   } catch (err) {
     const result = resultOf(err);
     transfer(result);
@@ -947,7 +833,10 @@ function startEdit(note) {
   const existing = editors.get(note.name);
   if (existing) { existing.show(); return; }
   if (pendingWrites.has(note.name)) return;
-  const model = new Draft(); model.content = note.content;
+  const owner = sessionOwner(identity), saved = readDraft(owner, note.name);
+  const model = new Draft(); model.content = saved?.content ?? note.content;
+  let baselineSourceHash = saved?.baselineSourceHash ?? note.source_hash;
+  let baselineContent = saved ? null : note.content;
   const removed = new Set();
   let modal, editor, reading = false, closing = false, readSequence = 0;
   const form = el('form', 'composer editor');
@@ -960,14 +849,10 @@ function startEdit(note) {
   const cancel = button(l("取消"), 'ghost', requestClose);
   const save = el('button', 'save'); save.type = 'submit';
   const message = el('p', 'error'); message.hidden = true; message.setAttribute('role', 'alert');
-  const refresh = button(l("刷新笔记"), 'ghost', async () => {
-    if (closing) return;
-    closing = true;
-    try {
-      if (!(await leaveGuard.confirm(context.hasChanges()))) return;
-    } finally { closing = false; }
-    if (modal) await refreshNote(note);
-  });
+  const comparison = el('details', 'edit-comparison'), serverContent = el('pre');
+  comparison.hidden = true;
+  comparison.append(el('summary', '', l("查看服务端正文")), serverContent);
+  const refresh = button(l("刷新笔记"), 'ghost', () => refreshNote(note));
   refresh.hidden = true;
   async function requestClose() {
     if (closing || pendingWrites.get(note.name)?.busy) return;
@@ -1001,18 +886,20 @@ function startEdit(note) {
   }
   function changed() {
     noteRefreshes.delete(note.name);
+    writeDraft(owner, note.name, model.content === baselineContent ? null : { content: model.content, baselineSourceHash });
     update();
   }
   const context = {
     draft: model, update,
-    hasChanges: () => model.locked || reading || model.content !== note.content || !!model.attachments.length || !!removed.size,
+    hasChanges: () => model.locked || reading || model.content !== baselineContent || !!model.attachments.length || !!removed.size,
     suspend() {
       readSequence++; reading = false;
       editor?.destroy(); editor = null;
       modal?.destroy(); modal = null;
     },
-    discard() {
+    discard(persist = true) {
       context.suspend(); model.clear(); editors.delete(note.name);
+      if (persist && !pendingWrites.has(note.name)) writeDraft(owner, note.name, null);
       noteRefreshes.delete(note.name);
       if (!pendingWrites.has(note.name)) {
         failures.delete(note.name); syncStatus.clear(note.name);
@@ -1036,6 +923,23 @@ function startEdit(note) {
     showFailure(err) {
       showError(message, err); refresh.hidden = false;
     },
+    rebase(updated) {
+      const clean = model.content === baselineContent;
+      note = updated;
+      baselineSourceHash = updated.source_hash;
+      baselineContent = updated.content;
+      model.abandon();
+      for (const name of removed) if (!updated.attachments?.some(item => item.name === name)) removed.delete(name);
+      if (clean) {
+        model.content = updated.content;
+        editor?.setValue(model.content);
+      } else {
+        serverContent.textContent = updated.content;
+        comparison.hidden = false;
+      }
+      showError(message, null); refresh.hidden = true;
+      changed();
+    },
   };
   editors.set(note.name, context);
   input.addEventListener('change', async () => {
@@ -1055,7 +959,7 @@ function startEdit(note) {
     if (save.disabled) return;
     let attempt;
     try {
-      attempt = model.begin({ source_hash: note.source_hash, ...(removed.size ? { remove_attachments: [...removed] } : {}) },
+      attempt = model.begin({ source_hash: baselineSourceHash, ...(removed.size ? { remove_attachments: [...removed] } : {}) },
         { retained: (note.attachments || []).filter(item => !removed.has(item.name)).length });
     } catch (err) { showError(message, err); return; }
     if (!pendingWrites.has(note.name)) pendingWrites.set(note.name, {
@@ -1064,7 +968,7 @@ function startEdit(note) {
     showError(message, null); performWrite(note);
   });
   bar.append(add, input, actions); actions.append(cancel, save);
-  form.append(text, retained, added, message, refresh, bar);
+  form.append(text, retained, added, message, refresh, comparison, bar);
   context.show();
 }
 function startFromNote(note) {
@@ -1083,11 +987,8 @@ async function routeModule(load, generation, sequence) {
     return null;
   }
 }
-async function showRoute({ focus = false, returning = false } = {}) {
+async function showRoute({ focus = false } = {}) {
   if (!identity) return;
-  setSidebarTagScope(sidebarTagContext().path);
-  timelineRefresh?.abort();
-  stopPreload();
   shell.closeNavigation();
   timeline?.destroy(); timeline = null;
   settingsPage?.destroy(); settingsPage = null;
@@ -1105,6 +1006,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
   for (const id of ['back', 'view-title', 'capability', 'empty', 'list-retry', 'filters', 'load-more']) $(id).hidden = true;
   showError($('list-error'), null); $('composer').hidden = location.pathname !== '/';
   const detail = notePath.exec(location.pathname);
+  if (!store.hydrated && (isTimeline() || detail)) syncReplica();
   const title = detail ? l("笔记") : pages.get(location.pathname) || l("页面不存在");
   setText(document.querySelector('title'), () => `${resolveText(title)} - Moerise`);
   setAttr($('main'), 'aria-label', title);
@@ -1119,35 +1021,28 @@ async function showRoute({ focus = false, returning = false } = {}) {
     const active = link.getAttribute('href') === location.pathname; link.classList.toggle('on', active);
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });
-  if (!isTimeline()) loadSidebar();
+  loadSidebar();
   if (isTimeline()) {
     if (location.pathname === '/archived') { $('view-title').hidden = false; setText($('view-title'), l("归档")); }
     renderFilters();
-    timeline = createTimeline({ key: router.key, url: router.url, snapshots, request, sessionRequest,
-      render: renderList, showError, handleFailure, onSynced: recordSync });
-    await timeline.open(returning);
-    if (sequence === viewSequence) schedulePreload();
+    const viewport = viewports.get(router.key) || history.state?.viewport || {};
+    viewports.delete(router.key); viewports.set(router.key, viewport);
+    if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
+    timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
+      render: renderList, showError, handleFailure });
+    await timeline.open();
   } else if (detail) {
     const from = safeFrom(new URLSearchParams(location.search).get('from'));
     const label = pages.get(new URL(from, location.origin).pathname) || l("主页");
     routeReturnKey = history.state?.returnKey || null;
     setText($('back'), l("‹ 返回{0}", { 0: label })); $('back').hidden = false; window.scrollTo(0, 0);
-    try {
-      const note = await request(`/notes/${detail[1]}`);
-      if (generation !== epoch || sequence !== viewSequence) return;
-      if (!validNote(note)) throw Object.assign(new Error('Invalid note'), { code: 'NOTE_LIST_INVALID' });
-      renderList([note]);
-    } catch (err) {
-      if (generation !== epoch || sequence !== viewSequence) return;
-      handleFailure($('list-error'), err);
-      if (identity) { setText($('list-retry'), l("重新加载笔记")); $('list-retry').hidden = false; }
-    }
+    renderDetail();
   } else if (location.pathname === '/review' || location.pathname === '/walk') {
     window.scrollTo(0, 0);
     const module = await routeModule(() => import('./discovery.js'), generation, sequence);
     if (!module) return;
     discovery ||= module.createDiscovery({ request, sessionRequest, getIdentity: () => identity,
-      localToday, discoveryCard, startFromNote, expire });
+      localToday, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated, discoveryCard, startFromNote, expire });
     discoveryPage = discovery.createPage(location.pathname === '/review' ? 'review' : 'walk', {
       key: router.key, seedName: new URLSearchParams(location.search).get('name'),
     });
@@ -1165,7 +1060,8 @@ async function showRoute({ focus = false, returning = false } = {}) {
     const saved = history.state?.mapView?.owner === owner ? history.state.mapView :
       mapView?.owner === owner ? mapView : null;
     mapPage = module.createMapPage({
-      request: sessionRequest, handleFailure, validNote, renderNote: note => discoveryCard(note, 'card map-note', false),
+      request: sessionRequest, handleFailure, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated,
+      renderNote: note => discoveryCard(note, 'card map-note', false),
       initialView: saved, pushLayer: router.pushLayer,
       initialData: mapSnapshot,
       onData: value => {
@@ -1197,6 +1093,14 @@ async function showRoute({ focus = false, returning = false } = {}) {
       confirmDiscard: dirty => leaveGuard.confirm(dirty),
       onPasswordChanged: () => expire({ code: 'PASSWORD_CHANGED' }),
       sync: synchronize, lastSync: () => lastSyncAt,
+      onNotesChanged() {
+        const current = store;
+        if (!current) return;
+        current.markPendingSync();
+        syncReplica().then(synced => {
+          if (synced && store === current && current.pendingSync) syncReplica();
+        });
+      },
       onSaved: (data, previous, body) => {
         const before = previous.settings;
         identity.timezone = data.settings.timezone;
@@ -1208,7 +1112,7 @@ async function showRoute({ focus = false, returning = false } = {}) {
         if (before.timezone !== data.settings.timezone) {
           refreshServiceDay(true);
           month = sourceTimeline().values.date?.slice(0, 7) || localToday().slice(0, 7);
-          dirtySnapshots(); invalidateSidebar(); loadSidebar();
+          loadSidebar();
         }
       },
     });
@@ -1220,63 +1124,62 @@ async function showRoute({ focus = false, returning = false } = {}) {
   }
 }
 function updateComposer() {
-  $('save').disabled = saving || readingFiles || !identity || (!draft.locked && !draft.content.trim() && !draft.attachments.length);
-  updateSaveCaption($('save'), draft.locked && !saving);
-  composerEditor.setReadOnly(saving || draft.locked);
-  $('add-attachment').disabled = $('attachment-input').disabled = saving || readingFiles || draft.locked;
-  $('composer').setAttribute('aria-busy', String(saving || readingFiles));
-  selectedFiles($('draft-attachments'), draft, () => saving || readingFiles || draft.locked, updateComposer);
+  $('save').disabled = readingFiles || !identity || (!draft.content.trim() && !draft.attachments.length);
+  $('add-attachment').disabled = $('attachment-input').disabled = readingFiles;
+  $('composer').setAttribute('aria-busy', String(readingFiles));
+  selectedFiles($('draft-attachments'), draft, () => readingFiles, updateComposer);
   leaveGuard.update();
+}
+function syncReplica() {
+  if (!store) return Promise.resolve(false);
+  if (backgroundSync) return backgroundSync;
+  const current = store;
+  const transfer = syncStatus.start(refreshSync);
+  const pending = current.sync().then(() => {
+    if (current !== store) return false;
+    transfer('success');
+    recordSync();
+    if (!timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
+      showError($('list-error'), null); $('list-retry').hidden = true;
+    }
+    for (const [name, operation] of pendingWrites) {
+      if (operation.method === 'DELETE' && operation.unconfirmed && !operation.busy && !current.getNote(name)) {
+        publishNoteWrite(operation.note, null);
+      }
+    }
+    return true;
+  }, error => {
+    if (current !== store) return false;
+    transfer(resultOf(error));
+    if (error.status === 401) handleFailure($('list-error'), error);
+    else if (!timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
+      handleFailure($('list-error'), error);
+      setText($('list-retry'), l("重试")); $('list-retry').hidden = false;
+      $('notes').setAttribute('aria-busy', 'false');
+    }
+    return false;
+  }).finally(() => { if (backgroundSync === pending) backgroundSync = null; });
+  backgroundSync = pending;
+  return pending;
+}
+function syncOnFocus() {
+  refreshServiceDay();
+  clearTimeout(focusSyncTimer);
+  if (identity && !document.hidden && !backgroundSync) focusSyncTimer = setTimeout(syncReplica, 100);
 }
 async function synchronize() {
   const trigger = $('sync-trigger');
   if (!identity || trigger.disabled) return;
-  const generation = epoch, view = viewSequence;
+  const generation = epoch;
   trigger.disabled = true;
-  const transfer = syncStatus.start(refreshSync);
   try {
-    dirtySnapshots(); invalidateSidebar();
-    const sidebar = loadSidebar();
-    const refreshed = await (timeline ? timeline.refresh({ record: false, onRetry: synchronize }) : refreshTimelineSnapshot());
-    stale(generation);
-    if (view !== viewSequence || !refreshed) { transfer(view === viewSequence ? 'failure' : 'canceled'); return; }
-    await sidebar;
-    stale(generation);
-    if (view !== viewSequence) { transfer('canceled'); return; }
-    transfer('success');
-    recordSync();
-    snackbar(l("已从 Core 刷新笔记。"));
-    const visible = new Set([...$('notes').children].map(node => node.dataset.name));
-    for (const operation of pendingWrites.values()) {
-      if (generation !== epoch || view !== viewSequence) break;
-      if (operation.method === 'DELETE' && operation.unconfirmed && !visible.has(operation.note.name)) {
-        await refreshNote(operation.note, { missingOnly: true });
-      }
-    }
-  } catch (err) {
-    transfer(resultOf(err));
-    if (generation === epoch && (view === viewSequence || err.status === 401)) handleFailure($('list-error'), err);
+    const synced = await syncReplica();
+    if (synced && generation === epoch) snackbar(l("已从 Core 刷新笔记。"));
   } finally {
     trigger.disabled = false;
   }
 }
 
-async function refreshTimelineSnapshot() {
-  const source = sourceTimeline(), revision = projectionRevision;
-  const controller = timelineRefresh = new AbortController();
-  const matching = [...snapshots].reverse().find(([, snapshot]) => snapshot.url === source.url);
-  const key = source.key || matching?.[0] || crypto.randomUUID();
-  const snapshot = snapshots.get(key);
-  const previous = snapshot?.url === source.url ? snapshot : matching?.[1];
-  try {
-    const data = await readTimeline({ ...source, request, sessionRequest, controller, previous });
-    if (controller.signal.aborted || revision !== projectionRevision) return false;
-    storeTimelineSnapshot(snapshots, key, { ...previous, ...data, url: source.url, scroll: previous?.scroll ?? 0, dirty: false });
-    return true;
-  } finally {
-    if (timelineRefresh === controller) timelineRefresh = null;
-  }
-}
 $('sync-trigger').addEventListener('click', synchronize);
 $('add-attachment').addEventListener('click', () => $('attachment-input').click());
 $('attachment-input').addEventListener('change', async () => {
@@ -1296,47 +1199,76 @@ function echoSaved() {
   status.classList.add('shown');
   savedEcho = setTimeout(() => { status.classList.remove('shown'); setText(status, ''); }, 1000);
 }
-$('composer').addEventListener('submit', async event => {
+$('composer').addEventListener('submit', event => {
   event.preventDefault();
-  if (saving || readingFiles || !identity) return;
+  if (readingFiles || !identity) return;
   let attempt;
   try { attempt = draft.begin(); } catch (err) { showError($('save-error'), err); return; }
-  const generation = epoch;
-  const started = performance.now(), transfer = syncStatus.start(draft, { write: true });
+  createQueue.set(attempt.key, { attempt, status: 'queued' });
   const returnFocus = composerEditor.isFocused() || document.activeElement === $('save');
-  saving = true; updateComposer(); showError($('save-error'), null);
+  draft.clear();
+  writeDraft(sessionOwner(identity), null, null);
+  composerEditor.setValue('');
+  showError($('save-error'), null); updateComposer();
+  if (returnFocus) composerEditor.focus();
+  sendCreates();
+});
+function renderCreateFailures() {
+  const box = $('create-failures');
+  box.replaceChildren();
+  for (const task of createQueue.values()) {
+    if (task.status !== 'failed') continue;
+    const row = el('div', 'note-error'), message = el('p', 'error');
+    message.setAttribute('role', 'alert');
+    showError(message, task.error);
+    const label = task.attempt.content.trim().split('\n', 1)[0] || task.attempt.attachments[0]?.filename;
+    if (label) row.append(el('span', 'create-failure-title', label));
+    row.append(message, button(l("重试原提交"), 'ghost', () => {
+      task.status = 'queued'; renderCreateFailures(); sendCreates();
+    }));
+    box.append(row);
+  }
+}
+async function sendCreates() {
+  if (!identity || activeCreate) return;
+  const task = [...createQueue.values()].find(item => item.status === 'queued');
+  if (!task) return;
+  const { attempt } = task;
+  const generation = epoch;
+  const started = performance.now(), transfer = syncStatus.start(attempt.key, { write: true });
+  activeCreate = task; task.status = 'sending';
   try {
     const note = await sessionRequest('/notes', { method: 'POST', body: attempt.body, headers: { 'Idempotency-Key': attempt.key } });
     stale(generation);
     if (!validNote(note)) throw Object.assign(new Error('Invalid create response'), { code: 'NOTE_SAVE_UNCONFIRMED' });
     transfer('success'); usage('create', 'success'); usage('save_ack', 'success', performance.now() - started);
-    draft.confirm(attempt); composerEditor.setValue(draft.content); dirtySnapshots();
-    const target = timeline;
-    const { query, date, tags } = filters(location.search);
-    target?.update(note.name, note, true).then(visible => {
-      if (!visible && (query || date || tags.length) && target === timeline && generation === epoch && !$('composer').hidden) echoSaved();
-    });
-    sidebarChanged(null, note);
-    if (returnFocus && [document.body, $('content'), $('save')].includes(document.activeElement) && !$('composer').hidden) composerEditor.focus();
+    createQueue.delete(attempt.key);
+    store.applyNote(note, { created: true });
+  if (store.pendingSync) syncReplica();
   } catch (err) {
     transfer(resultOf(err));
     if (generation !== epoch) return;
     usage('create', resultOf(err)); usage('save_ack', resultOf(err), performance.now() - started);
-    draft.reject(attempt, err.code); handleFailure($('save-error'), err);
-  } finally { if (generation === epoch) { saving = false; updateComposer(); } }
-});
+    diagnose(err);
+    task.status = 'failed'; task.error = err;
+    if (err.status === 401) expire(err);
+  } finally {
+    if (generation === epoch) {
+      activeCreate = null; renderCreateFailures(); leaveGuard.update(); sendCreates();
+    }
+  }
+}
 $('search-mode').addEventListener('change', () => {
   searchInput.cancel();
   sidebarFilter({ mode: $('search-mode').value });
 });
 $('month-prev').addEventListener('click', () => changeMonth(-1));
 $('month-next').addEventListener('click', () => changeMonth(1));
-$('sidebar-retry').addEventListener('click', loadSidebar);
 $('load-more').addEventListener('click', () => timeline?.loadMore());
 $('list-retry').addEventListener('click', () => {
   if (moduleReload) location.reload();
-  else if (timeline) timeline.retry();
-  else showRoute();
+  else if (timeline?.enhanced) timeline.retry();
+  else synchronize();
 });
 $('back').addEventListener('click', () => {
   if (routeReturnKey) history.back();
@@ -1363,8 +1295,8 @@ for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout',
 });
 window.addEventListener('pagehide', () => { clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
 window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
-window.addEventListener('focus', refreshSidebarOnFocus);
-document.addEventListener('visibilitychange', refreshSidebarOnFocus);
+window.addEventListener('focus', syncOnFocus);
+document.addEventListener('visibilitychange', syncOnFocus);
 document.addEventListener('visibilitychange', monitorLoginAutofill);
 initTheme();
 initI18n();

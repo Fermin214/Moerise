@@ -1,4 +1,4 @@
-import { setUILanguage } from './browser-helpers.mjs';
+import { setUILanguage, syncFixture } from './browser-helpers.mjs';
 import assert from 'node:assert/strict';
 import { returningBrowser } from './browser-helpers.mjs';
 import http from 'node:http';
@@ -24,7 +24,8 @@ async function fixture(t, mobile = false, language = 'zh-CN') {
   ];
   notes[5].content = ''; notes[5].attachments = [{ name: 'attachments/file', filename: 'only-file.pdf', type: 'application/pdf', size: 3, content_url: '/api/app/v1/notes/n5/attachments/file/content' }];
   const state = { notes, session: false, status: 'ready', frame: 'b'.repeat(64), version: 'a'.repeat(64),
-    requests: [], pending: [], aborted: [], hold: new Set(), error: null, noteError: null, malformed: null };
+    requests: [], pending: [], aborted: [], hold: new Set(), error: null, malformed: null };
+  const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost'), path = url.pathname.replace('/api/app/v1', '');
     const raw = await readRequestText(req);
@@ -43,9 +44,7 @@ async function fixture(t, mobile = false, language = 'zh-CN') {
       json({ user: { name: 'users/1', display_name: '\u4f5c\u8005' }, csrf_token: 'csrf', timezone: 'Asia/Hong_Kong' }); return;
     }
     if (!state.session || !req.headers.cookie?.includes('session=map')) { error('SESSION_UNAUTHORIZED', 401, false); return; }
-    if (path === '/tags') { json({ tags: [{ tag: '\u60f3\u6cd5', count: 1 }] }); return; }
-    if (path === '/calendar') { json({ month: url.searchParams.get('month'), days: [] }); return; }
-    if (path === '/notes') { json({ notes: notes.filter(note => note.state === 'NORMAL'), next_page_token: '' }); return; }
+    if (path === '/sync/notes') { reply(sync(url.searchParams, notes)); return; }
     if (path === '/map/rebuild') {
       assert.equal(req.method, 'POST');
       reply({ status: 'queued' }); return;
@@ -72,8 +71,6 @@ async function fixture(t, mobile = false, language = 'zh-CN') {
     }
     const attachment = /^\/notes\/n[05]\/attachments\/(image|file)\/content$/.exec(path);
     if (attachment) { res.writeHead(200, { 'Content-Type': attachment[1] === 'image' ? 'image/png' : 'application/pdf' }); res.end(attachment[1] === 'image' ? png : Buffer.from('pdf')); return; }
-    const match = /^\/notes\/n(\d+)$/.exec(path);
-    if (match) { if (state.noteError) error(state.noteError); else reply(notes[Number(match[1])]); return; }
     error('NOT_FOUND', 404, false);
   });
   core.listen(0, '127.0.0.1'); await once(core, 'listening');
@@ -317,12 +314,18 @@ test('workspace proportions adapt to desktop widths and switch navigation when c
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
-test('late point and note replies cannot rewrite navigation; switching points cancels the old read', async t => {
+test('switching points reads the replica and a late map reply cannot rewrite navigation', async t => {
   const { page, state, url } = await fixture(t); await login(page, url); await ready(page);
-  state.hold.add('/notes/n0'); await marker(page, 0).click(); await wait(() => state.pending.length === 1);
+  const reads = [];
+  const track = request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'GET' && /^\/api\/app\/v1\/(?:notes\/[^/]+|sync\/notes|map)$/.test(path)) reads.push(path);
+  };
+  page.on('request', track);
+  await marker(page, 0).click(); await page.locator('.map-note[data-name="memos/n0"]').waitFor();
   await marker(page, 1).click(); await page.waitForFunction(() => document.querySelector('.map-note')?.dataset.name === 'memos/n1');
-  await wait(() => state.aborted.includes('/notes/n0')); state.pending.shift().release();
-  assert.equal(await card(page).getAttribute('data-name'), 'memos/n1');
+  assert.deepEqual(reads, []);
+  page.off('request', track);
   state.hold.add('/map'); await page.locator('#map-field').press('r'); await wait(() => state.pending.length === 1);
   await page.locator('a[data-route][href="/"]').click(); await page.waitForURL(url + '/');
   await wait(() => state.aborted.includes('/map')); state.pending.shift().release();
@@ -337,6 +340,7 @@ test('temporary failures retain published points; index states clear them and so
   await page.locator('#map-field').press('r'); await page.getByRole('alert').waitFor();
   assert.equal(await page.locator('.map-dot').count(), 4); assert.equal(await card(page).count(), 1);
   state.error = null; state.notes[0].content = '\u66f4\u65b0\u540e\u7684\u5b8c\u6574\u6b63\u6587'; state.notes[0].source_hash = 'changed'; state.version = 'c'.repeat(64);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForFunction(() => document.querySelector('.map-note .note-content')?.textContent.includes('\u66f4\u65b0\u540e\u7684\u5b8c\u6574\u6b63\u6587'));
   for (const status of ['waiting', 'building', 'unavailable']) {
     state.status = status;
@@ -379,9 +383,12 @@ test('mobile touch drag and pinch zoom fill the workspace and never select on ca
 
 test('session expiry and active logout remove private maps and cancel pending reads', async t => {
   const { page, state, url } = await fixture(t); await login(page, url); await ready(page);
-  state.hold.add('/notes/n0'); await marker(page, 0).click(); await wait(() => state.pending.length === 1);
+  state.hold.add('/sync/notes');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await wait(() => state.pending.length === 1);
+  await marker(page, 0).click(); await card(page).waitFor();
   await page.locator('#account-settings').click(); await page.locator('#logout').click(); await page.locator('#auth').waitFor({ state: 'visible' });
-  await wait(() => state.aborted.includes('/notes/n0')); state.pending.shift().release();
+  await wait(() => state.aborted.includes('/sync/notes')); state.pending.shift().release();
   assert.equal(await page.locator('.map-page').count(), 0); assert.equal((await page.evaluate(() => history.state)).mapView, null);
   state.hold.clear(); await page.locator('#username').fill('owner'); await page.locator('#password').fill('password'); await page.locator('#login').click();
   await page.locator('nav a[href="/map"]').click(); await ready(page);
@@ -450,7 +457,7 @@ test('fullscreen browser back closes the reader first and keyboard activation re
   await marker(page, 2).dblclick();
   await page.locator('.map-note[data-name="memos/n2"]').waitFor();
   assert.equal(await page.evaluate(() => history.length), size);
-  assert.equal(state.requests.filter(row => row.path === '/notes/n2').length, before + 1);
+  assert.equal(state.requests.filter(row => row.path === '/notes/n2').length, before);
   await page.goBack(); await card(page).waitFor({ state: 'hidden' });
   assert.equal(await full.getAttribute('aria-pressed'), 'true');
   await page.goBack(); await page.waitForFunction(() => !document.fullscreenElement);

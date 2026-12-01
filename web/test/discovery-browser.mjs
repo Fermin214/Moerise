@@ -1,4 +1,4 @@
-import { returningBrowser } from './browser-helpers.mjs';
+import { returningBrowser, syncFixture } from './browser-helpers.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
@@ -31,6 +31,7 @@ async function fixture(t, options = {}) {
   notes[0].attachments.push({ name: 'attachments/image', filename: 'photo.png', type: 'image/png', size: png.length,
     content_url: '/api/app/v1/notes/n0/attachments/image/content' });
   const state = { notes, requests: [], aborts: [], pending: [], signedIn: false, embedding: true, reviewId: 'day', random: 0 };
+  const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost'), path = url.pathname.replace('/api/app/v1', '');
     const raw = await readRequestText(req);
@@ -51,10 +52,8 @@ async function fixture(t, options = {}) {
     }
     if (!state.signedIn) return error('SESSION_UNAUTHORIZED', 401);
     if (path === '/session') return reply(identity);
-    if (path === '/tags') return reply({ tags: [] });
-    if (path === '/calendar') return reply({ month: url.searchParams.get('month'), days: [] });
+    if (path === '/sync/notes') return reply(sync(url.searchParams, notes));
     if (path === '/models') return state.modelError ? error(state.modelError) : reply({ embedding: { enabled: state.embedding } });
-    if (path === '/notes') return reply({ notes: notes.filter(note => note.state === 'NORMAL').slice(0, 20), next_page_token: '' });
     if (path === '/reviews/daily') {
       return state.reviewError ? error(state.reviewError) : reply({ id: state.reviewId, date: state.reviewDate || '2026-10-30',
         timezone: identity.timezone, items: state.emptyReview ? [] : notes.slice(0, 6).map((note, index) => index === 3 ?
@@ -74,8 +73,6 @@ async function fixture(t, options = {}) {
       return reply({ mode: start ? 'random' : 'continue', path: note ? [...visited, note.name] : visited,
         item: note ? { note } : null, exhausted: !note, warnings: [] });
     }
-    const picked = notes.find(note => path === `/notes/${note.name.slice(6)}`);
-    if (picked) return reply(picked);
     error('NOT_FOUND', 404);
   });
   const coreOrigin = await listen(core);
@@ -119,6 +116,8 @@ test('review keeps complete localized dates, long content, position controls and
   assert.equal(await note.evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
   await page.keyboard.press('ArrowRight');
   await note.filter({ hasText: '末尾文字 1' }).waitFor();
+  assert.equal(await page.locator('.review-stack > article').count(), 1);
+  assert.equal(await note.evaluate(node => getComputedStyle(node).opacity), '1');
   await page.waitForFunction(() => {
     const heading = document.querySelector('.discovery-heading').getBoundingClientRect();
     const body = document.querySelector('.discovery-note:not([hidden]) .reading-piece').getBoundingClientRect();
@@ -263,9 +262,10 @@ test('a removed or archived walk seed can be replaced without retrying the same 
   await card(page).filter({ hasText: '末尾文字 1' }).waitFor();
 });
 
-test('touch walk replays in both directions without consuming vertical drags, taps or selection', async t => {
+test('touch reading cancels short swipes and keeps one opaque card with reduced motion', async t => {
   const { page, login } = await fixture(t, { viewport: { width: 390, height: 780 }, hasTouch: true });
-  await login('/walk');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await login('/review');
   const reading = card(page), step = page.locator('.walk-step');
   function swipe(deltaX, deltaY, select = false, startX = 170, nativeScroll = false) {
     return reading.evaluate((node, { deltaX, deltaY, select, startX, nativeScroll }) => {
@@ -284,14 +284,26 @@ test('touch walk replays in both directions without consuming vertical drags, ta
       fire('touchstart', startX, 120);
       if (nativeScroll) fire('touchmove', startX, 128, false);
       const intercepted = fire('touchmove', startX + deltaX, 120 + deltaY, !nativeScroll);
+      if (node !== document.querySelector('.discovery-note') || getComputedStyle(node).transform !== 'none') {
+        throw new Error('Reading card moved before release');
+      }
       fire('touchend', startX + deltaX, 120 + deltaY);
       if (select) window.getSelection().removeAllRanges();
       return intercepted;
     }, { deltaX, deltaY, select, startX, nativeScroll });
   }
+  await reading.filter({ hasText: '末尾文字 0' }).waitFor();
+  assert.equal(await swipe(-26, 4), true);
+  assert.match(await reading.innerText(), /末尾文字 0/);
+  assert.equal(await swipe(-130, 4), true);
+  await reading.filter({ hasText: '末尾文字 1' }).waitFor();
+  assert.equal(await page.locator('.review-stack > article').count(), 1);
+  assert.equal(await reading.evaluate(node => getComputedStyle(node).opacity), '1');
+  await page.getByRole('button', { name: '从这条漫步' }).click();
   await step.filter({ hasText: '第 1 步' }).waitFor();
   assert.equal(await swipe(-130, 4), true);
   await step.filter({ hasText: '第 2 步' }).waitFor();
+  assert.equal(await swipe(26, 4), true);
   assert.equal(await swipe(5, 120), false);
   assert.equal(await swipe(0, 0), false);
   assert.equal(await swipe(130, 4, true), false);
