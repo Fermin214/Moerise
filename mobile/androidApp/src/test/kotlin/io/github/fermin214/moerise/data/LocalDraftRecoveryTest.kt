@@ -86,7 +86,7 @@ class LocalDraftRecoveryTest {
             val restored = withTimeout(10_000) { session.state.first { !it.loading } }
             assertNull(restored.profile)
             assertNull(restored.error)
-            assertNull(mobile.localScreen.value)
+            assertNull(session.state.value.captureAccount)
             assertTrue(mobile.timeline.state.value.notes.isEmpty())
             assertEquals(0, requests)
             assertNull(AndroidConnectionProfileStore(context).read())
@@ -211,7 +211,7 @@ class LocalDraftRecoveryTest {
                 withTimeout(10_000) { restart.state.first { !it.loading } }
                 assertNull(restart.state.value.profile)
                 assertEquals(0, requests)
-                assertNull(mobile.localScreen.value)
+                assertNull(mobile.session.state.value.captureAccount)
                 assertTrue(mobile.timeline.state.value.notes.isEmpty())
                 assertFalse(notes.hasPendingLogout(key))
                 assertNull(preferences.getString("selected-profile", null))
@@ -269,12 +269,12 @@ class LocalDraftRecoveryTest {
             withTimeout(10_000) { readStarted.await() }
             allow401.countDown()
             withTimeout(10_000) { cleanupStarted.await(); session.state.first { it.needsLogin } }
-            assertNull(mobile.localScreen.value)
+            assertNull(session.state.value.captureAccount)
             assertTrue(mobile.timeline.state.value.notes.isEmpty())
             session.login(origin, "owner", "test-password")
             assertFalse(profileSaved.isCompleted)
             allowReads.complete(Unit); allowCleanup.complete(Unit)
-            withTimeout(10_000) { mobile.localScreen.first { it == account } }
+            withTimeout(10_000) { mobile.timeline.state.first { it.notes == listOf(note) } }
             assertEquals(account, session.state.value.profile?.accountKey)
             assertFalse(session.state.value.needsLogin)
             assertEquals(listOf(note), mobile.timeline.state.value.notes)
@@ -635,7 +635,8 @@ class LocalDraftRecoveryTest {
             repository.persist(DraftEntity("other", other, "另一个账号", 1,
                 attachmentsJson = CoreJson.encodeToString(AttachmentEdits(listOf(otherFile)))))
             db.dao().putWrite(PendingWriteEntity("write", queued.id, key, "idempotency", "POST", "/notes", "{}", 1))
-            repository.putSnapshot(SnapshotEntity(key, "home", "{}", 1))
+            val confirmed = Note("instance", "memos/known", "本地笔记", "NORMAL", "hash")
+            repository.recordLocalNote(key, confirmed)
             repository.putCachedSnapshot(key, "settings", "{}")
             repository.putCachedSnapshot(other, "settings", "{}")
             cache.writeText("protected")
@@ -662,7 +663,7 @@ class LocalDraftRecoveryTest {
             assertNotNull(repository.readCachedSnapshot(other, "settings"))
             assertEquals("未提交草稿", db.dao().homeDraft(key)?.content)
             assertEquals("write", repository.queuedWrites(key).single().id)
-            assertNotNull(db.dao().snapshot(key, "home"))
+            assertEquals(confirmed, repository.localNote(key, confirmed.name))
             assertEquals("AQ==", files.encoded(file))
 
             withContext(dispatcher) {
@@ -690,7 +691,7 @@ class LocalDraftRecoveryTest {
             signedOut()
             assertTrue(db.dao().drafts(key).isEmpty())
             assertTrue(db.dao().accountWrites(key).isEmpty())
-            assertNull(db.dao().snapshot(key, "home"))
+            assertNull(repository.localNote(key, confirmed.name))
             assertEquals("LOCAL_REMOVE_FAILED", session.state.value.error)
             assertNull(secrets.read("selected-profile"))
             assertTrue(blocker.delete())

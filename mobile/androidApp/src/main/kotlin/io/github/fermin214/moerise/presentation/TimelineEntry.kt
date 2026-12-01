@@ -2,6 +2,7 @@ package io.github.fermin214.moerise.presentation
 
 import io.github.fermin214.moerise.data.CoreJson
 import io.github.fermin214.moerise.data.DraftEntity
+import io.github.fermin214.moerise.data.compareNoteOrder
 import io.github.fermin214.moerise.domain.Note
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -55,17 +56,18 @@ fun timelineEntries(notes: List<Note>, local: List<DraftEntity>, displayKeys: Ma
     val replaced = local.mapNotNull { it.targetName }.toSet()
     val entries = local.map { TimelineEntry.Local(it, displayKeys[it.targetName] ?: it.targetName ?: "queued:${it.id}") } +
         notes.filter { it.name !in replaced }.map { TimelineEntry.Remote(it, displayKeys[it.name] ?: it.name) }
-    fun instant(value: String?): Long? = value?.let {
-        runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull()
-    }
-    fun time(entry: TimelineEntry): Long = when (entry) {
-        is TimelineEntry.Remote -> instant(entry.note.createTime)
+    fun order(entry: TimelineEntry): Pair<String, String> = when (entry) {
+        is TimelineEntry.Remote -> entry.note.createTime to entry.note.name
         is TimelineEntry.Local -> {
             val baseline = entry.draft.baselineJson?.let {
                 runCatching { CoreJson.decodeFromString<Note>(it) }.getOrNull()
             }
-            instant(baseline?.createTime) ?: entry.draft.createdAt.takeIf { it > 0 }
+            val time = baseline?.createTime?.takeIf { it.isNotBlank() } ?: entry.draft.createdAt.takeIf { it > 0 }
+                ?.let { Instant.fromEpochMilliseconds(it).toString() }.orEmpty()
+            time to (entry.draft.targetName ?: entry.key)
         }
-    } ?: Long.MIN_VALUE
-    return entries.distinctBy { it.key }.sortedWith(compareByDescending<TimelineEntry> { time(it) }.thenBy { it.key })
+    }
+    return entries.distinctBy { it.key }.map { it to order(it) }.sortedWith { left, right ->
+        compareNoteOrder(left.second.first, left.second.second, right.second.first, right.second.second)
+    }.map { it.first }
 }

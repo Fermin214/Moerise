@@ -63,7 +63,7 @@ class QueueSyncTest {
             assertEquals(listOf("离线一", "离线二"), requests)
             assertEquals("还没写完", reopened.state.value.draft?.content)
             assertTrue(repo.queuedNotes(account).isEmpty())
-            assertEquals(2, repo.snapshot(account)?.notes?.size)
+            assertEquals(2, repo.localNotesPage(account, "NORMAL", 20, 0).first.size)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close()

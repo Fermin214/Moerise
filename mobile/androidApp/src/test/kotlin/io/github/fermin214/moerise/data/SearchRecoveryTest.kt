@@ -4,52 +4,168 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import io.github.fermin214.moerise.domain.Note
+import io.github.fermin214.moerise.presentation.NoteDetailController
 import io.github.fermin214.moerise.presentation.SearchController
+import io.github.fermin214.moerise.presentation.SearchPage
 import io.github.fermin214.moerise.presentation.SearchQuery
+import io.github.fermin214.moerise.presentation.SearchSemantic
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
 class SearchRecoveryTest {
     @Test
+    fun rankedSearchRemovesDeletedReplicaHitsAndRetainsCoreOnlyHits() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-search-delete-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val deleted = Note("one", "memos/deleted", "待删除", "NORMAL", "before", revision = 1)
+        val coreOnly = deleted.copy(name = "memos/core-only", content = "尚未同步")
+        val removed = AtomicBoolean()
+        val refreshing = Channel<Unit>(Channel.CONFLATED)
+        val release = Channel<Unit>(Channel.CONFLATED)
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                "/search" -> {
+                    val mode = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString())
+                        .jsonObject.getValue("mode").jsonPrimitive.content
+                    val notes = if (removed.get()) {
+                        refreshing.send(Unit)
+                        release.receive()
+                        listOf(coreOnly)
+                    } else listOf(deleted, coreOnly)
+                    respond(CoreJson.encodeToString(SearchPage(notes, "cursor", mode, SearchSemantic(used = true))))
+                }
+                "/notes/deleted" -> {
+                    assertEquals(HttpMethod.Delete, request.method)
+                    removed.set(true)
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
+            val search = SearchController({ core }, { key }, scope, repository = { repo })
+            val projected = Channel<Unit>(Channel.CONFLATED)
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                repo.projection.drop(1).collect {
+                    search.projectionChanged(key, refreshRanked = true)
+                    projected.send(Unit)
+                }
+            }
+            for (mode in listOf("semantic", "hybrid")) {
+                removed.set(false)
+                search.change(SearchQuery(text = "相关内容", mode = mode))
+                search.search()
+                assertEquals(listOf(deleted, coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
+                repo.recordLocalNote(key, deleted)
+                withTimeout(10_000) { projected.receive() }
+                assertEquals(listOf(deleted, coreOnly), search.state.value.notes)
+                val detail = NoteDetailController({ repo }, { key }, { core }, scope)
+                detail.delete(deleted)
+                withTimeout(10_000) { detail.state.first { !it.busy } }
+                assertNull(repo.localNote(key, deleted.name))
+                withTimeout(10_000) { projected.receive() }
+                withTimeout(10_000) { refreshing.receive() }
+                assertEquals(listOf(coreOnly), search.state.value.notes)
+                release.send(Unit)
+                assertEquals(listOf(coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
+            }
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rankedSearchKeepsCoreHitsAndUsesOnlyNewerLocalNotes() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-search-replica-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val coreOnly = Note("one", "memos/core-only", "新笔记", "NORMAL", "new",
+            tags = listOf("新标签"), revision = 1)
+        val coreNewer = coreOnly.copy(name = "memos/core-newer", content = "刚更新", revision = 2)
+        val localNewerHit = coreOnly.copy(name = "memos/local-newer")
+        val localNewer = localNewerHit.copy(content = "本地刚确认", sourceHash = "edited", revision = 2)
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/session")) {
+                respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+            } else {
+                val parameters = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                val mode = parameters.getValue("mode").jsonPrimitive.content
+                respond(CoreJson.encodeToString(SearchPage(listOf(coreOnly, coreNewer, localNewerHit),
+                    "next-$mode", mode, SearchSemantic(used = true))))
+            }
+        })
+        try {
+            db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
+            repo.recordLocalNote(key, coreNewer.copy(content = "旧正文", sourceHash = "old", tags = listOf("旧标签"), revision = 1))
+            repo.recordLocalNote(key, localNewer)
+            val search = SearchController({ core }, { key }, scope, repository = { repo })
+            for (mode in listOf("semantic", "hybrid")) {
+                search.change(SearchQuery(text = "相关内容", mode = mode, tags = setOf("新标签")))
+                search.search()
+                val loaded = withTimeout(10_000) { search.state.first { !it.loading } }
+                assertNull(loaded.error)
+                assertEquals(listOf(coreOnly, coreNewer, localNewer), loaded.notes)
+                assertEquals("next-$mode", loaded.next)
+            }
+            assertNull(repo.localNote(key, coreOnly.name))
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun changedQueryDoesNotReuseCursorAndExpiredCursorKeepsResultsForRefresh() = runBlocking<Unit> {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val key = "https://notes.example\u0000one\u0000users/owner"
-        val requests = CopyOnWriteArrayList<Parameters>()
+        val requests = CopyOnWriteArrayList<JsonObject>()
         val oldArrived = CompletableDeferred<Unit>()
         val releaseOld = CompletableDeferred<Unit>()
         val oldEnded = CompletableDeferred<Unit>()
         val engine = MockEngine { request ->
             when (request.url.encodedPath.substringAfter("/api/app/v1")) {
                 "/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}""")
-                "/tags" -> {
-                    assertEquals("ARCHIVED", request.url.parameters["state"])
-                    respond("""{"tags":[{"tag":"C++","count":1}]}""")
-                }
-                "/calendar" -> {
-                    assertEquals("NORMAL", request.url.parameters["state"])
-                    respond("""{"month":"2026-11","days":[{"date":"2026-11-14","count":2}]}""")
-                }
-                "/notes" -> {
-                    assertEquals(HttpMethod.Get, request.method)
-                    val parameters = request.url.parameters
+                "/search" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    val parameters = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
                     requests += parameters
-                    val query = parameters["query"]
+                    val query = parameters.getValue("query").jsonPrimitive.content
                     if (query == "old") {
                         oldArrived.complete(Unit)
                         withContext(NonCancellable) { releaseOld.await() }
                         oldEnded.complete(Unit)
                     }
-                    if (parameters["page_token"] == "cursor") {
+                    if (parameters["page_token"]?.jsonPrimitive?.content == "cursor") {
                         respond("""{"error":{"code":"INVALID_PAGE_TOKEN"}}""", HttpStatusCode.UnprocessableEntity)
-                    } else respond("""{"notes":[{"instance_id":"one","name":"memos/$query","content":"$query","state":"NORMAL","source_hash":"hash"}],"next_page_token":"cursor"}""")
+                    } else respond("""{"mode":"hybrid","semantic":{"used":true},"notes":[{"instance_id":"one","name":"memos/$query","content":"$query","state":"NORMAL","source_hash":"hash"}],"next_page_token":"cursor"}""")
                 }
                 else -> error("Unexpected request: ${request.url.encodedPath}")
             }
@@ -57,9 +173,12 @@ class SearchRecoveryTest {
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             val controller = SearchController({ core }, { key }, scope)
-            withContext(dispatcher) { controller.change(SearchQuery(text = "old")); controller.search() }
+            withContext(dispatcher) { controller.change(SearchQuery(text = "old", mode = "hybrid")); controller.search() }
             withTimeout(10_000) { oldArrived.await() }
-            withContext(dispatcher) { controller.change(SearchQuery(text = "new", tags = setOf("C++"), date = "2026-11-14")); controller.search() }
+            withContext(dispatcher) {
+                controller.change(SearchQuery(text = "new", mode = "hybrid", tags = setOf("C++"), date = "2026-11-14"))
+                controller.search()
+            }
             withTimeout(10_000) { controller.state.first { !it.loading && it.notes.firstOrNull()?.name == "memos/new" } }
             releaseOld.complete(Unit)
             withTimeout(10_000) { oldEnded.await() }
@@ -70,13 +189,9 @@ class SearchRecoveryTest {
             assertEquals("memos/new", controller.state.value.notes.single().name)
             withContext(dispatcher) { controller.search() }
             withTimeout(10_000) { controller.state.first { !it.loading && it.error == null } }
-            assertEquals("", requests.last()["page_token"].orEmpty())
-            assertEquals(listOf("C++"), requests.last().getAll("tag"))
-            assertEquals("2026-11-14", requests.last()["date"])
-            withContext(dispatcher) { controller.change(controller.state.value.query.copy(state = "ARCHIVED")); controller.filters("2026-11") }
-            withTimeout(10_000) { controller.state.first { !it.filtersLoading && it.calendar != null } }
-            assertEquals("C++", controller.state.value.tags.single().tag)
-            assertEquals(2, controller.state.value.calendar?.days?.single()?.count)
+            assertEquals("", requests.last().getValue("page_token").jsonPrimitive.content)
+            assertEquals(listOf("C++"), requests.last().getValue("tags").jsonArray.map { it.jsonPrimitive.content })
+            assertEquals("2026-11-14", requests.last().getValue("date").jsonPrimitive.content)
         } finally {
             releaseOld.complete(Unit)
             scope.cancel(); core.close(); dispatcher.close()

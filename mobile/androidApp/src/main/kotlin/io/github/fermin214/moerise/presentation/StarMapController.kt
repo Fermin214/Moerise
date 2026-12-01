@@ -50,9 +50,7 @@ class StarMapController(
         val active = core() ?: return
         if (visible || state.value.snapshot != null) return
         val started = epochMillis()
-        val cached = repository().readCachedSnapshot(owner, "map") ?: repository().readSnapshot(owner, "map")?.let {
-            CachedSnapshotEntity(owner, "map", it.body, it.fetchedAt)
-        }
+        val cached = repository().readCachedSnapshot(owner, "map")
         val body = cached?.body ?: active.boundedMap() ?: return
         val snapshot = withContext(Dispatchers.Default) { CoreJson.decodeFromString<StarMap>(body).validate() }
         if (!visible && snapshot.readable && owner == account() && active === core()) {
@@ -149,7 +147,7 @@ class StarMapController(
                 previous?.join(); postJob?.join()
                 if (key != account) {
                     if (state.value.snapshot == null) {
-                        val cachedBody = repository().readCachedSnapshot(account, "map")?.body ?: repository().readSnapshot(account, "map")?.body
+                        val cachedBody = repository().readCachedSnapshot(account, "map")?.body
                         cachedBody?.let { body ->
                             val snapshot = withContext(Dispatchers.Default) { CoreJson.decodeFromString<StarMap>(body).validate() }
                             if (current(stamp, account, active) && snapshot.readable) {
@@ -185,7 +183,6 @@ class StarMapController(
                 val point = map.points.firstOrNull { it.name == selected }
                 val oldPoint = previousMap?.points?.firstOrNull { it.name == selected }
                 val excerptCleared = oldPoint != null && oldPoint.excerpt.isNotBlank() && (point == null || point.excerpt.isBlank())
-                val readerInvalidated = point?.sourceHash != oldPoint?.sourceHash || excerptCleared
                 val previousPoints = previousMap?.points?.associateBy { it.name }.orEmpty()
                 val pointChanges = previousMap == null || map.points.size != previousMap.points.size ||
                     map.points.any { item ->
@@ -209,7 +206,7 @@ class StarMapController(
                     unavailableReason = map.unavailableReason, loading = false, compatible = true,
                     view = if (map.readable && frameChanged) null else it.view,
                     selected = if (map.readable && (point == null || excerptCleared) || map.status == "disabled") null else it.selected,
-                    reader = if (map.readable && readerInvalidated || map.status == "disabled") null else it.reader,
+                    reader = if (map.readable && (point == null || excerptCleared) || map.status == "disabled") null else it.reader,
                     excerpts = if (snapshot?.layoutVersion != previousMap?.layoutVersion) {
                         emptyMap()
                     } else if (pointChanges) {
@@ -307,14 +304,16 @@ class StarMapController(
         val stamp = epoch
         val ticket = ++readerGeneration
         readerJob?.cancel()
-        mutable.update { it.copy(selected = name, reader = null, reading = true, readerError = null) }
         readerJob = scope.launch {
             try {
-                val local = repository().localNote(account, name)?.takeIf {
-                    it.state == "NORMAL" && it.sourceHash == point.sourceHash
+                val local = repository().localNote(account, name)
+                if (ticket != readerGeneration || !current(stamp, account, active)) return@launch
+                if (local != null) {
+                    mutable.update { it.copy(selected = name, reader = local.takeIf { it.state == "NORMAL" },
+                        reading = false, readerError = if (local.state == "NORMAL") null else "NOTE_NOT_FOUND") }
+                    return@launch
                 }
-                if (local != null && ticket == readerGeneration && current(stamp, account, active))
-                    mutable.update { it.copy(reader = local, reading = false) }
+                mutable.update { it.copy(selected = name, reader = null, reading = true, readerError = null) }
                 if (!online() || active == null) {
                     if (ticket == readerGeneration && current(stamp, account, active))
                         mutable.update { it.copy(reading = false, readerError = if (it.reader == null) "NOTE_NOT_FOUND" else null) }
@@ -328,8 +327,20 @@ class StarMapController(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (ticket == readerGeneration && current(stamp, account, active))
-                    mutable.update { it.copy(reading = false, readerError = if (it.reader == null) errorCode(error) else null) }
+                    mutable.update { it.copy(selected = name, reader = null, reading = false, readerError = errorCode(error)) }
             }
+        }
+    }
+    internal suspend fun projectionChanged(key: String) {
+        val name = state.value.selected ?: return
+        val ticket = readerGeneration
+        val repo = repository()
+        val local = repo.localNote(key, name)
+        if (ticket != readerGeneration || key != account() || !visible || local == null && !repo.isNotesSynced(key)) return
+        if (ticket == readerGeneration && key == account() && visible) {
+            val note = local?.takeIf { it.state == "NORMAL" }
+            readerJob?.cancel()
+            mutable.update { it.copy(reader = note, reading = false, readerError = if (note == null) "NOTE_NOT_FOUND" else null) }
         }
     }
     fun cancelExcerpts() { desired = emptyList() }

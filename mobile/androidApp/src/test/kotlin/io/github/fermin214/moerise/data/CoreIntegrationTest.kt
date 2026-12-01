@@ -126,7 +126,7 @@ class CoreIntegrationTest {
                 coroutineScope {
                     var deletionConfirmed = false
                     val repository = NoteRepository(db)
-                    repository.cache(accountKey, NotePage(listOf(live)))
+                    repository.recordLocalNote(accountKey, live)
                     val actions = NoteDetailController({ repository }, { accountKey }, { reopened }, this) { _, _, updated ->
                         assertNull(updated)
                         deletionConfirmed = true
@@ -135,7 +135,7 @@ class CoreIntegrationTest {
                     val deleted = withTimeout(30_000) { actions.state.first { !it.busy } }
                     assertNull(deleted.error, "删除动作失败：$deleted")
                     assertTrue(deletionConfirmed, "删除动作未通知列表刷新")
-                    assertTrue(repository.snapshot(accountKey)?.notes?.isEmpty() == true)
+                    assertNull(repository.localNote(accountKey, live.name))
                     assertNull(repository.action(accountKey, live.name))
                     assertEquals(404, assertFailsWith<CoreException> {
                         reopened.api(HttpMethod.Get, "/notes/$id")

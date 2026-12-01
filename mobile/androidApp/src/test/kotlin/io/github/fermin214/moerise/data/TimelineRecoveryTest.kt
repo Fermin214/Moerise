@@ -6,7 +6,6 @@ import org.robolectric.annotation.Config
 
 import io.github.fermin214.moerise.domain.*
 import io.github.fermin214.moerise.presentation.TimelineController
-import io.github.fermin214.moerise.presentation.firstLocalTimelinePage
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.nio.file.Files
@@ -28,10 +27,13 @@ class TimelineRecoveryTest {
         val first = Note("one", "memos/a", "A", "NORMAL", "hash-a")
         val latest = first.copy(content = "B", sourceHash = "hash-b")
         var canRead = true
-        var reads = 0
+        var updateDuringRead = true
         val timeline = TimelineController({ repo }, { null }, scope, visible = { canRead }, localPage = { repository, owner, state, size ->
             val page = repository.localNotesPage(owner, state, size, 0)
-            if (++reads == 1) repository.recordLocalNote(owner, latest)
+            if (updateDuringRead) {
+                updateDuringRead = false
+                repository.recordLocalNote(owner, latest)
+            }
             page
         })
         try {
@@ -40,17 +42,12 @@ class TimelineRecoveryTest {
             timeline.reset(account)
             timeline.refreshProjection()
             assertEquals(listOf(latest), timeline.state.value.notes)
-            assertEquals(2, reads)
-            timeline.refreshProjection()
-            assertEquals(2, reads)
 
             canRead = false
             timeline.reset(null)
             timeline.refreshProjection()
-            timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
             timeline.more()
             assertTrue(timeline.state.value.notes.isEmpty())
-            assertEquals(2, reads)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             db.close()
@@ -59,35 +56,22 @@ class TimelineRecoveryTest {
     }
 
     @Test
-    fun firstLocalPageDistinguishesUnknownFromEmptyAndPagesThroughLegacyCacheOffline() = runBlocking<Unit> {
+    fun firstLocalPageDistinguishesUnknownFromAnEmptySyncedReplica() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-timeline-startup-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val account = "https://notes.example\u0000one\u0000users/owner"
         val timeline = TimelineController({ repo }, { null }, scope)
-        fun notes(count: Int) = List(count) { index -> Note("one", "memos/n$index", "$index", "NORMAL", "hash-$index") }
         try {
             timeline.reset(account)
-            timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
+            timeline.refreshProjection()
             assertFalse(timeline.state.value.fresh)
             assertTrue(timeline.state.value.notes.isEmpty())
 
-            val cached = notes(45)
-            repo.cache(account, NotePage(cached, "server-only-token"))
-            timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
-            assertEquals(cached.take(20), timeline.state.value.notes)
-            assertTrue(timeline.state.value.canPageOffline)
-            timeline.more()
-            assertEquals(cached.take(40), timeline.state.value.notes)
-            timeline.more()
-            assertEquals(cached, timeline.state.value.notes)
-            assertFalse(timeline.state.value.canPageOffline)
-            assertTrue(timeline.state.value.nextPageToken.isEmpty())
-
             timeline.reset(account)
             db.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
-            timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
+            timeline.refreshProjection()
             assertTrue(timeline.state.value.fresh)
             assertTrue(timeline.state.value.notes.isEmpty())
         } finally {
@@ -97,7 +81,7 @@ class TimelineRecoveryTest {
     }
 
     @Test
-    fun aSingleNoteWriteThatEmptiesTheLegacySnapshotDoesNotConfirmAnEmptyTimelineOnColdStart() = runBlocking<Unit> {
+    fun archiveAndDeleteAcksSurviveRestartBeforeTheFirstSync() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-timeline-write-startup-").toFile()
         val path = folder.resolve("data.sqlite3").absolutePath
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
@@ -112,21 +96,20 @@ class TimelineRecoveryTest {
             for (archive in listOf(true, false)) {
                 withRepository { repo ->
                     repo.recordLocalNote(account, note)
-                    repo.cache(account, NotePage(listOf(note), "more-on-server"))
                     if (archive) {
                         val action = repo.prepareStateAction(account, note, "ARCHIVED")
                         repo.settleStateAction(action, note.copy(state = "ARCHIVED", sourceHash = "archived"))
                     } else {
-                        val action = repo.prepareDeletion(account, note.name, "{}")
+                        val action = repo.prepareDeletion(account, note)
                         repo.finishAction(action, null, note.name)
                     }
                 }
                 withRepository { repo ->
-                    assertEquals(NotePage(emptyList()), repo.snapshot(account))
+                    assertEquals(if (archive) "ARCHIVED" else null, repo.localNote(account, note.name)?.state)
                     assertFalse(repo.isNotesSynced(account))
                     val timeline = TimelineController({ repo }, { null }, scope)
                     timeline.reset(account)
-                    timeline.acceptStartup(account, repo.firstLocalTimelinePage(account))
+                    timeline.refreshProjection()
                     assertTrue(timeline.state.value.notes.isEmpty())
                     assertFalse(timeline.state.value.fresh)
                 }
@@ -151,7 +134,7 @@ class TimelineRecoveryTest {
             if (request.url.encodedPath.endsWith("/session")) respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}""")
             else {
                 release?.await()
-                respond(CoreJson.encodeToString(NotePage(listOf(note))))
+                respond(CoreJson.encodeToString(SyncNotesResponse("full", listOf(note), nextCursor = "cursor", syncGeneration = "generation")))
             }
         }
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)

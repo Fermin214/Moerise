@@ -112,12 +112,11 @@ internal fun LogoutDialog(
 ) {
     var clearLocal by remember(state.account) { mutableStateOf(false) }
     val counts = state.counts
-    AlertDialog(
-        onDismissRequest = onDismiss, modifier = Modifier.platformTestTags(),
-        title = { Text(if (counts == null) strings.text("退出登录？", "Sign out?")
-            else strings.text("确认清除本地数据并退出？", "Delete local data and sign out?"), Modifier.testTag("logout_title")) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    PaperPrompt(
+        title = if (counts == null) strings.text("退出登录？", "Sign out?")
+            else strings.text("确认清除本地数据并退出？", "Delete local data and sign out?"),
+        onDismiss = { if (!busy) onDismiss() }, titleModifier = Modifier.testTag("logout_title"),
+        body = {
                 if (counts == null) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("logout_clear_local")
                         .toggleable(clearLocal, enabled = !busy, role = Role.Checkbox) { clearLocal = it },
@@ -139,21 +138,15 @@ internal fun LogoutDialog(
                     Text(if (it == "LOCAL_REMOVE_FAILED") editorError(it, strings)
                         else strings.text("退出登录失败，请重试。", "Could not sign out. Try again."), color = MaterialTheme.colorScheme.error)
                 }
-            }
         },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(clearLocal || counts != null) }, enabled = !busy,
-                modifier = Modifier.testTag("logout_confirm"), colors = ButtonDefaults.textButtonColors(
-                    contentColor = if (clearLocal || counts != null) MoeriseColors.Danger else MaterialTheme.colorScheme.primary)) {
-                Text(when {
+        actions = {
+            PaperPromptAction(strings.text("取消", "Cancel"), onDismiss, enabled = !busy)
+            PaperPromptAction(when {
                     counts != null -> strings.text("清除并退出", "Delete and sign out")
                     clearLocal -> strings.text("确认清除并退出", "Confirm deletion and sign out")
                     else -> strings.text("退出登录", "Sign out")
-                })
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text(strings.text("取消", "Cancel")) }
+                }, { onConfirm(clearLocal || counts != null) }, Modifier.testTag("logout_confirm"),
+                enabled = !busy, primary = true, danger = clearLocal || counts != null)
         },
     )
 }

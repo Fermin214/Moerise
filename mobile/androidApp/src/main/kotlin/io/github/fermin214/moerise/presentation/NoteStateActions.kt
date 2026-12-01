@@ -32,9 +32,10 @@ internal class NoteStateActions(
     private val account: () -> String?,
     private val core: () -> CoreClient?,
     private val scope: CoroutineScope,
-    private val onChanged: (String, Note?, Note?) -> Unit,
+    private val onChanged: (String, Note?, Note?) -> Unit = { _, _, _ -> },
     private val onNotice: (String, (() -> Unit)?) -> Unit,
     private val onRefresh: () -> Unit,
+    private val awaitReplica: suspend (String) -> Unit = {},
 ) {
     private val boundary = Mutex()
     private val jobs = mutableMapOf<String, Job>()
@@ -64,14 +65,15 @@ internal class NoteStateActions(
         boundary.withLock { }
     }
 
-    suspend fun recover(key: String) {
-        boundary.withLock {
-            if (key != account()) return
-            for (action in repository().stateActions(key)) {
-                if (key != account()) return
-                if (action.name in jobs) continue
-                show(action, unknown = core() == null || action.write.status != "prepared")
-                if (core() != null) launchAction(action.name) { send(action) }
+    suspend fun recover(key: String, sendPending: Boolean = true): List<Job> {
+        val actions = repository().stateActions(key)
+        return boundary.withLock {
+            if (key != account()) return@withLock emptyList()
+            actions.mapNotNull { action ->
+                if (action.name in jobs) return@mapNotNull null
+                val pending = core() == null || action.write.status != "prepared"
+                show(action, unknown = pending)
+                if (sendPending && core() != null) launchAction(action.name) { send(action) } else null
             }
         }
     }
@@ -136,14 +138,15 @@ internal class NoteStateActions(
         }
     }
 
-    private fun launchAction(name: String, block: suspend () -> Unit) {
-        if (jobs.containsKey(name)) return
+    private fun launchAction(name: String, block: suspend () -> Unit): Job? {
+        if (jobs.containsKey(name)) return null
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try { block() }
             finally { if (jobs[name] === coroutineContext[Job]) jobs.remove(name) }
         }
         jobs[name] = job
         job.start()
+        return job
     }
 
     private fun show(action: StateAction, unknown: Boolean = false, hit: SearchHit? = null) {
@@ -180,10 +183,15 @@ internal class NoteStateActions(
                         onChanged(action.name, previous, remote)
                         if (remainder == null) {
                             if (undo != null && remote.state == "ARCHIVED") undo.receipt = remote
-                            mutable.update { it - action.name }
                         } else show(remainder)
                     }
                     remainder
+                }
+                if (next == null && key == account()) {
+                    awaitReplica(key)
+                    if (key == account()) mutable.update { progress ->
+                        if (progress[action.name]?.action?.write?.id == write.id) progress - action.name else progress
+                    }
                 }
             } catch (error: Exception) {
                 val cancelled = error is CancellationException && !currentCoroutineContext().isActive

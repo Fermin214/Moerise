@@ -48,9 +48,7 @@ fun WelcomeDialog(controller: PrivacyController, strings: Strings) {
         }
         return
     }
-    AlertDialog(onDismissRequest = { controller.choose(false) }, modifier = Modifier.platformTestTags(),
-        title = { Text(strings.text("欢迎使用 Moerise", "Welcome to Moerise")) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    PaperPrompt(strings.text("欢迎使用 Moerise", "Welcome to Moerise"), { controller.choose(false) }, body = {
             Text(strings.text("Moerise 还在持续完善中，欢迎反馈问题和建议。", "Moerise is still improving. Your feedback and suggestions are welcome."))
             ShareChoice(checked && state.allowed != false && !state.choiceSaveFailed, state.allowed != false, strings,
                 enabled = !state.choiceSaveFailed) { checked = it }
@@ -59,7 +57,7 @@ fun WelcomeDialog(controller: PrivacyController, strings: Strings) {
                 Feedback(strings)
                 TextButton({ details = true }) { Text(strings.text("查看统计说明", "About statistics")) }
             }
-        } }, confirmButton = {
+        }, actions = {
             WebAction(strings.text("进入 Moerise", "Enter Moerise"), { controller.choose(checked) },
                 enabled = !state.choiceSaveFailed, modifier = Modifier.testTag("welcome_enter"))
         })
@@ -97,13 +95,14 @@ fun PrivacySettings(controller: PrivacyController, strings: Strings) {
             Text(strings.text("复制诊断摘要", "Copy diagnostic summary"))
         }
     }
-    if (preview) AlertDialog(onDismissRequest = { preview = false },
-        title = { Text(strings.text("诊断摘要", "Diagnostic summary")) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+    if (preview) PaperPrompt(strings.text("诊断摘要", "Diagnostic summary"), { preview = false }, body = {
             Text(strings.text("公开 GitHub Issue 的内容会被其他人看到。请检查并删减后再复制。", "Other people can see public GitHub Issues. Review and edit this text before copying it."))
-            OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth(), minLines = 3)
-        } }, dismissButton = { TextButton({ preview = false }) { Text(strings.text("取消", "Cancel")) } },
-        confirmButton = { TextButton({ copy(text); preview = false }) { Text(strings.text("复制", "Copy")) } })
+            PaperTextField(text, { text = it }, strings.text("诊断摘要", "Diagnostic summary"), "diagnostic_summary_content",
+                enabled = true, minLines = 3, showLabel = false)
+        }) {
+        PaperPromptAction(strings.text("取消", "Cancel"), { preview = false })
+        PaperPromptAction(strings.text("复制", "Copy"), { copy(text); preview = false }, primary = true)
+    }
 }
 
 @Composable

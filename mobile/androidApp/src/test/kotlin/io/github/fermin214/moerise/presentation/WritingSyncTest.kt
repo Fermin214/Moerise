@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -42,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -204,11 +206,10 @@ class WritingSyncTest {
     }
 
     @Test
-    fun syncTelemetryOmitsEmptyAndLegacyHeartbeatsAndKeepsMaterialResults() {
+    fun syncTelemetryOmitsEmptyHeartbeatsAndKeepsMaterialResults() {
         val fallback = SyncTrigger.PERIODIC_FALLBACK
         val empty = DrainResult(drained = true, committedCount = 0, hadNewConflict = false)
         assertNull(syncTelemetryResult(fallback, empty, SyncNotesOutcome.NO_CHANGES, true))
-        assertNull(syncTelemetryResult(fallback, empty, SyncNotesOutcome.UNSUPPORTED_LEGACY, true))
         assertEquals("success", syncTelemetryResult(SyncTrigger.MANUAL, empty, SyncNotesOutcome.NO_CHANGES, true))
         assertEquals("success", syncTelemetryResult(fallback, empty, SyncNotesOutcome.UPDATED, true))
         assertEquals("success", syncTelemetryResult(fallback, empty.copy(committedCount = 1), SyncNotesOutcome.NO_CHANGES, true))
@@ -355,12 +356,15 @@ class WritingSyncTest {
                     patches.incrementAndGet()
                     MockResponse().setBody(CoreJson.encodeToString(updated))
                 }
+                request.requestUrl?.encodedPath == "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(
+                    SyncNotesResponse("delta", nextCursor = "cursor", syncGeneration = "generation")))
                 else -> MockResponse().setResponseCode(404)
             }
         }
         server.start()
         val serverOrigin = server.url("/").toString().removeSuffix("/")
         val key = "$serverOrigin\u0000instance\u0000users/owner"
+        db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
         val draft = repo.restore(key).draft.copy(content = original.content, revision = 1)
         repo.persist(draft)
         repo.prepare(draft)
@@ -376,6 +380,7 @@ class WritingSyncTest {
             }
             assertEquals(composer, withTimeout(10_000) { opened.await() })
             assertTrue(mobile.noteEditors.value.isEmpty())
+            assertTrue(mobile.editor.flushForLifecycle())
             assertEquals("""{"kind":"new","draft_id":"${draft.id}"}""", repo.feature(key, ACTIVE_NOTE_EDITOR))
             val delivery = scope.async { mobile.sync.synchronizeOnce() }
             withTimeout(10_000) { postStarted.await() }
@@ -405,52 +410,47 @@ class WritingSyncTest {
     }
 
     @Test
-    fun savingInlineInvalidatesAnOlderSearchAndRemovesAnUnmatchedNoteOnConfirmation() =
+    fun savingInlineRefreshesTheLocalFilterAndRemovesAnUnmatchedNoteOnConfirmation() =
         checkInlineSearchHandoff(background = false)
 
     @Test
     fun backgroundConfirmationRefreshesTheOriginalFilterAndRestoresPaginationOnResume() =
         checkInlineSearchHandoff(background = true)
 
-    private fun checkInlineSearchHandoff(background: Boolean) = runBlocking<Unit> {
+    @Test
+    fun confirmingAnEditOnTheSecondSearchPageKeepsTheLoadedRangeAndCardKey() =
+        checkInlineSearchHandoff(background = false, removeMatch = false)
+
+    private fun checkInlineSearchHandoff(background: Boolean, removeMatch: Boolean = true) = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-search-handoff-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val server = MockWebServer()
-        val oldSearchStarted = CompletableDeferred<Unit>()
-        val releaseOldSearch = CountDownLatch(1)
-        val refreshed = CompletableDeferred<Unit>()
-        val searches = AtomicInteger()
-        val original = Note("instance", "memos/one", "Original #writing", "NORMAL", "hash", tags = listOf("writing"))
-        val updated = original.copy(content = "New text", sourceHash = "edited", tags = emptyList())
-        val firstMatch = original.copy(name = "memos/first-match", content = "New match #writing")
-        val laterMatch = original.copy(name = "memos/later-match", content = "Later match #writing")
+        val original = Note("instance", "memos/one", "Original #writing", "NORMAL", "hash",
+            if (removeMatch) "2026-01-01T12:00:59Z" else "2026-01-01T12:00:00Z", tags = listOf("writing"))
+        val updated = original.copy(content = if (removeMatch) "New text" else "New text #writing",
+            sourceHash = "edited", tags = if (removeMatch) emptyList() else original.tags)
+        val matching = (if (removeMatch) 21 downTo 1 else 20 downTo 1).map { index ->
+            original.copy(name = "memos/match-$index", content = "Match $index #writing",
+                createTime = "2026-01-01T12:00:${index.toString().padStart(2, '0')}Z")
+        }
+        val initial = if (removeMatch) listOf(original) + matching else matching + original
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
                 request.path == "/api/app/v1/session" -> MockResponse().setBody(identity)
                 request.path == "/api/app/v1/notes/one" && request.method == "PATCH" ->
                     MockResponse().setBody(CoreJson.encodeToString(updated))
-                request.requestUrl?.encodedPath == "/api/app/v1/notes" && request.requestUrl?.queryParameter("tag") == "writing" -> {
-                    val token = request.requestUrl?.queryParameter("page_token")
-                    val attempt = searches.incrementAndGet()
-                    if (attempt == 2) {
-                        oldSearchStarted.complete(Unit)
-                        check(releaseOldSearch.await(10, TimeUnit.SECONDS))
-                    }
-                    if (attempt > 2) refreshed.complete(Unit)
-                    val results = when {
-                        token == "fresh-page" -> NotePage(listOf(laterMatch))
-                        attempt > 2 -> NotePage(listOf(firstMatch), "fresh-page")
-                        else -> NotePage(listOf(original), "old-page")
-                    }
-                    MockResponse().setBody(CoreJson.encodeToString(results))
-                }
+                request.requestUrl?.encodedPath == "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(
+                    SyncNotesResponse("delta", nextCursor = "after", syncGeneration = "generation")))
                 else -> MockResponse().setResponseCode(404)
             }
         }
         server.start()
         val serverOrigin = server.url("/").toString().removeSuffix("/")
+        val key = "$serverOrigin\u0000instance\u0000users/owner"
+        db.dao().putSyncState(SyncStateEntity(key, "before", "generation", true, 1))
+        for (note in initial) repo.recordLocalNote(key, note)
         val session = SessionController(selectedSecrets(serverOrigin), true, scope)
         val mobile = MobileController(session, { repo }, scope, initialForeground = false)
         try {
@@ -461,9 +461,11 @@ class WritingSyncTest {
             mobile.sync.foreground(false)
             mobile.search.change(SearchQuery(tags = setOf("writing")))
             mobile.search.search()
-            withTimeout(10_000) { mobile.search.state.first { it.notes == listOf(original) && it.next == "old-page" } }
-            mobile.search.search()
-            withTimeout(10_000) { oldSearchStarted.await() }
+            withTimeout(10_000) { mobile.search.state.first { it.notes == initial.take(20) && it.next == "local:20" } }
+            if (!removeMatch) {
+                mobile.search.search(append = true)
+                withTimeout(10_000) { mobile.search.state.first { it.notes == initial } }
+            }
 
             mobile.editNote(original)
             val inline = withTimeout(10_000) { mobile.noteEditors.first { original.name in it } }.getValue(original.name)
@@ -474,19 +476,17 @@ class WritingSyncTest {
             if (background) mobile.foreground(false)
             assertTrue(mobile.sync.synchronizeOnce(SyncTrigger.BACKGROUND_JOB))
             assertTrue(mobile.sync.state.value.notes.isEmpty())
-            assertFalse(mobile.search.state.value.notes.any { it.name == original.name })
-            if (background) {
-                assertEquals(2, searches.get())
-                assertEquals("", mobile.search.state.value.next)
-                mobile.foreground(true)
+            if (background) mobile.foreground(true)
+            if (removeMatch) {
+                withTimeout(10_000) { mobile.search.state.first { it.notes == matching.take(20) && it.next == "local:20" } }
+                mobile.search.search(append = true)
+                withTimeout(10_000) { mobile.search.state.first { !it.loading && it.notes == matching } }
+            } else {
+                val refreshed = withTimeout(10_000) { mobile.search.state.first { it.notes.lastOrNull() == updated } }
+                assertEquals(matching + updated, refreshed.notes)
+                assertEquals(initial.map { it.name }, filteredTimelineEntries(refreshed.notes, emptyList(), emptyMap()).map { it.key })
             }
-            releaseOldSearch.countDown()
-            withTimeout(10_000) { refreshed.await() }
-            withTimeout(10_000) { mobile.search.state.first { it.notes == listOf(firstMatch) && it.next == "fresh-page" } }
-            mobile.search.search(append = true)
-            withTimeout(10_000) { mobile.search.state.first { !it.loading && it.notes == listOf(firstMatch, laterMatch) } }
         } finally {
-            releaseOldSearch.countDown()
             session.close()
             scope.coroutineContext[Job]!!.cancelAndJoin()
             server.shutdown()
@@ -496,25 +496,22 @@ class WritingSyncTest {
     }
 
     @Test
-    fun confirmingAnEditOnTheSecondSearchPageKeepsTheLoadedRangeAndCardKey() = checkSearchAnchor(reranked = false)
-
-    @Test
-    fun rankedRefreshKeepsTheVisibleEditedCardUntilItArrivesOnTheThirdPage() = checkSearchAnchor(reranked = true)
-
-    private fun checkSearchAnchor(reranked: Boolean) = runBlocking<Unit> {
+    fun rankedRefreshKeepsTheVisibleEditedCardUntilItArrivesOnTheThirdPage() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-search-anchor").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val server = MockWebServer()
-        val original = Note("instance", "memos/second", "Original #writing", "NORMAL", "original", tags = listOf("writing"))
-        val updated = original.copy(content = "Edited #writing", sourceHash = "edited")
+        val original = Note("instance", "memos/second", "Original #writing", "NORMAL", "original",
+            tags = listOf("writing"), updateTime = "2026-11-14T00:00:00.000001+00:00")
+        val updated = original.copy(content = "Edited #writing", sourceHash = "edited",
+            updateTime = "2026-11-14T00:00:00.000002Z")
         val first = original.copy(name = "memos/first")
         val displaced = original.copy(name = "memos/displaced")
         val confirmed = AtomicInteger()
         val releaseRefresh = CountDownLatch(1)
         val refreshStarted = CompletableDeferred<Unit>()
-        val query = if (reranked) SearchQuery(text = "writing", mode = "hybrid") else SearchQuery(tags = setOf("writing"))
+        val query = SearchQuery(text = "writing", mode = "hybrid")
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
                 request.path == "/api/app/v1/session" -> MockResponse().setBody(identity)
@@ -522,10 +519,8 @@ class WritingSyncTest {
                     confirmed.incrementAndGet()
                     MockResponse().setBody(CoreJson.encodeToString(updated))
                 }
-                request.path == "/api/app/v1/search" ||
-                    request.requestUrl?.encodedPath == "/api/app/v1/notes" && request.requestUrl?.queryParameter("tag") == "writing" -> {
-                    val token = if (reranked) CoreJson.parseToJsonElement(request.body.readUtf8())
-                        .jsonObject["page_token"]?.jsonPrimitive?.content else request.requestUrl?.queryParameter("page_token")
+                request.path == "/api/app/v1/search" -> {
+                    val token = CoreJson.parseToJsonElement(request.body.readUtf8()).jsonObject["page_token"]?.jsonPrimitive?.content
                     val saved = confirmed.get() > 0
                     val results = when (token) {
                         "page-two" -> NotePage(listOf(original), "page-three")
@@ -534,22 +529,23 @@ class WritingSyncTest {
                             check(releaseRefresh.await(10, TimeUnit.SECONDS))
                             NotePage(listOf(updated), "updated-page-four")
                         }
-                        "updated-page-two" -> if (reranked) NotePage(listOf(displaced), "updated-page-three") else {
-                            refreshStarted.complete(Unit)
-                            check(releaseRefresh.await(10, TimeUnit.SECONDS))
-                            NotePage(listOf(updated), "updated-page-four")
-                        }
+                        "updated-page-two" -> NotePage(listOf(displaced), "updated-page-three")
                         else -> NotePage(listOf(first), if (saved) "updated-page-two" else "page-two")
                     }
-                    val body = if (reranked) CoreJson.encodeToString(SearchPage(results.notes, results.nextPageToken, "hybrid", SearchSemantic(used = true)))
-                    else CoreJson.encodeToString(results)
+                    val body = CoreJson.encodeToString(SearchPage(results.notes, results.nextPageToken, "hybrid", SearchSemantic(used = true)))
                     MockResponse().setBody(body)
                 }
+                request.requestUrl?.encodedPath == "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(
+                    SyncNotesResponse("delta", nextCursor = "after", syncGeneration = "generation")))
                 else -> MockResponse().setResponseCode(404)
             }
         }
         server.start()
-        val session = SessionController(selectedSecrets(server.url("/").toString().removeSuffix("/")), true, scope)
+        val serverOrigin = server.url("/").toString().removeSuffix("/")
+        val key = "$serverOrigin\u0000instance\u0000users/owner"
+        db.dao().putSyncState(SyncStateEntity(key, "before", "generation", true, 1))
+        for (note in listOf(first, original, displaced)) repo.recordLocalNote(key, note)
+        val session = SessionController(selectedSecrets(serverOrigin), true, scope)
         val mobile = MobileController(session, { repo }, scope, initialForeground = false)
         try {
             withTimeout(10_000) { session.state.first { it.connected } }
@@ -574,7 +570,7 @@ class WritingSyncTest {
             assertEquals(listOf(first, updated), mobile.search.state.value.notes)
             releaseRefresh.countDown()
             val refreshed = withTimeout(10_000) { mobile.search.state.first { it.next == "updated-page-four" } }
-            assertEquals(if (reranked) listOf(first, displaced, updated) else listOf(first, updated), refreshed.notes)
+            assertEquals(listOf(first, displaced, updated), refreshed.notes)
             val refreshedKeys = filteredTimelineEntries(refreshed.notes, emptyList(), emptyMap()).map { it.key }
             assertEquals(keys, refreshedKeys.filter { it != displaced.name })
         } finally {
@@ -651,7 +647,8 @@ class WritingSyncTest {
                 } else MockResponse().setResponseCode(404)
                 "/api/app/v1/sync/notes" -> {
                     cycles.incrementAndGet()
-                    MockResponse().setResponseCode(404)
+                    MockResponse().setBody(CoreJson.encodeToString(
+                        SyncNotesResponse("full", listOf(created), nextCursor = "cursor", syncGeneration = "generation")))
                 }
                 else -> MockResponse().setResponseCode(404)
             }
@@ -814,7 +811,7 @@ class WritingSyncTest {
     }
 
     @Test
-    fun legacySyncIsDistinctFromAnEmptyIncrement() = runBlocking<Unit> {
+    fun missingSyncEndpointFailsWithoutInitializingTheReplica() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-sync-outcomes-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
@@ -827,7 +824,7 @@ class WritingSyncTest {
             }
         })
         try {
-            assertEquals(SyncNotesOutcome.UNSUPPORTED_LEGACY, repo.syncNotes(account, client))
+            assertEquals(404, assertFailsWith<io.github.fermin214.moerise.domain.CoreException> { repo.syncNotes(account, client) }.status)
             assertFalse(repo.isNotesSynced(account))
             legacy = false
             db.dao().putSyncState(SyncStateEntity(account, "old", "generation", true, 1))
@@ -839,6 +836,71 @@ class WritingSyncTest {
         } finally {
             client.close()
             db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun totalSyncReconcilesUnknownArchiveRestoreAndDeletion() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-sync-state-actions-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val dispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val normal = Note("instance", "memos/normal", "archive me", "NORMAL", "archive-base", revision = 1)
+        val archived = normal.copy(name = "memos/archived", content = "restore me", state = "ARCHIVED", sourceHash = "restore-base")
+        val deleted = normal.copy(name = "memos/deleted", content = "deleted", sourceHash = "delete-base")
+        val archivedAck = normal.copy(state = "ARCHIVED", revision = 2, sourceHash = "archive-ack")
+        val restoredAck = archived.copy(state = "NORMAL", revision = 2, sourceHash = "restore-ack")
+        val receipts = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val server = MockWebServer().apply {
+            this.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/app/v1/session" -> MockResponse().setBody(identity)
+                    "/api/app/v1/notes/normal", "/api/app/v1/notes/archived" -> {
+                        receipts[request.requestUrl!!.encodedPath] = request.getHeader("Idempotency-Key").orEmpty()
+                        MockResponse().setBody(CoreJson.encodeToString(if (request.path!!.endsWith("normal")) archivedAck else restoredAck))
+                    }
+                    "/api/app/v1/notes/deleted" -> if (request.method == "GET")
+                        MockResponse().setResponseCode(404).setBody("""{"error":{"code":"SOURCE_NOT_FOUND"}}""")
+                    else MockResponse().setResponseCode(500)
+                    "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(
+                        SyncNotesResponse("delta", nextCursor = "confirmed", syncGeneration = "generation")))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        val serverOrigin = server.url("/").toString().removeSuffix("/")
+        val owner = "$serverOrigin\u0000instance\u0000users/owner"
+        db.dao().putSyncState(SyncStateEntity(owner, "old", "generation", true, 1))
+        for (note in listOf(normal, archived, deleted)) repo.recordLocalNote(owner, note)
+        val archiveWrite = repo.prepareStateAction(owner, normal, "ARCHIVED").write
+        val restoreWrite = repo.prepareStateAction(owner, archived, "NORMAL").write
+        val deleteWrite = repo.prepareDeletion(owner, deleted)
+        for (write in listOf(archiveWrite, restoreWrite, deleteWrite)) repo.status(write, "unknown")
+        val session = withContext(dispatcher) { SessionController(selectedSecrets(serverOrigin), true, scope) }
+        try {
+            val mobile = withContext(dispatcher) { MobileController(session, { repo }, scope, initialForeground = false) }
+            withTimeout(10_000) { session.state.first { it.connected } }
+            withTimeout(10_000) {
+                withContext(dispatcher) {
+                    assertTrue(mobile.sync.synchronizeOnce(SyncTrigger.MANUAL))
+                }
+            }
+            assertTrue(db.dao().accountWrites(owner).isEmpty())
+            assertEquals(archiveWrite.idempotencyKey, receipts["/api/app/v1/notes/normal"])
+            assertEquals(restoreWrite.idempotencyKey, receipts["/api/app/v1/notes/archived"])
+            assertEquals(archivedAck, repo.localNote(owner, normal.name))
+            assertEquals(restoredAck, repo.localNote(owner, archived.name))
+            assertNull(repo.localNote(owner, deleted.name))
+            assertEquals("confirmed", db.dao().syncState(owner)?.cursor)
+        } finally {
+            withContext(dispatcher) { session.close() }
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            server.shutdown()
+            db.close()
+            dispatcher.close()
             folder.deleteRecursively()
         }
     }
