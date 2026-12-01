@@ -2,6 +2,9 @@ package moerise
 
 import (
 	"archive/zip"
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,8 +15,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 func claimRevisionTestOwner(t *testing.T, app *App) accountSetup {
@@ -296,6 +302,22 @@ func TestNativeImportDuplicateComparisonAndSyncReset(t *testing.T) {
 	}
 }
 
+type reviewIndexConnector struct {
+	dbDriver *sqlite.Driver
+	dsn      string
+}
+
+func (c reviewIndexConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.dbDriver.Open(c.dsn)
+}
+
+func (c reviewIndexConnector) Driver() driver.Driver {
+	return c.dbDriver
+}
+
 func TestNativeReviewReadCannotPublishAnOlderNote(t *testing.T) {
 	api, _, _ := nativeMCPFixture(t)
 	ctx := t.Context()
@@ -324,21 +346,63 @@ func TestNativeReviewReadCannotPublishAnOlderNote(t *testing.T) {
 	if err != nil || len(batch.Items) != 1 {
 		t.Fatalf("daily review with write guard: %+v %v", batch, err)
 	}
+	readRevision := make(chan int64, 1)
+	resume := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	var pause sync.Once
+	dbDriver := &sqlite.Driver{}
+	if err := dbDriver.RegisterScalarFunction("pause_review_read", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		pause.Do(func() {
+			readRevision <- args[0].(int64)
+			<-resume
+		})
+		return args[1], nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(api.Store.Settings.IndexDir, "index.sqlite3")), RawQuery: "mode=ro"}
+	reviewIndex := sql.OpenDB(reviewIndexConnector{dbDriver, indexPath.String()})
+	reviewIndex.SetMaxOpenConns(1)
+	reviewIndex.SetMaxIdleConns(1)
+	originalIndex := api.Store.indexRO
+	t.Cleanup(func() {
+		api.Store.indexRO = originalIndex
+		reviewIndex.Close()
+	})
+	if _, err := reviewIndex.Exec(`CREATE TEMP VIEW memos AS
+		SELECT instance_id, user_name, name, pause_review_read(revision, payload_json) AS payload_json FROM main.memos`); err != nil {
+		t.Fatal(err)
+	}
+	api.Store.indexRO = reviewIndex
+	var concurrent ReviewBatch
 	var readErr error
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		_, readErr = api.Reviews.Get(ctx, batch.ID)
+		concurrent, readErr = api.Reviews.Get(ctx, batch.ID)
 	}()
-	t.Cleanup(func() { <-stopped })
+	t.Cleanup(func() { unblock(); <-stopped })
+	select {
+	case revision := <-readRevision:
+		if revision != note.Revision {
+			t.Fatalf("review paused on revision %d, expected %d", revision, note.Revision)
+		}
+	case <-stopped:
+		t.Fatalf("review stopped before reading the old revision: %v", readErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("review did not reach the old revision")
+	}
 	updatedBody := "人工编辑后回顾正文"
 	edited, err := api.Notes.Update(ctx, note.Name, "review-edit", UpdateNote{Content: &updatedBody, SourceHash: note.SourceHash})
 	if err != nil {
 		t.Fatal(err)
 	}
+	unblock()
 	<-stopped
-	if readErr != nil && errorCode(readErr) != "INDEX_NOT_READY" {
-		t.Fatalf("concurrent review read: %v", readErr)
+	api.Store.indexRO = originalIndex
+	if readErr != nil || len(concurrent.Items) != 1 || concurrent.Items[0].Note == nil ||
+		concurrent.Items[0].Note.Revision != note.Revision || concurrent.Items[0].Note.Content != note.Content {
+		t.Fatalf("in-flight review did not return its original read: %+v %v", concurrent, readErr)
 	}
 	current, err := api.Reviews.Get(ctx, batch.ID)
 	if err != nil || len(current.Items) != 1 || current.Items[0].Note == nil ||

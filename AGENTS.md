@@ -52,7 +52,7 @@ Moerise 0.5.0 是单用户自托管笔记系统。`internal/` 是按业务前缀
 | 共用脚本与策略 | `node --test scripts/lib/*.test.mjs scripts/android/fixture-policy.test.mjs` |
 | CI 路径与门禁 | 安装 `scripts/android/requirements.txt`，运行 `python3 -B scripts/android/ci-scope.test.py` 与 `bash .agents/skills/moerise-ci/inspect.sh workflow main` |
 | 发布守护 | `python3 -B -m unittest discover -s scripts/release -p 'test_*.py'` |
-| 同步、Memos 协议、迁移、备份恢复或通知推送 | `MOERISE_V040_BINARY=<发行包内的 moerise 路径> go test -tags=integration ./tests -v -count=1`，基线和布局服务见[开发指南](docs/DEVELOPMENT.md#五原生与迁移集成测试) |
+| 同步、Memos 协议、迁移、备份恢复或通知推送 | 按[开发指南的原生与迁移集成测试](docs/DEVELOPMENT.md#五原生与迁移集成测试)准备基线和布局服务并执行完整命令 |
 | Compose、Core、Web 联合验收 | `node scripts/acceptance/check-compose.mjs --browser`，其他功能脚本见[脚本说明](scripts/README.md) |
 
 Web 依赖通过 `npm --prefix web ci` 安装。浏览器流程需要 Playwright 浏览器；真实 Memos 集成与联合验收需要 Docker。具体功能的联合验收脚本及参数见[脚本说明](scripts/README.md)。
