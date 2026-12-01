@@ -38,22 +38,23 @@ type listMemosArgs struct {
 	PageToken       string `json:"page_token,omitempty" jsonschema:"Opaque next_page_token from a previous notes page"`
 }
 
-func addDomainTool[I, O any](server *mcp.Server, name, description string,
+func addDomainTool[I, O any](store *Store, server *mcp.Server, name, description string,
 	call func(context.Context, I) (O, error)) {
 	destructive := false
-	addMCPTool(server, name, description, mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: &destructive}, call)
+	addMCPTool(store, server, name, description, mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: &destructive}, call)
 }
 
-func addWriteTool[I, O any](server *mcp.Server, name, description string, destructive bool, call func(context.Context, I) (O, error)) {
-	addMCPTool(server, name, description, mcp.ToolAnnotations{IdempotentHint: !destructive, DestructiveHint: &destructive}, call)
+func addWriteTool[I, O any](store *Store, server *mcp.Server, name, description string, destructive bool, call func(context.Context, I) (O, error)) {
+	addMCPTool(store, server, name, description, mcp.ToolAnnotations{IdempotentHint: !destructive, DestructiveHint: &destructive}, call)
 }
 
-func addMCPTool[I, O any](server *mcp.Server, name, description string, hints mcp.ToolAnnotations,
+func addMCPTool[I, O any](store *Store, server *mcp.Server, name, description string, hints mcp.ToolAnnotations,
 	call func(context.Context, I) (O, error)) {
 	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description,
 		Annotations: &hints},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args I) (*mcp.CallToolResult, any, error) {
-			batch, err := call(ctx, args)
+			defer store.lockRuntime()()
+			batch, err := call(store.runtimeReadContext(ctx), args)
 			if err == nil {
 				return nil, batch, nil
 			}
@@ -76,11 +77,11 @@ func (a *API) newMCPHandler() http.Handler {
 		}
 		server := mcp.NewServer(&mcp.Implementation{Name: "moerise", Version: Version}, nil)
 		if slices.Contains(access.Scopes, "notes:read") {
-			addDomainTool(server, "get_memo", "读取指定本人笔记的最新全文与附件，不记录阅读。",
+			addDomainTool(a.Store, server, "get_memo", "读取指定本人笔记的最新全文与附件，不记录阅读。",
 				func(ctx context.Context, args memoArgs) (Note, error) {
 					return a.Notes.Get(ctx, args.Name)
 				})
-			addDomainTool(server, "list_memos", "分页读取本人笔记，默认正常状态；复用笔记 REST 接口的分页游标，不记录阅读。",
+			addDomainTool(a.Store, server, "list_memos", "分页读取本人笔记，默认正常状态；复用笔记 REST 接口的分页游标，不记录阅读。",
 				func(ctx context.Context, args listMemosArgs) (NotePage, error) {
 					state, err := machineListNoteState(args.State, args.IncludeArchived)
 					if err != nil {
@@ -95,12 +96,12 @@ func (a *API) newMCPHandler() http.Handler {
 					}
 					return a.Notes.ListIndexed(ctx, list)
 				})
-			addDomainTool(server, "semantic_walk", "随机开始或在语义候选中随机前进；同次路径去重，不按标签或阅读历史加权，不记录阅读。",
+			addDomainTool(a.Store, server, "semantic_walk", "随机开始或在语义候选中随机前进；同次路径去重，不按标签或阅读历史加权，不记录阅读。",
 				func(ctx context.Context, args WalkRequest) (WalkResponse, error) {
 					result, err := a.Search.Walk(ctx, args)
 					return result, walkError(err)
 				})
-			addDomainTool(server, "get_related_memos", "从指定本人笔记寻找相关笔记，排除自身、合并重复片段并复查来源。",
+			addDomainTool(a.Store, server, "get_related_memos", "从指定本人笔记寻找相关笔记，排除自身、合并重复片段并复查来源。",
 				func(ctx context.Context, args RelatedRequest) (RelatedResponse, error) {
 					var err error
 					if args.State, err = machineNoteState(args.State, args.IncludeArchived); err != nil {
@@ -108,7 +109,7 @@ func (a *API) newMCPHandler() http.Handler {
 					}
 					return a.Search.Related(ctx, args)
 				})
-			addDomainTool(server, "semantic_search", "按中文关键词、语义与标签检索本人笔记，返回命中位置并复查来源。",
+			addDomainTool(a.Store, server, "semantic_search", "按中文关键词、语义与标签检索本人笔记，返回命中位置并复查来源。",
 				func(ctx context.Context, args SearchRequest) (SearchResponse, error) {
 					var err error
 					if args.State, err = machineNoteState(args.State, args.IncludeArchived); err != nil {
@@ -116,34 +117,34 @@ func (a *API) newMCPHandler() http.Handler {
 					}
 					return a.Search.Search(ctx, args)
 				})
-			addDomainTool(server, "note_timeline", "在时间桶内均匀抽样相关笔记，追踪主题演变。", a.Search.noteTimeline)
-			addDomainTool(server, "topic_brief", "汇总去重后的命中片段、代表笔记、共现标签及时间跨度。", a.Search.topicBrief)
-			addDomainTool(server, "related_clues", "沿高区分度标签寻找两跳相关笔记，排除自身与泛标签。", a.Search.relatedClues)
+			addDomainTool(a.Store, server, "note_timeline", "在时间桶内均匀抽样相关笔记，追踪主题演变。", a.Search.noteTimeline)
+			addDomainTool(a.Store, server, "topic_brief", "汇总去重后的命中片段、代表笔记、共现标签及时间跨度。", a.Search.topicBrief)
+			addDomainTool(a.Store, server, "related_clues", "沿高区分度标签寻找两跳相关笔记，排除自身与泛标签。", a.Search.relatedClues)
 		}
 		if slices.Contains(access.Scopes, "notes:create") {
-			addWriteTool(server, "create_note", "创建笔记，使用幂等键安全重试，可指定历史创建时间。", false,
+			addWriteTool(a.Store, server, "create_note", "创建笔记，使用幂等键安全重试，可指定历史创建时间。", false,
 				func(ctx context.Context, args createNoteArgs) (mcpNoteVersion, error) {
 					return a.createMCPNote(ctx, access, args)
 				})
 		}
 		if slices.Contains(access.Scopes, "notes:organize") {
-			addWriteTool(server, "organize_note", "仅调整标签与归档状态，须提交当前 source_hash。", true,
+			addWriteTool(a.Store, server, "organize_note", "仅调整标签与归档状态，须提交当前 source_hash。", true,
 				func(ctx context.Context, args organizeNoteArgs) (mcpNoteVersion, error) {
 					return a.Store.organizeMCPNote(ctx, access, args)
 				})
 		}
 		if slices.Contains(access.Scopes, "notes:edit") {
-			addWriteTool(server, "edit_note", "替换笔记正文，保留附件与状态，须提交当前 source_hash。", true,
+			addWriteTool(a.Store, server, "edit_note", "替换笔记正文，保留附件与状态，须提交当前 source_hash。", true,
 				func(ctx context.Context, args editNoteArgs) (mcpNoteVersion, error) {
 					return a.Store.editMCPNote(ctx, access, args)
 				})
 		}
 		if slices.Contains(access.Scopes, "reviews:read") {
-			addDomainTool(server, "get_review_batch", "读取已有回顾批次，复查来源原文与作者。",
+			addDomainTool(a.Store, server, "get_review_batch", "读取已有回顾批次，复查来源原文与作者。",
 				func(ctx context.Context, args reviewBatchArgs) (ReviewBatch, error) {
 					return a.Reviews.Get(ctx, args.BatchID)
 				})
-			addDomainTool(server, "read_daily_review", "读取已有当日回顾；尚未创建时返回 REVIEW_NOT_FOUND。",
+			addDomainTool(a.Store, server, "read_daily_review", "读取已有当日回顾；尚未创建时返回 REVIEW_NOT_FOUND。",
 				func(ctx context.Context, _ struct{}) (ReviewBatch, error) {
 					return a.Reviews.ReadDaily(ctx, time.Now())
 				})

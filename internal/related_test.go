@@ -130,7 +130,7 @@ func TestRelatedUsesPublishedDocumentVectors(t *testing.T) {
 	memos["memos/a"]["content"] = "窗边花开"
 	refreshIndexMemo(t, store, memos["memos/a"])
 	result, err = service.Related(context.Background(), RelatedRequest{Name: "memos/a"})
-	if err != nil || result.Semantic.Reason != "INDEX_NOT_READY" || len(result.Results) != 1 ||
+	if err != nil || result.Semantic.Reason != "NO_SOURCE_VECTORS" || len(result.Results) != 1 ||
 		result.Source.Content != "窗边花开" || len(provider.purposes) != calls {
 		t.Fatal("source mutation reused an old matrix or lost keyword fallback")
 	}

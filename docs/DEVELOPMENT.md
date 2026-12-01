@@ -116,13 +116,15 @@ npm run test:browser
 
 存储、迁移、备份恢复和通知改动使用隔离实例验收。
 
-先解压正式 `v0.4.0` Linux 发行包，保留包内的 `moerise` 与同目录的 `config.example.json`。观星集成场景需要运行布局服务，默认地址为 `http://127.0.0.1:8766`，也可通过 `MOERISE_LAYOUT_URL` 指定。
+先解压正式 `v0.4.0` 与 `v0.5.0` Linux 发行包，保留包内的 `moerise` 与同目录的 `config.example.json`。观星集成场景需要运行布局服务，默认地址为 `http://127.0.0.1:8766`，也可通过 `MOERISE_LAYOUT_URL` 指定。
 
 ```bash
-MOERISE_V040_BINARY=/path/to/moerise_0.4.0_linux_amd64/moerise go test -tags=integration ./tests -v -count=1
+MOERISE_V040_BINARY=/path/to/moerise_0.4.0_linux_amd64/moerise \
+MOERISE_V050_BINARY=/path/to/moerise_0.5.0_linux_amd64/moerise \
+go test -tags=integration ./tests -v -count=1
 ```
 
-原生场景使用隔离 Core。迁移场景启动固定摘要的 Memos 0.31.x 容器，验证正式二进制升级、附件与作者 ID 保留、重新登录和回退，并清理容器与匿名数据卷。
+原生场景使用隔离 Core。`v0.5.0` 升级场景用正式旧版写入带附件的笔记，验证升级后的版本回执、增量同步和完整目录回退。`v0.4.0` 迁移场景启动固定摘要的 Memos 0.31.x 容器，验证附件与作者 ID 保留、重新登录和回退，并清理容器与匿名数据卷。
 
 需要同时验证 Compose 部署、内嵌 Web 和真实浏览器时，使用[联合验收脚本](../scripts/README.md#一联合验收)。
 

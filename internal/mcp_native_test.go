@@ -289,6 +289,7 @@ func TestNativeMCPWritesAndRollback(t *testing.T) {
 
 func TestNativeMCPForceRollbackFollowsConfirmedHistory(t *testing.T) {
 	api, _, token := nativeMCPFixture(t, "notes:edit")
+	owner := revisionOwnerClient(t, api.App, claimRevisionTestOwner(t, api.App))
 	for _, scenario := range []struct {
 		name          string
 		want          string
@@ -325,18 +326,21 @@ func TestNativeMCPForceRollbackFollowsConfirmedHistory(t *testing.T) {
 				}
 				request.ConfirmedConflicts = append(request.ConfirmedConflicts, rollbackConflict{item.ID, item.SourceHash})
 			}
-			report, err = api.Store.rollbackNotes(ctx, request)
-			if err != nil || len(report.RolledBack) != scenario.rollbackCount || len(report.SkippedModified) != 0 {
-				t.Fatalf("forced chain: %+v %v", report, err)
+			response := owner(http.MethodPost, "/ai/revisions/rollback", "", string(canonicalJSON(request)))
+			validateAPISchema(t, clientSchema(t, "RollbackNotesResult"), response.Body.Bytes())
+			report = readRevisionResponse[rollbackNotesResult](t, response, 200)
+			if len(report.RolledBack) != scenario.rollbackCount || len(report.SkippedModified) != 0 {
+				t.Fatalf("forced chain: %+v", report)
 			}
+			note := readRevisionResponse[Note](t, owner(http.MethodGet, "/notes/"+strings.TrimPrefix(original.Name, "memos/"), "", ""), 200)
 			for index, item := range report.RolledBack {
-				if item.ID != request.ConfirmedConflicts[index].ID {
-					t.Fatalf("revision order: %+v", report)
+				if item.ID != request.ConfirmedConflicts[index].ID || item.Revision != note.Revision {
+					t.Fatalf("rollback order or final revision does not match detail: %+v note=%+v", report, note)
 				}
 			}
-			note, err := api.Notes.GetLocal(ctx, original.Name)
-			if err != nil || note.Content != scenario.want || note.SourceHash == original.SourceHash || note.SourceHash == middle["source_hash"] || note.SourceHash == manual.SourceHash {
-				t.Fatalf("expected %s under a fresh version: %+v %v", scenario.want, note, err)
+			if note.Revision != manual.Revision+int64(scenario.rollbackCount) || note.Content != scenario.want ||
+				note.SourceHash == original.SourceHash || note.SourceHash == middle["source_hash"] || note.SourceHash == manual.SourceHash {
+				t.Fatalf("expected %s under a fresh version: %+v", scenario.want, note)
 			}
 		})
 	}
@@ -379,7 +383,8 @@ func TestNativeMCPRollbackPublishesRestoredContentHash(t *testing.T) {
 		t.Fatalf("rollback: %+v %v", result, err)
 	}
 	memo, err := api.Store.GetMemoLocal(t.Context(), original.Name)
-	if err != nil || memo == nil || memo.ContentHash != hashBytes([]byte(original.Content)) || memo.SourceHash != original.SourceHash {
+	if err != nil || memo == nil || memo.ContentHash != hashBytes([]byte(original.Content)) ||
+		memo.SourceHash != original.SourceHash || memo.Revision != original.Revision+2 {
 		t.Fatalf("restored projection: %+v %v", memo, err)
 	}
 	var indexed string

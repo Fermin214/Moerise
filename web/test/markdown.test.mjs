@@ -46,6 +46,12 @@ test('reading matches the whole tag name before checking Core tags', () => {
     .map(node => node.textContent), ['#开发', '#开发-新功能']);
 });
 
+test('preview rejects invalid tag symbols and keeps Unicode tag names', () => {
+  const text = '#abc$def #日记/🎨计划-2';
+  const tags = [...createMarkdownPreview(text)()].filter(token => token.kind === 'tag');
+  assert.deepEqual(tags.map(({ from, to }) => text.slice(from, to)), ['#日记/🎨计划-2']);
+});
+
 test('live preview shares reading syntax and retains source offsets in CRLF notes', () => {
   const text = [
     '# 标题 #普通', '> 引用 `跨行', '> 代码 #字面`', '- __粗__', '+ *斜*', '1. ~~删~~', '5. `code`',

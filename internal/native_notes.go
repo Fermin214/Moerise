@@ -47,10 +47,15 @@ func (note storedNote) memo() Memo {
 }
 
 const nativeNoteColumns = `name,user_name,content,state,visibility,create_time,update_time,tags_json,
-	relations_json,pinned,source_hash,deleted_from_state,deleted_at,extras_json,source_kind,source_meta_json`
+	relations_json,pinned,source_hash,deleted_from_state,deleted_at,extras_json,source_kind,source_meta_json,revision`
 
 func (s *Store) readNativeNotes(ctx context.Context, condition string, args []any) ([]storedNote, error) {
-	return s.readNativeNotesFrom(ctx, s.state, condition, args)
+	tx, err := s.state.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return s.readNativeNotesFrom(ctx, tx, condition, args)
 }
 
 type nativeNoteReader interface {
@@ -106,7 +111,7 @@ func readStoredNotes(ctx context.Context, db nativeNoteReader, instance, author,
 		var tags, relations string
 		if err := rows.Scan(&item.Name, &item.Creator, &item.Content, &item.State, &item.Visibility,
 			&item.CreateTime, &item.UpdateTime, &tags, &relations, &item.Pinned, &item.SourceHash,
-			&item.DeletedFrom, &item.DeletedAt, &item.Extras, &item.SourceKind, &item.SourceMeta); err != nil {
+			&item.DeletedFrom, &item.DeletedAt, &item.Extras, &item.SourceKind, &item.SourceMeta, &item.Revision); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(tags), &item.Tags); err != nil {
@@ -129,18 +134,19 @@ func (s *Store) readNativeNote(ctx context.Context, name string) (*storedNote, e
 	return &notes[0], nil
 }
 
-func (s *Store) writeNativeNote(ctx context.Context, tx *sql.Tx, note storedNote) error {
+func (s *Store) writeNativeNote(ctx context.Context, tx *sql.Tx, note *storedNote) error {
 	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
+	note.Revision++
 	_, err := tx.ExecContext(ctx, `INSERT INTO notes(instance_id,`+nativeNoteColumns+`)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(instance_id,user_name,name) DO UPDATE SET
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(instance_id,user_name,name) DO UPDATE SET
 		content=excluded.content,state=excluded.state,visibility=excluded.visibility,create_time=excluded.create_time,
 		update_time=excluded.update_time,tags_json=excluded.tags_json,relations_json=excluded.relations_json,
 		pinned=excluded.pinned,source_hash=excluded.source_hash,deleted_from_state=excluded.deleted_from_state,
 		deleted_at=excluded.deleted_at,extras_json=excluded.extras_json,source_kind=excluded.source_kind,
-		source_meta_json=excluded.source_meta_json`,
+		source_meta_json=excluded.source_meta_json,revision=excluded.revision`,
 		instance, note.Name, author, note.Content, note.State, note.Visibility, note.CreateTime, note.UpdateTime,
 		string(canonicalJSON(note.Tags)), string(canonicalJSON(note.Relations)), note.Pinned, note.SourceHash,
-		note.DeletedFrom, note.DeletedAt, note.Extras, note.SourceKind, note.SourceMeta)
+		note.DeletedFrom, note.DeletedAt, note.Extras, note.SourceKind, note.SourceMeta, note.Revision)
 	if err != nil {
 		return err
 	}
@@ -297,7 +303,7 @@ func (s *Store) saveNativeAttachment(name, created string, file CreateAttachment
 
 func refreshNativeHash(note *storedNote) {
 	memo := note.memo()
-	memo.SourceHash, memo.ContentHash = "", ""
+	memo.SourceHash, memo.ContentHash, memo.Revision = "", "", 0
 	note.SourceHash = hashBytes(canonicalJSON(memo))
 	note.ContentHash = hashBytes([]byte(note.Content))
 }
@@ -326,7 +332,7 @@ func (s *Store) writeLedger(ctx context.Context, tx *sql.Tx, key, hash, resource
 	return nil
 }
 
-func (s *Store) writeNativeMutation(ctx context.Context, note storedNote, key, hash, resource string, newFiles []storedAttachment, revisions ...noteRevisionWrite) error {
+func (s *Store) writeNativeMutation(ctx context.Context, note *storedNote, key, hash, resource string, newFiles []storedAttachment, revisions ...noteRevisionWrite) error {
 	names := make([]string, 0, len(newFiles))
 	for _, file := range newFiles {
 		names = append(names, file.Name)
@@ -341,7 +347,7 @@ func (s *Store) writeNativeMutation(ctx context.Context, note storedNote, key, h
 			}
 		}
 		for _, revision := range revisions {
-			if err := s.recordNoteRevision(ctx, tx, revision, note); err != nil {
+			if err := s.recordNoteRevision(ctx, tx, revision, *note); err != nil {
 				return err
 			}
 		}
@@ -352,7 +358,7 @@ func (s *Store) writeNativeMutation(ctx context.Context, note storedNote, key, h
 	}); err != nil {
 		return err
 	}
-	return s.publishNativeNotes(ctx, []storedNote{note})
+	return s.publishNativeNotes(ctx, []storedNote{*note})
 }
 
 func (s *RecordService) createNative(ctx context.Context, key string, input CreateNote, kind, createTime string, revisions ...noteRevisionWrite) (Note, int, error) {
@@ -416,7 +422,7 @@ func (s *RecordService) createNative(ctx context.Context, key string, input Crea
 		return Note{}, 0, errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))
 	}
 	refreshNativeHash(&note)
-	if err := store.writeNativeMutation(ctx, note, key, hash, name, note.Files, revisions...); err != nil {
+	if err := store.writeNativeMutation(ctx, &note, key, hash, name, note.Files, revisions...); err != nil {
 		return Note{}, 0, errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))
 	}
 	result := note.memo().Note(store.Settings)
@@ -488,7 +494,8 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 		return Note{}, err
 	}
 	if input.Content != nil {
-		note.Content, note.Tags = *input.Content, nativeTags(*input.Content)
+		note.Tags = mergePreservedTags(note.Tags, nativeTags(note.Content), nativeTags(*input.Content), nil, nil)
+		note.Content = *input.Content
 	}
 	if input.State != "" {
 		note.State = input.State
@@ -534,7 +541,7 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 		return Note{}, errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))
 	}
 	refreshNativeHash(note)
-	err = store.writeNativeMutation(ctx, *note, writeKey, hash, resource, linked)
+	err = store.writeNativeMutation(ctx, note, writeKey, hash, resource, linked)
 	err = errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), append(removed, keys...)))
 	if err != nil {
 		return Note{}, err
@@ -572,7 +579,7 @@ func (s *Store) changeDeletedState(ctx context.Context, name, expectedHash strin
 	}
 	note.UpdateTime = nativeNoteTime()
 	refreshNativeHash(note)
-	return s.writeNativeMutation(ctx, *note, "", "", "", nil)
+	return s.writeNativeMutation(ctx, note, "", "", "", nil)
 }
 
 func softDeleteNative(note *storedNote) {

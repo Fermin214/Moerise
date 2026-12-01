@@ -39,6 +39,7 @@ func newApp(settings Settings, store *Store, source Source) *App {
 	a := &App{startup: startupConfig{Web: settings.Web, Memos: settings.Memos, AccessTokens: settings.AccessTokens},
 		Store: store, Source: source}
 	store.runtimeMu = &a.runtimeMu
+	store.embedding = newEmbeddingGeneration(0)
 	a.Notes = NewNoteService(settings, store, source)
 	a.Records, a.Reviews = NewRecordService(store, source), NewReviewService(store, source)
 	a.Search = NewSearchService(store, source, nil)

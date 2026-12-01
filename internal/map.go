@@ -264,17 +264,17 @@ func (s *MapService) update(ctx context.Context, now time.Time) error {
 		return err
 	}
 	slog.Info("stars layout computed", "points", len(layout.points), "elapsed", time.Since(started))
+	unlock, err := s.Store.lockBackground(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	unlockRuntime := s.Store.lockRuntime()
 	defer unlockRuntime()
 	if !s.Store.Settings.Stargazing.Enabled || !s.Store.Settings.Embedding.Enabled || job.key != s.cacheKey() {
 		return mapIndexChanged()
 	}
 	s.layoutHealth.Store(&layoutHealth{key: job.key})
-	unlock, err := s.Store.lockBackground(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	layout.generatedAt = now
 	if job.previous != nil && job.previous.algorithm == starsAlgorithm {
 		layout.parentVersion = job.previous.version
@@ -301,6 +301,11 @@ type mapJob struct {
 }
 
 func (s *MapService) prepare(ctx context.Context, now time.Time) (*mapJob, error) {
+	unlock, err := s.Store.lockBackground(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	unlockRuntime := s.Store.lockRuntime()
 	defer unlockRuntime()
 	if !s.Store.Settings.Stargazing.Enabled || !s.Store.Settings.Embedding.Enabled {
@@ -316,11 +321,6 @@ func (s *MapService) prepare(ctx context.Context, now time.Time) (*mapJob, error
 		return nil, ctx.Err()
 	}
 	s.schedule.Store(&mapSchedule{key, now.Add(5 * time.Second)})
-	unlock, err := s.Store.lockBackground(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
 	store := &Store{Settings: s.Store.Settings, state: s.Store.state, index: s.Store.index,
 		indexRO: s.Store.indexRO, background: s.Store.background}
 	space := embeddingSpace(store.Settings.Embedding)

@@ -150,8 +150,8 @@ func TestSearchSemanticCacheFiltersAndFallback(t *testing.T) {
 		refreshIndexMemo(t, store, memos["memos/b"])
 	}
 	result, err = service.Search(context.Background(), SearchRequest{Query: "花"})
-	if err != nil || result.Semantic.Reason != "INDEX_NOT_READY" || len(result.Results) != 1 {
-		t.Fatal("query model returned after the projection changed but used a stale matrix")
+	if err != nil || !result.Semantic.Used || len(result.Results) != 1 || service.matrix != firstMatrix {
+		t.Fatal("unrelated projection change displaced the published vector")
 	}
 	provider.after = nil
 	finishIndex(t, index)
@@ -168,8 +168,9 @@ func TestSearchSemanticCacheFiltersAndFallback(t *testing.T) {
 		t.Fatal("default search returned an archived live source")
 	}
 	result, err = service.Search(context.Background(), SearchRequest{Query: "花", State: "ARCHIVED"})
-	if err != nil || len(result.Results) != 1 || result.Semantic.Reason != "INDEX_NOT_READY" || service.matrix != nil {
-		t.Fatal("projection change did not invalidate the semantic matrix")
+	if err != nil || len(result.Results) != 1 || !result.Semantic.Used ||
+		slices.Contains(result.Results[0].Matches[0].Signals, "semantic") {
+		t.Fatal("archived source reused a vector with an older hash")
 	}
 	finishIndex(t, index)
 	result, err = service.Search(context.Background(), SearchRequest{Query: "如何照顾绿色生命", State: "ARCHIVED"})

@@ -499,6 +499,18 @@ func reserveRollbackSafetyCopy(settings Settings, liveState string) (string, err
 
 func Rollback(settings Settings, backup, safety string, options ...RestoreOptions) (RollbackResult, error) {
 	var result RollbackResult
+	entries, err := migrations.ReadDir("migrations/state")
+	if err != nil {
+		return result, err
+	}
+	knownVersions := map[string]string{}
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
+			version := strings.TrimSuffix(entry.Name(), ".sql")
+			knownVersions[version] = version
+		}
+	}
+	knownMigration := maxMigrationKey(knownVersions)
 	if backup != "" {
 		info, err := os.Stat(backup)
 		if err != nil {
@@ -519,8 +531,15 @@ func Rollback(settings Settings, backup, safety string, options ...RestoreOption
 			if err := Restore(settings, backup, safety, options...); err != nil {
 				return result, err
 			}
-			return RollbackResult{BackupPath: backup, SafetyPath: safety,
-				MaxSnapshotMigration: maxMigrationKey(applied), CurrentKnownMigration: "012"}, nil
+			result = RollbackResult{BackupPath: backup, SafetyPath: safety,
+				MaxSnapshotMigration: maxMigrationKey(applied), CurrentKnownMigration: knownMigration}
+			if result.MaxSnapshotMigration < knownMigration {
+				result.CrossVersion = true
+				if result.MaxSnapshotMigration == "012" {
+					result.DowngradeVersion = "0.5.0"
+				}
+			}
+			return result, nil
 		}
 	}
 	lock, err := AcquireWriter(settings.StateDir)
@@ -547,20 +566,9 @@ func Rollback(settings Settings, backup, safety string, options ...RestoreOption
 	if len(snapApplied) == 0 {
 		return result, errors.New("rollback snapshot contains no applied migrations")
 	}
-	entries, err := migrations.ReadDir("migrations/state")
-	if err != nil {
-		return result, err
-	}
-	knownVersions := map[string]string{}
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
-			v := strings.TrimSuffix(entry.Name(), ".sql")
-			knownVersions[v] = v
-		}
-	}
 	result.BackupPath = snapshot
 	result.MaxSnapshotMigration = maxMigrationKey(snapApplied)
-	result.CurrentKnownMigration = maxMigrationKey(knownVersions)
+	result.CurrentKnownMigration = knownMigration
 
 	statePath := filepath.Join(settings.StateDir, "state.sqlite3")
 	if _, statErr := os.Stat(statePath); statErr == nil {

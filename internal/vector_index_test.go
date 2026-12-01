@@ -209,6 +209,11 @@ func TestVectorIndexSourceChecksAndInvalidVectors(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if mode == "changed" {
+				memo, err := store.GetMemoLocal(t.Context(), "memos/a")
+				if err != nil || memo == nil || memo.Content != "body a" {
+					t.Fatalf("derived task modified the source projection: %+v %v", memo, err)
+				}
+				refreshIndexMemo(t, store, memos["memos/a"])
 				finishIndex(t, service)
 				if !slices.Contains(provider.texts, "fresh source") || slices.Contains(provider.texts, "body a") {
 					t.Fatal("source change did not replace stale content")

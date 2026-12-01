@@ -190,13 +190,12 @@ func TestMapDailySnapshotCombinesChangesAndPersistsSchedule(t *testing.T) {
 }
 
 func TestMapOldSnapshotSurvivesIndexingAndNewSpaceNeverReadsOldPoints(t *testing.T) {
-	service, index, _, _, first := readyMapService(t)
+	service, index, memos, _, first := readyMapService(t)
 	stamp, _ := time.Parse(time.RFC3339Nano, first.GeneratedAt)
 	due := nextMapSchedule(stamp, service.Store.Settings.Timezone)
-	added := testMemo(t, "new", "pending note")
-	if err := service.Store.Refresh(added.Name, &added); err != nil {
-		t.Fatal(err)
-	}
+	added := rawMemo("new", "pending note")
+	memos["memos/new"] = added
+	refreshIndexMemo(t, service.Store, added)
 	if err := service.update(t.Context(), due); err != nil {
 		t.Fatal(err)
 	}

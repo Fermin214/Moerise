@@ -181,7 +181,7 @@ func (s *Store) finishLegacyCreation(ctx context.Context, note *storedNote, key,
 		} else {
 			note.UpdateTime = previousTime
 		}
-		err = s.writeNativeMutation(ctx, *note, key, hash, note.Name, files)
+		err = s.writeNativeMutation(ctx, note, key, hash, note.Name, files)
 	}
 	if err != nil {
 		return Note{}, 0, errors.Join(err, s.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))

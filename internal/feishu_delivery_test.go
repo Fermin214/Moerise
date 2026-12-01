@@ -318,6 +318,7 @@ func TestFeishuWebhookFullTextIgnoresAttachments(t *testing.T) {
 			map[string]any{"name": "attachments/image1", "filename": "first.png", "type": "image/png"},
 			map[string]any{"name": "attachments/file1", "filename": "report.pdf", "type": "application/pdf"},
 		}
+		refreshIndexMemo(t, store, raw)
 	}
 	var texts []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

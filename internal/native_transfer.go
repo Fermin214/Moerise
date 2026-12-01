@@ -772,20 +772,33 @@ func (s *Store) importDisposition(ctx context.Context, db importQuery, item impo
 		expected = append(expected, file.SHA256)
 	}
 	slices.Sort(expected)
+	incomingTags := sortedImportTags(item.note.Tags)
 	for _, candidate := range plan.candidates {
 		if !slices.Equal(candidate.digests, expected) {
 			continue
 		}
-		var content, state string
-		if err := db.QueryRowContext(ctx, `SELECT content,state FROM notes WHERE instance_id=? AND user_name=? AND name=?`,
-			s.Settings.Memos.InstanceID, s.Settings.Memos.User, candidate.name).Scan(&content, &state); err != nil {
+		var content, state, tagsJSON string
+		var pinned bool
+		if err := db.QueryRowContext(ctx, `SELECT content,state,tags_json,pinned FROM notes WHERE instance_id=? AND user_name=? AND name=?`,
+			s.Settings.Memos.InstanceID, s.Settings.Memos.User, candidate.name).Scan(&content, &state, &tagsJSON, &pinned); err != nil {
 			return "", importCandidate{}, err
 		}
-		if state == item.note.State && equivalent(candidate, content) {
+		var tags []string
+		if err := json.Unmarshal([]byte(tagsJSON), &tags); err != nil {
+			return "", importCandidate{}, err
+		}
+		if state == item.note.State && pinned == item.note.Pinned &&
+			slices.Equal(sortedImportTags(tags), incomingTags) && equivalent(candidate, content) {
 			return "identical", candidate, nil
 		}
 	}
 	return "changed", plan.candidates[0], nil
+}
+
+func sortedImportTags(tags []string) []string {
+	tags = slices.Clone(tags)
+	slices.Sort(tags)
+	return slices.Compact(tags)
 }
 
 func (s *Store) scanImport(ctx context.Context, pkg *importPackage, tx *sql.Tx, keepBoth bool) (importSummary, []string, error) {
@@ -941,7 +954,7 @@ func (s *Store) scanImport(ctx context.Context, pkg *importPackage, tx *sql.Tx, 
 		note.Files = files
 		note.SourceMeta = sql.NullString{String: string(canonicalJSON(item.source)), Valid: true}
 		refreshNativeHash(&note)
-		if err := s.writeNativeNote(ctx, tx, note); err != nil {
+		if err := s.writeNativeNote(ctx, tx, &note); err != nil {
 			return err
 		}
 		names = append(names, note.Name)
@@ -990,6 +1003,10 @@ func (s *Store) commitImport(ctx context.Context, pkg *importPackage, keepBoth b
 			if _, err := s.put(tx, note.memo()); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.ExecContext(publishCtx, `UPDATE projection_meta SET sync_generation=? WHERE instance_id=?`,
+			newID(), s.Settings.Memos.InstanceID); err != nil {
+			return err
 		}
 		return s.advanceProjection(tx)
 	})

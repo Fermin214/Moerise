@@ -2,10 +2,85 @@ package moerise
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
+	"sync"
 	"time"
 )
+
+type runtimeReadKey struct{}
+
+func (s *Store) runtimeReadContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, runtimeReadKey{}, s.runtimeMu)
+}
+
+func releaseRuntimeRead(ctx context.Context) func() {
+	if lock, ok := ctx.Value(runtimeReadKey{}).(*sync.RWMutex); ok && lock != nil {
+		lock.RUnlock()
+		return lock.RLock
+	}
+	return func() {}
+}
+
+type embeddingGeneration struct {
+	id      uint64
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	users   int
+	retired EmbeddingProvider
+}
+
+func newEmbeddingGeneration(id uint64) *embeddingGeneration {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &embeddingGeneration{id: id, ctx: ctx, cancel: cancel}
+}
+
+func (g *embeddingGeneration) retain() func() {
+	if g == nil {
+		return func() {}
+	}
+	g.mu.Lock()
+	g.users++
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.users--
+		if g.users == 0 && g.retired != nil {
+			g.retired.Close()
+			g.retired = nil
+		}
+	}
+}
+
+func (g *embeddingGeneration) retire(provider EmbeddingProvider) {
+	g.cancel()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if provider == nil {
+		return
+	}
+	if g.users == 0 {
+		provider.Close()
+	} else {
+		g.retired = provider
+	}
+}
+
+func (s *Store) embed(ctx context.Context, provider EmbeddingProvider, texts []string, purpose EmbeddingPurpose) (EmbeddingResult, error) {
+	generation := s.embedding
+	defer generation.retain()()
+	result, err := func() (EmbeddingResult, error) {
+		defer releaseRuntimeRead(ctx)()
+		return provider.Embed(ctx, texts, purpose)
+	}()
+	if purpose == EmbeddingDocument && generation != nil && generation.ctx.Err() != nil {
+		return EmbeddingResult{}, context.Canceled
+	}
+	return result, err
+}
 
 func (s *Store) lockRuntime() func() {
 	if s.runtimeMu == nil {
@@ -34,9 +109,7 @@ func closeChannel(events *FeishuService, transport NotificationTransport) {
 
 func (a *App) closeRuntime() {
 	a.Notifications.closeResolvedTransports()
-	if a.Search.Provider != nil {
-		a.Search.Provider.Close()
-	}
+	a.Store.embedding.retire(a.Search.Provider)
 	closeChannel(a.Feishu, a.Notifications.Transport)
 }
 
@@ -138,9 +211,9 @@ func (a *App) installRuntime(settings Settings, replacements *runtimeReplacement
 	}
 	a.Store.Settings, a.Notes.Settings = settings, settings
 	if replacements.embeddingChanged {
-		if a.Search.Provider != nil {
-			a.Search.Provider.Close()
-		}
+		old := a.Store.embedding
+		a.Store.embedding = newEmbeddingGeneration(old.id + 1)
+		old.retire(a.Search.Provider)
 		a.Search.Provider = replacements.embedding
 		a.Search.mu.Lock()
 		a.Search.matrix = nil
@@ -188,17 +261,13 @@ func (a *App) runVector(ctx context.Context) error {
 		if err := runtimePause(ctx, delay); err != nil {
 			return err
 		}
-		unlock := a.Store.lockRuntime()
-		worked, err := false, error(nil)
-		if a.Vector != nil {
-			worked, err = a.Vector.Step(ctx)
-		}
-		retry := time.Duration(a.Store.Settings.Sync.RetrySeconds) * time.Second
-		unlock()
+		worked, retry, err := a.vectorStep(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		switch {
+		case errors.Is(err, context.Canceled):
+			delay = 0
 		case err != nil:
 			slog.Warn("vector indexing failed", "code", errorCode(err))
 			delay = retry
@@ -217,4 +286,27 @@ func (a *App) runVector(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func (a *App) vectorStep(ctx context.Context) (bool, time.Duration, error) {
+	unlockBackground, err := a.Store.lockBackground(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer unlockBackground()
+	defer a.Store.lockRuntime()()
+	retry := time.Duration(a.Store.Settings.Sync.RetrySeconds) * time.Second
+	if a.Vector == nil {
+		return false, retry, nil
+	}
+	generation := a.Store.embedding
+	job, cancel := context.WithCancel(a.Store.runtimeReadContext(ctx))
+	stop := context.AfterFunc(generation.ctx, cancel)
+	defer stop()
+	defer cancel()
+	worked, err := a.Vector.step(job)
+	if generation.ctx.Err() != nil {
+		return false, retry, context.Canceled
+	}
+	return worked, retry, err
 }

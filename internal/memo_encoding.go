@@ -68,9 +68,11 @@ func normalizeMemo(raw map[string]any) (Memo, error) {
 	if upstream.Relations == nil {
 		upstream.Relations = []map[string]any{}
 	}
-	memo := Memo{upstream.Name, upstream.Creator, upstream.Content, upstream.State, upstream.Visibility,
-		created.UTC().Format("2006-01-02T15:04:05.000000+00:00"), updated.UTC().Format("2006-01-02T15:04:05.000000+00:00"),
-		upstream.Tags, upstream.Attachments, upstream.Relations, upstream.Pinned, "", hashBytes([]byte(upstream.Content))}
+	memo := Memo{Name: upstream.Name, Creator: upstream.Creator, Content: upstream.Content,
+		State: upstream.State, Visibility: upstream.Visibility,
+		CreateTime: created.UTC().Format(nativeTimeLayout), UpdateTime: updated.UTC().Format(nativeTimeLayout),
+		Tags: upstream.Tags, Attachments: upstream.Attachments, Relations: upstream.Relations,
+		Pinned: upstream.Pinned, ContentHash: hashBytes([]byte(upstream.Content))}
 	payload := map[string]any{
 		"name": memo.Name, "creator": memo.Creator, "content": memo.Content, "state": memo.State,
 		"visibility": memo.Visibility, "create_time": memo.CreateTime, "update_time": memo.UpdateTime,
