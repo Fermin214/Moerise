@@ -668,6 +668,9 @@ class DiscoveryRecoveryTest {
                 }
             }
             withTimeout(10_000) { mobile.sync.state.first { it.lastSyncAt == 1L } }
+            withTimeout(10_000) {
+                mobile.timeline.state.first { it.fresh && it.notes.singleOrNull()?.name == "memos/deleted" }
+            }
             val prefetch = withContext(dispatcher) { assertNotNull(mobile.walk.prefetchInitial()) }
             withTimeout(10_000) { prefetchArrived.await() }
             if (prefetchCompleted) {
@@ -677,6 +680,7 @@ class DiscoveryRecoveryTest {
             assertNull(mobile.walk.state.value.result)
             assertTrue(withContext(dispatcher) { mobile.sync.synchronizeOnce(SyncTrigger.MANUAL) })
             assertNull(repository.localNote(account, "memos/deleted"))
+            withTimeout(10_000) { mobile.timeline.state.first { it.fresh && it.notes.isEmpty() } }
             withContext(dispatcher) { mobile.walk.visible(true) }
             withTimeout(10_000) { mobile.walk.state.first { it.result?.item?.note?.name == "memos/current" } }
             assertEquals(listOf("memos/current"), mobile.walk.state.value.result?.path)
