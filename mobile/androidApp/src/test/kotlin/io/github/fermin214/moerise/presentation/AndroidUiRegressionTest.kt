@@ -2341,6 +2341,10 @@ class AndroidUiRegressionTest {
     fun coldCapturePreservesTheActiveEditWhileItsRestoreIsSuspended() = coldCapture(blockTimeline = false)
 
     @Test
+    fun coldCaptureKeepsTheOldHomeDraftAvailableBeforeSubmitting() =
+        coldCapture(blockTimeline = false, oldHomeDraft = true)
+
+    @Test
     fun offlineTagFilterLoadsAllFortyNotesFromTheReplica() {
         createHost()
         val folder = Files.createTempDirectory("moerise-offline-filter-").toFile()
@@ -2387,7 +2391,7 @@ class AndroidUiRegressionTest {
         }
     }
 
-    private fun coldCapture(blockTimeline: Boolean) {
+    private fun coldCapture(blockTimeline: Boolean, oldHomeDraft: Boolean = false) {
         createHost()
         val folder = Files.createTempDirectory("moerise-restored-editor").toFile()
         val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
@@ -2402,15 +2406,18 @@ class AndroidUiRegressionTest {
         val release = CompletableDeferred<Unit>()
         val network = CompletableDeferred<Unit>()
         val profiles = AndroidConnectionProfileStore(host.get())
-        runBlocking {
+        val oldDraft = runBlocking {
             profiles.write(CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
             secrets.write("session:$origin", "cookie fixture")
             database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
             repository.recordLocalNote(account, note)
-            val draft = repository.restore(account, note).draft.copy(content = "尚未提交的旧编辑", revision = 1)
+            val draft = repository.restore(account, note.takeUnless { oldHomeDraft }).draft
+                .copy(content = "尚未提交的旧编辑", revision = 1)
             repository.persist(draft)
-            if (!blockTimeline) repository.putFeature(account, ACTIVE_NOTE_EDITOR,
-                """{"kind":"edit","draft_id":"${draft.id}","key":"${note.name}"}""")
+            if (!blockTimeline) repository.putFeature(account, ACTIVE_NOTE_EDITOR, if (oldHomeDraft)
+                """{"kind":"new","draft_id":"${draft.id}"}"""
+            else """{"kind":"edit","draft_id":"${draft.id}","key":"${note.name}"}""")
+            draft
         }
         val session = SessionController(secrets, true, scope, removalRepository = { repository }, profileStore = profiles,
             languageStore = MemoryUiLanguageStore().apply { write(UiLanguage.ENGLISH) },
@@ -2432,20 +2439,34 @@ class AndroidUiRegressionTest {
             capsule.assertIsDisplayed().assertIsEnabled().performClick()
             val editor = compose.onNodeWithTag("quick_editor")
             compose.waitUntil(10_000) { editor.isDisplayed() }
-            editor.performTextReplacement("冷启即写\n第二行")
+            val newContent = "冷启即写\n第二行"
+            editor.performTextReplacement(newContent)
+            fun closeCapture() {
+                editor.assertTextContains(newContent)
+                compose.onNodeWithTag("quick_cancel").performClick()
+                waitForMainCondition("the new capture has been persisted") { !mobile.composerOpen.value }
+            }
             assertFalse(release.isCompleted)
             if (blockTimeline) assertTrue(mobile.timeline.state.value.notes.isEmpty())
             else assertNull(mobile.restoredEditors.value)
+            if (oldHomeDraft) closeCapture()
             release.complete(Unit)
             waitForMainCondition("both startup reads have completed") {
                 mobile.restoredEditors.value == account && mobile.timeline.state.value.notes == listOf(note)
             }
-            editor.assertTextContains("冷启即写\n第二行")
             compose.onNodeWithTag("note_editor_${note.name}").assertDoesNotExist()
-            compose.onNodeWithTag("quick_cancel").performClick()
-            waitForMainCondition("the new capture has been persisted") { !mobile.composerOpen.value }
-            assertEquals(setOf("冷启即写\n第二行", "尚未提交的旧编辑"),
+            if (!oldHomeDraft) closeCapture()
+            assertEquals(setOf(newContent, oldDraft.content),
                 runBlocking { repository.drafts(account).map { it.content }.toSet() })
+            if (oldHomeDraft) {
+                compose.onNodeWithTag("note_more_${oldDraft.id}").assertIsDisplayed().performClick()
+                compose.onNodeWithTag("edit_note_${oldDraft.id}").performClick()
+                val restored = compose.onNodeWithTag("note_editor_${oldDraft.id}")
+                compose.waitUntil(10_000) { restored.isDisplayed() }
+                restored.assertTextContains(oldDraft.content)
+                assertEquals(newContent, runBlocking { repository.restore(account).draft.content })
+                assertTrue(runBlocking { repository.queuedWrites(account).isEmpty() })
+            }
         } finally {
             network.complete(Unit)
             release.complete(Unit)
@@ -2703,7 +2724,7 @@ class AndroidUiRegressionTest {
             runBlocking { repository.recordLocalNote(account, confirmed) }
             compose.runOnIdle {
                 mobile.timeline.keepDisplayKey(account, confirmed.name, queuedKey)
-                mobile.sync.confirmEnqueued(queued.id, null)
+                mobile.sync.updateDraft(queued.id, null)
             }
             waitForTag("note_card_${confirmed.name}")
             val confirmedCard = "note_card_${confirmed.name}"
@@ -2718,7 +2739,7 @@ class AndroidUiRegressionTest {
             compose.waitUntil(10_000) { toggle("Expand", "queued_note_${edited.id}").isDisplayed() }
             runBlocking { repository.recordLocalNote(account, confirmed.copy(content = edited.content, sourceHash = "edited")) }
             compose.runOnIdle {
-                mobile.sync.confirmEnqueued(edited.id, null)
+                mobile.sync.updateDraft(edited.id, null)
             }
             waitForTag("note_card_${confirmed.name}")
             toggle("Expand", confirmedCard).assertExists()

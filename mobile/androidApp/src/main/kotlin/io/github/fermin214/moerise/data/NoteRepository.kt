@@ -132,11 +132,24 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     suspend fun persist(draft: DraftEntity) { db.dao().putDraft(draft) }
 
     internal suspend fun persistActiveCapture(draft: DraftEntity) = transaction {
-        db.dao().putDraft(draft)
+        val dao = db.dao()
+        val preserved = if (draft.slot != "home") emptyList() else
+            dao.otherHomeDrafts(draft.accountKey, draft.id).mapNotNull { previous ->
+                if (previous.content.isEmpty() && previous.targetName == null && previous.baselineJson == null &&
+                    previous.attachmentEdits() == AttachmentEdits() &&
+                    previous.conflictJson == null && previous.queuedRevisionJson == null && dao.pending(previous.id) == null) {
+                    dao.deleteDraft(previous.id)
+                    null
+                } else {
+                    previous.copy(slot = "saved:${previous.id}").also { dao.putDraft(it) }
+                }
+            }
+        dao.putDraft(draft)
         putFeature(draft.accountKey, ACTIVE_NOTE_EDITOR, buildJsonObject {
             put("kind", "new")
             put("draft_id", draft.id)
         }.toString())
+        preserved
     }
 
     suspend fun storedDraft(key: String, id: String): RestoredDraft =
@@ -165,7 +178,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             it.slot.startsWith("queued:") || it.slot.startsWith("conflict:") ||
                 it.id in pending || it.slot.startsWith("saved:") &&
                 (it.content != it.baselineJson?.let { body -> CoreJson.decodeFromString<Note>(body).content }.orEmpty() ||
-                    it.attachmentEdits() != AttachmentEdits())
+                    it.attachmentEdits() != AttachmentEdits() || it.conflictJson != null || it.queuedRevisionJson != null)
         }.sortedWith(compareByDescending<DraftEntity> { it.createdAt }.thenBy { it.id })
     }
 
@@ -593,23 +606,36 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         db.dao().pending(actionSlot(key, name))
     }
 
-    suspend fun prepareDeletion(key: String, name: String, body: String): PendingWriteEntity = transaction {
+    suspend fun prepareDeletion(key: String, note: Note): PendingWriteEntity = transaction {
         recoverOnce(key)
-        require(Regex("^memos/[A-Za-z0-9_-]+$").matches(name))
-        val slot = actionSlot(key, name)
+        require(note.instanceId == key.split('\u0000')[1] && Regex("^memos/[A-Za-z0-9_-]+$").matches(note.name))
+        val slot = actionSlot(key, note.name)
         db.dao().pending(slot)?.let {
             require(it.method == "DELETE") { "WRITE_OUTCOME_UNKNOWN" }
             return@transaction it
         }
+        val body = buildJsonObject { put("source_hash", note.sourceHash) }.toString()
         PendingWriteEntity(newLocalId(), slot, key, newLocalId(), "DELETE",
-            "/notes/${name.removePrefix("memos/")}", body, 0).also { db.dao().putWrite(it) }
+            "/notes/${note.name.removePrefix("memos/")}", body, note.revision).also { db.dao().putWrite(it) }
     }
 
     suspend fun finishAction(write: PendingWriteEntity, remote: Note?, name: String) = transaction(publishesNotes = true) {
         if (write.method == "DELETE" && db.dao().pending(write.draftId)?.id != write.id) return@transaction
         db.dao().deleteWrite(write.id)
         if (remote != null) applyNote(write.accountKey, remote)
-        else applyNotes(write.accountKey, deletions = listOf(name))
+        else {
+            val existing = db.dao().note(write.accountKey, name)
+            if (write.method == "DELETE" && existing != null) {
+                val changed = if (write.draftRevision > 0 && existing.revision > 0) {
+                    existing.revision > write.draftRevision
+                } else {
+                    val sourceHash = CoreJson.parseToJsonElement(write.body).jsonObject["source_hash"]?.jsonPrimitive?.content
+                    sourceHash != null && existing.sourceHash != sourceHash
+                }
+                if (changed) return@transaction
+            }
+            applyNotes(write.accountKey, deletions = listOf(name))
+        }
     }
 
     private suspend fun recoverOnce(key: String) {

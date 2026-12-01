@@ -124,7 +124,7 @@ class SyncController internal constructor(
             status = if (session.state.value.connected) SyncStatus.PENDING else it.status) }
     }
 
-    internal fun confirmEnqueued(id: String, remaining: DraftEntity?) {
+    internal fun updateDraft(id: String, remaining: DraftEntity?) {
         mutable.update { state -> state.copy(notes = listOfNotNull(remaining) + state.notes.filterNot { it.id == id }) }
     }
 

@@ -154,7 +154,9 @@ class MobileController(
         if ((zoneChanged || embeddingChanged) && search.state.value.query != SearchQuery()) search.search()
         if (zoneChanged || starsChanged || embeddingChanged) updateDiscovery()
     }
-    private fun newEditor() = EditorController(repository, { session.core }, scope, editorLock)
+    private fun newEditor() = EditorController(repository, { session.core }, scope, editorLock) { draft ->
+        if (accountVisible(draft.accountKey)) sync.updateDraft(draft.id, draft)
+    }
     val editor = newEditor()
     private val writes = NoteWriteQueue(repository, editorLock, { listOf(editor) + mutableNoteEditors.value.values },
         { session.state.value.captureAccount?.takeIf(::accountVisible) }, privacy, onCommitted = ::writeCommitted)
@@ -174,7 +176,7 @@ class MobileController(
         if (write.method == "POST" && remote != null && remaining?.conflictJson == null) {
             timeline.keepDisplayKey(key, remote.name, "queued:${write.draftId}")
         }
-        sync.confirmEnqueued(write.draftId, remaining)
+        sync.updateDraft(write.draftId, remaining)
     }
     private val mutableEditing = MutableStateFlow(false)
     val editing = mutableEditing.asStateFlow()

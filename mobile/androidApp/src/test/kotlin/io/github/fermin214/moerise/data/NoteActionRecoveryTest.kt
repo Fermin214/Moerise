@@ -10,6 +10,7 @@ import io.github.fermin214.moerise.presentation.SearchHit
 import io.github.fermin214.moerise.presentation.SearchQuery
 import io.github.fermin214.moerise.presentation.applyStateActions
 import io.github.fermin214.moerise.domain.Note
+import io.github.fermin214.moerise.domain.SyncNotesResponse
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.io.IOException
@@ -26,6 +27,67 @@ import okhttp3.mockwebserver.MockWebServer
 @Config(manifest = Config.NONE, sdk = [29])
 class NoteActionRecoveryTest {
     private val identity = """{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}"""
+
+    @Test
+    fun lateDeletionReceiptKeepsTheNoteAlreadyRestoredBySync() = lateDeletionReceipt(versioned = true)
+
+    @Test
+    fun lateUnversionedDeletionReceiptUsesTheOriginalSourceHash() = lateDeletionReceipt(versioned = false)
+
+    private fun lateDeletionReceipt(versioned: Boolean) = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-delete-receipt-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val note = Note("one", "memos/one", "待删除", "NORMAL", "original",
+            tags = listOf("原标签"), revision = if (versioned) 1 else 0)
+        val restored = note.copy(content = "已恢复", tags = listOf("恢复标签"),
+            sourceHash = if (versioned) note.sourceHash else "restored", revision = if (versioned) 3 else 0)
+        val deleting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/notes/one" -> {
+                    assertEquals(HttpMethod.Delete, request.method)
+                    assertEquals("""{"source_hash":"original"}""", request.body.toByteArray().decodeToString())
+                    deleting.complete(Unit)
+                    release.await()
+                    respond("", HttpStatusCode.NoContent)
+                }
+                "/sync/notes" -> {
+                    assertEquals("before-delete", request.url.parameters["cursor"])
+                    respond(CoreJson.encodeToString(SyncNotesResponse("delta", listOf(restored),
+                        nextCursor = "restored", syncGeneration = "generation")))
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            repo.recordLocalNote(key, note)
+            db.dao().putSyncState(SyncStateEntity(key, "before-delete", "generation", true, 1))
+            val detail = NoteDetailController({ repo }, { key }, { core }, scope)
+            detail.delete(note)
+            withTimeout(10_000) { deleting.await() }
+            assertEquals(note.revision, repo.action(key, note.name)?.draftRevision)
+            assertEquals(SyncNotesOutcome.UPDATED, withTimeout(10_000) { repo.syncNotes(key, core) })
+            assertEquals("restored", db.dao().syncState(key)?.cursor)
+            release.complete(Unit)
+            withTimeout(10_000) { detail.state.first { !it.busy } }
+            assertNull(repo.action(key, note.name))
+            assertEquals(restored, repo.localNote(key, note.name))
+            assertEquals(listOf("恢复标签"), repo.localTagPage(key, "NORMAL").tags.map { it.tag })
+            assertEquals("restored", db.dao().syncState(key)?.cursor)
+        } finally {
+            release.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
 
     @Test
     fun unknownStateChangeReplaysSameBodyAndDeletionIsCheckedAfterReopen() = runBlocking {

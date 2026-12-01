@@ -502,8 +502,8 @@ class WritingSyncTest {
         val repo = NoteRepository(db)
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val server = MockWebServer()
-        val original = Note("instance", "memos/second", "Original #writing", "NORMAL", "original", tags = listOf("writing"))
-        val updated = original.copy(content = "Edited #writing", sourceHash = "edited")
+        val original = Note("instance", "memos/second", "Original #writing", "NORMAL", "original", tags = listOf("writing"), revision = 1)
+        val updated = original.copy(content = "Edited #writing", sourceHash = "edited", revision = 2)
         val first = original.copy(name = "memos/first")
         val displaced = original.copy(name = "memos/displaced")
         val confirmed = AtomicInteger()
@@ -875,7 +875,7 @@ class WritingSyncTest {
         for (note in listOf(normal, archived, deleted)) repo.recordLocalNote(owner, note)
         val archiveWrite = repo.prepareStateAction(owner, normal, "ARCHIVED").write
         val restoreWrite = repo.prepareStateAction(owner, archived, "NORMAL").write
-        val deleteWrite = repo.prepareDeletion(owner, deleted.name, "{}")
+        val deleteWrite = repo.prepareDeletion(owner, deleted)
         for (write in listOf(archiveWrite, restoreWrite, deleteWrite)) repo.status(write, "unknown")
         val session = withContext(dispatcher) { SessionController(selectedSecrets(serverOrigin), true, scope) }
         try {

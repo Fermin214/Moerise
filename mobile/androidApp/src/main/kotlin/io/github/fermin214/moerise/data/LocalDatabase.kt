@@ -111,6 +111,8 @@ interface LocalDao {
     @Upsert suspend fun putDraft(draft: DraftEntity)
     @Query("SELECT * FROM drafts WHERE accountKey = :key AND slot = 'home' ORDER BY revision DESC LIMIT 1")
     suspend fun homeDraft(key: String): DraftEntity?
+    @Query("SELECT * FROM drafts WHERE accountKey = :key AND slot = 'home' AND id != :id")
+    suspend fun otherHomeDrafts(key: String, id: String): List<DraftEntity>
     @Query("SELECT * FROM drafts WHERE accountKey = :key AND slot = :slot ORDER BY revision DESC LIMIT 1")
     suspend fun draftForSlot(key: String, slot: String): DraftEntity?
     @Query("SELECT * FROM drafts WHERE accountKey = :key ORDER BY revision DESC")

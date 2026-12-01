@@ -6,7 +6,6 @@ import io.github.fermin214.moerise.domain.Note
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.serialization.json.*
 
 data class NoteDetailState(
     val name: String? = null, val note: Note? = null, val loading: Boolean = false,
@@ -99,12 +98,11 @@ class NoteDetailController(
         if (state.value.busy || state.value.deleteUnknown || pending != null) return
         val key = account() ?: return
         val stamp = generation
-        val body = buildJsonObject { put("source_hash", note.sourceHash) }.toString()
         mutable.update { it.copy(busy = true, error = null) }
         operation = scope.launch {
             var write: PendingWriteEntity? = null
             try {
-                write = repository().prepareDeletion(key, note.name, body)
+                write = repository().prepareDeletion(key, note)
                 if (stamp != generation) throw CancellationException("Page changed")
                 pending = write
                 if (stamp == generation) mutable.update { it.copy(pendingAction = true) }

@@ -98,8 +98,8 @@ class ReviewController(
             val note = local[item.name]
             when {
                 item.unavailable -> item
-                note != null -> item.copy(note = note)
-                synced -> item.copy(note = null, unavailable = true)
+                note != null && note.revision > requireNotNull(item.note).revision -> item.copy(note = note)
+                note == null && synced -> item.copy(note = null, unavailable = true)
                 else -> item
             }
         })

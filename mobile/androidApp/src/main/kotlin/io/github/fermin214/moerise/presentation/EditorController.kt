@@ -15,6 +15,7 @@ class EditorController(
     private val core: () -> CoreClient?,
     private val scope: CoroutineScope,
     private val localLock: Mutex = Mutex(),
+    private val onDraftPreserved: (DraftEntity) -> Unit = {},
 ) {
     private val mutable = MutableStateFlow(EditorUiState())
     val state = mutable.asStateFlow()
@@ -213,7 +214,7 @@ class EditorController(
         val draft = before.draft ?: return
         if (activeCapture == draft.id && deferredEmptyCapture && draft.revision == 0L) return
         val repo = repository()
-        if (activeCapture == draft.id) repo.persistActiveCapture(draft) else repo.persist(draft)
+        if (activeCapture == draft.id) repo.persistActiveCapture(draft).forEach(onDraftPreserved) else repo.persist(draft)
         mutable.update { latest ->
             if (latest.draft?.id != draft.id || latest.accountKey != before.accountKey) latest
             else latest.copy(savedRevision = draft.revision)

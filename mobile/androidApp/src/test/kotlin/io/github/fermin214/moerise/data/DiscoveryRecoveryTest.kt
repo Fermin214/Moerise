@@ -139,6 +139,42 @@ class DiscoveryRecoveryTest {
     }
 
     @Test
+    fun freshReviewBodyStaysVisibleWhileTheReplicaLags() = runBlocking<Unit> {
+        val folder = java.nio.file.Files.createTempDirectory("moerise-review-fresh-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val original = CoreJson.decodeFromString<Note>(note("a")).copy(revision = 1)
+        val fresh = original.copy(content = "Core 上的新正文", sourceHash = "edited", revision = 2)
+        val item = ReviewItem(original.name, original.sourceHash, "2026-11-14T20:00:00Z", false, fresh)
+        val batch = ReviewBatch("batch", "2026-11-15", "UTC", listOf(item))
+        val origin = "https://notes.example"
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/reviews/daily" -> respond(CoreJson.encodeToString(batch))
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
+            repo.recordLocalNote(key, original)
+            val review = ReviewController({ core }, { key }, scope, repository = { repo })
+            review.visible(true)
+            val loaded = withTimeout(10_000) { review.state.first { !it.loading && it.batch != null } }
+            assertEquals(batch, loaded.batch)
+            review.projectionChanged(key)
+            assertEquals(batch, review.state.value.batch)
+            assertEquals(original, repo.localNote(key, original.name))
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun reviewUsesServiceDatePreservesPositionAndDiscardsAccountResponse() = runBlocking<Unit> {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)

@@ -100,7 +100,7 @@ class TimelineRecoveryTest {
                         val action = repo.prepareStateAction(account, note, "ARCHIVED")
                         repo.settleStateAction(action, note.copy(state = "ARCHIVED", sourceHash = "archived"))
                     } else {
-                        val action = repo.prepareDeletion(account, note.name, "{}")
+                        val action = repo.prepareDeletion(account, note)
                         repo.finishAction(action, null, note.name)
                     }
                 }

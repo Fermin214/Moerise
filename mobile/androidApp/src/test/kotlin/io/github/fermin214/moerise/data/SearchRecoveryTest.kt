@@ -4,10 +4,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.presentation.SearchController
+import io.github.fermin214.moerise.presentation.SearchPage
 import io.github.fermin214.moerise.presentation.SearchQuery
+import io.github.fermin214.moerise.presentation.SearchSemantic
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import kotlin.test.*
@@ -18,6 +22,51 @@ import kotlinx.serialization.json.*
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
 class SearchRecoveryTest {
+    @Test
+    fun rankedSearchKeepsCoreHitsAndUsesOnlyNewerLocalNotes() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-search-replica-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val coreOnly = Note("one", "memos/core-only", "新笔记", "NORMAL", "new",
+            tags = listOf("新标签"), revision = 1)
+        val coreNewer = coreOnly.copy(name = "memos/core-newer", content = "刚更新", revision = 2)
+        val localNewerHit = coreOnly.copy(name = "memos/local-newer")
+        val localNewer = localNewerHit.copy(content = "本地刚确认", sourceHash = "edited", revision = 2)
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/session")) {
+                respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+            } else {
+                val parameters = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                val mode = parameters.getValue("mode").jsonPrimitive.content
+                respond(CoreJson.encodeToString(SearchPage(listOf(coreOnly, coreNewer, localNewerHit),
+                    "next-$mode", mode, SearchSemantic(used = true))))
+            }
+        })
+        try {
+            db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
+            repo.recordLocalNote(key, coreNewer.copy(content = "旧正文", sourceHash = "old", tags = listOf("旧标签"), revision = 1))
+            repo.recordLocalNote(key, localNewer)
+            val search = SearchController({ core }, { key }, scope, repository = { repo })
+            for (mode in listOf("semantic", "hybrid")) {
+                search.change(SearchQuery(text = "相关内容", mode = mode, tags = setOf("新标签")))
+                search.search()
+                val loaded = withTimeout(10_000) { search.state.first { !it.loading } }
+                assertNull(loaded.error)
+                assertEquals(listOf(coreOnly, coreNewer, localNewer), loaded.notes)
+                assertEquals("next-$mode", loaded.next)
+            }
+            assertNull(repo.localNote(key, coreOnly.name))
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
     @Test
     fun changedQueryDoesNotReuseCursorAndExpiredCursorKeepsResultsForRefresh() = runBlocking<Unit> {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()

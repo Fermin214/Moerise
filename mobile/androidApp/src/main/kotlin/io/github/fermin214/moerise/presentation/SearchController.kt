@@ -134,11 +134,11 @@ class SearchController(
         if (notes.isEmpty()) return notes
         val repo = repository?.invoke() ?: return notes
         val replica = repo.localNotes(key, notes.map { it.name })
-        val hydrated = repo.isNotesSynced(key)
         val zone = timezone()
         return notes.mapNotNull { note ->
-            val local = replica[note.name] ?: return@mapNotNull note.takeUnless { hydrated }
-            local.takeIf { query.matchesScope(it, zone) }
+            val local = replica[note.name]
+            if (local != null && local.revision > note.revision) local.takeIf { query.matchesScope(it, zone) }
+            else note
         }
     }
 
