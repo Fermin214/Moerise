@@ -1053,26 +1053,40 @@ test('filtered hybrid results follow local edits and restart pagination after a 
   await page.locator('[data-name="memos/n44"]').waitFor();
 
   const delayed = Promise.withResolvers(), captured = Promise.withResolvers();
-  t.after(() => delayed.resolve());
+  const isPagination = request => request.url().endsWith('/search') && !!request.postDataJSON().page_token;
   await page.route('**/api/app/v1/search', async route => {
-    if (!route.request().postDataJSON().page_token) return route.continue();
-    const response = await route.fetch();
+    if (!isPagination(route.request())) return route.continue();
+    const response = await route.fetch({ timeout: 10_000 }).catch(async error => {
+      captured.reject(error);
+      await route.abort().catch(() => {});
+    });
+    if (!response) return;
     captured.resolve();
     await delayed.promise;
     await route.fulfill({ response }).catch(() => {});
   });
-  await page.locator('#load-more').evaluate(button => button.click());
-  await captured.promise;
   const restored = { ...state.notes.get('n44'), name: 'memos/restored', content: '恢复后的混合搜索结果',
     source_hash: 'restored', revision: 1 };
-  state.notes.clear();
-  state.notes.set('restored', restored);
-  state.syncGeneration = 'restored-backup';
-  const restarted = page.waitForRequest(request => request.url().endsWith('/search') && !request.postDataJSON().page_token);
-  await page.locator('#sync-trigger').click();
-  assert.deepEqual((await restarted).postDataJSON().tags, ['灵感']);
-  await page.locator('#notes').getByText(restored.content, { exact: true }).waitFor();
-  delayed.resolve();
+  const captureTimeout = setTimeout(() => captured.reject(new Error('Timed out capturing the pagination response')), 10_000);
+  try {
+    await Promise.all([
+      page.waitForRequest(isPagination, { timeout: 10_000 }),
+      captured.promise,
+      page.locator('#load-more').evaluate(button => button.click()),
+    ]);
+    state.notes.clear();
+    state.notes.set('restored', restored);
+    state.syncGeneration = 'restored-backup';
+    const [restarted] = await Promise.all([
+      page.waitForRequest(request => request.url().endsWith('/search') && !request.postDataJSON().page_token, { timeout: 10_000 }),
+      page.locator('#sync-trigger').click(),
+    ]);
+    assert.deepEqual(restarted.postDataJSON().tags, ['灵感']);
+    await page.locator('#notes').getByText(restored.content, { exact: true }).waitFor();
+  } finally {
+    clearTimeout(captureTimeout);
+    delayed.resolve();
+  }
   assert.deepEqual(await page.locator('#notes article').evaluateAll(cards => cards.map(card => card.dataset.name)), ['memos/restored']);
   assert.equal(await page.locator('#load-more').isHidden(), true);
 });
@@ -1465,7 +1479,7 @@ test('a timed-out create keeps its retry while the next draft survives the earli
   await page.waitForFunction(() => document.getElementById('content')?.textContent === '第二条尚在输入');
 });
 
-test('a rejected create can be corrected or discarded without replacing the next draft', async t => {
+test('a rejected create keeps recovery edits through session expiry and confirms discard', async t => {
   const { page, state, url } = await fixture(t);
   await page.goto(url); await login(page);
   const composer = page.locator('#content'), files = page.locator('#attachment-input');
@@ -1490,17 +1504,36 @@ test('a rejected create can be corrected or discarded without replacing the next
   assert.equal(await editorValue(text), '第一条需要修改');
   await recovery.getByRole('button', { name: '移除附件 remove.txt' }).click();
   await text.fill('第一条已修改');
+  state.session = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('#login-form').waitFor({ state: 'visible' });
+  await recovery.waitFor({ state: 'detached' });
+  await login(page);
+  await failure.getByRole('button', { name: '取回编辑' }).click();
+  assert.equal(await editorValue(text), '第一条已修改');
+  assert.equal(await recovery.getByRole('button', { name: '移除附件 remove.txt' }).count(), 0);
   await recovery.getByRole('button', { name: '保存', exact: true }).click();
   await page.locator('#notes').getByText('第一条已修改', { exact: true }).waitFor();
   assert.deepEqual(state.requests.findLast(({ method, path }) => method === 'POST' && path === '/notes').body.attachments, []);
   assert.equal(await editorValue(composer), '保留第二条草稿');
   assert.equal(await page.evaluate(() => Object.values(localStorage).includes('保留第二条草稿')), true);
 
+  await files.setInputFiles({ name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('keep') });
   await reject('这条不再提交');
   const protectedByGuard = () => page.evaluate(() =>
     !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   assert.equal(await protectedByGuard(), true);
-  await failure.getByRole('button', { name: '放弃这条' }).click();
+  const discard = failure.getByRole('button', { name: '放弃这条' });
+  const confirmation = page.getByRole('dialog', { name: '放弃未保存的修改？' });
+  await discard.click();
+  await confirmation.getByRole('button', { name: '继续编辑' }).click();
+  assert.equal(await protectedByGuard(), true);
+  await failure.getByRole('button', { name: '取回编辑' }).click();
+  assert.equal(await editorValue(text), '这条不再提交');
+  assert.equal(await recovery.getByRole('button', { name: '移除附件 keep.txt' }).count(), 1);
+  await recovery.getByRole('button', { name: '取消', exact: true }).click();
+  await discard.click();
+  await confirmation.getByRole('button', { name: '放弃修改' }).click();
   assert.equal(await failure.locator('button').count(), 0);
   assert.equal(await protectedByGuard(), false);
 });
@@ -2255,6 +2288,42 @@ test('referenced attachment rejection keeps the draft editable so its body can b
   assert.notEqual(patches[0].headers['idempotency-key'], patches[1].headers['idempotency-key']);
   assert.deepEqual(state.notes.get('n02').attachments.map(item => item.name), ['attachments/doc']);
   assert.deepEqual(errors, []);
+});
+
+test('attachment quota rejection keeps the edit and attachments available for correction', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  await menu(page, 'n00', '编辑');
+  const editor = page.getByRole('dialog', { name: '编辑笔记' });
+  const text = editor.getByRole('textbox');
+  const content = '附件配额不足时保留的正文';
+  await text.fill(content);
+  await editor.locator('input[type="file"]').setInputFiles({
+    name: 'quota.txt', mimeType: 'text/plain', buffer: Buffer.from('quota'),
+  });
+  const remove = editor.getByRole('button', { name: '移除附件 quota.txt' });
+  await remove.waitFor();
+  const endpoint = '**/api/app/v1/notes/n00';
+  const rejected = [];
+  await page.route(endpoint, route => {
+    rejected.push(route.request());
+    return route.fulfill({ status: 413, json: { error: { code: 'ATTACHMENT_QUOTA', retryable: false } } });
+  }, { times: 1 });
+  const save = editor.getByRole('button', { name: '保存', exact: true });
+  await save.click();
+  await editor.getByText('附件存储空间已满。').waitFor();
+  assert.equal(await text.getAttribute('aria-readonly'), 'false');
+  assert.equal(await editorValue(text), content);
+  await editor.getByRole('button', { name: '刷新笔记' }).click();
+  await editor.getByText('附件存储空间已满。').waitFor({ state: 'hidden' });
+  await remove.click();
+  await save.click();
+  await editor.waitFor({ state: 'detached' });
+  assert.equal(rejected[0].postDataJSON().attachments[0].filename, 'quota.txt');
+  const patch = state.requests.findLast(item => item.path === '/notes/n00' && item.method === 'PATCH');
+  assert.notEqual(patch.headers['idempotency-key'], rejected[0].headers()['idempotency-key']);
+  assert.deepEqual(patch.body.attachments, []);
+  assert.equal(state.notes.get('n00').content, content);
 });
 
 test('refreshing an unchanged note clears failed mutation controls', { timeout: 60_000 }, async t => {

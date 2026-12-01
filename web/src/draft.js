@@ -24,7 +24,9 @@ export function writeDraft(owner, name, value) {
 }
 export const attachmentLimit = 8 * 1024 * 1024;
 export const attachmentCountLimit = 10;
-export const rejectedDraft = code => ['INVALID_ARGUMENT', 'UNSUPPORTED_MEDIA_TYPE', 'ATTACHMENT_REFERENCED', 'ATTACHMENT_DELETE_REJECTED'].includes(code);
+export const rejectedDraft = code => [
+  'INVALID_ARGUMENT', 'UNSUPPORTED_MEDIA_TYPE', 'ATTACHMENT_REFERENCED', 'ATTACHMENT_DELETE_REJECTED', 'ATTACHMENT_QUOTA',
+].includes(code);
 const byteSize = item => Math.floor(item.content.length * 3 / 4) -
   (item.content.endsWith('==') ? 2 : item.content.endsWith('=') ? 1 : 0);
 

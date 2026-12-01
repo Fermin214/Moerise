@@ -1230,9 +1230,9 @@ function removeCreate(task) {
 function recoverCreate(task) {
   if (createRecovery) return;
   const { attempt } = task, title = l("编辑未发送的笔记");
-  const model = new Draft();
-  model.content = attempt.content;
-  model.attachments = [...attempt.attachments];
+  const model = task.recovery ??= Object.assign(new Draft(), {
+    content: attempt.content, attachments: [...attempt.attachments],
+  });
   const form = el('form', 'composer');
   const host = el('div', 'writing-editor'); host.setAttribute('data-user-content', '');
   const files = el('div', 'attachment-list');
@@ -1245,7 +1245,10 @@ function recoverCreate(task) {
     closing = true;
     try {
       const changed = model.content !== attempt.content || model.attachments.length !== attempt.attachments.length;
-      if (await leaveGuard.confirm(changed)) modal.close(true);
+      if (await leaveGuard.confirm(changed)) {
+        delete task.recovery;
+        modal.close(true);
+      }
     } finally { closing = false; }
   }
   const modal = createRecovery = createModal({
@@ -1289,9 +1292,11 @@ function renderCreateFailures() {
     const label = task.attempt.content.trim().split('\n', 1)[0] || task.attempt.attachments[0]?.filename;
     if (label) row.append(el('span', 'create-failure-title', label));
     const actions = el('div', 'editor-actions');
-    if (rejectedDraft(task.error.code) || ['ATTACHMENT_QUOTA', 'IDEMPOTENCY_CONFLICT'].includes(task.error.code)) {
+    if (rejectedDraft(task.error.code) || task.error.code === 'IDEMPOTENCY_CONFLICT') {
       actions.append(button(l("取回编辑"), 'ghost', () => recoverCreate(task)),
-        button(l("放弃这条"), 'ghost dg', () => removeCreate(task)));
+        button(l("放弃这条"), 'ghost dg', async () => {
+          if (await leaveGuard.confirm(true)) removeCreate(task);
+        }));
     } else {
       actions.append(button(l("重试原提交"), 'ghost', () => {
         task.status = 'queued'; renderCreateFailures(); sendCreates();
