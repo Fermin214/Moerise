@@ -3,7 +3,6 @@ package moerise
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -162,10 +161,10 @@ func TestEmptyReviewSlotsAndLocalScheduling(t *testing.T) {
 	if err := reviews.Store.state.QueryRow(`SELECT scheduled_ordinal FROM review_batches`).Scan(&ordinal); err != nil || ordinal != 0 {
 		t.Fatalf("empty slot: %d %v", ordinal, err)
 	}
-	reviews.Source = fakeClient(reviews.Store.Settings, func(*http.Request) (int, any, error) {
-		t.Fatal("local scheduling contacted source")
-		return 500, nil, nil
-	})
+	reviews.Source = testSource{identity: func(context.Context) (string, error) {
+		t.Fatal("local scheduling consulted the source")
+		return "", nil
+	}}
 	if count, err := service.Schedule(t.Context(), at.AddDate(0, 0, 1)); err != nil || count != 0 {
 		t.Fatalf("local empty: %d %v", count, err)
 	}

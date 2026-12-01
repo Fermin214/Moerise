@@ -4,266 +4,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestPhase1ZeroHTTPClientReadsAndAuthEvictionOn401(t *testing.T) {
-	api, fixture := clientFixture(t)
-	cookie, identity := settingsSession(t, api)
-	_ = clientMapIndex(t, api)
-	store := api.app.Store
-	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00")
-	if err := store.Advance(now, true); err != nil {
-		t.Fatal(err)
-	}
-	vecProvider := &clientSearchEmbedding{dimensions: store.Settings.Embedding.Dimensions}
-	api.app.Search.Provider = vecProvider
-
-	var authFail atomic.Bool
-	var upstreamHTTP atomic.Int32
-	blocker := fakeClient(store.Settings, func(r *http.Request) (int, any, error) {
-		upstreamHTTP.Add(1)
-		if authFail.Load() && (strings.HasSuffix(r.URL.Path, "/auth/me") || r.URL.Path == "/api/v1/memos") {
-			return 401, map[string]string{"message": "revoked"}, nil
-		}
-		if authFail.Load() {
-			if status, body, ok := identityResponse(r); ok {
-				return status, body, nil
-			}
-		}
-		return 503, map[string]string{"message": "offline"}, nil
-	})
-	origAuthTransport := api.app.Sessions.(*SessionService).auth.client.Transport
-	api.app.Sessions.(*SessionService).auth.client.Transport = blocker.client.Transport
-	api.app.Source = blocker
-	api.app.Notes.Source = blocker
-	api.app.Records.Source = blocker
-	api.app.Reviews.Source = blocker
-	api.app.Search.Source = blocker
-
-	origin := fixture.settings.Web.PublicOrigin
-	clientAPI := api
-
-	month := time.Now().UTC().Format("2006-01")
-	requests := []struct{ method, path, body string }{
-		{"GET", "/api/app/v1/notes", ""},
-		{"GET", "/api/app/v1/notes/a", ""},
-		{"GET", "/api/app/v1/tags", ""},
-		{"GET", "/api/app/v1/calendar?month=" + month, ""},
-		{"GET", "/api/app/v1/reviews/daily", ""},
-		{"GET", "/api/app/v1/map", ""},
-		{"POST", "/api/app/v1/search", `{"query":"alpha","mode":"keyword"}`},
-		{"POST", "/api/app/v1/search", `{"query":"alpha","mode":"hybrid"}`},
-		{"POST", "/api/app/v1/walks/start", `{}`},
-		{"POST", "/api/app/v1/walks/next", `{"name":"memos/a","path":["memos/a"]}`},
-	}
-
-	var wg sync.WaitGroup
-	errs := make(chan string, len(requests)*2)
-	for _, req := range requests {
-		wg.Go(func() {
-			r := httptest.NewRequest(req.method, req.path, strings.NewReader(req.body))
-			r.AddCookie(cookie)
-			if req.method != http.MethodGet {
-				r.Header.Set("Origin", origin)
-				r.Header.Set("X-CSRF-Token", identity.CSRFToken)
-				r.Header.Set("Content-Type", "application/json")
-			}
-			w := httptest.NewRecorder()
-			clientAPI.ServeHTTP(w, r)
-			if w.Code != 200 {
-				errs <- fmt.Sprintf("%s %s -> %d %s", req.method, req.path, w.Code, w.Body.String())
-			}
-		})
-	}
-	wg.Wait()
-	close(errs)
-	for msg := range errs {
-		t.Fatal(msg)
-	}
-	if calls := upstreamHTTP.Load(); calls != 0 {
-		t.Fatalf("local client paths made %d Memos HTTP calls", calls)
-	}
-
-	authFail.Store(true)
-	writeReq := httptest.NewRequest(http.MethodPost, "/api/app/v1/notes", strings.NewReader(`{"content":"boom"}`))
-	writeReq.AddCookie(cookie)
-	writeReq.Header.Set("Origin", origin)
-	writeReq.Header.Set("X-CSRF-Token", identity.CSRFToken)
-	writeReq.Header.Set("Idempotency-Key", "k-auth-401")
-	writeReq.Header.Set("Content-Type", "application/json")
-	writeResp := httptest.NewRecorder()
-	clientAPI.ServeHTTP(writeResp, writeReq)
-	after401 := clientCall(clientAPI, "GET", "/api/app/v1/notes", "", cookie, "", "")
-	if after401.Code == 200 {
-		t.Fatalf("upstream 401 write did not evict active session cache: %d %s", after401.Code, after401.Body.String())
-	}
-
-	authFail.Store(false)
-	api.app.Sessions.(*SessionService).auth.client.Transport = origAuthTransport
-	cookie2, identity2 := settingsSession(t, api)
-	if _, release, err := api.app.Sessions.BindRequest(t.Context(), identity2); err != nil {
-		t.Fatal(err)
-	} else {
-		release()
-	}
-	var pageCalls atomic.Int32
-	midScan401 := fakeClient(store.Settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		if r.URL.Path == "/api/v1/memos" && pageCalls.Add(1) == 1 {
-			return 200, map[string]any{"memos": []any{rawMemo("a", "alpha")}, "nextPageToken": "p2"}, nil
-		}
-		if r.URL.Path == "/api/v1/memos" {
-			return 401, map[string]string{"message": "revoked mid scan"}, nil
-		}
-		return 404, nil, nil
-	})
-	syncSvc := NewSyncService(store, midScan401)
-	syncSvc.onAuthFailure = api.app.Sessions.EvictAllAndCancel
-	if _, err := syncSvc.Sync(t.Context(), Job{ID: "mid401", Mode: "full"}); errorCode(err) != "UPSTREAM_AUTH" {
-		t.Fatalf("expected UPSTREAM_AUTH mid scan, got %v", err)
-	}
-	if _, release, err := api.app.Sessions.BindRequest(t.Context(), identity2); errorCode(err) != "SESSION_UNAUTHORIZED" {
-		if release != nil {
-			release()
-		}
-		t.Fatalf("stale identity bound after EvictAllAndCancel: %v", err)
-	}
-	_ = cookie2
-}
-
-func TestPhase1WriteThroughReceiptsAndScanSafetyGates(t *testing.T) {
-	settings, store := settingsFixture(t)
-	created := map[string]map[string]any{}
-	attachMeta := map[string]map[string]any{}
-	var postCount atomic.Int32
-	source := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/memos":
-			postCount.Add(1)
-			id := r.URL.Query().Get("memoId")
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			raw := rawMemo(id, body["content"].(string))
-			raw["createTime"] = "2026-01-10T00:00:00Z"
-			raw["updateTime"] = "2026-01-10T00:00:00Z"
-			created["memos/"+id] = raw
-			return 200, raw, nil
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/attachments":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			attID := "attachments/" + r.URL.Query().Get("attachmentId")
-			att := map[string]any{
-				"name": attID, "filename": body["filename"], "type": body["type"], "memo": body["memo"], "size": "5",
-			}
-			attachMeta[attID] = att
-			memoName, _ := body["memo"].(string)
-			m := created[memoName]
-			atts, _ := m["attachments"].([]map[string]any)
-			m["attachments"] = append(atts, att)
-			return 200, att, nil
-		case strings.HasPrefix(r.URL.Path, "/api/v1/attachments/"):
-			key := strings.TrimPrefix(r.URL.Path, "/api/v1/")
-			if a := attachMeta[key]; a != nil {
-				return 200, a, nil
-			}
-			return 404, nil, nil
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/memos/"):
-			key := strings.TrimPrefix(r.URL.Path, "/api/v1/")
-			if m := created[key]; m != nil {
-				return 200, m, nil
-			}
-			return 404, nil, nil
-		}
-		return 404, nil, nil
-	})
-	reviews := NewReviewService(store, source)
-	if _, err := reviews.DailyLocal(t.Context(), time.Now()); errorCode(err) != "INDEX_NOT_READY" {
-		t.Fatalf("expected first-sync completeness gate on daily review, got %v", err)
-	}
-	records := newFixtureRecordService(store, source)
-	payload := []byte("hello")
-	note, status, err := records.Create(t.Context(), "receipt-key-1", CreateNote{
-		Content:     "with attachment",
-		Attachments: []CreateAttachment{{Filename: "a.bin", Type: "application/octet-stream", Content: payload}},
-	})
-	if err != nil || status != 201 || len(note.AttachmentReceipts) != 1 {
-		t.Fatalf("create with receipt failed: status=%d note=%+v err=%v", status, note, err)
-	}
-	wantDigest := hashBytes(canonicalJSON([]any{"receipt-key-1", 0, note.AttachmentReceipts[0].Name, hashBytes(payload)}))
-	if note.AttachmentReceipts[0].ReceiptDigest != wantDigest || note.AttachmentReceipts[0].ContentSHA256 != hashBytes(payload) {
-		t.Fatalf("unexpected receipt digest: %+v want %s", note.AttachmentReceipts[0], wantDigest)
-	}
-	replay, replayStatus, err := records.Create(t.Context(), "receipt-key-1", CreateNote{
-		Content:     "with attachment",
-		Attachments: []CreateAttachment{{Filename: "a.bin", Type: "application/octet-stream", Content: payload}},
-	})
-	if err != nil || replayStatus != 200 || !reflect.DeepEqual(replay.AttachmentReceipts, note.AttachmentReceipts) || postCount.Load() != 1 {
-		t.Fatalf("replay receipt mismatch: status=%d note=%+v err=%v", replayStatus, replay, err)
-	}
-
-	staleScan, _ := normalizeMemo(rawMemo(strings.TrimPrefix(note.Name, "memos/"), "older scan text"))
-	staleScan.CreateTime = "2026-01-10T00:00:00Z"
-	staleScan.UpdateTime = "2026-01-09T00:00:00Z"
-	if err := store.Stage("stale-run", []Memo{staleScan}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.PublishScan("stale-run", map[string]bool{}, 0); err != nil {
-		t.Fatal(err)
-	}
-	localAfterScan, err := store.GetMemoLocal(t.Context(), note.Name)
-	if err != nil || localAfterScan == nil || localAfterScan.Content != "with attachment" {
-		t.Fatalf("older scan overwrote newer write-through memo: %+v %v", localAfterScan, err)
-	}
-
-	existing, _ := normalizeMemo(rawMemo("keep", "kept before failed archive page"))
-	if err := store.Refresh("memos/keep", &existing); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Advance("2026-01-01T00:00:00Z", true); err != nil {
-		t.Fatal(err)
-	}
-	failArchiveSource := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		if r.URL.Path == "/api/v1/memos" {
-			if strings.Contains(r.URL.RawQuery, "ARCHIVED") {
-				return 503, map[string]string{"message": "archive page failed"}, nil
-			}
-			return 200, map[string]any{"memos": []any{rawMemo("new-normal", "should not publish without archived")}}, nil
-		}
-		return 404, nil, nil
-	})
-	syncSvc := NewSyncService(store, failArchiveSource)
-	if _, err := syncSvc.Sync(t.Context(), Job{ID: "job-arch-fail", Kind: "full_sync", Mode: "full"}); err == nil {
-		t.Fatal("expected full sync to fail when archived page failed")
-	}
-	st, _ := store.Status()
-	if st.Watermark == nil || *st.Watermark != "2026-01-01T00:00:00Z" {
-		t.Fatalf("failed archived scan advanced watermark: %+v", st.Watermark)
-	}
-	if got, _ := store.GetMemoLocal(t.Context(), "memos/new-normal"); got != nil {
-		t.Fatal("partial scan published without archived completeness")
-	}
-}
-
 func TestPhase1SyncNotesConvergenceAndResetTriggers(t *testing.T) {
-	api, fixture := clientFixture(t)
+	api, settings := clientFixture(t)
 	cookie, _ := settingsSession(t, api)
 	capResp := clientCall(api, "GET", "/api/app/v1/capabilities", "", nil, "", "")
 	var caps struct {
@@ -281,7 +31,7 @@ func TestPhase1SyncNotesConvergenceAndResetTriggers(t *testing.T) {
 		id := fmt.Sprintf("n-%03d", i)
 		raw := rawMemo(id, fmt.Sprintf("body %03d", i))
 		raw["createTime"] = time.Date(2026, 1, 1, 0, i, 0, 0, time.UTC).Format(time.RFC3339)
-		refreshIndexMemo(t, store, raw)
+		writeTestNote(t, store, raw)
 		expected["memos/"+id] = raw["content"].(string)
 	}
 
@@ -324,15 +74,19 @@ func TestPhase1SyncNotesConvergenceAndResetTriggers(t *testing.T) {
 
 	mutated := rawMemo("n-005", "edited during full sync")
 	mutated["createTime"] = time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC).Format(time.RFC3339)
-	refreshIndexMemo(t, store, mutated)
+	writeTestNote(t, store, mutated)
 	expected["memos/n-005"] = "edited during full sync"
-	if err := store.Refresh("memos/n-110", nil); err != nil {
+	removed, err := api.app.Notes.Get(t.Context(), "memos/n-110")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.app.Notes.Delete(t.Context(), removed.Name, removed.SourceHash); err != nil {
 		t.Fatal(err)
 	}
 	delete(expected, "memos/n-110")
 	added := rawMemo("n-120", "created during full sync")
 	added["createTime"] = time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	refreshIndexMemo(t, store, added)
+	writeTestNote(t, store, added)
 	expected["memos/n-120"] = "created during full sync"
 
 	cursor := page1.NextCursor
@@ -356,7 +110,7 @@ func TestPhase1SyncNotesConvergenceAndResetTriggers(t *testing.T) {
 
 	for i := range 3 {
 		m := rawMemo(fmt.Sprintf("d-%d", i), fmt.Sprintf("delta %d", i))
-		refreshIndexMemo(t, store, m)
+		writeTestNote(t, store, m)
 		expected[fmt.Sprintf("memos/d-%d", i)] = m["content"].(string)
 	}
 	d1 := fetch(cursor, 2)
@@ -391,20 +145,11 @@ func TestPhase1SyncNotesConvergenceAndResetTriggers(t *testing.T) {
 		t.Fatalf("multi-page full sync loop on non-zero min_change_seq: %s", fullP2.Mode)
 	}
 
-	_ = fixture
-	if err := os.Remove(filepath.Join(store.Settings.IndexDir, "index.sqlite3")); err != nil && !os.IsNotExist(err) {
+	api.app.Close()
+	if err := os.Remove(filepath.Join(settings.IndexDir, "index.sqlite3")); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	if err := store.index.Close(); err != nil {
-		t.Fatal(err)
-	}
-	rebuilt, err := NewStore(store.Settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rebuilt.Close()
-	api.app.Store = rebuilt
-	api.app.Notes.Store = rebuilt
+	api = NewClientAPI(openTestApp(t, settings))
 	afterRebuild := fetch(d3.NextCursor, 50)
 	if afterRebuild.Mode != "reset" || afterRebuild.SyncGeneration == d3.SyncGeneration {
 		t.Fatalf("expected reset after rebuild-index: %+v", afterRebuild)
@@ -640,23 +385,16 @@ func TestPhase1Index004TagBackfillAndKeywordPaginationPast300(t *testing.T) {
 	}
 
 	const total = 305
-	memos := make([]Memo, 0, total)
-	for i := range total {
-		text := fmt.Sprintf("kwneedle note %03d", i)
-		if i == 0 {
+	for index := range total {
+		text := fmt.Sprintf("kwneedle note %03d", index)
+		if index == 0 {
 			text += "\n\n" + strings.Repeat("extra kwneedle paragraph\n\n", 8)
 		}
-		m := testMemo(t, fmt.Sprintf("kw-%03d", i), text)
-		memos = append(memos, m)
+		writeTestNote(t, store, rawMemo(fmt.Sprintf("kw-%03d", index), text))
 	}
-	if err := store.Stage("r-305", memos); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.PublishScan("r-305", nil, 0); err != nil {
-		t.Fatal(err)
-	}
-	search := NewSearchService(store, fakeClient(settings, nil), nil)
-	notes := newFixtureNoteService(settings, store, search.Source)
+	source := nativeSource{store}
+	search := NewSearchService(store, source, nil)
+	notes := NewNoteService(settings, store, source)
 	var seen []string
 	var firstToken string
 	req := ClientSearchRequest{Query: "kwneedle", Mode: "keyword", State: "NORMAL", PageSize: 100}

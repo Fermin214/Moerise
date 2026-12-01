@@ -15,11 +15,9 @@ import (
 )
 
 type NoteService struct {
-	Settings      Settings
-	Store         *Store
-	Source        Source
-	fixtureUpdate func(context.Context, string, string, UpdateNote, []CreateAttachment) (Note, error)
-	fixtureDelete func(context.Context, string, string) error
+	Settings Settings
+	Store    *Store
+	Source   Source
 }
 
 func NewNoteService(settings Settings, store *Store, source Source) *NoteService {

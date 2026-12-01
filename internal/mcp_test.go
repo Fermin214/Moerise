@@ -15,12 +15,7 @@ import (
 
 func TestMCPAuthenticationOriginAndPrivateResponses(t *testing.T) {
 	settings := testSettings(t)
-	store := testStore(t, settings)
-	client := fakeClient(settings, func(*http.Request) (int, any, error) {
-		t.Error("MCP initialization accessed private notes")
-		return 500, nil, nil
-	})
-	api, err := NewAPI(NewApp(settings, store, client))
+	api, err := NewAPI(openTestApp(t, settings))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,17 +51,18 @@ func TestMCPAuthenticationOriginAndPrivateResponses(t *testing.T) {
 
 func mcpReadFixture(t *testing.T) (*API, map[string]map[string]any) {
 	t.Helper()
-	reviews, memos := reviewFixture(t, 4)
-	if err := reviews.Store.Advance(nowText(), true); err != nil {
-		t.Fatal(err)
-	}
-	settings := reviews.Store.Settings
+	memos := reviewTestMemos(4)
+	settings := testSettings(t)
 	settings.AccessTokens = append(settings.AccessTokens,
 		AccessToken{"all", strings.Repeat("f", 40), []string{
 			"notes:read", "sync:read", "reviews:read"}},
 		AccessToken{"reviews", strings.Repeat("v", 40), []string{"reviews:read"}},
 		AccessToken{"sync", strings.Repeat("w", 40), []string{"sync:read"}})
-	api, err := NewAPI(NewApp(settings, reviews.Store, reviews.Source))
+	app := openTestApp(t, settings)
+	for _, raw := range memos {
+		writeTestNote(t, app.Store, raw)
+	}
+	api, err := NewAPI(app)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +155,7 @@ func TestMCPFetchListAndRESTPagination(t *testing.T) {
 	api, memos := mcpReadFixture(t)
 	reader := strings.Repeat("r", 40)
 	memos["memos/review-00"]["content"] = "fresh full note\nwith a second line"
+	writeTestNote(t, api.Store, memos["memos/review-00"])
 	note := mcpReadResult(t, api, reader, "get_memo", map[string]any{"name": "memos/review-00"})
 	if note["content"] != memos["memos/review-00"]["content"] || note["creator"] != api.startup.Memos.User {
 		t.Fatalf("direct read returned stale or foreign content: %v", note)
@@ -200,8 +197,7 @@ func TestMCPFetchListAndRESTPagination(t *testing.T) {
 	}
 	archived := rawMemo("archived", "archived note")
 	archived["state"] = "ARCHIVED"
-	memos["memos/archived"] = archived
-	refreshIndexMemo(t, api.Store, archived)
+	writeTestNote(t, api.Store, archived)
 	page = mcpReadResult(t, api, reader, "list_memos", map[string]any{"state": "ARCHIVED"})
 	if notes := page["notes"].([]any); len(notes) != 1 || notes[0].(map[string]any)["name"] != "memos/archived" {
 		t.Fatalf("archived filter failed: %v", page)
@@ -231,50 +227,8 @@ func TestMCPFetchListAndRESTPagination(t *testing.T) {
 	mcpReadError(t, api, reader, "get_memo", map[string]any{"name": "memos/review-00", "write": true}, "")
 }
 
-func TestMCPSourceIsolationAndFailures(t *testing.T) {
-	for _, change := range []string{"foreign", "deleted", "offline", "identity"} {
-		t.Run(change, func(t *testing.T) {
-			api, memos := mcpReadFixture(t)
-			reader := strings.Repeat("r", 40)
-			code := "SOURCE_NOT_FOUND"
-			switch change {
-			case "foreign":
-				for _, memo := range memos {
-					memo["creator"] = "users/foreign"
-				}
-			case "deleted":
-				clear(memos)
-			case "offline", "identity":
-				code = "UPSTREAM_UNAVAILABLE"
-				api.Source = fakeClient(api.Store.Settings, func(request *http.Request) (int, any, error) {
-					if change == "identity" && strings.HasSuffix(request.URL.Path, "/auth/me") {
-						return 200, map[string]any{"user": map[string]string{"name": "users/foreign"}}, nil
-					}
-					if status, body, ok := identityResponse(request); ok {
-						return status, body, nil
-					}
-					return 503, nil, nil
-				})
-				if change == "identity" {
-					code = "IDENTITY_MISMATCH"
-				}
-			}
-			api.Notes.Source = api.Source
-			mcpReadError(t, api, reader, "get_memo", map[string]any{"name": "memos/review-00"}, code)
-			if change == "foreign" || change == "deleted" {
-				page := mcpReadResult(t, api, reader, "list_memos", map[string]any{})
-				if len(page["notes"].([]any)) != 0 {
-					t.Fatalf("list returned unavailable notes: %v", page)
-				}
-			} else {
-				mcpReadError(t, api, reader, "list_memos", map[string]any{}, code)
-			}
-		})
-	}
-}
-
 func TestMCPReviewReadsDoNotCreateOrModifyPlans(t *testing.T) {
-	api, memos := mcpReadFixture(t)
+	api, _ := mcpReadFixture(t)
 	token := strings.Repeat("f", 40)
 	mcpReadError(t, api, token, "read_daily_review", map[string]any{}, "REVIEW_NOT_FOUND")
 	mcpReadError(t, api, token, "get_review_batch", map[string]any{"batch_id": newID()}, "REVIEW_NOT_FOUND")
@@ -312,10 +266,13 @@ func TestMCPReviewReadsDoNotCreateOrModifyPlans(t *testing.T) {
 			t.Fatalf("MCP changed %s: count=%d want=%d err=%v", table, count, want, err)
 		}
 	}
-	memos[batch.Items[0].Name]["creator"] = "users/foreign"
+	removed := batch.Items[0].Note
+	if err := api.Notes.Delete(t.Context(), removed.Name, removed.SourceHash); err != nil {
+		t.Fatal(err)
+	}
 	got := mcpReadResult(t, api, token, "get_review_batch", map[string]any{"batch_id": batch.ID})
 	item := got["items"].([]any)[0].(map[string]any)
 	if item["unavailable"] != true || item["note"] != nil {
-		t.Fatalf("review leaked a foreign note: %v", item)
+		t.Fatalf("review retained a deleted note: %v", item)
 	}
 }

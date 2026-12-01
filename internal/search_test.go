@@ -3,7 +3,6 @@ package moerise
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -28,15 +27,7 @@ func TestSearchChineseKeywordsAndSourceOffsets(t *testing.T) {
 	for _, raw := range memos {
 		refreshIndexMemo(t, store, raw)
 	}
-	client := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		if raw := memos[strings.TrimPrefix(r.URL.Path, "/api/v1/")]; raw != nil {
-			return 200, raw, nil
-		}
-		return 404, nil, nil
-	})
+	client := memoTestSource(memos)
 	service := NewSearchService(store, client, nil)
 	for _, test := range []struct {
 		query, name string
@@ -198,18 +189,15 @@ func TestSearchFusionKeepsBestChunkAndSourceFailureIsAtomic(t *testing.T) {
 	raw := rawMemo("a", "花")
 	refreshIndexMemo(t, store, raw)
 	identityCalls := 0
-	client := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if strings.HasSuffix(r.URL.Path, "/auth/me") {
-			identityCalls++
-			if identityCalls >= 2 {
-				return 200, map[string]any{"user": map[string]string{"name": "users/other"}}, nil
-			}
+	client := testSource{identity: func(ctx context.Context) (string, error) {
+		identityCalls++
+		if identityCalls >= 2 {
+			return "", upstreamError("IDENTITY_MISMATCH", "Source author changed")
 		}
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		return 200, raw, nil
-	})
+		return Version, ctx.Err()
+	}, get: func(ctx context.Context, name string) (*Memo, error) {
+		return testSourceMemo(ctx, raw)
+	}}
 	result, err := NewSearchService(store, client, nil).Search(context.Background(), SearchRequest{Query: "花"})
 	if errorCode(err) != "IDENTITY_MISMATCH" || len(result.Results) != 0 {
 		t.Fatalf("identity change leaked collected results: %+v %v", result, err)
@@ -219,16 +207,9 @@ func TestSearchFusionKeepsBestChunkAndSourceFailureIsAtomic(t *testing.T) {
 func TestSearchRESTScopeValidation(t *testing.T) {
 	settings := feishuSettings(t)
 	settings.AccessTokens[1].Scopes = []string{"sync:read"}
-	store := testStore(t, settings)
-	raw := rawMemo("a", "花")
-	refreshIndexMemo(t, store, raw)
-	client := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(r); ok {
-			return status, body, nil
-		}
-		return 200, raw, nil
-	})
-	api, err := NewAPI(NewApp(settings, store, client))
+	app := openTestApp(t, settings)
+	writeTestNote(t, app.Store, rawMemo("a", "花"))
+	api, err := NewAPI(app)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -110,28 +110,12 @@ func (s telegramReviewSource) DownloadAttachment(context.Context, map[string]any
 }
 
 func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
-	reviews, memos := reviewFixture(t, 2)
-	store := reviews.Store
-	source := telegramReviewSource{reviews.Source}
-	content := strings.Repeat("原文🙂 <&> **Markdown**\\\n", 600) + "\nhttps://example.com/end"
-	for _, memo := range memos {
-		memo["content"] = content
-		memo["tags"] = []string{"回忆"}
-		memo["createTime"] = "2019-12-31T18:30:00Z"
-		memo["attachments"] = []any{
-			map[string]any{"name": "attachments/image1", "filename": "原图.png", "type": "image/png"},
-			map[string]any{"name": "attachments/file1", "filename": "file.txt", "type": "text/plain"},
-		}
-		refreshIndexMemo(t, store, memo)
-	}
-	store.Settings.Channel = telegramTestChannel()
-	store.Settings.Notifications.Enabled = true
-	store.Settings.Review.RecentDays = 0
-	store.Settings.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
-	if err := store.initializeProductSettings(); err != nil {
-		t.Fatal(err)
-	}
-	deployment := store.Settings
+	deployment := testSettings(t)
+	deployment.Channel = telegramTestChannel()
+	deployment.Notifications.Enabled = true
+	deployment.Review.RecentDays = 0
+	deployment.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
+	var store *Store
 	var texts []string
 	uploads, calls, webhookCalls := 0, 0, 0
 	fail := "rate-limit"
@@ -157,7 +141,7 @@ func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
 			data, _ := io.ReadAll(file)
 			file.Close()
 			if !bytes.Equal(data, []byte("original-image-bytes")) || header.Filename != "原图.png" || r.FormValue("chat_id") != "789" {
-				t.Error("Telegram did not receive the original Memos image and destination")
+				t.Error("Telegram did not receive the original image and destination")
 			}
 			uploads++
 		} else {
@@ -184,7 +168,8 @@ func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
 	}))
 	defer webhook.Close()
 	makeApp := func() *App {
-		app := NewApp(deployment, store, source)
+		app := openTestApp(t, deployment)
+		store = app.Store
 		if delivery, ok := app.Notifications.Transport.(*TelegramDelivery); ok {
 			delivery.baseURL = telegram.URL
 		}
@@ -198,15 +183,25 @@ func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
 		return app
 	}
 	app := makeApp()
-	defer func() { app.Close() }()
+	content := strings.Repeat("原文🙂 <&> **Markdown**\\\n", 600) + "\nhttps://example.com/end"
+	for _, memo := range reviewTestMemos(2) {
+		memo["content"] = content
+		memo["tags"] = []string{"回忆"}
+		memo["createTime"] = "2019-12-31T18:30:00Z"
+		writeTestNote(t, store, memo,
+			CreateAttachment{"原图.png", "image/png", []byte("original-image-bytes")},
+			CreateAttachment{"file.txt", "text/plain", []byte("text")})
+	}
 	at := time.Date(2026, 10, 26, 2, 0, 0, 0, time.UTC)
 	batch, err := app.Reviews.Daily(t.Context(), at)
 	if err != nil || len(batch.Items) != 2 {
 		t.Fatalf("daily review: %v", err)
 	}
 	// Confirm an image-only note without a platform receipt before continuing to long text.
-	memos[batch.Items[0].Name]["content"] = ""
-	refreshIndexMemo(t, store, memos[batch.Items[0].Name])
+	first := batch.Items[0].Note
+	if _, err := app.Notes.Update(t.Context(), first.Name, "image-only", UpdateNote{Content: new(""), SourceHash: first.SourceHash}); err != nil {
+		t.Fatal(err)
+	}
 	batch, err = app.Reviews.Get(t.Context(), batch.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -259,10 +254,6 @@ func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
 		t.Fatal("Telegram credentials escaped encrypted settings")
 	}
 	app.Close()
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store = testStore(t, deployment)
 	app = makeApp()
 	if app.Notifications.Transport != nil || store.Settings.Channel.Kind != "none" || deliver() {
 		t.Fatal("disabled channel sent a notification after restart")
@@ -323,9 +314,8 @@ func TestNotificationChannelDefaultsAndTelegramEnvironment(t *testing.T) {
 	if settings.Channel.Kind != "none" || settings.Notifications.Enabled {
 		t.Fatal("a messaging provider is selected by default")
 	}
-	store := testStore(t, settings)
-	app := NewApp(settings, store, nil)
-	defer app.Close()
+	app := openTestApp(t, settings)
+	store := app.Store
 	if app.Feishu != nil || app.Notifications.Transport != nil || store.settingsView().ChannelCapabilities.Text {
 		t.Fatal("default configuration activated a messaging provider")
 	}

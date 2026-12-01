@@ -101,7 +101,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/ext/v1/sync/notes` | `notes:read` | 按 `cursor` 和 `limit` 读取全量或增量笔记与删除标记。 |
 | `GET` | `/api/ext/v1/search/index` | `notes:read` | 查看向量构建与发布代次。 |
 | `GET` | `/api/ext/v1/me` | `notes:read` | 查看实例绑定、凭据名称与 Scope。 |
-| `GET` | `/api/ext/v1/jobs/{job_id}` | `sync:read` | 查看已有同步任务。 |
+| `GET` | `/api/ext/v1/jobs/{job_id}` | `sync:read` | 只读查询历史同步任务；Core 不再创建或领取 Memos 扫描任务。 |
 | `POST` | `/api/ext/v1/discovery/walk` | `notes:read` | 提交起点及路径，执行只读语义漫步。 |
 
 `sync:read` 只返回状态、计数和任务元数据。REST 列表、检索与相关候选默认只返回 `NORMAL`。使用 `include_archived=true` 纳入归档；单查归档时同时传 `state=ARCHIVED`。显式使用 `state=ALL` 也需要开启该开关。POST 检索在 JSON 中传 `include_archived`。

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"net/http"
 	"runtime"
 	"runtime/debug"
 	"testing"
@@ -77,39 +76,17 @@ func TestRuntimeMemoryBudgetAndExplicitOverride(t *testing.T) {
 	}
 }
 
-func TestBackgroundAndSourceQueuesRespectCancellation(t *testing.T) {
-	settings := testSettings(t)
-	store := testStore(t, settings)
-	source := fakeClient(settings, func(*http.Request) (int, any, error) {
-		t.Error("cancelled work reached Memos")
-		return 500, nil, nil
-	})
-	unlock, err := store.lockBackground(t.Context())
+func TestBackgroundQueueRespectsCancellation(t *testing.T) {
+	app := openTestApp(t, testSettings(t))
+	unlock, err := app.Store.lockBackground(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
-	for _, run := range []func(context.Context) error{
-		func(ctx context.Context) error { _, err := NewSyncService(store, source).Sync(ctx, Job{}); return err },
-		func(ctx context.Context) error {
-			_, err := NewVectorIndexService(store, source, nil).Step(ctx)
-			return err
-		},
-	} {
-		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		err := run(ctx)
-		cancel()
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("background queue lost deadline: %v", err)
-		}
-	}
-	for range cap(source.slots) {
-		source.slots <- struct{}{}
-	}
+	t.Cleanup(unlock)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := source.Get(ctx, "memos/one"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("source queue lost deadline: %v", err)
+	if _, err := NewVectorIndexService(app.Store, app.Source, nil).Step(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("background queue lost deadline: %v", err)
 	}
 }
 

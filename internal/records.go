@@ -74,10 +74,8 @@ func (s *Store) savedNoteHash(key string) (string, error) {
 }
 
 type RecordService struct {
-	Store         *Store
-	Source        Source
-	gate          chan struct{}
-	fixtureCreate func(context.Context, string, CreateNote) (Note, int, error)
+	Store  *Store
+	Source Source
 }
 
 func NewRecordService(store *Store, source Source) *RecordService {
@@ -109,9 +107,6 @@ func (s *RecordService) createFromBot(ctx context.Context, key string, input Cre
 func (s *RecordService) create(ctx context.Context, key string, input CreateNote, kind string) (Note, int, error) {
 	if !idempotencyPattern.MatchString(key) {
 		return Note{}, 0, failure("INVALID_ARGUMENT", "A valid Idempotency-Key header is required", 422, false)
-	}
-	if s.fixtureCreate != nil {
-		return s.fixtureCreate(ctx, key, input)
 	}
 	return s.createNative(ctx, key, input, kind, "")
 }

@@ -1,6 +1,6 @@
 # Moerise
 
-Moerise 0.5.0 · A single-user, self-hosted personal note system.
+Moerise 0.5.1 · A single-user, self-hosted personal note system.
 
 [简体中文](README.md) · [Getting Started](docs/GETTING-STARTED.md) · [Operations](docs/OPERATIONS.md) · [API Documentation](docs/API-V1.md) · [Contributing](CONTRIBUTING.md)
 
@@ -10,7 +10,7 @@ Core commits each note write to the local database and refreshes its search inde
 
 ## Features
 
-- **Web & Android Clients**: Embedded light two-column Web UI (English and Simplified Chinese) plus a native Jetpack Compose Android app with offline write queueing, local index reads, and draft recovery. Supports Markdown, native `#tags`, image/file attachments, and in-card editing.
+- **Web & Android Clients**: Web uses an in-memory note replica for paging, filtering, and reading, and lets you keep writing while saves complete. The native Android app supports offline capture, filtering, and draft recovery. Both clients support Markdown, `#tags`, and attachments.
 - **Full-Text & Semantic Search**: SQLite FTS5 with Chinese bigram segmentation for keyword filtering; optional OpenAI-compatible or Alibaba Bailian embeddings for semantic search and Reciprocal Rank Fusion (RRF) hybrid ranking.
 - **Walk**: Start from any note or a random seed and step through semantically related notes with per-walk deduplication.
 - **Stargazing**: Balanced UMAP projects note embeddings into 2D clusters with incremental updates (unchanged notes keep their positions), topic naming, pan/zoom, fullscreen, and click-to-read. A private Python service computes snapshots in the background; see the [Stargazing guide](docs/STARGAZING.md).

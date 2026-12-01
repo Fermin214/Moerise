@@ -102,7 +102,7 @@ func TestFeishuPushReadsLocalProjection(t *testing.T) {
 	memos[edited]["content"] = "fresh local content"
 	delete(memos, deleted)
 	refreshReviewFixture(t, store, memos)
-	reviews.Source = fakeClient(store.Settings, func(*http.Request) (int, any, error) { t.Fatal("delivery contacted Memos"); return 500, nil, nil })
+	reviews.Source = testSource{identity: func(context.Context) (string, error) { t.Fatal("delivery consulted the source"); return "", nil }}
 	platform := &reviewDeliveryPlatform{}
 	events := NewFeishuService(store, reviews.Source, nil, nil)
 	events.Client = platform
@@ -283,8 +283,14 @@ func TestFeishuReviewEmptyAndSourceOutage(t *testing.T) {
 				t.Fatal(err)
 			}
 			if scenario == "outage" {
-				reviews.Source = fakeClient(store.Settings, func(*http.Request) (int, any, error) { return 503, nil, nil })
+				reviews.Source = testSource{identity: func(context.Context) (string, error) {
+					return "", upstreamError("UPSTREAM_UNAVAILABLE", "Source unavailable")
+				}}
 			} else if scenario == "attachment-only" {
+				reviews.Source = struct {
+					Source
+					*unavailableReviewAttachment
+				}{reviews.Source, &unavailableReviewAttachment{}}
 				for _, raw := range memos {
 					raw["content"] = ""
 					raw["attachments"] = []any{map[string]any{
@@ -301,6 +307,12 @@ func TestFeishuReviewEmptyAndSourceOutage(t *testing.T) {
 			}
 		})
 	}
+}
+
+type unavailableReviewAttachment struct{}
+
+func (*unavailableReviewAttachment) DownloadAttachment(context.Context, map[string]any) (CreateAttachment, error) {
+	return CreateAttachment{}, failure("SOURCE_NOT_FOUND", "Review image is unavailable", 404, false)
 }
 
 func TestFeishuWebhookFullTextIgnoresAttachments(t *testing.T) {

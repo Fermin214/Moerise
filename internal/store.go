@@ -474,40 +474,6 @@ func (s *Store) MaxChangeSeq() (int64, error) {
 	return seq, err
 }
 
-func (s *Store) Enqueue(mode string, immediate bool) (Job, error) {
-	id := ""
-	err := transaction(s.state, func(tx *sql.Tx) error {
-		err := tx.QueryRow("SELECT id FROM jobs WHERE instance_id = ? AND status = 'pending'", s.Settings.Memos.InstanceID).Scan(&id)
-		if err == nil {
-			if mode == "full" {
-				if _, err := tx.Exec("UPDATE jobs SET mode = 'full' WHERE id = ?", id); err != nil {
-					return err
-				}
-			}
-			if immediate {
-				if _, err := tx.Exec("UPDATE jobs SET available_at = ? WHERE id = ?", nowSeconds(), id); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		id = newID()
-		_, err = tx.Exec("INSERT INTO jobs (id, instance_id, kind, mode, status, available_at, created_at) VALUES (?, ?, 'sync', ?, 'pending', ?, ?)", id, s.Settings.Memos.InstanceID, mode, nowSeconds(), nowText())
-		return err
-	})
-	if err != nil {
-		return Job{}, err
-	}
-	select {
-	case s.syncWake <- struct{}{}:
-	default:
-	}
-	return s.Job(id)
-}
-
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var job Job
 	var result *string
@@ -525,85 +491,6 @@ func (s *Store) Job(id string) (Job, error) {
 		err = failure("JOB_NOT_FOUND", "Job was not found", 404, false)
 	}
 	return job, err
-}
-
-func (s *Store) Claim() (*Job, error) {
-	var id string
-	err := transaction(s.state, func(tx *sql.Tx) error {
-		err := tx.QueryRow("SELECT id FROM jobs WHERE status = 'pending' AND instance_id = ? AND available_at <= ? ORDER BY created_at LIMIT 1", s.Settings.Memos.InstanceID, nowSeconds()).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec("UPDATE jobs SET status = 'running', attempts = attempts + 1, started_at = ?, lease_until = ? WHERE id = ?", nowText(), nowSeconds()+float64(s.Settings.Sync.LeaseSeconds), id)
-		return err
-	})
-	if err != nil || id == "" {
-		return nil, err
-	}
-	job, err := s.Job(id)
-	return &job, err
-}
-
-func (s *Store) Heartbeat(id string) error {
-	_, err := s.state.Exec("UPDATE jobs SET lease_until = ? WHERE id = ? AND status = 'running'", nowSeconds()+float64(s.Settings.Sync.LeaseSeconds), id)
-	return err
-}
-
-func (s *Store) Complete(id string, result map[string]any) error {
-	payload, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
-	return transaction(s.state, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("UPDATE jobs SET status = 'succeeded', completed_at = ?, lease_until = NULL, last_error = NULL, result_json = ? WHERE id = ?", nowText(), string(payload), id); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`DELETE FROM jobs WHERE instance_id = ? AND status = 'succeeded' AND id NOT IN
-			(SELECT id FROM jobs WHERE instance_id = ? AND status = 'succeeded' ORDER BY completed_at DESC LIMIT 500)`, s.Settings.Memos.InstanceID, s.Settings.Memos.InstanceID)
-		return err
-	})
-}
-
-func (s *Store) Retry(job Job, code string) error {
-	delay := min(s.Settings.Sync.RetrySeconds*(1<<min(max(job.Attempts-1, 0), 8)), 3600)
-	return transaction(s.state, func(tx *sql.Tx) error {
-		var pendingID, mode string
-		err := tx.QueryRow("SELECT id, mode FROM jobs WHERE instance_id = ? AND status = 'pending'", s.Settings.Memos.InstanceID).Scan(&pendingID, &mode)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if pendingID != "" {
-			payload, _ := json.Marshal(map[string]string{"merged_into": job.ID})
-			if _, err := tx.Exec("UPDATE jobs SET status = 'succeeded', completed_at = ?, last_error = 'MERGED_WITH_RETRY', result_json = ? WHERE id = ?", nowText(), string(payload), pendingID); err != nil {
-				return err
-			}
-		}
-		if mode == "full" || job.Mode == "full" {
-			mode = "full"
-		} else {
-			mode = "incremental"
-		}
-		_, err = tx.Exec("UPDATE jobs SET status = 'pending', mode = ?, available_at = ?, lease_until = NULL, last_error = ? WHERE id = ?", mode, nowSeconds()+float64(delay), code, job.ID)
-		return err
-	})
-}
-
-func (s *Store) Stage(run string, memos []Memo) error {
-	return transaction(s.index, func(tx *sql.Tx) error {
-		for _, memo := range memos {
-			payload, err := json.Marshal(memo)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec("INSERT INTO scan_memos VALUES (?, ?, ?) ON CONFLICT(run_id, name) DO UPDATE SET payload_json = excluded.payload_json", run, memo.Name, string(payload)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 func namesQuery(db *sql.DB, query string, args ...any) (map[string]bool, error) {
@@ -625,10 +512,6 @@ func namesQuery(db *sql.DB, query string, args ...any) (map[string]bool, error) 
 func (s *Store) Names() (map[string]bool, error) {
 	return namesQuery(s.indexReader(), "SELECT name FROM memos WHERE instance_id = ? AND user_name = ?", s.Settings.Memos.InstanceID, s.Settings.Memos.User)
 }
-func (s *Store) StagedNames(run string) (map[string]bool, error) {
-	return namesQuery(s.indexReader(), "SELECT name FROM scan_memos WHERE run_id = ?", run)
-}
-
 func syncMemoTags(tx *sql.Tx, instance, user, name string, tags []string) error {
 	if _, err := tx.Exec("DELETE FROM memo_tags WHERE instance_id = ? AND user_name = ? AND memo_name = ?", instance, user, name); err != nil {
 		return err
@@ -708,115 +591,6 @@ func (s *Store) deleteMemoTx(tx *sql.Tx, name string) (int, error) {
 	return int(count), nil
 }
 
-func scanWriteConflict(tx *sql.Tx, instance, user string, memo Memo, startSeq int64) (bool, error) {
-	if startSeq < 0 {
-		return false, nil
-	}
-	var deleted int
-	err := tx.QueryRow(`SELECT deleted FROM memo_changes
-		WHERE instance_id = ? AND user_name = ? AND name = ? AND seq > ?
-		ORDER BY seq DESC LIMIT 1`, instance, user, memo.Name, startSeq).Scan(&deleted)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if deleted == 1 {
-		return true, nil
-	}
-	var existingUpdate string
-	err = tx.QueryRow("SELECT update_time FROM memos WHERE instance_id = ? AND user_name = ? AND name = ?", instance, user, memo.Name).Scan(&existingUpdate)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	existingTime, errA := time.Parse(time.RFC3339Nano, existingUpdate)
-	scannedTime, errB := time.Parse(time.RFC3339Nano, memo.UpdateTime)
-	if errA == nil && errB == nil {
-		return !scannedTime.After(existingTime), nil
-	}
-	return memo.UpdateTime <= existingUpdate, nil
-}
-
-func (s *Store) Publish(run string, absent map[string]bool) (map[string]any, error) {
-	return s.PublishScan(run, absent, -1)
-}
-
-func (s *Store) PublishScan(run string, absent map[string]bool, startSeq int64) (map[string]any, error) {
-	defer s.wakeBackground()
-	memos := []Memo{}
-	changed, removed := 0, 0
-	instance, user := s.Settings.Memos.InstanceID, s.Settings.Memos.User
-	err := transaction(s.index, func(tx *sql.Tx) error {
-		rows, err := tx.Query("SELECT payload_json FROM scan_memos WHERE run_id = ?", run)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var data []byte
-			if err := rows.Scan(&data); err != nil {
-				rows.Close()
-				return err
-			}
-			memo, err := decodeMemo(data)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			memos = append(memos, memo)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		for _, memo := range memos {
-			skip, err := scanWriteConflict(tx, instance, user, memo, startSeq)
-			if err != nil {
-				return err
-			}
-			if skip {
-				continue
-			}
-			count, err := s.put(tx, memo)
-			if err != nil {
-				return err
-			}
-			changed += count
-		}
-		for name := range absent {
-			if startSeq >= 0 {
-				var deleted int
-				err := tx.QueryRow(`SELECT deleted FROM memo_changes
-					WHERE instance_id = ? AND user_name = ? AND name = ? AND seq > ?
-					ORDER BY seq DESC LIMIT 1`, instance, user, name, startSeq).Scan(&deleted)
-				if err == nil && deleted == 0 {
-					continue
-				}
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return err
-				}
-			}
-			count, err := s.deleteMemoTx(tx, name)
-			if err != nil {
-				return err
-			}
-			removed += count
-		}
-		if changed > 0 || removed > 0 {
-			if err := s.advanceProjection(tx); err != nil {
-				return err
-			}
-		}
-		_, err = tx.Exec("DELETE FROM scan_memos WHERE run_id = ?", run)
-		return err
-	})
-	return map[string]any{"observed": len(memos), "changed": changed, "removed": removed}, err
-}
-
 func (s *Store) Refresh(name string, memo *Memo) error {
 	return s.RefreshContext(context.Background(), name, memo)
 }
@@ -844,18 +618,6 @@ func (s *Store) advanceProjection(tx *sql.Tx) error {
 	if err == nil {
 		s.projectionBump.Add(1)
 	}
-	return err
-}
-
-func (s *Store) Advance(watermark string, full bool) error {
-	defer s.wakeChannels()
-	_, err := s.state.Exec(`UPDATE sync_state SET watermark = ?, last_incremental = ?,
-		last_full = CASE WHEN ? THEN ? ELSE last_full END, source_ok = 1, last_error = NULL,
-		updated_at = ? WHERE instance_id = ?`, watermark, nowText(), full, nowText(), nowText(), s.Settings.Memos.InstanceID)
-	return err
-}
-func (s *Store) DiscardScan(run string) error {
-	_, err := s.index.Exec("DELETE FROM scan_memos WHERE run_id = ?", run)
 	return err
 }
 

@@ -1,16 +1,16 @@
 # Moerise
 
-Moerise 0.5.0 · 单用户自托管个人笔记系统。
+Moerise 0.5.1 · 单用户自托管个人笔记系统。
 
 [English](README.en.md) · [快速上手](docs/GETTING-STARTED.md) · [运行与恢复](docs/OPERATIONS.md) · [API 文档](docs/API-V1.md) · [参与贡献](CONTRIBUTING.md)
 
 Moerise 提供内嵌于服务端的双语 Web 界面、原生 Android 客户端、全文与语义混合检索，以及「回顾」「漫步」和可选的「观星」，并支持通过 QQ、Telegram 和飞书机器人私聊速记与定时接收回顾。
 
-Core 保存在本地的 Markdown 正文、标签与附件，提交写入时同步刷新检索索引。
+Core 在本地保存 Markdown 正文、标签与附件，提交写入时同步刷新检索索引。
 
 ## 核心功能
 
-- **多端记录与阅读**：内置浅色两栏式 Web 界面（中英双语），提供配套 Android 原生客户端（Jetpack Compose，支持离线记录队列、本地索引直读与恢复）。支持 Markdown 写作、原生 `#标签`、图片附件管理与卡片内就地编辑。
+- **多端记录与阅读**：Web 使用会话内笔记副本切页、筛选和阅读，保存后可以继续写。原生 Android 客户端支持离线记录、筛选与草稿恢复。双端均支持 Markdown、`#标签` 和附件。
 - **全文与语义混合检索**：使用 SQLite FTS5 中文预分词索引实现关键词筛选；接入 OpenAI 兼容或阿里云百炼 Embedding 后，支持语义搜索和基于 RRF 的混合检索。
 - **漫步 (Walk)**：从指定笔记或随机起点出发，按向量相似度与受控随机抽样在历史笔记间跳转，单次漫步自动去重。
 - **观星 (Stargazing)**：使用均衡 UMAP 将笔记向量投影为二维星群，支持增量定位（未变笔记坐标固定）、主题聚类命名、平移缩放、全屏及点星阅读原文。布局由独立 Python 服务后台计算，页面直接读取快照，详见[观星指南](docs/STARGAZING.md)。

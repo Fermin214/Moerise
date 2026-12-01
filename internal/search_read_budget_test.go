@@ -9,20 +9,11 @@ import (
 )
 
 func TestSearchSourceDatabaseWaitRespectsDeadline(t *testing.T) {
-	for _, stage := range []string{"identity", "identity-error", "memo", "memo-error"} {
+	for _, stage := range []string{"identity", "memo"} {
 		t.Run(stage, func(t *testing.T) {
-			notes, source := newNotesFilterFixture(t)
-			service := NewSearchService(notes.Store, source, nil)
-			db := notes.Store.state
-			if stage == "memo" {
-				db = notes.Store.index
-			}
-			if stage == "identity-error" {
-				source.failCheck = 1
-			}
-			if stage == "memo-error" {
-				source.getError = "memos/z"
-			}
+			app := openTestApp(t, nativeTestSettings(t))
+			service := app.Search
+			db := app.Store.state
 			connection, err := db.Conn(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -32,7 +23,7 @@ func TestSearchSourceDatabaseWaitRespectsDeadline(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				if stage == "identity" || stage == "identity-error" {
+				if stage == "identity" {
 					done <- service.verify(ctx)
 				} else {
 					_, err := service.liveSearchMemo(ctx, "memos/z")
@@ -52,7 +43,7 @@ func TestSearchSourceDatabaseWaitRespectsDeadline(t *testing.T) {
 			connection.Close()
 			if stage == "memo" {
 				var count int
-				if err := notes.Store.index.QueryRow("SELECT COUNT(*) FROM memos").Scan(&count); err != nil || count != 0 {
+				if err := app.Store.index.QueryRow("SELECT COUNT(*) FROM memos").Scan(&count); err != nil || count != 0 {
 					t.Fatalf("expired request changed the index: count=%d err=%v", count, err)
 				}
 			}
@@ -63,9 +54,11 @@ func TestSearchSourceDatabaseWaitRespectsDeadline(t *testing.T) {
 func TestNoteReadersRejectMismatchedSourceName(t *testing.T) {
 	for _, reader := range []string{"notes", "search"} {
 		t.Run(reader, func(t *testing.T) {
-			notes, source := newNotesFilterFixture(t)
+			settings := testSettings(t)
+			store := testStore(t, settings)
 			other := testMemo(t, "other", "unrelated original")
-			source.fresh["memos/requested"] = &other
+			source := testSource{get: func(context.Context, string) (*Memo, error) { return &other, nil }}
+			notes := NewNoteService(settings, store, source)
 			var memo *Memo
 			var err error
 			if reader == "notes" {

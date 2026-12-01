@@ -136,11 +136,10 @@ func TestReviewRecoveryOnlyLatestDueAndKeepsOldQueue(t *testing.T) {
 
 func TestReviewSourceFailureDoesNotFreezeEmptyPlan(t *testing.T) {
 	reviews, _ := reviewFixture(t, 4)
-	client := reviews.Source.(*MemosClient)
-	original := client.client.Transport
-	client.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, context.DeadlineExceeded
-	})
+	original := reviews.Source
+	reviews.Source = testSource{identity: func(context.Context) (string, error) {
+		return "", context.DeadlineExceeded
+	}}
 	at := time.Date(2026, 10, 28, 2, 0, 0, 0, time.UTC)
 	if _, err := reviews.Daily(t.Context(), at); err == nil {
 		t.Fatal("source failure produced a plan")
@@ -149,7 +148,7 @@ func TestReviewSourceFailureDoesNotFreezeEmptyPlan(t *testing.T) {
 	if err := reviews.Store.state.QueryRow(`SELECT COUNT(*) FROM review_batches`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("source error persisted an empty plan: %d %v", count, err)
 	}
-	client.client.Transport = original
+	reviews.Source = original
 	if batch, err := reviews.Daily(t.Context(), at); err != nil || len(batch.Items) != 3 {
 		t.Fatalf("source recovery: %+v %v", batch, err)
 	}

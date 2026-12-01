@@ -2,21 +2,16 @@ package moerise
 
 import (
 	"context"
-	"encoding/base64"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestSettingsRuntimeDrainAndResourceReplacement(t *testing.T) {
-	settings, store := settingsFixture(t)
-	source := fakeClient(settings, func(r *http.Request) (int, any, error) {
-		status, body, _ := identityResponse(r)
-		return status, body, nil
-	})
-	app := NewApp(settings, store, source)
-	defer app.Close()
+	settings := testSettings(t)
+	settings.Web.StateEncryptionKey = nativeTestSettings(t).Web.StateEncryptionKey
+	app := openTestApp(t, settings)
+	store, source := app.Store, app.Source
 	records, reviews, search := app.Records, app.Reviews, app.Search
 	update := settingsChange(1, `{"review":{"count":9}}`)
 	app.runtimeMu.RLock()
@@ -64,15 +59,10 @@ func TestSettingsRuntimeDrainAndResourceReplacement(t *testing.T) {
 }
 
 func TestSettingsRuntimeKeepsTodaysReviewAndTransitionsAfterMidnight(t *testing.T) {
-	reviews, _ := reviewFixture(t, 12)
-	store := reviews.Store
-	store.Settings.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
-	if err := store.initializeProductSettings(); err != nil {
-		t.Fatal(err)
-	}
-	startup := store.Settings
-	app := NewApp(startup, store, reviews.Source)
-	defer app.Close()
+	startup := testSettings(t)
+	startup.Web.StateEncryptionKey = nativeTestSettings(t).Web.StateEncryptionKey
+	app := reviewAppFixture(t, startup, 12)
+	store := app.Store
 	now := time.Now()
 	first, err := app.Reviews.Daily(t.Context(), now)
 	if err != nil {
@@ -101,17 +91,13 @@ func TestSettingsRuntimeKeepsTodaysReviewAndTransitionsAfterMidnight(t *testing.
 }
 
 func TestSettingsSingleTimeChangesNextDaySchedule(t *testing.T) {
-	reviews, _ := reviewFixture(t, 12)
-	store := reviews.Store
-	store.Settings.Web.StateEncryptionKey = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
-	store.Settings.Channel.Kind = "feishu-webhook"
-	store.Settings.Channel.WebhookURL = new("https://hooks.example.com/review")
-	store.Settings.Notifications.Enabled = true
-	if err := store.initializeProductSettings(); err != nil {
-		t.Fatal(err)
-	}
-	app := NewApp(store.Settings, store, reviews.Source)
-	defer app.Close()
+	settings := testSettings(t)
+	settings.Web.StateEncryptionKey = nativeTestSettings(t).Web.StateEncryptionKey
+	settings.Channel.Kind = "feishu-webhook"
+	settings.Channel.WebhookURL = new("https://hooks.example.com/review")
+	settings.Notifications.Enabled = true
+	app := reviewAppFixture(t, settings, 12)
+	store := app.Store
 	view, err := app.UpdateSettings(t.Context(), settingsChange(1, `{"notifications":{"times":["18:00"]}}`))
 	if err != nil {
 		t.Fatal(err)

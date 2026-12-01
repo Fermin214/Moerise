@@ -22,7 +22,7 @@ func TestChannelCandidateIsReadOnlyAndScoped(t *testing.T) {
 	var hits atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	t.Cleanup(remote.Close)
-	origin := fixture.settings.Web.PublicOrigin
+	origin := fixture.Web.PublicOrigin
 	path := "/api/app/v1/channels/check"
 	call := func(body string) *httptest.ResponseRecorder {
 		return clientCall(api, "POST", path, body, cookie, origin, identity.CSRFToken)
@@ -58,7 +58,7 @@ func TestChannelCandidateProbesReleaseSettingsLock(t *testing.T) {
 		t.Run(target.name, func(t *testing.T) {
 			api, fixture := clientFixture(t)
 			cookie, identity := settingsSession(t, api)
-			origin := fixture.settings.Web.PublicOrigin
+			origin := fixture.Web.PublicOrigin
 			api.app.Store.Settings.Channel.WebhookURL = new("https://webhook.example.invalid/hook")
 			before := api.app.Store.Settings.Channel
 			ctx, cancel := context.WithCancel(context.Background())

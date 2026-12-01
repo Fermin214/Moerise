@@ -15,14 +15,12 @@ import (
 )
 
 func TestFeishuSocketPrivateBindingAndDailyReview(t *testing.T) {
-	reviews, memos := reviewFixture(t, 2)
-	store := reviews.Store
 	settings := feishuSettings(t)
 	settings.Channel.Kind, settings.Channel.FeishuMode = "none", "websocket"
 	settings.Channel.UserOpenID, settings.Channel.VerificationToken = nil, nil
-	store.Settings.Channel, store.Settings.Web = settings.Channel, settings.Web
-	app := NewApp(store.Settings, store, reviews.Source)
-	defer app.Close()
+	app := reviewAppFixture(t, settings, 2)
+	store := app.Store
+	memos := reviewTestMemos(2)
 	platform := &capturePlatform{messages: map[string]FeishuSentMessage{}}
 	app.Feishu.Client = platform
 	connections := make(chan *websocket.Conn, 1)
@@ -119,9 +117,14 @@ func TestFeishuSocketPrivateBindingAndDailyReview(t *testing.T) {
 		t.Fatalf("review command: %v", err)
 	}
 	for name := range memos {
-		delete(memos, name)
+		note, err := app.Notes.Get(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.Notes.Delete(t.Context(), name, note.SourceHash); err != nil {
+			t.Fatal(err)
+		}
 	}
-	refreshReviewFixture(t, store, memos)
 	deliverFeishuReply(t, app.Feishu)
 	if len(platform.texts) != 1 || platform.texts[0] != "今天没有可回顾的笔记" {
 		t.Fatalf("private reply returned stale review text: %v", platform.texts)

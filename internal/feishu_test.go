@@ -63,13 +63,8 @@ func encryptedFeishuEvent(settings Settings, plain []byte) []byte {
 func TestFeishuCallbackAuthenticationAndEncryptedQueue(t *testing.T) {
 	settings := feishuSettings(t)
 	settings.Channel.EncryptKey = stringPointer("test-encryption-key")
-	store := testStore(t, settings)
-	client := fakeClient(settings, func(*http.Request) (int, any, error) {
-		t.Error("callback must not contact Memos before acknowledging its durable queue")
-		return 500, nil, nil
-	})
-	reviews := NewReviewService(store, client)
-	service := NewFeishuService(store, client, newFixtureRecordService(store, client), NewNotificationService(store, reviews, nil))
+	app := openTestApp(t, settings)
+	store, service := app.Store, app.Feishu
 	call := func(body []byte, sign bool) error {
 		t.Helper()
 		request := httptest.NewRequest("POST", "/hooks/feishu", bytes.NewReader(body))
@@ -154,9 +149,8 @@ func TestFeishuCallbackAuthenticationAndEncryptedQueue(t *testing.T) {
 
 func TestFeishuCallbackVerificationAfterConfigurationChanges(t *testing.T) {
 	settings := feishuSettings(t)
-	store := testStore(t, settings)
-	app := NewApp(settings, store, nil)
-	defer app.Close()
+	app := openTestApp(t, settings)
+	store := app.Store
 	state := func(want string) {
 		t.Helper()
 		if got := store.botStatuses()["feishu-app"].State; got != want {
@@ -299,15 +293,8 @@ func (p *unknownFeishuReply) GetMessage(context.Context, string) (FeishuSentMess
 
 func TestUnknownFeishuReplyIsHeldWithoutRepeatingBusiness(t *testing.T) {
 	settings := feishuSettings(t)
-	store := testStore(t, settings)
-	client := fakeClient(settings, func(*http.Request) (int, any, error) {
-		t.Error("help message contacted Memos")
-		return 500, nil, nil
-	})
-	reviews := NewReviewService(store, client)
-	notifications := NewNotificationService(store, reviews, nil)
-	service := NewFeishuService(store, client, newFixtureRecordService(store, client), notifications)
-	notifications.Transport = newFeishuDelivery(store.Settings.Channel, store, reviews, service)
+	app := openTestApp(t, settings)
+	store, service := app.Store, app.Feishu
 	platform := &unknownFeishuReply{}
 	service.Client = platform
 	body := testFeishuEvent(settings, "om_help", "ou_owner", "帮助")
@@ -386,32 +373,10 @@ func TestFeishuLegacyReplyFollowsOriginalApplicationAndPeer(t *testing.T) {
 func TestFeishuPrivateTextRecordsVerbatim(t *testing.T) {
 	settings := feishuSettings(t)
 	settings.Web.PublicOrigin = "https://notes.example.com"
-	store := testStore(t, settings)
-	memos := map[string]map[string]any{}
-	posts := 0
-	client := fakeClient(settings, func(request *http.Request) (int, any, error) {
-		if status, body, ok := identityResponse(request); ok {
-			return status, body, nil
-		}
-		if request.Method == "POST" && request.URL.Path == "/api/v1/memos" {
-			var body map[string]string
-			_ = json.NewDecoder(request.Body).Decode(&body)
-			id := request.URL.Query().Get("memoId")
-			memos["memos/"+id] = rawMemo(id, body["content"])
-			posts++
-			return 200, memos["memos/"+id], nil
-		}
-		if memo := memos[strings.TrimPrefix(request.URL.Path, "/api/v1/")]; memo != nil {
-			return 200, memo, nil
-		}
-		return 404, nil, nil
-	})
-	reviews := NewReviewService(store, client)
-	notifications := NewNotificationService(store, reviews, nil)
-	service := NewFeishuService(store, client, newFixtureRecordService(store, client), notifications)
+	app := openTestApp(t, settings)
+	store, service := app.Store, app.Feishu
 	platform := &capturePlatform{messages: map[string]FeishuSentMessage{}}
 	service.Client = platform
-	notifications.Transport = newFeishuDelivery(store.Settings.Channel, store, reviews, service)
 	for i, text := range []string{
 		"  \t普通文字 #标签\n\n第二段\r\n末尾空白 \t\n",
 		"记录 #原文 正文",
@@ -435,8 +400,11 @@ func TestFeishuPrivateTextRecordsVerbatim(t *testing.T) {
 		if err := store.state.QueryRow("SELECT resource_name FROM bot_inbox WHERE message_id = ?", id).Scan(&name); err != nil {
 			t.Fatal(err)
 		}
-		if memos[name]["content"] != text || posts != i+1 {
-			t.Fatalf("text changed or duplicated: got=%q want=%q posts=%d", memos[name]["content"], text, posts)
+		saved, err := store.readNativeNote(t.Context(), name)
+		var count int
+		if err != nil || saved == nil || saved.Content != text ||
+			store.state.QueryRow("SELECT count(*) FROM notes").Scan(&count) != nil || count != i+1 {
+			t.Fatalf("text changed or duplicated: got=%+v want=%q count=%d err=%v", saved, text, count, err)
 		}
 		if platform.texts[i] != "已保存\n"+name {
 			t.Fatalf("unexpected recording feedback: %q", platform.texts[i])
@@ -456,11 +424,10 @@ func TestFeishuPrivateTextRecordsVerbatim(t *testing.T) {
 		t.Fatal("recorded text triggered AI or review selection")
 	}
 	for _, text := range []string{"", " \t\r\n", strings.Repeat("文", 21846)} {
-		before := posts
 		_, _, err := service.execute(context.Background(), feishuMessage{ID: "om_invalid", Type: "text",
 			Content: string(canonicalJSON(map[string]string{"text": text}))}, time.Now())
-		if errorCode(err) != "INVALID_ARGUMENT" || posts != before {
-			t.Fatalf("invalid text reached source: %v posts=%d", err, posts)
+		if errorCode(err) != "INVALID_ARGUMENT" {
+			t.Fatalf("invalid text accepted: %v", err)
 		}
 	}
 }
@@ -475,53 +442,38 @@ func (p *recordAttachmentPlatform) Download(context.Context, string, string, str
 }
 
 func TestFeishuAttachmentVerbatimAndRecovery(t *testing.T) {
-	for _, status := range []string{"new", "pending", "unknown", "succeeded"} {
-		for _, kind := range []string{"file", "image"} {
-			t.Run(status+"/"+kind, func(t *testing.T) {
-				f := newRecordMutationFixture(t)
-				f.memo = nil
-				file := CreateAttachment{"file.bin", "application/octet-stream", []byte("original bytes")}
-				if kind == "image" {
-					file.Type = "image/png"
+	for _, kind := range []string{"file", "image"} {
+		t.Run(kind, func(t *testing.T) {
+			settings := feishuSettings(t)
+			app := openTestApp(t, settings)
+			file := CreateAttachment{"file.bin", "application/octet-stream", []byte("original bytes")}
+			if kind == "image" {
+				file.Type = "image/png"
+			}
+			message := feishuMessage{ID: "om_file", Type: kind,
+				Content: string(canonicalJSON(map[string]string{"file_key": "file_key", "image_key": "image_key", "file_name": file.Filename}))}
+			var name string
+			for attempt := range 2 {
+				app.Feishu.Client = &recordAttachmentPlatform{file: file}
+				result, resource, err := app.Feishu.execute(t.Context(), message, time.Now())
+				if err != nil || result != "saved" || resource == "" || attempt == 1 && resource != name {
+					t.Fatalf("attachment record: name=%q kind=%s err=%v", resource, result, err)
 				}
-				message := feishuMessage{ID: "om_file", Type: kind,
-					Content: string(canonicalJSON(map[string]string{"file_key": "file_key", "image_key": "image_key", "file_name": file.Filename}))}
-				expected := ""
-				if status != "new" {
-					input := CreateNote{Attachments: []CreateAttachment{file}}
-					content, hash, err := prepareNote(input)
-					if err != nil {
-						t.Fatal(err)
-					}
-					key := "feishu:" + hashBytes([]byte(message.ID))
-					write, err := f.store.reserveNote(key, hash)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := f.store.updateNoteWrite(key, status, ""); err != nil {
-						t.Fatal(err)
-					}
-					expected = content
-					if status == "succeeded" {
-						f.memo = rawMemo(strings.TrimPrefix(write.Name, "memos/"), expected)
-						raw := map[string]any{"name": "attachments/old", "memo": write.Name, "filename": file.Filename, "type": file.Type}
-						f.files["attachments/old"] = raw
-						f.memo["attachments"] = []map[string]any{raw}
-					}
+				name = resource
+				if attempt == 0 {
+					app.Close()
+					app = openTestApp(t, settings)
 				}
-				service := &FeishuService{Store: f.store, Source: f.client, Records: newFixtureRecordService(f.store, f.client),
-					Client: &recordAttachmentPlatform{file: file}}
-				for range 2 {
-					kind, _, err := service.execute(context.Background(), message, time.Now())
-					if err != nil || kind != "saved" || f.memo["content"] != expected || len(f.attachments()) != 1 {
-						t.Fatalf("attachment record: memo=%+v kind=%s err=%v", f.memo, kind, err)
-					}
-				}
-				if f.memoPosts > 1 || len(f.posts) > 1 {
-					t.Fatal("Feishu replay duplicated a resource")
-				}
-			})
-		}
+			}
+			note, err := app.Store.readNativeNote(t.Context(), name)
+			if err != nil || note == nil || note.Content != "" || len(note.Files) != 1 {
+				t.Fatalf("replayed attachment note: %+v %v", note, err)
+			}
+			actual, err := (nativeSource{app.Store}).DownloadAttachment(t.Context(), note.memo().Attachments[0])
+			if err != nil || !bytes.Equal(actual.Content, file.Content) || actual.Type != file.Type || actual.Filename != file.Filename {
+				t.Fatalf("attachment changed on replay: %+v %v", actual, err)
+			}
+		})
 	}
 }
 
