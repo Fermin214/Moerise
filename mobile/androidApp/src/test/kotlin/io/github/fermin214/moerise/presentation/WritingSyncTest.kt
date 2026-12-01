@@ -502,8 +502,10 @@ class WritingSyncTest {
         val repo = NoteRepository(db)
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val server = MockWebServer()
-        val original = Note("instance", "memos/second", "Original #writing", "NORMAL", "original", tags = listOf("writing"), revision = 1)
-        val updated = original.copy(content = "Edited #writing", sourceHash = "edited", revision = 2)
+        val original = Note("instance", "memos/second", "Original #writing", "NORMAL", "original",
+            tags = listOf("writing"), updateTime = "2026-11-14T00:00:00.000001+00:00")
+        val updated = original.copy(content = "Edited #writing", sourceHash = "edited",
+            updateTime = "2026-11-14T00:00:00.000002Z")
         val first = original.copy(name = "memos/first")
         val displaced = original.copy(name = "memos/displaced")
         val confirmed = AtomicInteger()

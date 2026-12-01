@@ -111,15 +111,22 @@ class DiscoveryRecoveryTest {
     }
 
     @Test
-    fun reviewKeepsItsSelectionAndUsesTheLatestReplicaBody() = runBlocking<Unit> {
+    fun reviewKeepsItsSelectionAndUsesTheLatestReplicaBody() = reviewUsesLatestReplicaBody(versioned = true)
+
+    @Test
+    fun unversionedReviewUpdatesItsBodyByUpdateTime() = reviewUsesLatestReplicaBody(versioned = false)
+
+    private fun reviewUsesLatestReplicaBody(versioned: Boolean) = runBlocking<Unit> {
         val folder = java.nio.file.Files.createTempDirectory("moerise-review-replica-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
-        val original = CoreJson.decodeFromString<Note>(note("a"))
+        val original = CoreJson.decodeFromString<Note>(note("a")).copy(
+            revision = if (versioned) 1 else 0, updateTime = "2026-11-14T20:00:00.000001+00:00")
         val item = ReviewItem(original.name, original.sourceHash, "2026-11-14T20:00:00Z", false, original)
         val batch = ReviewBatch("batch", "2026-11-15", "UTC", listOf(item))
-        val updated = original.copy(content = "更新后的正文", revision = 1)
+        val updated = original.copy(content = "更新后的正文", revision = if (versioned) 2 else 0,
+            updateTime = "2026-11-14T20:00:00.000002Z")
         try {
             repo.putCachedSnapshot(key, "review", CoreJson.encodeToString(batch))
             repo.recordLocalNote(key, updated)
@@ -127,12 +134,70 @@ class DiscoveryRecoveryTest {
             review.visible(true)
             val loaded = withTimeout(10_000) { review.state.first { it.batch != null } }
             assertEquals(listOf(item.copy(note = updated)), loaded.batch?.items)
-            val newer = updated.copy(content = "再次更新", revision = 2)
+            val newer = updated.copy(content = "再次更新", revision = if (versioned) 3 else 0,
+                updateTime = "2026-11-14T20:00:00.000003Z")
             repo.recordLocalNote(key, newer)
             review.projectionChanged(key)
             assertEquals(listOf(item.copy(note = newer)), review.state.value.batch?.items)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reviewAfterResetKeepsItsSelectionAndShowsTheRestoredBody() = runBlocking<Unit> {
+        val folder = java.nio.file.Files.createTempDirectory("moerise-review-reset-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val current = CoreJson.decodeFromString<Note>(note("a")).copy(content = "恢复前", revision = 8)
+        val restored = current.copy(content = "备份正文", sourceHash = "backup", revision = 1)
+        val missing = current.copy(name = "memos/only-before-reset")
+        fun item(note: Note) = ReviewItem(note.name, note.sourceHash, "2026-11-14T20:00:00Z", false, note)
+        val batch = ReviewBatch("batch", "2026-11-15", "UTC", listOf(item(missing), item(current)))
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val origin = "https://notes.example"
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/reviews/daily" -> {
+                    started.complete(Unit)
+                    release.await()
+                    respond(CoreJson.encodeToString(batch))
+                }
+                "/sync/notes" -> respond(CoreJson.encodeToString(SyncNotesResponse("reset", listOf(restored),
+                    nextCursor = "after", syncGeneration = "backup")))
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            db.dao().putSyncState(SyncStateEntity(key, "before", "original", true, 1))
+            repo.recordLocalNote(key, current)
+            repo.recordLocalNote(key, missing)
+            repo.putCachedSnapshot(key, "review", CoreJson.encodeToString(batch))
+            val review = ReviewController({ core }, { key }, scope, repository = { repo })
+            review.visible(true)
+            withTimeout(10_000) { started.await() }
+            assertEquals(batch, review.state.value.batch)
+            review.select(1)
+            assertEquals(SyncNotesOutcome.UPDATED, repo.syncNotes(key, core))
+            review.projectionChanged(key)
+            val expected = batch.copy(items = listOf(item(missing).copy(unavailable = true, note = null),
+                item(current).copy(note = restored)))
+            assertEquals(expected, review.state.value.batch)
+            assertEquals(1, review.state.value.position)
+            assertNull(repo.readCachedSnapshot(key, "review"))
+            release.complete(Unit)
+            withTimeout(10_000) { review.state.first { !it.loading } }
+            assertEquals(expected, review.state.value.batch)
+            assertNull(repo.readCachedSnapshot(key, "review"))
+        } finally {
+            release.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
             db.close()
             folder.deleteRecursively()
         }

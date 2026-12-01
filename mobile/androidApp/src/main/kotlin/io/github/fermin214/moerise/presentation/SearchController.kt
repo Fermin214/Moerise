@@ -55,6 +55,7 @@ class SearchController(
     private var refreshPending = false
     private var loadedPages = 0
     private var visibleCards = emptyList<String>()
+    private var indexedHits = emptySet<String>()
     private var editedAnchor: String? = null
     private var filters: Job? = null
     private val cursors = mutableSetOf<String>()
@@ -64,6 +65,7 @@ class SearchController(
         refreshPending = false
         loadedPages = 0
         visibleCards = emptyList()
+        indexedHits = emptySet()
         editedAnchor = null
         ++generation; ++filterGeneration; request?.cancel(); filters?.cancel()
         mutable.value = SearchState()
@@ -74,6 +76,7 @@ class SearchController(
         refreshPending = false
         loadedPages = 0
         visibleCards = emptyList()
+        indexedHits = emptySet()
         editedAnchor = null
         ++generation; request?.cancel()
         val stateChanged = query.state != state.value.query.state
@@ -107,14 +110,23 @@ class SearchController(
     }
 
     internal suspend fun projectionChanged(key: String, refreshRanked: Boolean, awaitLocal: Boolean = false) {
-        val current = state.value
+        var current = state.value
         val query = current.query
         if (!query.filtered || key != account()) return
         val local = query.text.isBlank() || query.mode == "keyword"
         if (!local) {
             val stamp = generation
-            val rows = withReplica(key, query, current.notes)
-            if (key != account() || stamp != generation || rows == current.notes) return
+            var replica: Map<String, Note>
+            while (true) {
+                replica = readReplica(key, current.notes)
+                if (key != account() || stamp != generation) return
+                val latest = state.value
+                if (current.notes === latest.notes) break
+                current = latest
+            }
+            val rows = withReplica(query, current.notes, replica, indexedHits)
+            indexedHits = rows.mapNotNullTo(mutableSetOf()) { it.name.takeIf(replica::containsKey) }
+            if (rows == current.notes) return
             val prior = current.notes.associateBy { it.name }
             editedAnchor = rows.firstOrNull {
                 it != prior[it.name] && (visibleCards.isEmpty() || it.name in visibleCards)
@@ -130,14 +142,16 @@ class SearchController(
         if (local && awaitLocal) while (request?.isActive == true) request?.join()
     }
 
-    private suspend fun withReplica(key: String, query: SearchQuery, notes: List<Note>): List<Note> {
-        if (notes.isEmpty()) return notes
-        val repo = repository?.invoke() ?: return notes
-        val replica = repo.localNotes(key, notes.map { it.name })
+    private suspend fun readReplica(key: String, notes: List<Note>): Map<String, Note> =
+        if (notes.isEmpty()) emptyMap() else repository?.invoke()?.localNotes(key, notes.map { it.name }).orEmpty()
+
+    private fun withReplica(
+        query: SearchQuery, notes: List<Note>, replica: Map<String, Note>, indexed: Set<String> = emptySet(),
+    ): List<Note> {
         val zone = timezone()
         return notes.mapNotNull { note ->
-            val local = replica[note.name]
-            if (local != null && local.revision > note.revision) local.takeIf { query.matchesScope(it, zone) }
+            val local = replica[note.name] ?: return@mapNotNull note.takeUnless { it.name in indexed }
+            if (local.isNewerThan(note)) local.takeIf { query.matchesScope(it, zone) }
             else note
         }
     }
@@ -181,6 +195,7 @@ class SearchController(
                     return@launch
                 }
                 val active = core() ?: return@launch
+                val indexed = mutableSetOf<String>()
                 suspend fun readPage(cursor: String): SearchPage {
                     val body = buildJsonObject {
                         put("query", query.text); put("mode", effectiveMode); put("state", query.state)
@@ -194,7 +209,9 @@ class SearchController(
                         Regex("^memos/[A-Za-z0-9_-]+$").matches(it.name) && it.sourceHash.isNotBlank() &&
                         it.state in setOf("NORMAL", "ARCHIVED") && (query.state == "ALL" || it.state == query.state)
                     }) { "ACCOUNT_CHANGED" }
-                    return page.copy(notes = withReplica(key, query, page.notes))
+                    val replica = readReplica(key, page.notes)
+                    indexed.addAll(replica.keys)
+                    return page.copy(notes = withReplica(query, page.notes, replica))
                 }
                 val visited = if (append) cursors.toMutableSet() else mutableSetOf()
                 val pages = mutableListOf<SearchPage>()
@@ -220,9 +237,11 @@ class SearchController(
                     refreshPending = false
                     editedAnchor = null
                 }
-                val rows = pages.flatMap { it.notes }
+                val rows = (state.value.notes.takeIf { append }.orEmpty() + pages.flatMap { it.notes }).distinctBy { it.name }
+                val confirmed = if (append) indexedHits + indexed else indexed
+                indexedHits = rows.mapNotNullTo(mutableSetOf()) { it.name.takeIf(confirmed::contains) }
                 val first = pages.first()
-                mutable.update { it.copy(notes = (if (append) it.notes + rows else rows).distinctBy { note -> note.name },
+                mutable.update { it.copy(notes = rows,
                     next = next, responseMode = first.mode, semantic = first.semantic, loading = false) }
                 if (!append) privacy?.record(operation, started = started)
             } catch (error: Exception) {

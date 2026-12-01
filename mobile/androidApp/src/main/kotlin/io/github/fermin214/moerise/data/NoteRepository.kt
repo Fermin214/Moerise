@@ -1,6 +1,8 @@
 package io.github.fermin214.moerise.data
 
+import androidx.room.deferredTransaction
 import androidx.room.immediateTransaction
+import androidx.room.useReaderConnection
 import androidx.room.useWriterConnection
 import androidx.room.RoomRawQuery
 import io.github.fermin214.moerise.domain.Note
@@ -414,6 +416,8 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     suspend fun isNotesSynced(key: String): Boolean = db.dao().syncState(key)?.initialized == true
     suspend fun lastNoteSync(key: String): Long? = db.dao().syncState(key)?.updatedAt
 
+    internal suspend fun noteSyncGeneration(key: String): String? = db.dao().syncState(key)?.syncGeneration
+
     suspend fun syncNotes(key: String, core: CoreClient): SyncNotesOutcome = syncLock.withLock {
         val instance = key.split('\u0000').getOrNull(1).orEmpty()
         while (true) {
@@ -432,6 +436,8 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             val result = transaction(publishesNotes = true, localWrite = false, changed = { it == SyncNotesOutcome.UPDATED }) {
                 if (localWrites.get() != writesAtStart) return@transaction null
                 val changed = applyNotes(key, upserts, changes.deletions, changes.reset)
+                if (changes.reset && initial?.initialized == true && initial.syncGeneration != changes.generation)
+                    deleteCachedSnapshot(key, "review")
                 db.dao().putSyncState(SyncStateEntity(key, cursor, changes.generation, initialized = true, updatedAt = epochMillis()))
                 if (changed) SyncNotesOutcome.UPDATED else SyncNotesOutcome.NO_CHANGES
             }
@@ -444,10 +450,21 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     suspend fun localWalkNote(key: String, visited: List<String>): Note? = db.dao().walkNote(key, visited)?.toNote()
 
     suspend fun localNote(key: String, name: String): Note? = db.dao().note(key, name)?.toNote()
-    internal suspend fun localNotes(key: String, names: List<String>): Map<String, Note> {
-        val rows = names.chunked(200).flatMap { db.dao().notesByName(key, it) }
-        return withContext(Dispatchers.Default) { rows.associate { it.name to it.toNote() } }
+    internal suspend fun localNotes(key: String, names: List<String>): Map<String, Note> =
+        decodeNotes(noteRows(key, names))
+
+    internal suspend fun reviewNotes(key: String, names: List<String>): Pair<SyncStateEntity?, Map<String, Note>> {
+        val (sync, rows) = db.useReaderConnection { connection ->
+            connection.deferredTransaction { db.dao().syncState(key) to noteRows(key, names) }
+        }
+        return sync to decodeNotes(rows)
     }
+
+    private suspend fun noteRows(key: String, names: List<String>): List<NoteEntity> =
+        names.chunked(200).flatMap { db.dao().notesByName(key, it) }
+
+    private suspend fun decodeNotes(rows: List<NoteEntity>): Map<String, Note> =
+        withContext(Dispatchers.Default) { rows.associate { it.name to it.toNote() } }
 
     suspend fun localNotesPage(key: String, state: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> {
         val rows = db.dao().notesPage(key, state, limit + 1, offset)
@@ -509,6 +526,12 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     suspend fun putCachedSnapshot(key: String, kind: String, body: String, fetchedAt: Long = epochMillis()) =
         db.dao().putCachedSnapshot(CachedSnapshotEntity(key, kind, body, fetchedAt))
     suspend fun deleteCachedSnapshot(key: String, kind: String) = db.dao().deleteCachedSnapshot(key, kind)
+
+    internal suspend fun putReviewSnapshot(key: String, body: String, syncGeneration: String?): Boolean = transaction {
+        if (noteSyncGeneration(key) != syncGeneration) return@transaction false
+        putCachedSnapshot(key, "review", body)
+        true
+    }
 
     suspend fun feature(key: String, feature: String): String? = db.dao().feature(key, feature)
     suspend fun putFeature(key: String, feature: String, body: String) { db.dao().putFeature(FeatureStateEntity(key, feature, body)) }

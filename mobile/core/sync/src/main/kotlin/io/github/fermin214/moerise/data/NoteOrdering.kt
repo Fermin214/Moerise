@@ -12,6 +12,11 @@ fun orderedNotes(notes: List<Note>): List<Note> = notes.sortedWith { left, right
 fun compareNoteOrder(leftTime: String, leftName: String, rightTime: String, rightName: String): Int =
     sortableTime(rightTime).compareTo(sortableTime(leftTime)).takeUnless { it == 0 } ?: rightName.compareTo(leftName)
 
+fun Note.isNewerThan(other: Note): Boolean =
+    if (revision != 0L || other.revision != 0L) revision > other.revision
+    else updateTime.isNotBlank() && other.updateTime.isNotBlank() &&
+        sortableTime(updateTime) > sortableTime(other.updateTime)
+
 private const val negativeEpochBase = 1_000_000_000_000_000_000L
 
 @OptIn(ExperimentalTime::class)

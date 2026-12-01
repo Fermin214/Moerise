@@ -5,6 +5,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 import io.github.fermin214.moerise.domain.Note
+import io.github.fermin214.moerise.presentation.NoteDetailController
 import io.github.fermin214.moerise.presentation.SearchController
 import io.github.fermin214.moerise.presentation.SearchPage
 import io.github.fermin214.moerise.presentation.SearchQuery
@@ -14,14 +15,87 @@ import io.ktor.http.*
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
 class SearchRecoveryTest {
+    @Test
+    fun rankedSearchRemovesDeletedReplicaHitsAndRetainsCoreOnlyHits() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-search-delete-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val deleted = Note("one", "memos/deleted", "待删除", "NORMAL", "before", revision = 1)
+        val coreOnly = deleted.copy(name = "memos/core-only", content = "尚未同步")
+        val removed = AtomicBoolean()
+        val refreshing = Channel<Unit>(Channel.CONFLATED)
+        val release = Channel<Unit>(Channel.CONFLATED)
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                "/search" -> {
+                    val mode = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString())
+                        .jsonObject.getValue("mode").jsonPrimitive.content
+                    val notes = if (removed.get()) {
+                        refreshing.send(Unit)
+                        release.receive()
+                        listOf(coreOnly)
+                    } else listOf(deleted, coreOnly)
+                    respond(CoreJson.encodeToString(SearchPage(notes, "cursor", mode, SearchSemantic(used = true))))
+                }
+                "/notes/deleted" -> {
+                    assertEquals(HttpMethod.Delete, request.method)
+                    removed.set(true)
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
+            val search = SearchController({ core }, { key }, scope, repository = { repo })
+            val projected = Channel<Unit>(Channel.CONFLATED)
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                repo.projection.drop(1).collect {
+                    search.projectionChanged(key, refreshRanked = true)
+                    projected.send(Unit)
+                }
+            }
+            for (mode in listOf("semantic", "hybrid")) {
+                removed.set(false)
+                search.change(SearchQuery(text = "相关内容", mode = mode))
+                search.search()
+                assertEquals(listOf(deleted, coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
+                repo.recordLocalNote(key, deleted)
+                withTimeout(10_000) { projected.receive() }
+                assertEquals(listOf(deleted, coreOnly), search.state.value.notes)
+                val detail = NoteDetailController({ repo }, { key }, { core }, scope)
+                detail.delete(deleted)
+                withTimeout(10_000) { detail.state.first { !it.busy } }
+                assertNull(repo.localNote(key, deleted.name))
+                withTimeout(10_000) { projected.receive() }
+                withTimeout(10_000) { refreshing.receive() }
+                assertEquals(listOf(coreOnly), search.state.value.notes)
+                release.send(Unit)
+                assertEquals(listOf(coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
+            }
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
     @Test
     fun rankedSearchKeepsCoreHitsAndUsesOnlyNewerLocalNotes() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-search-replica-").toFile()
