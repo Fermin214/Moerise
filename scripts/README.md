@@ -18,7 +18,7 @@ node scripts/acceptance/check-compose.mjs --browser
 | 脚本 | 覆盖内容 |
 | --- | --- |
 | `check-telemetry.mjs <接收端二进制>` | 在隔离目录启动真实接收端，验证 HTTP 入库与周报 CSV，退出后清理数据库 |
-| `check-compose.mjs` | Compose 构建、启动、健康检查、账号认领、会话、附件、回收站和备份恢复；`--browser` 增加 ZIP、令牌管理和 AI 回滚流程 |
+| `check-compose.mjs` | Compose 构建、启动、健康检查、账号认领、会话、附件、回收站和备份恢复；`--browser` 使用 Chromium 与 Python 3 验证内存水合、连续记录、ZIP 导入标签、筛选、回收站恢复、令牌管理和 AI 回滚 |
 | `check-discovery.mjs` | Web 每日回顾、语义漫步、只读机器接口和模型异常 |
 | `check-models.mjs` | 设置热更新、模型诊断、Embedding 协议与失败响应 |
 | `check-stars.mjs` | 既有真实向量、UMAP 快照、浏览器星图、API/绘制延迟、内存、增量与主动重建 |

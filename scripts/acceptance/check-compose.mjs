@@ -130,6 +130,28 @@ try {
       assert.ok(await privacySwitch.evaluate(node => node.offsetWidth / node.offsetHeight > 1.4));
       await welcome.getByRole('button', { name: '进入 Moerise' }).click();
       await page.getByText('Compose 本地真源', { exact: false }).first().waitFor();
+      await page.locator('#notes[aria-busy="false"]').waitFor();
+      const releaseCreate = Promise.withResolvers();
+      const createEndpoint = `${origin}/api/app/v1/notes`;
+      await page.route(createEndpoint, async route => {
+        assert.equal(route.request().method(), 'POST');
+        await releaseCreate.promise;
+        await route.continue();
+      }, { times: 1 });
+      const composer = page.getByRole('textbox', { name: '写点什么' });
+      try {
+        await composer.fill('连续记录第一条');
+        await Promise.all([
+          page.waitForRequest(request => request.url() === createEndpoint && request.method() === 'POST', { timeout: 10_000 }),
+          composer.press('Control+Enter'),
+        ]);
+        assert.equal(await page.locator('#composer-editor.is-empty').count(), 1);
+        await composer.fill('连续记录第二条');
+        await composer.press('Control+Enter');
+      } finally { releaseCreate.resolve(); }
+      for (const content of ['连续记录第一条', '连续记录第二条']) {
+        await page.locator('#notes article').filter({ hasText: content }).waitFor();
+      }
       const nativeCard = page.locator('#notes article').filter({ hasText: 'Compose 本地真源' }).first();
       await nativeCard.getByRole('button', { name: '更多操作' }).click();
       await nativeCard.getByRole('menuitem', { name: '编辑' }).click();
@@ -147,8 +169,56 @@ try {
       await page.locator('#notes-import-file').setInputFiles(resolve(directory, 'export.zip'));
       await page.getByRole('button', { name: '预览导入' }).click();
       await page.getByRole('button', { name: '确认导入' }).click();
-      await page.getByText('已导入 0 条，跳过 4 条。').waitFor();
+      await page.getByText('已导入 0 条，跳过 6 条。').waitFor();
       await page.getByRole('button', { name: '关闭', exact: true }).click();
+      const importZip = resolve(directory, 'replica.zip');
+      await runProcess('python3', ['-c',
+        'import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], "w") as archive:\n    archive.writestr("replica.md", sys.argv[2])',
+        importZip, '---\ntags: [独立标签, 临时筛选]\n---\n导入后编辑 #临时筛选']);
+      await page.getByRole('button', { name: '导入与导出' }).click();
+      await page.locator('#notes-import-file').setInputFiles(importZip);
+      await page.getByRole('button', { name: '预览导入' }).click();
+      await page.getByRole('button', { name: '确认导入' }).click();
+      await page.getByText('已导入 1 条，跳过 0 条。').waitFor();
+      await page.getByRole('button', { name: '关闭', exact: true }).click();
+      await page.locator('#tags button[title="#临时筛选"]').click();
+      const imported = page.locator('#notes article').filter({ hasText: '导入后编辑' });
+      await imported.getByRole('button', { name: '更多操作' }).click();
+      await imported.getByRole('menuitem', { name: '编辑' }).click();
+      await editor.getByRole('textbox', { name: '编辑笔记内容' }).fill('导入后编辑，保留独立标签');
+      await editor.getByRole('button', { name: '保存' }).click();
+      await page.locator('#empty').waitFor({ state: 'visible' });
+      await page.locator('#tags button[title="#独立标签"]').click();
+      await page.getByRole('button', { name: '移除筛选 #临时筛选' }).click();
+      await imported.waitFor();
+      await imported.getByRole('button', { name: '更多操作' }).click();
+      await imported.getByRole('menuitem', { name: '删除' }).click();
+      await imported.getByRole('button', { name: '删除', exact: true }).click();
+      await imported.waitFor({ state: 'detached' });
+      await page.locator('#account-settings').press('Enter');
+      await page.getByRole('button', { name: '回收站' }).click();
+      const trash = page.getByRole('dialog', { name: '回收站' });
+      const restore = trash.locator('.settings-trash-row').filter({ hasText: '导入后编辑' }).getByRole('button', { name: '恢复' });
+      const delta = page.waitForResponse(response => response.url().includes('/api/app/v1/sync/notes?') && response.ok());
+      await restore.click();
+      await delta;
+      await restore.waitFor({ state: 'detached' });
+      await trash.getByRole('button', { name: '关闭' }).click();
+      const reads = [];
+      const trackReads = request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() === 'GET' && /^\/api\/app\/v1\/(?:notes(?:\/[^/]+)?|sync\/notes|tags|calendar)$/.test(path)) reads.push(path);
+      };
+      page.on('request', trackReads);
+      await page.locator('#tags button[title="#独立标签"]').click();
+      await imported.waitFor();
+      await imported.locator('.note-colophon .dlink').click();
+      await page.locator('#notes article.note').filter({ hasText: '保留独立标签' }).waitFor();
+      await page.locator('#back').click();
+      await imported.waitFor();
+      assert.deepEqual(reads, []);
+      page.off('request', trackReads);
+      await page.locator('#account-settings').press('Enter');
       await page.getByRole('button', { name: '访问令牌' }).click();
       await page.getByRole('button', { name: '创建令牌' }).click();
       const form = page.getByRole('dialog', { name: '创建令牌' });
@@ -227,7 +297,8 @@ try {
   await api('GET', '/api/app/v1/session', undefined, 401);
   csrf = (await api('POST', '/api/app/v1/session', { username, password })).csrf_token;
   assert.equal((await api('GET', notePath)).name, note.name);
-  console.log('PASS Compose 原生部署、会话、附件、回收站、备份与恢复' + (flags.has('--browser') ? '、令牌管理与 AI 回滚' : ''));
+  console.log('PASS Compose 原生部署、会话、附件、回收站、备份与恢复' +
+    (flags.has('--browser') ? '、Web 内存副本与连续记录、导入标签、令牌管理与 AI 回滚' : ''));
   succeeded = true;
 } finally {
   if (succeeded && flags.has('--keep')) {

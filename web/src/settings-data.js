@@ -35,8 +35,19 @@ export function createDataModal(title, options, onDismiss = () => {}) {
     setText(error, errorMessage(err)); error.hidden = false;
   }
   const request = (path, config = {}) => options.sessionRequest(path, { ...config, controller });
+  function firstPage(path, render) {
+    if (options.firstPages.has(path)) render(options.firstPages.get(path));
+    else setText(status, l("正在加载…"));
+    return reloadPage(path, render);
+  }
+  async function reloadPage(path, render) {
+    const data = await request(path);
+    controller.signal.throwIfAborted();
+    options.firstPages.set(path, data);
+    render(data);
+  }
   const close = button(l("关闭"), ghost, () => modal.close());
-  return { modal, body, status, error, fail, request, close, controller };
+  return { modal, body, status, error, fail, request, close, controller, firstPage, reloadPage };
 }
 
 function passwordField(id, name, title, autocomplete) {
@@ -111,18 +122,19 @@ export function openDataDialog(options) {
       const confirm = button(l("确认导入"), 'save', async () => {
         confirm.disabled = true; committing = true; error.hidden = true;
         try {
-          const report = await request('/import/commit', { method: 'POST',
+          const report = await options.sessionRequest('/import/commit', { method: 'POST',
             body: { preview_id: previewID, keep_both: keep.checked }, timeout: 0 });
           previewID = null;
+          options.onDataChanged();
+          if (controller.signal.aborted) return;
           details.hidden = true;
           setText(status, l("已导入 {0} 条，跳过 {1} 条。", { 0: report.created, 1: report.skipped }));
-          await options.onDataChanged();
         } catch (err) {
           if (!controller.signal.aborted) {
             previewID = null; details.hidden = true;
             file.disabled = false; preview.hidden = false;
           }
-          fail(err);
+          if (err.status === 401 || !controller.signal.aborted) fail(err);
         } finally { committing = false; }
       });
       const list = el('ul', 'sub');
@@ -139,9 +151,11 @@ export function openDataDialog(options) {
 }
 
 export function openTrashDialog(options) {
-  const { modal, body, status, error, fail, request, close } = createDataModal(l("回收站"), options);
-  const items = el('div', 'paper-form-stack');
+  const { modal, body, status, error, fail, request, close, firstPage, reloadPage } = createDataModal(l("回收站"), options);
+  modal.dialog.classList.add('settings-list-dialog');
+  const items = el('div', 'paper-form-stack settings-list-scroll');
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
+  let changing = false;
   actions.append(close);
   body.append(items, actions);
   function confirm(title, action) {
@@ -153,15 +167,21 @@ export function openTrashDialog(options) {
     }));
     prompt.dialog.append(el('h2', '', title), buttons); prompt.show();
   }
-  async function load() {
-    const result = await request('/trash');
+  function render(result) {
     items.replaceChildren();
     clear.hidden = !result.notes.length;
     setText(status, result.notes.length ? l("{0} 条", { 0: result.notes.length }) : l("回收站为空。"));
     async function change(path, method) {
+      if (changing) return;
+      changing = true;
       error.hidden = true;
-      try { await request(path, { method }); await load(); await options.onDataChanged(); }
+      try {
+        await options.sessionRequest(path, { method });
+        if (method === 'POST') options.onDataChanged();
+        await reloadPage('/trash', render);
+      }
       catch (err) { fail(err); }
+      finally { changing = false; }
     }
     for (const note of result.notes) {
       const path = '/trash/' + encodeURIComponent(note.name.split('/').at(-1));
@@ -176,6 +196,6 @@ export function openTrashDialog(options) {
   }
   const clear = el('button', 'ghost settings-danger', l("清空回收站")); clear.type = 'button'; clear.hidden = true;
   actions.prepend(clear);
-  modal.show(); load().catch(fail);
+  modal.show(); firstPage('/trash', render).catch(fail);
   return modal;
 }

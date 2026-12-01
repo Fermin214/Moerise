@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWebServer } from './fixture-server.mjs';
-import { observeBrowserErrors } from './browser-helpers.mjs';
+import { observeBrowserErrors, syncFixture } from './browser-helpers.mjs';
 
 const runtime = process.env.MOERISE_PLAYWRIGHT_MODULE;
 const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = runtime ? await import(pathToFileURL(runtime).href) : await import('playwright');
@@ -29,14 +29,13 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
     return /app\.([a-f0-9]+)\.js/.exec(await readFile(join(active, 'index.html'), 'utf8'))[1];
   };
   const before = await deploy();
+  const sync = syncFixture();
   const core = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const data = {
       '/api/app/v1/session': { user: { name: 'users/owner', display_name: 'Owner' }, csrf_token: 'csrf', timezone: 'UTC' },
       '/api/app/v1/capabilities': { version: '0.5.0', telemetry: { schema: 1, allowed: false } },
-      '/api/app/v1/notes': { notes: [], next_page_token: '' },
-      '/api/app/v1/tags': { tags: [] },
-      '/api/app/v1/calendar': { days: [], month: url.searchParams.get('month') },
+      '/api/app/v1/sync/notes': url.pathname.endsWith('/sync/notes') ? sync(url.searchParams, []) : null,
       '/api/app/v1/map': { status: 'disabled', algorithm: 'umap-balanced-v1', projection_revision: 0,
         layout_version: '', layout_frame: '', vector_generation: '', points: [] },
     }[url.pathname];

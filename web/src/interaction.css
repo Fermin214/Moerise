@@ -1,7 +1,8 @@
-:where(button,a,input,textarea,select,[tabindex]):focus-visible:not(:where(.paper-field > :is(input,select), .cm-content)) {
+:focus-visible:not(:where(.paper-field > :is(input,select), .cm-content)) {
   outline:2px solid var(--focus);
   outline-offset:3px;
 }
+button:disabled { cursor:default; opacity:.5; }
 .skip-link {
   position:fixed; top:12px; left:16px; z-index:50; padding:8px 16px;
   border-radius:8px; background:var(--surface); color:var(--focus); transform:translateY(-200%);

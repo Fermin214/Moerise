@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { text as readRequestText } from 'node:stream/consumers';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { returningBrowser } from './browser-helpers.mjs';
+import { returningBrowser, syncFixture } from './browser-helpers.mjs';
 import { createWebServer } from './fixture-server.mjs';
 
 const runtime = process.env.MOERISE_PLAYWRIGHT_MODULE;
@@ -38,7 +38,9 @@ async function fixture(t, { language = 'zh-CN', mobile = false, returning = true
     index: 'disabled', modelReads: 0, modelError: null, holdModels: null,
     mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
     hold: null, holdCheck: null, holdNotes: null, notesFail: null, nextSettingsRead: null, csrf: false,
-    notes: [], notesReads: [], mapData: null, modelVersion: null, holdLogout: null };
+    notes: [], notesReads: [], trash: [], revisions: [], tokens: [], importGate: null,
+    mapData: null, modelVersion: null, holdLogout: null };
+  const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
     const raw = await readRequestText(req);
@@ -103,15 +105,39 @@ async function fixture(t, { language = 'zh-CN', mobile = false, returning = true
       if (state.checkFail) { error(state.checkFail, 503); return; }
       json({ version: body.version, status: 'ok', duration_ms: 17 }); return;
     }
-    if (path === '/api/app/v1/notes') {
-      state.notesReads.push(Object.fromEntries(new URL(req.url, 'http://localhost').searchParams));
+    if (path === '/api/app/v1/sync/notes') {
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      state.notesReads.push(Object.fromEntries(params));
       await state.holdNotes;
       if (state.notesFail) { error('NOTE_LIST_INVALID', state.notesFail); return; }
-      json({ notes: state.notes, next_page_token: '' }); return;
+      json(sync(params, state.notes)); return;
     }
-    if (path === '/api/app/v1/tags') { json({ tags: [] }); return; }
-    if (path === '/api/app/v1/calendar') {
-      json({ month: new URL(req.url, 'http://localhost').searchParams.get('month'), days: [] }); return;
+    if (path === '/api/app/v1/trash') { json({ notes: state.trash }); return; }
+    if (path === '/api/app/v1/trash/archived/restore') {
+      state.notes.push(state.trash.shift());
+      res.writeHead(204); res.end(); return;
+    }
+    if (path === '/api/app/v1/ai/tokens') { json({ tokens: state.tokens }); return; }
+    if (path === '/api/app/v1/ai/revisions') { json({ revisions: state.revisions, next_before: 0 }); return; }
+    if (path === '/api/app/v1/ai/revisions/rollback') {
+      const { revision_id: id } = JSON.parse(raw);
+      const revision = state.revisions.find(item => item.id === id);
+      if (revision.operation === 'create') state.notes = state.notes.filter(note => note.name !== revision.name);
+      else {
+        const note = state.notes.find(note => note.name === revision.name);
+        note.content = '回滚后的原文'; note.source_hash = 'rolled-back'; note.revision++;
+      }
+      revision.rolled_back_at = new Date().toISOString();
+      json({ rolled_back: [{ id, name: revision.name }], skipped_deleted: [], skipped_modified: [] }); return;
+    }
+    if (path === '/api/app/v1/import/preview') {
+      json({ preview_id: 'browser-import', notes: 1, attachments: 0, conflicts: [], warnings: [] }); return;
+    }
+    if (path === '/api/app/v1/import/commit') {
+      await state.importGate;
+      state.notes.push({ name: 'memos/imported', content: '关闭弹窗时完成导入', state: 'NORMAL',
+        source_hash: 'imported', revision: 1, create_time: '2026-11-24T01:02:03Z', tags: [], attachments: [] });
+      json({ created: 1, skipped: 0 }); return;
     }
     if (path === '/api/app/v1/admin/notifications') { json({ notifications: state.deliveries }); return; }
     if (path.endsWith('/retry')) {
@@ -505,7 +531,9 @@ test('index status stays silent until needed and stops reading after recovery', 
   await page.clock.fastForward(10_001);
   await tab(page, 'general'); await tab(page, 'search');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  assert.equal(state.modelReads, 1);
+  const readyReads = state.modelReads;
+  await page.clock.fastForward(10_001);
+  assert.equal(state.modelReads, readyReads);
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
 
@@ -524,10 +552,13 @@ test('index status stays silent until needed and stops reading after recovery', 
   await page.clock.fastForward(5000);
   await status.filter({ hasText: '构建失败' }).waitFor();
   assert.equal(await progress.isVisible(), true);
+  const unavailableReads = state.modelReads;
+  await page.clock.fastForward(15_001);
+  assert.equal(state.modelReads, unavailableReads);
 
   state.modelError = 'SOURCE_UNAVAILABLE';
   const failed = page.waitForResponse(response => response.url().endsWith('/models') && response.status() === 503);
-  await page.clock.fastForward(5000);
+  await page.locator('#settings-rebuild-map').click();
   await (await failed).finished();
   await progress.waitFor({ state: 'hidden' });
   assert.equal(await status.isVisible(), true);
@@ -535,12 +566,13 @@ test('index status stays silent until needed and stops reading after recovery', 
 
   state.modelError = null;
   state.index = 'ready';
-  await page.clock.fastForward(5000);
+  await page.locator('#settings-rebuild-map').click();
   await status.waitFor({ state: 'hidden' });
   assert.equal(await status.textContent(), '');
   assert.equal(await progress.isVisible(), false);
+  const recoveredReads = state.modelReads;
   await page.clock.fastForward(10_001);
-  assert.equal(state.modelReads, 6);
+  assert.equal(state.modelReads, recoveredReads);
 
   state.index = 'building';
   await page.locator('#settings-rebuild-map').click();
@@ -560,8 +592,9 @@ test('index status stays silent until needed and stops reading after recovery', 
   inFlight.resolve();
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
+  const conflictedReads = state.modelReads;
   await page.clock.fastForward(5000);
-  assert.equal(state.modelReads, 8);
+  assert.equal(state.modelReads, conflictedReads);
 });
 
 test('reopening settings reads index failures at the same settings version', async t => {
@@ -1043,7 +1076,7 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   state.notesFail = null;
   let release;
   state.holdNotes = new Promise(resolve => { release = resolve; });
-  const reading = page.waitForRequest('**/api/app/v1/notes?*');
+  const reading = page.waitForRequest('**/api/app/v1/sync/notes?*');
   await sync.click(); await reading;
   await page.locator('nav a[href="/"]').click();
   await page.locator('#settings-page').waitFor({ state: 'detached' });
@@ -1161,7 +1194,7 @@ test('request timeout leaves settings reload, candidate checks and PATCH retries
   assert.deepEqual(errors, []);
 });
 
-test('refreshing from settings updates the filtered timeline snapshot for offline history return', async t => {
+test('settings sync updates the shared replica for offline history return', async t => {
   const { page, state, url, errors } = await fixture(t);
   const note = { name: 'memos/archived', content: 'Old archived content', state: 'ARCHIVED',
     source_hash: 'old-hash', create_time: '2026-11-24T01:02:03Z', tags: ['work'], attachments: [] };
@@ -1173,13 +1206,115 @@ test('refreshing from settings updates the filtered timeline snapshot for offlin
   state.notes = [{ ...note, content: 'Refreshed archived content', source_hash: 'next-hash' }];
   await page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' }).click();
   await confirmation(page, '已从 Core 刷新笔记。');
-  assert.equal(state.notesReads.at(-1).tag, 'work');
-  assert.equal(state.notesReads.at(-1).state, 'ARCHIVED');
+  assert.ok(state.notesReads.at(-1).cursor);
   await page.context().setOffline(true);
   await page.goBack();
   await card.getByText('Refreshed archived content').waitFor();
   assert.equal(await card.getByText('Old archived content').count(), 0);
   assert.deepEqual(errors, []);
+});
+
+test('settings and list dialogs display their previous data while validating again', async t => {
+  const { page, state, url } = await fixture(t);
+  state.tokens.push({ id: 'token', name: '已读令牌', scopes: ['notes:read'] });
+  state.trash.push({ name: 'memos/archived', content: '已读回收项目' });
+  state.revisions.push({ id: 1, name: 'memos/edited', title: '已读修改', actor_name: '客户端',
+    operation: 'edit', created_at: '2026-11-24T01:02:03Z' });
+  await login(page, url);
+  for (const [name, text, endpoint] of [
+    ['访问令牌', '已读令牌', '/ai/tokens'], ['AI 修改记录', '已读修改', '/ai/revisions'], ['回收站', '已读回收项目', '/trash'],
+  ]) {
+    const dialog = page.getByRole('dialog', { name });
+    const entry = page.getByRole('button', { name, exact: true });
+    await entry.click(); await dialog.getByText(text, { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    const gate = Promise.withResolvers();
+    t.after(() => gate.resolve());
+    const pattern = `**/api/app/v1${endpoint}`;
+    await page.route(pattern, async route => { await gate.promise; await route.continue(); }, { times: 1 });
+    const reading = page.waitForRequest(pattern);
+    await entry.click(); await reading;
+    await dialog.getByText(text, { exact: true }).waitFor();
+    gate.resolve();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  }
+  await page.locator('nav a[href="/"]').click();
+  const validation = Promise.withResolvers();
+  t.after(() => validation.resolve());
+  state.hold = validation.promise;
+  await page.locator('#account-settings').click();
+  await timezoneRow(page).getByText('Asia/Hong_Kong').waitFor();
+  assert.equal(await timezoneRow(page).isDisabled(), true);
+  validation.resolve();
+  await timezoneRow(page).and(page.locator(':enabled')).waitFor();
+});
+
+test('trash restore and both kinds of AI rollback sync even when refreshing the dialog fails', async t => {
+  const { page, state, url, errors } = await fixture(t);
+  const base = { state: 'NORMAL', revision: 3, create_time: '2026-11-24T01:02:03Z', tags: [], attachments: [] };
+  state.notes = [
+    { ...base, name: 'memos/edited', source_hash: 'edited', content: 'AI 编辑后的内容' },
+    { ...base, name: 'memos/created', source_hash: 'created', content: 'AI 创建的内容' },
+  ];
+  state.trash = [{ ...base, name: 'memos/archived', state: 'ARCHIVED', source_hash: 'archived', content: '恢复归档笔记' }];
+  state.revisions = [
+    { id: 2, name: 'memos/edited', title: '文字编辑', operation: 'edit' },
+    { id: 1, name: 'memos/created', title: '新建条目', operation: 'create' },
+  ].map(item => ({ ...item, actor_name: '客户端', created_at: base.create_time }));
+  await login(page, url, '/');
+  await page.getByText('AI 编辑后的内容').waitFor();
+  await page.locator('#account-settings').click();
+  async function change(name, endpoint, action) {
+    await page.getByRole('button', { name, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name });
+    await action(dialog).waitFor();
+    const gate = Promise.withResolvers();
+    t.after(() => gate.resolve());
+    await page.route(`**/api/app/v1${endpoint}`, async route => {
+      await gate.promise;
+      await route.fulfill({ status: 503, json: { error: { code: 'SOURCE_UNAVAILABLE' } } });
+    }, { times: 1 });
+    const synced = page.waitForResponse(response => response.url().includes('/api/app/v1/sync/notes?') && response.ok());
+    await action(dialog).click();
+    assert.equal((await (await synced).json()).mode, 'delta');
+    gate.resolve();
+    await dialog.getByRole('alert').waitFor();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  }
+  await change('回收站', '/trash', dialog => dialog.getByRole('button', { name: '恢复', exact: true }));
+  await page.locator('nav a[href="/archived"]').click();
+  await page.locator('#notes').getByText('恢复归档笔记').waitFor();
+  await page.locator('#account-settings').click();
+  const rollback = title => dialog => dialog.locator('.settings-ai-row').filter({ hasText: title })
+    .getByRole('button', { name: '回滚', exact: true });
+  await change('AI 修改记录', '/ai/revisions', rollback('文字编辑'));
+  await page.locator('nav a[href="/"]').click();
+  await page.locator('#notes').getByText('回滚后的原文').waitFor();
+  await page.locator('#account-settings').click();
+  await change('AI 修改记录', '/ai/revisions', rollback('新建条目'));
+  await page.locator('nav a[href="/"]').click();
+  await page.locator('#notes').getByText('回滚后的原文').waitFor();
+  assert.equal(await page.locator('#notes').getByText('AI 创建的内容').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('import keeps committing after the dialog closes and updates the replica', async t => {
+  const { page, state, url } = await fixture(t);
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  state.importGate = gate.promise;
+  await login(page, url);
+  await page.getByRole('button', { name: '导入与导出' }).click();
+  const dialog = page.getByRole('dialog', { name: '导入与导出' });
+  await dialog.locator('input[type="file"]').setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture') });
+  await dialog.getByRole('button', { name: '预览导入' }).click();
+  const committing = page.waitForRequest('**/api/app/v1/import/commit');
+  await dialog.getByRole('button', { name: '确认导入' }).click();
+  await committing;
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('nav a[href="/"]').click();
+  gate.resolve();
+  await page.locator('#notes').getByText('关闭弹窗时完成导入').waitFor();
 });
 
 test('saving a queued stargazing disable immediately removes the already open map', async t => {

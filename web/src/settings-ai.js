@@ -37,15 +37,16 @@ function book(title, metadata, ...controls) {
 }
 
 export function openTokensDialog(options) {
-  const { modal, body, status, error, fail, close, request } = createDataModal(l("访问令牌"), options);
-  const items = el('div', 'settings-ai-list');
+  const { modal, body, status, error, fail, close, request, firstPage, reloadPage } = createDataModal(l("访问令牌"), options);
+  modal.dialog.classList.add('settings-list-dialog');
+  const items = el('div', 'settings-ai-list settings-list-scroll');
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   let pending = false;
   const create = button(l("创建令牌"), 'save', openCreate);
   actions.append(close, create);
   body.append(items, actions);
-  async function load() {
-    const data = await request('/ai/tokens');
+  const load = () => reloadPage('/ai/tokens', render);
+  function render(data) {
     const tokens = data.tokens.filter(token => !token.revoked_at);
     items.replaceChildren();
     setText(status, tokens.length ? '' : l("暂无访问令牌。"));
@@ -110,7 +111,7 @@ export function openTokensDialog(options) {
     prompt.dialog.append(el('h2', '', title), form);
     prompt.show();
   }
-  modal.show(); load().catch(fail);
+  modal.show(); firstPage('/ai/tokens', render).catch(fail);
   return modal;
 }
 
@@ -138,21 +139,27 @@ function showToken(prompt, token) {
 }
 
 export function openRevisionsDialog(options) {
-  const { modal, body, status, error, fail, request, close } = createDataModal(l("AI 修改记录"), options);
+  const { modal, body, status, error, fail, request, close, firstPage, reloadPage, controller } = createDataModal(l("AI 修改记录"), options);
+  modal.dialog.classList.add('settings-list-dialog');
+  const scroll = el('div', 'settings-list-scroll settings-revision-scroll');
   const detail = el('div', 'settings-ai-list');
   const items = el('div', 'settings-ai-list');
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
-  let revisions = [], next = 0, pending = false;
+  let revisions = [], next = 0, pending = false, rollbackStatus = '';
   const more = button(l("加载更多"), ghost, () => load(next).catch(fail)); more.hidden = true;
-  actions.append(more, close); body.append(detail, items, actions);
+  scroll.append(detail, items);
+  actions.append(more, close); body.append(scroll, actions);
+  function showPage(page, before = 0) {
+    revisions = before ? [...revisions, ...page.revisions] : page.revisions;
+    next = page.next_before || 0; more.hidden = !next;
+    render();
+    setText(status, rollbackStatus || (revisions.length ? '' : l("暂无 AI 修改。")));
+  }
   async function load(before = 0) {
     more.disabled = true;
     try {
-      const page = await request('/ai/revisions' + (before ? `?before=${before}` : ''));
-      revisions = before ? [...revisions, ...page.revisions] : page.revisions;
-      next = page.next_before || 0; more.hidden = !next;
-      render();
-      if (!revisions.length && !detail.childElementCount) setText(status, l("暂无 AI 修改。"));
+      if (before) showPage(await request(`/ai/revisions?before=${before}`), before);
+      else await reloadPage('/ai/revisions', page => showPage(page));
     } finally { more.disabled = false; }
   }
   function render() {
@@ -186,9 +193,12 @@ export function openRevisionsDialog(options) {
     if (pending) return;
     pending = true; error.hidden = true;
     try {
-      const result = await request('/ai/revisions/rollback', { method: 'POST', body: input });
+      const result = await options.sessionRequest('/ai/revisions/rollback', { method: 'POST', body: input });
       const { rolled_back: done, skipped_deleted: deleted, skipped_modified: modified } = result;
-      setText(status, l("已回滚 {0} 条，已删除 {1} 条，有冲突 {2} 条。", { 0: done.length, 1: deleted.length, 2: modified.length }));
+      if (done.length) options.onDataChanged();
+      if (controller.signal.aborted) return;
+      rollbackStatus = l("已回滚 {0} 条，已删除 {1} 条，有冲突 {2} 条。", { 0: done.length, 1: deleted.length, 2: modified.length });
+      setText(status, rollbackStatus);
       const names = new Map(revisions.map(row => [row.id, row.title || row.name]));
       detail.replaceChildren();
       for (const [title, entries] of [[l("已删除"), deleted], [l("有冲突"), modified]]) {
@@ -201,10 +211,9 @@ export function openRevisionsDialog(options) {
         l("覆盖笔记之后的修改？"), l("覆盖冲突"), () => rollback({ ...input, force_conflicts: true,
           confirmed_conflicts: modified.map(({ id, source_hash }) => ({ id, source_hash })) }))));
       await load();
-      if (done.length) await options.onDataChanged();
     } catch (err) { fail(err); }
     finally { pending = false; }
   }
-  modal.show(); load().catch(fail);
+  modal.show(); firstPage('/ai/revisions', page => showPage(page)).catch(fail);
   return modal;
 }

@@ -23,6 +23,7 @@ const messages = {
   WRITE_CONFLICT: '笔记内容存在冲突。',
   SOURCE_CHANGED: '笔记已在其他入口修改，请刷新后再编辑。',
   ATTACHMENT_COUNT: '最多添加 10 个附件。',
+  ATTACHMENT_EMPTY: '请选择非空附件。',
   ATTACHMENT_SIZE: '新增附件总大小不能超过 8 MiB。',
   ATTACHMENT_READ: '附件读取失败，请重新添加。',
   ATTACHMENT_REFERENCED: '正文仍在引用该图片，请先移除图片引用再保存。',

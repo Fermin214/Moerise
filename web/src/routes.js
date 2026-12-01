@@ -29,17 +29,6 @@ export function timelineURL(path, values) {
   return `${path === '/archived' ? path : '/'}${query.size ? `?${query}` : ''}`;
 }
 
-export function listQuery(path, values, token = '') {
-  const query = new URLSearchParams({
-    state: path === '/archived' ? 'ARCHIVED' : 'NORMAL', order: 'created_desc', page_size: '20',
-  });
-  if (values.query) query.set('query', values.query);
-  for (const tag of values.tags) query.append('tag', tag);
-  if (values.date) query.set('date', values.date);
-  if (token) query.set('page_token', token);
-  return query;
-}
-
 export function enhancedSearch(values) {
   return !!values.query.trim() && ['semantic', 'hybrid'].includes(values.mode);
 }
@@ -66,6 +55,12 @@ export function safeFrom(value) {
 export function noteID(name) {
   const value = String(name).replace(/^memos\//, '');
   return /^[A-Za-z0-9_-]+$/.test(value) ? value : null;
+}
+
+export function validNote(note) {
+  return typeof note?.name === 'string' && /^memos\/[A-Za-z0-9_-]+$/.test(note.name) &&
+    typeof note.content === 'string' && ['NORMAL', 'ARCHIVED'].includes(note.state) &&
+    typeof note.source_hash === 'string' && !!note.source_hash;
 }
 
 export function detailURL(name, from) {

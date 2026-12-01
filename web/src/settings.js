@@ -156,12 +156,15 @@ function checksCandidate(snapshot, body, target) {
 }
 
 export function createSettingsPage({ sessionRequest, handleFailure, onSaved = () => {}, onDirtyChange = () => {},
-  confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null, onPasswordChanged = () => {} }) {
+  confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null,
+  onNotesChanged = () => {}, onPasswordChanged = () => {} }) {
   let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
   let dataDialog;
+  const firstPages = new Map();
   let modelsVersion, modelsStatus;
   const modelsReadFailed = Symbol();
   let currentTab = 'general', queue = Promise.resolve(), pending = 0, conflict = false, reloading = null, disposed = false;
+  let verified = false;
   let refreshView = () => {};
   let tabs = new Map(), panels = new Map(), summaries = new Map();
   const retrying = new Set();
@@ -227,7 +230,8 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     hideIndexStatus();
   }
 
-  const retryIndexStatus = () => modelsStatus === modelsReadFailed || ['waiting', 'building', 'unavailable'].includes(modelsStatus);
+  const indexUpdating = () => ['waiting', 'building'].includes(modelsStatus);
+  const retryIndexStatus = () => modelsStatus === modelsReadFailed || indexUpdating();
 
   function commit(intent, { target, valid, node = pageError, saved = () => {}, lock = () => {}, deferred = false } = {}) {
     const page = lifecycle;
@@ -765,12 +769,13 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   }
 
   async function refresh() {
-    if (!form || pending || reloading || conflict || poll || document.hidden) return;
+    if (!form || !verified || pending || reloading || conflict || poll || document.hidden) return;
     const readModels = currentTab !== 'review';
     if (readModels && (!snapshot.settings.embedding.enabled ||
         modelsVersion === snapshot.version && (currentTab !== 'search' || !retryIndexStatus()))) return;
     clearTimeout(timer);
     const request = poll = new AbortController();
+    let delivering = false;
     try {
       if (readModels) {
         const data = await requestWhile(request, '/models');
@@ -802,6 +807,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         if (data.version !== snapshot.version) { markConflict(); return; }
         snapshot.channel_status = data.channel_status;
         refreshView(); showHistory(deliveries.notifications);
+        delivering = deliveries.notifications.some(item => ['pending', 'running'].includes(item.status));
       }
     } catch (err) {
       if (poll !== request) return;
@@ -815,7 +821,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     } finally {
       if (poll === request) {
         poll = null; request.abort();
-        if (!conflict && !document.hidden && (!readModels || currentTab === 'search' && retryIndexStatus())) {
+        if (!conflict && !document.hidden && (delivering || currentTab === 'search' && indexUpdating())) {
           timer = setTimeout(refresh, 5000);
         }
       }
@@ -865,7 +871,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const openData = open => {
       if (dataDialog) return;
       dataDialog = open({ root, sessionRequest, onClose: () => { dataDialog = null; },
-        onPasswordChanged, onDataChanged: sync, handleFailure });
+        onPasswordChanged, onDataChanged: onNotesChanged, firstPages, handleFailure });
     };
     const syncButton = button(l("立即同步"), 'ghost settings-text-action settings-sync', async () => {
       const page = lifecycle;
@@ -944,10 +950,13 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
 
     refreshView = () => {
       const value = snapshot.settings, kind = value.channel.kind;
-      timezoneEntry.disabled = conflict;
+      const readOnly = !verified || !!reloading || conflict;
+      timezoneEntry.disabled = stargazing.disabled = destination.disabled = readOnly;
+      embeddingStatus.closest('button').disabled = readOnly;
+      review.querySelectorAll('.settings-entry').forEach(entry => { entry.disabled = readOnly; });
       stargazing.checked = value.stargazing.enabled;
       rebuildRow.hidden = !(value.stargazing.enabled && value.embedding.enabled);
-      enabled.checked = value.notifications.enabled; enabled.disabled = kind === 'none';
+      enabled.checked = value.notifications.enabled; enabled.disabled = readOnly || kind === 'none';
       destination.value = kind;
       const peer = (kind === 'telegram' ? value.channel.destination : kind === 'feishu-app' ? value.channel.user_open_id : '') ||
         snapshot.channel_status?.[kind]?.peer;
@@ -971,6 +980,8 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const triggers = [reload, editor?.reload].filter(Boolean);
     for (const trigger of triggers) trigger.disabled = true;
     stopPoll();
+    if (snapshot && !form) render();
+    refreshView();
     try {
       const data = await requestWhile(owner, '/settings');
       if (owner.signal.aborted) return;
@@ -982,11 +993,12 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       }
       const previous = snapshot;
       if (previous && data.version < previous.version) {
+        verified = true;
         if (!form) render();
         return;
       }
       resetIndexStatus();
-      snapshot = data; conflict = false;
+      snapshot = data; conflict = false; verified = true;
       if (previous) onSaved(data, previous);
       if (!form) render();
       else {
@@ -1007,12 +1019,13 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
         root.replaceChildren(pageError, reload, account.parentElement);
       }
+      reload.hidden = false;
       failure(editor?.error || pageError, err);
     } finally {
       if (reloading === owner) {
         reloading = null;
         for (const trigger of triggers) trigger.disabled = false;
-        if (!owner.signal.aborted) refresh();
+        if (!owner.signal.aborted) { refreshView(); refresh(); }
       }
     }
   }
@@ -1020,11 +1033,14 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     async mount(container, accountSection) {
       const owner = lifecycle = new AbortController();
       currentTab = 'general';
+      verified = false;
       account = accountSection;
       root = el('div', 'settings-page'); root.id = 'settings-page';
       const accountGroup = el('div', 'settings-data-group');
       accountGroup.append(el('h3', '', l("账号")), account);
-      root.append(el('p', 'sub', l("正在加载设置…")), accountGroup); container.append(root);
+      if (!snapshot) root.append(el('p', 'sub', l("正在加载设置…")));
+      root.append(accountGroup); container.append(root);
+      if (snapshot) render();
       document.addEventListener('visibilitychange', () => document.hidden ? stopPoll() : refresh(), { signal: lifecycle.signal });
       if (pending) await queue;
       if (!owner.signal.aborted) return reloadSettings();

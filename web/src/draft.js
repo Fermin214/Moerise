@@ -1,13 +1,41 @@
 import { l } from './i18n.js';
+
+function draftKey(owner, name) {
+  return `moerise.draft:${encodeURIComponent(owner)}${name ? `:${encodeURIComponent(name)}` : ''}`;
+}
+
+export function readDraft(owner, name) {
+  if (!owner) return null;
+  try {
+    const value = localStorage.getItem(draftKey(owner, name));
+    if (!name || value === null) return value;
+    const draft = JSON.parse(value);
+    return typeof draft?.content === 'string' && typeof draft.baselineSourceHash === 'string' ? draft : null;
+  } catch { return null; }
+}
+
+export function writeDraft(owner, name, value) {
+  if (!owner) return;
+  try {
+    const key = draftKey(owner, name);
+    if (value == null || value === '') localStorage.removeItem(key);
+    else localStorage.setItem(key, name ? JSON.stringify(value) : value);
+  } catch {}
+}
 export const attachmentLimit = 8 * 1024 * 1024;
 export const attachmentCountLimit = 10;
-export const rejectedDraft = code => ['INVALID_ARGUMENT', 'UNSUPPORTED_MEDIA_TYPE', 'ATTACHMENT_REFERENCED', 'ATTACHMENT_DELETE_REJECTED'].includes(code);
+export const rejectedDraft = code => [
+  'INVALID_ARGUMENT', 'UNSUPPORTED_MEDIA_TYPE', 'ATTACHMENT_REFERENCED', 'ATTACHMENT_DELETE_REJECTED', 'ATTACHMENT_QUOTA',
+].includes(code);
 const byteSize = item => Math.floor(item.content.length * 3 / 4) -
   (item.content.endsWith('==') ? 2 : item.content.endsWith('=') ? 1 : 0);
 
 export function validateAttachments(attachments) {
   if (attachments.length > attachmentCountLimit) {
     throw Object.assign(new Error(l("最多添加 10 个附件。")), { code: 'ATTACHMENT_COUNT' });
+  }
+  if (attachments.some(item => byteSize(item) === 0)) {
+    throw Object.assign(new Error(l("请选择非空附件。")), { code: 'ATTACHMENT_EMPTY' });
   }
   const bytes = attachments.reduce((sum, item) => sum + byteSize(item), 0);
   if (bytes > attachmentLimit) {
@@ -20,12 +48,16 @@ export async function readAttachments(files, existing = []) {
     throw Object.assign(new Error(l("最多添加 10 个附件。")), { code: 'ATTACHMENT_COUNT' });
   }
   validateAttachments(existing);
+  const additions = Array.from(files);
+  if (additions.some(file => file.size === 0)) {
+    throw Object.assign(new Error(l("请选择非空附件。")), { code: 'ATTACHMENT_EMPTY' });
+  }
   const existingBytes = existing.reduce((sum, item) => sum + byteSize(item), 0);
-  if (Array.from(files).reduce((sum, file) => sum + file.size, existingBytes) > attachmentLimit) {
+  if (additions.reduce((sum, file) => sum + file.size, existingBytes) > attachmentLimit) {
     throw Object.assign(new Error(l("新增附件总大小不能超过 8 MiB。")), { code: 'ATTACHMENT_SIZE' });
   }
   const result = [];
-  for (const file of files) {
+  for (const file of additions) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     let binary = '';
     for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));

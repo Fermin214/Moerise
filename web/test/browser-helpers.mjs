@@ -1,3 +1,26 @@
+export function syncFixture() {
+  const cursors = new Map();
+  let sequence = 0;
+  return (params, notes, generation = 'browser-core') => {
+    const previous = cursors.get(params.get('cursor'));
+    const sameGeneration = !previous || previous.generation === generation;
+    const mode = sameGeneration ? previous?.mode ?? 'full' : 'reset';
+    const list = (sameGeneration && previous?.remaining) || structuredClone([...notes]);
+    const all = new Map(list.map(note => [note.name, note]));
+    const items = mode !== 'delta' ? list : list.filter(note =>
+      JSON.stringify(note) !== JSON.stringify(previous.notes.get(note.name)));
+    const deleted = mode === 'delta' ? [...previous.notes.keys()].filter(name => !all.has(name)) : [];
+    const limit = Number(params.get('limit')) || 200;
+    const hasMore = mode !== 'delta' && items.length > limit;
+    const next = `test-${++sequence}`;
+    const snapshot = sameGeneration && previous?.remaining ? previous.notes : all;
+    cursors.set(next, hasMore ? { mode, generation, remaining: items.slice(limit), notes: snapshot } :
+      { mode: 'delta', generation, notes: snapshot });
+    return { mode, items: hasMore ? items.slice(0, limit) : items, deleted, has_more: hasMore,
+      next_cursor: next, sync_generation: generation };
+  };
+}
+
 // Exercise live translations without navigating away from the state under test.
 // The Settings browser flow covers the language preference control itself.
 export async function returningBrowser(page) {
