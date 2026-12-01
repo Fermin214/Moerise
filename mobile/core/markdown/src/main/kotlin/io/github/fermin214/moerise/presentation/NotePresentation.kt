@@ -42,8 +42,10 @@ class NoteTagScanner private constructor(private val content: String, lightweigh
 
     private val protected = if ('#' !in content) BooleanArray(content.length) else protectedTagOffsets(content, lightweight, tree)
 
-    private fun validStart(offset: Int) = offset in content.indices && content[offset] == '#' && !protected[offset] &&
-        (offset == 0 || tagBoundary(content.codePointBefore(offset)))
+    private fun validStart(offset: Int, confirmed: Boolean = false) =
+        offset in content.indices && content[offset] == '#' && !protected[offset] &&
+            (offset == 0 || if (confirmed) confirmedTagBoundary(content[offset - 1], before = true)
+            else tagBoundary(content.codePointBefore(offset)))
 
     private fun wordChar(point: Int) = point == '/'.code || tagCharacter.matches(String(Character.toChars(point)))
 
@@ -69,28 +71,39 @@ class NoteTagScanner private constructor(private val content: String, lightweigh
     }
 
     fun spans(tags: List<String>? = null): List<NoteTagSpan> {
-        val candidates = tags?.toHashSet()
+        val candidates = tags?.filter { it.isNotEmpty() && !it.startsWith('#') && it.none(Char::isWhitespace) }
+            ?.distinct()?.sortedByDescending(String::length)
         if (candidates?.isEmpty() == true) return emptyList()
         val spans = mutableListOf<NoteTagSpan>()
         var marker = content.indexOf('#')
         while (marker >= 0) {
-            if (validStart(marker)) {
-                val match = tagName.matchAt(content, marker + 1)
-                if (match != null) {
-                    val end = match.range.last + 1
-                    val tag = match.value
-                    if (terminatingAt(end) && (candidates == null || tag in candidates) &&
-                        (marker + 1 until end).none { protected[it] }) {
-                        spans += NoteTagSpan(marker, end, tag)
+            val start = marker + 1
+            var next = start
+            if (validStart(marker, confirmed = candidates != null)) {
+                val tag = if (candidates == null) {
+                    tagName.matchAt(content, start)?.value?.takeIf { tag ->
+                        val end = start + tag.length
+                        terminatingAt(end) && (start until end).none { protected[it] }
+                    }
+                } else {
+                    candidates.firstOrNull { tag ->
+                        val end = start + tag.length
+                        content.startsWith(tag, start) && terminatingAt(end, confirmed = true) &&
+                            (start until end).none { protected[it] }
                     }
                 }
+                if (tag != null) {
+                    next = start + tag.length
+                    spans += NoteTagSpan(marker, next, tag)
+                }
             }
-            marker = content.indexOf('#', marker + 1)
+            marker = content.indexOf('#', next)
         }
         return spans
     }
 
-    private fun terminatingAt(end: Int) = end == content.length || tagBoundary(content.codePointAt(end))
+    private fun terminatingAt(end: Int, confirmed: Boolean = false) = end == content.length ||
+        if (confirmed) confirmedTagBoundary(content[end]) else tagBoundary(content.codePointAt(end))
 }
 
 fun noteTagSpans(content: String, tags: List<String>? = null): List<NoteTagSpan> =
@@ -255,6 +268,10 @@ private const val tagCharacterClass = """[\p{L}\p{N}\p{M}\p{So}_+&\u200D-]"""
 private val tagCharacter = Regex(tagCharacterClass)
 private val tagName = Regex("$tagCharacterClass+(?:/$tagCharacterClass+)*")
 private val tagSeparator = Regex("""[\p{Z}\p{P}\u0009-\u000D\u0085]""")
+private const val confirmedTagPunctuation = ".,!?;:()[]{}<>\"'，。！？；：、（）【】《》「」『』“”‘’…*~`|"
+
+private fun confirmedTagBoundary(char: Char, before: Boolean = false): Boolean =
+    char.isWhitespace() || char in confirmedTagPunctuation || (before && char == '-')
 
 private fun tagBoundary(point: Int): Boolean =
     point != '#'.code && point != '/'.code && point != '\\'.code && point != '_'.code &&

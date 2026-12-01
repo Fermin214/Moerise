@@ -185,6 +185,13 @@ class NotePresentationTest {
     }
 
     @Test
+    fun confirmedHistoricalTagWithPunctuationStillMovesToTheFooter() {
+        val content = "正文\n\n#work.log"
+        assertEquals(content, localNotePresentation(content).body)
+        assertEquals(NotePresentation("正文\n", listOf("work.log")), notePresentation(content, listOf("work.log")))
+    }
+
+    @Test
     fun initialEditorSelectionPlacesCursorBeforeTrailingTags() {
         assertEquals(2, initialEditorSelection("正文 #标签"))
         assertEquals(3, initialEditorSelection("第一行\n\n#tag1 #tag2"))
