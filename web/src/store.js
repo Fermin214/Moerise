@@ -113,6 +113,12 @@ export function createNoteStore({ request, onChange = () => {} }) {
     return dates.get(note);
   }
 
+  function matchesFilters(note, { state, tags = [], date, timezone }) {
+    if (state && note.state !== state) return false;
+    for (const tag of tags) if (!note.tags?.includes(tag)) return false;
+    return !date || dateOf(note, timezone) === date;
+  }
+
   return {
     get cursor() { return cursor; },
     get syncGeneration() { return syncGeneration; },
@@ -134,7 +140,8 @@ export function createNoteStore({ request, onChange = () => {} }) {
       if (notes.delete(name)) publish({});
     },
     getNote: name => notes.get(name),
-    selectNotes({ state, tags = [], date, query = '', timezone }) {
+    matchesFilters,
+    selectNotes({ query = '', ...filters }) {
       if (!ordered) {
         ordered = [...notes.values()].map(note => ({
           note, instant: Date.parse(note.create_time),
@@ -143,9 +150,7 @@ export function createNoteStore({ request, onChange = () => {} }) {
           descending(left.note.name, right.note.name)).map(entry => entry.note);
       }
       const term = query.trim().toLowerCase();
-      return ordered.filter(note => (!state || note.state === state) &&
-        (!tags.length || tags.every(tag => note.tags?.includes(tag))) &&
-        (!date || dateOf(note, timezone) === date) && (!term || note.content.toLowerCase().includes(term)));
+      return ordered.filter(note => matchesFilters(note, filters) && (!term || note.content.toLowerCase().includes(term)));
     },
     selectTags(state) {
       const counts = new Map();

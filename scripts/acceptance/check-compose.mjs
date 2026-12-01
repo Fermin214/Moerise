@@ -131,19 +131,20 @@ try {
       await welcome.getByRole('button', { name: '进入 Moerise' }).click();
       await page.getByText('Compose 本地真源', { exact: false }).first().waitFor();
       await page.locator('#notes[aria-busy="false"]').waitFor();
-      const firstCreate = Promise.withResolvers(), releaseCreate = Promise.withResolvers();
+      const releaseCreate = Promise.withResolvers();
       const createEndpoint = `${origin}/api/app/v1/notes`;
       await page.route(createEndpoint, async route => {
         assert.equal(route.request().method(), 'POST');
-        firstCreate.resolve();
         await releaseCreate.promise;
         await route.continue();
       }, { times: 1 });
       const composer = page.getByRole('textbox', { name: '写点什么' });
-      await composer.fill('连续记录第一条');
-      await composer.press('Control+Enter');
       try {
-        await firstCreate.promise;
+        await composer.fill('连续记录第一条');
+        await Promise.all([
+          page.waitForRequest(request => request.url() === createEndpoint && request.method() === 'POST', { timeout: 10_000 }),
+          composer.press('Control+Enter'),
+        ]);
         assert.equal(await page.locator('#composer-editor.is-empty').count(), 1);
         await composer.fill('连续记录第二条');
         await composer.press('Control+Enter');

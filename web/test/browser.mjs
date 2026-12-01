@@ -79,7 +79,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     if (!state.session || !req.headers.cookie?.includes('session=webtest')) { error('SESSION_UNAUTHORIZED', 401); return; }
     if (path === '/capabilities') { json({ version: '0.5.0', telemetry: { schema: 1, allowed: false } }); return; }
     if (path === '/sync/notes') {
-      const snapshot = sync(url.searchParams, notes.values());
+      const snapshot = sync(url.searchParams, notes.values(), state.syncGeneration);
       await state.holdSync;
       if (state.syncError) { error('NOTE_LIST_INVALID', state.syncError); return; }
       json(snapshot); return;
@@ -1040,6 +1040,43 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   assert.deepEqual(errors, []);
 });
 
+test('filtered hybrid results follow local edits and restart pagination after a replica reset', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.goto(`${url}/?${new URLSearchParams({ query: '任意联想', mode: 'hybrid', tag: '灵感' })}`);
+  await login(page);
+  await page.locator('#notes[aria-busy="false"] [data-name="memos/n46"]').waitFor();
+  await menu(page, 'n46', '编辑');
+  const editor = page.getByRole('dialog', { name: '编辑笔记' });
+  await editor.getByRole('textbox').fill('保留正文 #想法');
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await page.locator('[data-name="memos/n46"]').waitFor({ state: 'detached' });
+  await page.locator('[data-name="memos/n44"]').waitFor();
+
+  const delayed = Promise.withResolvers(), captured = Promise.withResolvers();
+  t.after(() => delayed.resolve());
+  await page.route('**/api/app/v1/search', async route => {
+    if (!route.request().postDataJSON().page_token) return route.continue();
+    const response = await route.fetch();
+    captured.resolve();
+    await delayed.promise;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  await page.locator('#load-more').evaluate(button => button.click());
+  await captured.promise;
+  const restored = { ...state.notes.get('n44'), name: 'memos/restored', content: '恢复后的混合搜索结果',
+    source_hash: 'restored', revision: 1 };
+  state.notes.clear();
+  state.notes.set('restored', restored);
+  state.syncGeneration = 'restored-backup';
+  const restarted = page.waitForRequest(request => request.url().endsWith('/search') && !request.postDataJSON().page_token);
+  await page.locator('#sync-trigger').click();
+  assert.deepEqual((await restarted).postDataJSON().tags, ['灵感']);
+  await page.locator('#notes').getByText(restored.content, { exact: true }).waitFor();
+  delayed.resolve();
+  assert.deepEqual(await page.locator('#notes article').evaluateAll(cards => cards.map(card => card.dataset.name)), ['memos/restored']);
+  assert.equal(await page.locator('#load-more').isHidden(), true);
+});
+
 test('archive tags stay scoped to archive while calendar dates always filter home', async t => {
   const { page, state, url } = await fixture(t);
   const archived = state.notes.get('old');
@@ -1428,7 +1465,47 @@ test('a timed-out create keeps its retry while the next draft survives the earli
   await page.waitForFunction(() => document.getElementById('content')?.textContent === '第二条尚在输入');
 });
 
-test('editing after reload uses the saved baseline and rebases without discarding local text', async t => {
+test('a rejected create can be corrected or discarded without replacing the next draft', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const composer = page.locator('#content'), files = page.locator('#attachment-input');
+  await files.setInputFiles({ name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) });
+  await page.locator('#save-error').filter({ hasText: '请选择非空附件。' }).waitFor();
+  assert.equal(await page.locator('#draft-attachments .attachment').count(), 0);
+
+  const reject = async text => {
+    await page.route('**/api/app/v1/notes', route =>
+      route.fulfill({ status: 422, json: { error: { code: 'INVALID_ARGUMENT' } } }), { times: 1 });
+    await composer.fill(text);
+    await page.locator('#save').click();
+    await page.locator('#create-failures').getByRole('button', { name: '取回编辑' }).waitFor();
+  };
+  await files.setInputFiles({ name: 'remove.txt', mimeType: 'text/plain', buffer: Buffer.from('bad') });
+  await reject('第一条需要修改');
+  await composer.fill('保留第二条草稿');
+  const failure = page.locator('#create-failures');
+  await failure.getByRole('button', { name: '取回编辑' }).click();
+  const recovery = page.getByRole('dialog', { name: '编辑未发送的笔记' });
+  const text = recovery.getByRole('textbox');
+  assert.equal(await editorValue(text), '第一条需要修改');
+  await recovery.getByRole('button', { name: '移除附件 remove.txt' }).click();
+  await text.fill('第一条已修改');
+  await recovery.getByRole('button', { name: '保存', exact: true }).click();
+  await page.locator('#notes').getByText('第一条已修改', { exact: true }).waitFor();
+  assert.deepEqual(state.requests.findLast(({ method, path }) => method === 'POST' && path === '/notes').body.attachments, []);
+  assert.equal(await editorValue(composer), '保留第二条草稿');
+  assert.equal(await page.evaluate(() => Object.values(localStorage).includes('保留第二条草稿')), true);
+
+  await reject('这条不再提交');
+  const protectedByGuard = () => page.evaluate(() =>
+    !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  assert.equal(await protectedByGuard(), true);
+  await failure.getByRole('button', { name: '放弃这条' }).click();
+  assert.equal(await failure.locator('button').count(), 0);
+  assert.equal(await protectedByGuard(), false);
+});
+
+test('refreshing a conflicted edit preserves its baseline and comparison across browser reload', async t => {
   const { page, state, url } = await fixture(t);
   await page.goto(url); await login(page);
   await menu(page, 'n00', '编辑');
@@ -1439,21 +1516,30 @@ test('editing after reload uses the saved baseline and rebases without discardin
   const baseline = source.source_hash;
   source.content = '另一端写入的内容';
   source.source_hash = 'external-hash';
-  page.once('dialog', pending => pending.accept());
-  await page.reload();
-  await page.locator('[data-name="memos/n00"]').filter({ hasText: source.content }).waitFor();
-  await menu(page, 'n00', '编辑');
-  assert.equal(await editorValue(text), '浏览器保留的编辑');
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await dialog.getByText('笔记已在其他入口修改，请刷新后再编辑。').waitFor();
   assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, baseline);
   await dialog.getByRole('button', { name: '刷新笔记' }).click();
-  await dialog.getByText('查看服务端正文').click();
+  await dialog.getByText('另一端写入的内容', { exact: true }).waitFor();
+  const savedDraft = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.endsWith('memos%2Fn00'));
+    return JSON.parse(localStorage.getItem(key));
+  });
+  assert.deepEqual(await savedDraft(), { content: '浏览器保留的编辑', baselineSourceHash: baseline });
+  page.once('dialog', pending => pending.accept());
+  await page.reload();
+  await page.locator('[data-name="memos/n00"]').filter({ hasText: source.content }).waitFor();
+  await menu(page, 'n00', '编辑');
   await dialog.getByText('另一端写入的内容', { exact: true }).waitFor();
   assert.equal(await editorValue(text), '浏览器保留的编辑');
+  await text.press('Control+Enter');
+  assert.equal(state.requests.filter(({ method }) => method === 'PATCH').length, 1);
+  assert.equal(source.content, '另一端写入的内容');
   await text.fill('浏览器保留的编辑与另一端内容');
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  assert.equal((await savedDraft()).baselineSourceHash, baseline);
+  await dialog.getByRole('button', { name: '合并并保存', exact: true }).click();
   await page.locator('[data-name="memos/n00"]').filter({ hasText: '浏览器保留的编辑与另一端内容' }).waitFor();
+  assert.equal(state.requests.filter(({ method }) => method === 'PATCH').length, 2);
   assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, 'external-hash');
 });
 
@@ -1941,27 +2027,35 @@ test('leaving an in-flight edit preserves refreshed content and protects the ori
   assert.deepEqual(errors, []);
 });
 
-test('refreshing a note card requires confirmation to abandon the pending edit', async t => {
+test('refreshing an unconfirmed edit preserves its submission and uploads each attachment once', async t => {
   const { page, state, errors, url } = await fixture(t);
   await page.goto(url); await login(page);
   await menu(page, 'n00', '编辑');
   const editor = page.locator('form.editor');
+  const text = editor.locator(editField);
   state.unknownPatch = true;
-  await replaceEditorText(editor.locator(editField), '待确认的正文');
-  await editor.locator(editField).press('Control+Enter');
+  await replaceEditorText(text, '待确认的正文');
+  await editor.locator('input[type="file"]').setInputFiles({ name: 'once.txt', mimeType: 'text/plain', buffer: Buffer.from('once') });
+  await editor.getByRole('button', { name: '移除附件 once.txt' }).waitFor();
+  await text.press('Control+Enter');
   await editor.getByText('保存结果尚未确认。').waitFor();
+  const card = page.locator('[data-name="memos/n00"]');
+  await editor.getByRole('button', { name: '刷新笔记' }).click();
+  await card.locator('.note-content', { hasText: '待确认的正文' }).waitFor({ state: 'attached' });
+  assert.equal(await text.getAttribute('aria-readonly'), 'true');
+  assert.equal(await editor.getByRole('button', { name: '重试原提交' }).isEnabled(), true);
   await editor.getByRole('button', { name: '取消', exact: true }).click();
   await page.getByRole('button', { name: '放弃修改' }).click();
   await editor.waitFor({ state: 'detached' });
-  const card = page.locator('[data-name="memos/n00"]');
-  const refresh = card.getByRole('button', { name: '刷新笔记' });
-  await refresh.click();
-  await page.getByRole('button', { name: '继续编辑' }).click();
-  assert.equal(await card.getByRole('button', { name: '重试原提交' }).isEnabled(), true);
-  await refresh.click();
-  await page.getByRole('button', { name: '放弃修改' }).click();
+  const refreshing = page.waitForResponse('**/api/app/v1/sync/notes?*');
+  await card.getByRole('button', { name: '刷新笔记' }).click();
+  await (await refreshing).finished();
+  await card.getByRole('button', { name: '重试原提交' }).click();
   await card.locator('.note-error').waitFor({ state: 'detached' });
-  await card.locator('.note-content', { hasText: '待确认的正文' }).waitFor();
+  assert.deepEqual(state.notes.get('n00').attachments.map(file => file.filename), ['once.txt']);
+  const [first, retry] = state.requests.filter(({ method, path }) => method === 'PATCH' && path === '/notes/n00');
+  assert.deepEqual(retry.body, first.body);
+  assert.equal(retry.headers['idempotency-key'], first.headers['idempotency-key']);
   assert.ok((await page.reload({ timeout: 5_000 })).ok());
   assert.deepEqual(errors, []);
 });

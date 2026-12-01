@@ -33,12 +33,12 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     const first = cards.findIndex(card => card.getBoundingClientRect().bottom > 0);
     const nearby = first < 0 ? [] : [cards[first], cards[first + 1], cards[first - 1]].filter(Boolean)
       .map(card => [card.dataset.name, card.getBoundingClientRect().top]);
-    if (change.replaced) ranked.clear();
+    const selection = { ...values, state, timezone: timezone() };
     const items = enhanced ? [...ranked.values()].map(note => {
       const current = store.getNote(note.name);
       return current && (current.revision || 0) >= (note.revision || 0) ? current : note;
-    }).filter(note => note.state === state && (!store.hydrated || store.getNote(note.name))) :
-      store.selectNotes({ ...values, state, timezone: timezone() });
+    }).filter(note => (!store.hydrated || store.getNote(note.name)) && store.matchesFilters(note, selection)) :
+      store.selectNotes(selection);
     hasMore = enhanced ? !!nextToken : items.length > limit;
     render(enhanced ? items : items.slice(0, limit), change.entering);
     setText(element('capability'), status); element('capability').hidden = !status;
@@ -54,13 +54,14 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     if (closed || active) return;
     const owner = active = new AbortController();
     const started = performance.now();
-    searching = true; controls();
+    searching = true;
     showError(element('list-error'), null);
     element('list-retry').hidden = element('empty').hidden = true;
+    display();
     try {
       const page = await sessionRequest('/search', { method: 'POST',
         body: searchBody(path, values, reset ? '' : nextToken), controller: owner });
-      if (closed) return;
+      if (closed || active !== owner) return;
       if (!Array.isArray(page?.notes) || page.notes.some(note => !validNote(note) || note.state !== state) ||
           !['keyword', values.mode].includes(page.mode) || typeof page.semantic?.reason !== 'string' ||
           page.semantic?.used !== (page.mode !== 'keyword') || (page.mode === 'keyword' && values.mode !== 'hybrid')) {
@@ -76,15 +77,17 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
       status = page.mode === 'keyword' ? l("语义检索暂不可用，当前显示按相关度排列的关键词结果。") :
         l("搜索结果按相关度排列。");
     } catch (error) {
-      if (closed) return;
+      if (closed || active !== owner) return;
       if (reset) usage(`search_${values.mode}`, resultOf(error), performance.now() - started);
       handleFailure(element('list-error'), error.code === 'SOURCE_CHANGED' ? { ...error, code: 'SEARCH_SOURCE_CHANGED' } : error);
       if (closed) return;
       restartSearch = reset || ['INVALID_PAGE_TOKEN', 'SOURCE_CHANGED'].includes(error.code);
       setText(element('list-retry'), restartSearch ? l("刷新主页") : l("重试加载")); element('list-retry').hidden = false;
     } finally {
-      active = null; searching = false;
-      if (!closed) display();
+      if (active === owner) {
+        active = null; searching = false;
+        if (!closed) { display(); restoreViewport(); }
+      }
     }
   }
   function loadMore() {
@@ -124,7 +127,17 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     loadMore,
     retry: () => search(restartSearch),
     get enhanced() { return enhanced; },
-    update(change) { const visible = display(change); restoreViewport(); return visible; },
+    update(change) {
+      if (enhanced && change.replaced) {
+        active?.abort(); active = null;
+        ranked.clear(); nextToken = status = '';
+        search(true);
+        return false;
+      }
+      const visible = display(change);
+      restoreViewport();
+      return visible;
+    },
     destroy() {
       closed = true; active?.abort(); observer.disconnect();
       window.removeEventListener('scroll', onScroll); clearTimeout(scrollTimer); cancelAnimationFrame(scrollFrame);

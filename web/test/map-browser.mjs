@@ -469,6 +469,31 @@ test('fullscreen browser back closes the reader first and keyboard activation re
   assert.equal(await full.getAttribute('aria-pressed'), 'true');
 });
 
+test('reentering stargazing displays its snapshot and checks Core for newly enabled or rebuilt layouts', async t => {
+  const { page, state, url } = await fixture(t);
+  state.status = 'disabled';
+  await login(page, url);
+  await page.getByText('请在设置中启用 Embedding。', { exact: true }).waitFor();
+  await page.locator('nav a[href="/"]').click();
+  state.status = 'ready';
+  state.hold.add('/map');
+  await page.locator('nav a[href="/map"]').click();
+  await wait(() => state.pending.length === 1);
+  assert.equal(await page.getByText('请在设置中启用 Embedding。', { exact: true }).isVisible(), true);
+  state.pending.shift().release();
+  await ready(page);
+  await marker(page, 0).waitFor();
+  await page.locator('nav a[href="/"]').click();
+  const frame = 'd'.repeat(64);
+  state.frame = frame;
+  await page.locator('nav a[href="/map"]').click();
+  await wait(() => state.pending.length === 1);
+  await marker(page, 0).waitFor();
+  assert.notEqual((await view(page)).frame, frame);
+  state.pending.shift().release();
+  await page.waitForFunction(frame => history.state.mapView?.frame === frame, frame);
+});
+
 test('focus and live note changes keep the daily snapshot without automatic refresh', async t => {
   const { page, state, url } = await fixture(t); await login(page, url); await ready(page);
   const count = state.requests.filter(req => req.path === '/map').length;

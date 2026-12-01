@@ -80,7 +80,7 @@ const sidebarCommits = new Map();
 let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null;
 let epoch = 0, viewSequence = 0;
 let identity = null, authBusy = false, readingFiles = false, store = null;
-let activeCreate = null, backgroundSync = null;
+let activeCreate = null, createRecovery = null, backgroundSync = null;
 let loginAutofillTimer;
 let savedEcho;
 let draftOwner = null;
@@ -150,6 +150,7 @@ function invalidate() {
   dismissSnackbar(); lastSyncAt = null;
   capabilitiesRequest = null;
   clearTimeout(focusSyncTimer); backgroundSync = null; store = null;
+  createRecovery?.destroy();
   timeline?.destroy(); timeline = null;
   sessionSettings?.dispose(); settingsPage = sessionSettings = null;
   settingsAccount?.remove(); settingsAccount = null;
@@ -682,7 +683,7 @@ function renderNoteWriteState(note, card = visibleNoteCard(note.name)) {
   message.setAttribute('role', 'alert'); showError(message, err); box.append(message);
   if (operation) box.append(button(l("重试原提交"), 'ghost', () => performWrite(note)));
   box.append(button(l("刷新笔记"), 'ghost', async () => {
-    if (operation?.editAttempt && !(await leaveGuard.confirm(true))) return;
+    if (operation?.editAttempt && err.code === 'SOURCE_CHANGED' && !(await leaveGuard.confirm(true))) return;
     if (card.isConnected) await refreshNote(note);
   }));
   card.append(box);
@@ -714,16 +715,18 @@ async function refreshNote(note) {
   noteRefreshes.set(name, attempt);
   const current = () => generation === epoch && sequence === viewSequence && noteRefreshes.get(name) === attempt;
   const unconfirmedDelete = operation?.method === 'DELETE' && operation.unconfirmed;
+  const editUnconfirmed = operation?.editAttempt && failures.get(name)?.code !== 'SOURCE_CHANGED';
   try {
     await store.sync();
     if (!current()) return;
+    if (editUnconfirmed) return;
     const updated = store.getNote(name);
     if (unconfirmedDelete && updated) return;
     if (!updated && !unconfirmedDelete) throw { code: 'SOURCE_NOT_FOUND', status: 404 };
     const editor = editors.get(name);
     if (editor) {
       pendingWrites.delete(name); failures.delete(name); syncStatus.clear(name);
-      editor.rebase(updated);
+      editor.compareWith(updated);
     } else {
       if (operation?.editAttempt) writeDraft(sessionOwner(identity), name, null);
       publishNoteWrite(note, updated);
@@ -825,8 +828,7 @@ function selectedFiles(box, model, locked, update) {
     setAttr(remove, 'aria-label', l("移除附件 {0}", { 0: item.filename })); remove.disabled = locked(); row.append(remove); box.append(row);
   });
 }
-function updateSaveCaption(button, retry) {
-  const caption = retry ? l("重试原提交") : l("保存");
+function updateSaveCaption(button, caption) {
   if (button.textContent !== resolveText(caption) || !button.firstChild) setText(button, caption);
 }
 function startEdit(note) {
@@ -835,8 +837,9 @@ function startEdit(note) {
   if (pendingWrites.has(note.name)) return;
   const owner = sessionOwner(identity), saved = readDraft(owner, note.name);
   const model = new Draft(); model.content = saved?.content ?? note.content;
-  let baselineSourceHash = saved?.baselineSourceHash ?? note.source_hash;
-  let baselineContent = saved ? null : note.content;
+  const baselineSourceHash = saved?.baselineSourceHash ?? note.source_hash;
+  const baselineContent = saved ? null : note.content;
+  let comparisonHash = null;
   const removed = new Set();
   let modal, editor, reading = false, closing = false, readSequence = 0;
   const form = el('form', 'composer editor');
@@ -872,7 +875,7 @@ function startEdit(note) {
     refresh.disabled = busy;
     save.disabled = busy || reading || (!model.locked && !model.content.trim() && !model.attachments.length && !(note.attachments || []).some(item => !removed.has(item.name)));
     form.setAttribute('aria-busy', String(busy || reading));
-    updateSaveCaption(save, model.locked && !busy);
+    updateSaveCaption(save, model.locked ? l("重试原提交") : comparisonHash ? l("合并并保存") : l("保存"));
     leaveGuard.update();
     selectedFiles(added, model, () => model.locked || reading, changed);
     retained.replaceChildren();
@@ -913,9 +916,10 @@ function startEdit(note) {
       editor = createMarkdownEditor({
         host: text, ariaLabel: l("编辑笔记内容"), placeholder: l("此刻……"), initialValue: model.content, note,
         onChange: value => { model.content = value; changed(); },
-        onSubmit: () => { if (!save.disabled) form.requestSubmit(); },
+        onSubmit: () => { if (!save.disabled && (!comparisonHash || model.locked)) form.requestSubmit(); },
       });
       modal.dialog.append(el('h2', '', l("编辑笔记")), form);
+      if (saved && baselineSourceHash !== note.source_hash && !model.locked) context.compareWith(note);
       modal.show(); update();
       if (failures.has(note.name)) context.showFailure(failures.get(note.name));
       editor.focus(); editor.moveCursorToEnd();
@@ -923,20 +927,14 @@ function startEdit(note) {
     showFailure(err) {
       showError(message, err); refresh.hidden = false;
     },
-    rebase(updated) {
-      const clean = model.content === baselineContent;
+    compareWith(updated) {
       note = updated;
-      baselineSourceHash = updated.source_hash;
-      baselineContent = updated.content;
       model.abandon();
       for (const name of removed) if (!updated.attachments?.some(item => item.name === name)) removed.delete(name);
-      if (clean) {
-        model.content = updated.content;
-        editor?.setValue(model.content);
-      } else {
-        serverContent.textContent = updated.content;
-        comparison.hidden = false;
-      }
+      comparisonHash = updated.source_hash !== baselineSourceHash ? updated.source_hash : null;
+      comparison.hidden = !comparisonHash;
+      comparison.open = !!comparisonHash;
+      serverContent.textContent = comparisonHash ? updated.content : '';
       showError(message, null); refresh.hidden = true;
       changed();
     },
@@ -959,7 +957,7 @@ function startEdit(note) {
     if (save.disabled) return;
     let attempt;
     try {
-      attempt = model.begin({ source_hash: baselineSourceHash, ...(removed.size ? { remove_attachments: [...removed] } : {}) },
+      attempt = model.begin({ source_hash: comparisonHash ?? baselineSourceHash, ...(removed.size ? { remove_attachments: [...removed] } : {}) },
         { retained: (note.attachments || []).filter(item => !removed.has(item.name)).length });
     } catch (err) { showError(message, err); return; }
     if (!pendingWrites.has(note.name)) pendingWrites.set(note.name, {
@@ -1042,7 +1040,13 @@ async function showRoute({ focus = false } = {}) {
     const module = await routeModule(() => import('./discovery.js'), generation, sequence);
     if (!module) return;
     discovery ||= module.createDiscovery({ request, sessionRequest, getIdentity: () => identity,
-      localToday, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated, discoveryCard, startFromNote, expire });
+      localToday, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated,
+      async syncNotes(needsSync) {
+        const current = store;
+        if (backgroundSync && !await backgroundSync) return false;
+        return current === store && (!needsSync() || syncReplica());
+      },
+      discoveryCard, startFromNote, expire });
     discoveryPage = discovery.createPage(location.pathname === '/review' ? 'review' : 'walk', {
       key: router.key, seedName: new URLSearchParams(location.search).get('name'),
     });
@@ -1204,15 +1208,76 @@ $('composer').addEventListener('submit', event => {
   if (readingFiles || !identity) return;
   let attempt;
   try { attempt = draft.begin(); } catch (err) { showError($('save-error'), err); return; }
-  createQueue.set(attempt.key, { attempt, status: 'queued' });
   const returnFocus = composerEditor.isFocused() || document.activeElement === $('save');
   draft.clear();
   writeDraft(sessionOwner(identity), null, null);
   composerEditor.setValue('');
   showError($('save-error'), null); updateComposer();
   if (returnFocus) composerEditor.focus();
-  sendCreates();
+  enqueueCreate(attempt);
 });
+function enqueueCreate(attempt) {
+  createQueue.set(attempt.key, { attempt, status: 'queued' });
+  leaveGuard.update();
+  sendCreates();
+}
+function removeCreate(task) {
+  createQueue.delete(task.attempt.key);
+  syncStatus.clear(task.attempt.key);
+  renderCreateFailures();
+  leaveGuard.update();
+}
+function recoverCreate(task) {
+  if (createRecovery) return;
+  const { attempt } = task, title = l("编辑未发送的笔记");
+  const model = new Draft();
+  model.content = attempt.content;
+  model.attachments = [...attempt.attachments];
+  const form = el('form', 'composer');
+  const host = el('div', 'writing-editor'); host.setAttribute('data-user-content', '');
+  const files = el('div', 'attachment-list');
+  const message = el('p', 'error'); message.setAttribute('role', 'alert'); message.hidden = true;
+  const bar = el('div', 'bar'), actions = el('div', 'editor-actions');
+  const save = el('button', 'save', l("保存")); save.type = 'submit';
+  let closing = false;
+  async function close() {
+    if (closing) return;
+    closing = true;
+    try {
+      const changed = model.content !== attempt.content || model.attachments.length !== attempt.attachments.length;
+      if (await leaveGuard.confirm(changed)) modal.close(true);
+    } finally { closing = false; }
+  }
+  const modal = createRecovery = createModal({
+    parent: document.body, label: title, className: 'note-edit-dialog',
+    canClose() { close(); return false; },
+    onClose() { editor.destroy(); createRecovery = null; },
+  });
+  function update() {
+    save.disabled = !model.content.trim() && !model.attachments.length;
+    selectedFiles(files, model, () => false, update);
+  }
+  const editor = createMarkdownEditor({
+    host, ariaLabel: l("写点什么"), placeholder: l("此刻……"), initialValue: model.content,
+    onChange(value) { model.content = value; update(); },
+    onSubmit() { if (!save.disabled) form.requestSubmit(); },
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    let replacement;
+    try { replacement = model.begin(); }
+    catch (error) { showError(message, error); return; }
+    modal.close(true);
+    enqueueCreate(replacement);
+    removeCreate(task);
+  });
+  actions.append(button(l("取消"), 'ghost', close), save);
+  bar.append(el('span'), actions);
+  form.append(host, files, message, bar);
+  modal.dialog.append(el('h2', '', title), form);
+  modal.show(); update(); editor.focus(); editor.moveCursorToEnd();
+}
 function renderCreateFailures() {
   const box = $('create-failures');
   box.replaceChildren();
@@ -1223,9 +1288,16 @@ function renderCreateFailures() {
     showError(message, task.error);
     const label = task.attempt.content.trim().split('\n', 1)[0] || task.attempt.attachments[0]?.filename;
     if (label) row.append(el('span', 'create-failure-title', label));
-    row.append(message, button(l("重试原提交"), 'ghost', () => {
-      task.status = 'queued'; renderCreateFailures(); sendCreates();
-    }));
+    const actions = el('div', 'editor-actions');
+    if (rejectedDraft(task.error.code) || ['ATTACHMENT_QUOTA', 'IDEMPOTENCY_CONFLICT'].includes(task.error.code)) {
+      actions.append(button(l("取回编辑"), 'ghost', () => recoverCreate(task)),
+        button(l("放弃这条"), 'ghost dg', () => removeCreate(task)));
+    } else {
+      actions.append(button(l("重试原提交"), 'ghost', () => {
+        task.status = 'queued'; renderCreateFailures(); sendCreates();
+      }));
+    }
+    row.append(message, actions);
     box.append(row);
   }
 }
@@ -1244,7 +1316,7 @@ async function sendCreates() {
     transfer('success'); usage('create', 'success'); usage('save_ack', 'success', performance.now() - started);
     createQueue.delete(attempt.key);
     store.applyNote(note, { created: true });
-  if (store.pendingSync) syncReplica();
+    if (store.pendingSync) syncReplica();
   } catch (err) {
     transfer(resultOf(err));
     if (generation !== epoch) return;

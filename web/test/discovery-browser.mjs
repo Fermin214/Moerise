@@ -209,6 +209,36 @@ test('walk configuration, technical errors, interruption and exhaustion stay on 
   assert.equal(await page.locator('.walk-page').count(), 0);
 });
 
+test('review and walk refresh missing or older replica entries before reading', async t => {
+  const { page, login, state } = await fixture(t);
+  await page.addInitScript(() => window.addEventListener('moerisesync', () => {
+    document.body.dataset.synced = 'true';
+  }, { once: true }));
+  await login('/');
+  await page.locator('body[data-synced="true"]').waitFor();
+  const added = { ...state.notes[1], name: 'memos/external-review', revision: 1, source_hash: 'external-review',
+    content: '另一端新增的回顾正文' };
+  state.notes.unshift(added);
+  async function check(path, content) {
+    state.hold = '/sync/notes';
+    await route(page, path).click();
+    await until(() => state.pending.length === 1);
+    assert.equal(await page.getByText('这条笔记已不存在或无法访问。', { exact: true }).count(), 0);
+    assert.equal(await card(page).filter({ hasText: content }).count(), 0);
+    state.hold = null;
+    state.pending.shift()();
+    await card(page).getByText(content, { exact: true }).waitFor();
+  }
+  await check('/review', added.content);
+  await route(page, '/').click();
+  const updated = state.notes[2];
+  updated.content = '另一端更新的漫步正文';
+  updated.source_hash = 'external-walk';
+  updated.revision = 2;
+  state.random = 2;
+  await check('/walk', updated.content);
+});
+
 test('review keeps cached position on same-day return and distinguishes an empty batch from an error', async t => {
   const { page, state, login } = await fixture(t);
   state.reviewError = 'UPSTREAM_UNAVAILABLE';

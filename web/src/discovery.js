@@ -5,6 +5,7 @@ import { errorMessage as errorText } from './errors.js';
 import { usage, resultOf } from './privacy.js';
 
 const unavailableSeed = new Set(['SOURCE_NOT_FOUND', 'WALK_ARCHIVED', 'NO_SOURCE_VECTORS']);
+const noteVersion = ({ name, revision, source_hash }) => ({ name, revision: revision || 0, source_hash });
 
 function bindReadingSwipe(surface, end) {
   let touchOrigin = null;
@@ -54,8 +55,16 @@ function discoveryText(value) {
   }[code] || (typeof value === 'string' ? l("服务提示：{0}", { 0: value }) : errorText(value));
 }
 
-export function createDiscovery({ request, sessionRequest, getIdentity, localToday, getNote, hydrated, discoveryCard, startFromNote, expire }) {
+export function createDiscovery({ request, sessionRequest, getIdentity, localToday, getNote, hydrated, syncNotes, discoveryCard, startFromNote, expire }) {
   let reviewView = null, walkView = null;
+  async function refreshNotes(versions) {
+    const needsSync = () => versions.some(expected => {
+      const current = getNote(expected.name), revision = current?.revision || 0;
+      return !current || revision < expected.revision ||
+        (revision === expected.revision && current.source_hash !== expected.source_hash);
+    });
+    if (needsSync() && !await syncNotes(needsSync)) throw Object.assign(new Error('Could not sync reading notes'), { code: 'NETWORK_ERROR' });
+  }
   function createPage(kind, { key: pageKey, seedName }) {
     let alive = true, sequence = 0, controller = null, busy = false, failure = null, retry = null;
     let modelHint = '', configured = false, modelController = null, preparedNext = null, failedSeed = false;
@@ -186,6 +195,8 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
               (!item.unavailable && (!validNote(item.note) || item.note.name !== item.name)))) {
           throw Object.assign(new Error('Invalid daily review'), { code: 'REVIEW_RESPONSE_INVALID' });
         }
+        await refreshNotes(batch.items.filter(item => !item.unavailable).map(item => noteVersion(item.note)));
+        if (!active(ticket)) return;
         batch.items = batch.items.map(({ name, unavailable }) => ({ name, unavailable }));
         changed = JSON.stringify(batch) !== JSON.stringify(reviewView?.batch);
         usage('review', 'success', performance.now() - started);
@@ -271,7 +282,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
             : result.path.length !== prior.length)) {
         throw Object.assign(new Error('Invalid walk response'), { code: 'WALK_RESPONSE_INVALID' });
       }
-      return { ...result, item: result.item ? { name: result.item.note.name } : null };
+      return { ...result, item: result.item ? noteVersion(result.item.note) : null };
     }
     function prepareNext() {
       const source = currentWalk();
@@ -308,6 +319,8 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         if (!active(ticket)) return;
         if (outcome.error) throw outcome.error;
         const result = outcome.result;
+        if (result.item) await refreshNotes([result.item]);
+        if (!active(ticket)) return;
         usage('walk', result.item || result.exhausted ? 'success' : 'over_limit', pending ? undefined : performance.now() - started);
         walkView.warnings = result.warnings;
         if (!result.item && !result.exhausted) {

@@ -521,7 +521,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       parent.append(root); resize.observe(field);
       applyFullscreen(); busy();
       if (validMap(initialData)) display(initialData);
-      if (!result || mapUpdating(result)) await load(!result);
+      await load(!result);
     },
     updateNote,
     destroy() {
