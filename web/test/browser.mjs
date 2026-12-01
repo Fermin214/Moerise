@@ -258,7 +258,7 @@ test('wide paper layout, growing editors and explicit ordered list markers', asy
   const dialog = await editor.boundingBox();
   assert.ok(Math.abs(dialog.x + dialog.width / 2 - 960) <= 1);
   assert.equal(await page.locator('#notes textarea').count(), 0);
-  assert.equal(await page.getByRole('button', { name: /^保存/ }).count(), 1);
+  assert.equal(await editor.getByRole('button', { name: /^保存/ }).count(), 1);
   assert.equal(await field.evaluate(node => document.activeElement === node && getComputedStyle(node).outlineStyle === 'none'), true);
   const scroller = editor.locator('.cm-scroller');
   const originalHeight = (await scroller.boundingBox()).height;
@@ -2313,8 +2313,17 @@ test('inserting a saved note keeps the edit dialog and keyboard focus', { timeou
   await page.goto(url); await login(page);
   await page.locator('[data-name="memos/n00"]').waitFor();
   await page.locator('#content').fill('触发时间线刷新');
+  const composer = page.locator('#composer');
+  const composerBounds = await composer.boundingBox();
   await menu(page, 'n00', '编辑');
   const text = page.locator(`[data-name="memos/n00"].editor ${editField}`);
+  assert.equal(await composer.evaluate(node => getComputedStyle(node).visibility), 'visible');
+  assert.deepEqual(await composer.boundingBox(), composerBounds);
+  assert.equal(await text.evaluate(node => node === document.activeElement), true);
+  assert.equal(await composer.evaluate(node => {
+    node.querySelector('.cm-content').focus();
+    return document.activeElement.closest('.note-edit-dialog')?.matches(':modal');
+  }), true);
   await replaceEditorText(text, '连续输入中的草稿');
   const listReads = state.requests.filter(item => item.path === '/notes' && item.method === 'GET').length;
   await page.evaluate(() => {

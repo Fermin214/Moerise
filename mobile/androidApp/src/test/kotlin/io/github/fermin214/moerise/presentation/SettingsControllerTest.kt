@@ -19,6 +19,8 @@ import java.nio.file.Files
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.serialization.json.*
 
 @RunWith(RobolectricTestRunner::class)
@@ -27,8 +29,8 @@ class SettingsControllerTest {
     private val identity = """{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}"""
     private val key = "https://notes.example\u0000one\u0000users/owner"
 
-    private fun settingsPayload(): String = buildJsonObject {
-        put("version", 2)
+    private fun settingsPayload(embeddingEnabled: Boolean = false, version: Int = 2): String = buildJsonObject {
+        put("version", version)
         put("settings", buildJsonObject {
             put("timezone", "Asia/Shanghai")
             put("review", buildJsonObject {
@@ -42,7 +44,7 @@ class SettingsControllerTest {
                 put("enabled", true)
             })
             put("embedding", buildJsonObject {
-                put("enabled", false); put("provider", "openai-compatible"); put("protocol", "openai-compatible")
+                put("enabled", embeddingEnabled); put("provider", "openai-compatible"); put("protocol", "openai-compatible")
                 put("base_url", ""); put("model", ""); put("dimensions", 1536); put("send_dimensions", false)
                 put("batch_size", 8); put("timeout_seconds", 30); put("max_concurrency", 2); put("max_retries", 1)
                 put("query_instruction", "")
@@ -292,8 +294,9 @@ class SettingsControllerTest {
         try {
             val controller = SettingsController({ core }, { key }, scope)
             withContext(dispatcher) { controller.selectTab(1); controller.load() }
-            withTimeout(10_000) { controller.state.first { !it.loading && it.models != null } }
-            assertEquals(1, modelsCalls.get())
+            withTimeout(10_000) { controller.state.first { it.ready } }
+            assertNull(controller.state.value.models)
+            assertEquals(0, modelsCalls.get())
             assertEquals(0, historyCalls.get())
 
             withContext(dispatcher) { controller.selectTab(2) }
@@ -314,6 +317,120 @@ class SettingsControllerTest {
             scope.cancel()
             core.close()
             dispatcher.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun modelPollingFollowsBuildAndErrorsUntilTheSettingsVersionSettles() = runBlocking<Unit> {
+        val scheduler = TestCoroutineScheduler()
+        val testDispatcher = StandardTestDispatcher(scheduler)
+        val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+        var embeddingEnabled = false
+        var version = 2
+        var modelReads = 0
+        var indexStatus = "ready"
+        var modelError = false
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = testDispatcher
+            addHandler { request ->
+                when (request.url.encodedPath) {
+                    "/api/app/v1/session" -> respond(identity)
+                    "/api/app/v1/settings" -> {
+                        if (request.method == HttpMethod.Patch) version++
+                        respond(settingsPayload(embeddingEnabled, version))
+                    }
+                    "/api/app/v1/models/embedding/check" -> respond("""{"version":$version,"status":"ok"}""")
+                    "/api/app/v1/map/rebuild" -> respond("""{"status":"queued"}""")
+                    "/api/app/v1/models" -> {
+                        modelReads++
+                        if (modelError) respond("""{"error":{"code":"SOURCE_UNAVAILABLE"}}""", HttpStatusCode.ServiceUnavailable)
+                        else respond("""{"version":$version,"embedding":{"enabled":true},"index_status":"$indexStatus"}""")
+                    }
+                    else -> respond("{}", HttpStatusCode.NotFound)
+                }
+            }
+        })
+        val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
+        val controller = SettingsController({ core }, { key }, scope)
+        fun tick(milliseconds: Long = 5000) {
+            scheduler.advanceTimeBy(milliseconds)
+            scheduler.runCurrent()
+        }
+        fun currentStatus() = controller.state.value.models?.get("index_status")?.jsonPrimitive?.content
+        suspend fun awaitStatus(expected: String) {
+            withTimeout(5_000) {
+                do {
+                    scheduler.runCurrent()
+                    assertNull(controller.state.value.error)
+                    if (currentStatus() != expected) delay(5)
+                } while (currentStatus() != expected)
+            }
+        }
+        try {
+            controller.selectTab(1)
+            controller.load()
+            scheduler.runCurrent()
+            assertTrue(controller.state.value.ready)
+            tick(10_000)
+            assertEquals(0, modelReads)
+
+            embeddingEnabled = true
+            controller.reload()
+            scheduler.runCurrent()
+            assertEquals("ready", currentStatus())
+            controller.selectTab(0)
+            controller.selectTab(1)
+            tick(10_000)
+            assertEquals(1, modelReads)
+
+            controller.leave()
+            assertNull(currentStatus())
+            indexStatus = "unavailable"
+            controller.load()
+            scheduler.runCurrent()
+            assertEquals("unavailable", currentStatus())
+            assertEquals(2, modelReads)
+            assertEquals(2L, SettingsForm.version(assertNotNull(controller.state.value.snapshot)))
+
+            controller.change("embedding.model", "new-model")
+            indexStatus = "waiting"
+            controller.save("embedding")
+            awaitStatus("waiting")
+            assertEquals(3L, SettingsForm.version(assertNotNull(controller.state.value.snapshot)))
+
+            indexStatus = "building"
+            tick()
+            assertEquals("building", currentStatus())
+
+            indexStatus = "unavailable"
+            tick()
+            assertEquals("unavailable", currentStatus())
+
+            modelError = true
+            tick()
+            assertNull(controller.state.value.models)
+            assertEquals("SOURCE_UNAVAILABLE", controller.state.value.checkErrors["models"])
+
+            modelError = false
+            indexStatus = "ready"
+            tick()
+            assertEquals("ready", currentStatus())
+            assertNull(controller.state.value.checkErrors["models"])
+            tick(10_000)
+            assertEquals(7, modelReads)
+
+            indexStatus = "disabled"
+            controller.rebuildMap()
+            awaitStatus("disabled")
+            controller.selectTab(0)
+            controller.selectTab(1)
+            tick(10_000)
+            assertEquals(8, modelReads)
+        } finally {
+            controller.clear()
+            core.close()
+            scope.cancel()
         }
     }
 }

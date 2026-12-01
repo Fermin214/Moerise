@@ -96,6 +96,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -1326,6 +1327,63 @@ class AndroidUiRegressionTest {
                 waitForMainCondition("the walk and review coroutines stop") { job.isCompleted }
             } finally { database.close(); folder.deleteRecursively() }
         }
+    }
+
+    @Test
+    fun settingsIndexRendersOnlyAttentionStatesAndTheirProgress() {
+        createHost()
+        val settings = mutableStateOf(SettingsUiState(ready = true,
+            values = mapOf("embedding.enabled" to "true", "embedding.model" to "test-embedding")))
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    Column {
+                        SettingsModels(settings.value, strings) {}
+                        Text("Stargazing")
+                    }
+                }
+            }
+        }
+        val progress = compose.onNodeWithContentDescription("Semantic index progress")
+        val stargazing = compose.onNodeWithText("Stargazing")
+        val quietLabels = listOf("Loading index status…", "Semantic index ready", "Semantic index disabled")
+        fun update(indexStatus: String?, error: String? = null, conflict: Boolean = false) {
+            compose.runOnIdle {
+                settings.value = settings.value.copy(
+                    models = indexStatus?.let {
+                        CoreJson.parseToJsonElement("""{"index_status":"$it","vector_index":{"building":{"chunks":12,"completed_chunks":4}}}""").jsonObject
+                    },
+                    conflict = conflict,
+                    checkErrors = error?.let { mapOf("models" to it) }.orEmpty(),
+                )
+            }
+        }
+        val initialBounds = stargazing.getUnclippedBoundsInRoot()
+        for (status in listOf(null, "ready", "disabled")) {
+            update(status)
+            quietLabels.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+            progress.assertDoesNotExist()
+            assertEquals(initialBounds, stargazing.getUnclippedBoundsInRoot())
+        }
+        update("waiting")
+        compose.onNodeWithText("Semantic index waiting for sync or build").assertIsDisplayed()
+        progress.assertDoesNotExist()
+        update("building")
+        compose.onNodeWithText("Building semantic index，4/12 chunks").assertIsDisplayed()
+        progress.assertIsDisplayed()
+        update("unavailable")
+        compose.onNodeWithText("Semantic index build failed; waiting to retry，4/12 chunks").assertIsDisplayed()
+        progress.assertIsDisplayed()
+        update("unavailable", error = "SOURCE_UNAVAILABLE")
+        compose.onNodeWithText(settingsMessage("SOURCE_UNAVAILABLE", strings)).assertIsDisplayed()
+        progress.assertDoesNotExist()
+        update("building", conflict = true)
+        compose.onNodeWithText("Index status is out of date. Reload Settings.").assertIsDisplayed()
+        progress.assertDoesNotExist()
+        update("ready")
+        compose.onNodeWithText("Index status is out of date. Reload Settings.").assertDoesNotExist()
+        progress.assertDoesNotExist()
+        assertEquals(initialBounds, stargazing.getUnclippedBoundsInRoot())
     }
 
     @Test

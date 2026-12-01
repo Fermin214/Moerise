@@ -373,7 +373,7 @@ private fun SettingsTimes(controller: SettingsController, state: SettingsUiState
 }
 
 @Composable
-private fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () -> Unit) {
+internal fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () -> Unit) {
     SettingsSection(strings.text("检索", "Search")) {
         SettingsSummary(strings.text("向量模型", "Embedding model"),
             if (state.values["embedding.enabled"] == "true") state.values["embedding.model"].orEmpty()
@@ -381,16 +381,16 @@ private fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () ->
         val models = state.models
         val building = models.settingsObject("vector_index").settingsObject("building")
         val indexState = models.settingsText("index_status")
-        val showProgress = !state.conflict && building != null && indexState in setOf("building", "unavailable")
+        val pollError = state.checkErrors["models"]
+        val showProgress = !state.conflict && pollError == null && building != null && indexState in setOf("building", "unavailable")
         val completed = building.settingsText("completed_chunks")?.toLongOrNull() ?: 0L
         val total = building.settingsText("chunks")?.toLongOrNull() ?: 0L
         val label = when {
             state.conflict -> strings.text("索引状态已失效，请重新加载设置。", "Index status is out of date. Reload Settings.")
-            models == null -> strings.text("正在读取索引状态…", "Loading index status…")
-            indexState == "disabled" -> strings.text("语义索引已关闭", "Semantic index disabled")
+            pollError != null -> settingsMessage(pollError, strings)
+            models == null || indexState == "ready" || indexState == "disabled" -> null
             indexState == "waiting" -> strings.text("语义索引等待同步或构建", "Semantic index waiting for sync or build")
             indexState == "building" -> strings.text("语义索引构建中", "Building semantic index")
-            indexState == "ready" -> strings.text("语义索引已就绪", "Semantic index ready")
             indexState == "unavailable" -> strings.text("语义索引构建失败，等待重试", "Semantic index build failed; waiting to retry")
             else -> strings.text("索引状态不可用", "Index status unavailable")
         }
@@ -398,10 +398,7 @@ private fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () ->
             "，$completed/$total 个片段",
             "，$completed/$total ${if (total == 1L) "chunk" else "chunks"}",
         ) + building.settingsText("last_error")?.takeIf { it.isNotBlank() }?.let { "，$it" }.orEmpty() else ""
-        val pollError = state.checkErrors["models"]
-        if (pollError != null && !state.conflict) {
-            SettingsMessage(settingsMessage(pollError, strings), error = true)
-        } else SettingsMessage(label + progressText)
+        if (label != null) SettingsMessage(label + progressText, error = pollError != null && !state.conflict)
         if (showProgress) LinearProgressIndicator(
             progress = { (completed.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().semantics {

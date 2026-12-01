@@ -159,6 +159,8 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null, onPasswordChanged = () => {} }) {
   let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
   let dataDialog;
+  let modelsVersion, modelsStatus;
+  const modelsReadFailed = Symbol();
   let currentTab = 'general', queue = Promise.resolve(), pending = 0, conflict = false, reloading = null, disposed = false;
   let refreshView = () => {};
   let tabs = new Map(), panels = new Map(), summaries = new Map();
@@ -200,6 +202,8 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
 
   function markConflict() {
     conflict = true;
+    stopPoll();
+    resetIndexStatus();
     reload.hidden = false;
     if (editor) { editor.reload.hidden = false; editor.save.disabled = true; editor.update(); }
     failure(editor?.error || pageError, { code: 'SETTINGS_CONFLICT' });
@@ -209,6 +213,21 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     clearTimeout(timer); timer = null;
     const request = poll; poll = null; request?.abort();
   }
+
+  function hideIndexStatus() {
+    if (!indexText) return;
+    indexText.hidden = indexProgress.hidden = true;
+    setText(indexText, '');
+    indexProgress.removeAttribute('value');
+    indexProgress.removeAttribute('max');
+  }
+
+  function resetIndexStatus() {
+    modelsVersion = modelsStatus = undefined;
+    hideIndexStatus();
+  }
+
+  const retryIndexStatus = () => modelsStatus === modelsReadFailed || ['waiting', 'building', 'unavailable'].includes(modelsStatus);
 
   function commit(intent, { target, valid, node = pageError, saved = () => {}, lock = () => {}, deferred = false } = {}) {
     const page = lifecycle;
@@ -243,6 +262,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         const data = await requestWhile(owner, '/settings', { method: 'PATCH', body });
         if (!active()) return;
         snapshot = data;
+        if (data.version !== before.version) resetIndexStatus();
         const pushStopped = before.settings.notifications.enabled && body.settings.notifications?.enabled === false &&
           (target in channels || body.settings.channel?.kind === 'none');
         onSaved(data, before, body);
@@ -267,6 +287,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   }
 
   function selectTab(id, focus = false) {
+    const previous = currentTab;
     currentTab = id;
     for (const [key, tab] of tabs) {
       tab.classList.toggle('on', key === id);
@@ -277,7 +298,9 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const tab = tabs.get(id);
     if (focus) tab.focus({ preventScroll: true });
     tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    stopPoll(); refresh();
+    if (previous === 'review' || id === 'review') stopPoll();
+    else if (id !== 'search') { clearTimeout(timer); timer = null; }
+    refresh();
   }
 
   function summary(parent, title, text, edit) {
@@ -742,26 +765,34 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   }
 
   async function refresh() {
-    if (!form || pending || reloading || conflict || poll || document.hidden || !['search', 'review'].includes(currentTab)) return;
+    if (!form || pending || reloading || conflict || poll || document.hidden) return;
+    const readModels = currentTab !== 'review';
+    if (readModels && (!snapshot.settings.embedding.enabled ||
+        modelsVersion === snapshot.version && (currentTab !== 'search' || !retryIndexStatus()))) return;
     clearTimeout(timer);
     const request = poll = new AbortController();
-    const search = currentTab === 'search';
     try {
-      if (search) {
+      if (readModels) {
         const data = await requestWhile(request, '/models');
         if (poll !== request) return;
         if (data.version !== snapshot.version) { markConflict(); return; }
-        const labels = { disabled: l("语义索引已关闭"), waiting: l("语义索引等待同步或构建"),
-          building: l("语义索引构建中"), ready: l("语义索引已就绪"), unavailable: l("语义索引构建失败，等待重试") };
+        modelsVersion = data.version;
+        modelsStatus = data.index_status;
+        if (modelsStatus === 'ready' || modelsStatus === 'disabled') { hideIndexStatus(); return; }
+        const labels = { waiting: l("语义索引等待同步或构建"),
+          building: l("语义索引构建中"), unavailable: l("语义索引构建失败，等待重试") };
         const generation = data.vector_index?.building;
-        indexProgress.hidden = !generation || !['building', 'unavailable'].includes(data.index_status);
-        if (!indexProgress.hidden) {
+        const showProgress = generation && ['building', 'unavailable'].includes(modelsStatus);
+        indexText.hidden = false;
+        indexProgress.hidden = !showProgress;
+        if (showProgress) {
           indexProgress.max = Math.max(1, generation.chunks);
           indexProgress.value = generation.completed_chunks;
         }
-        setText(indexText, () => [resolveText(labels[data.index_status] || l("索引状态不可用")),
-          !indexProgress.hidden && resolveText(l("{0}/{1} 个片段", { 0: generation.completed_chunks, 1: generation.chunks })),
-          !indexProgress.hidden && generation.last_error].filter(Boolean).join('，'));
+        const label = Object.hasOwn(labels, modelsStatus) ? labels[modelsStatus] : l("索引状态不可用");
+        setText(indexText, () => [resolveText(label),
+          showProgress && resolveText(l("{0}/{1} 个片段", { 0: generation.completed_chunks, 1: generation.chunks })),
+          showProgress && generation.last_error].filter(Boolean).join('，'));
       } else {
         const [data, deliveries] = await Promise.all([
           requestWhile(request, '/settings'),
@@ -773,11 +804,20 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         refreshView(); showHistory(deliveries.notifications);
       }
     } catch (err) {
-      if (poll === request) failure(search ? indexText : pageError, err);
+      if (poll !== request) return;
+      if (readModels && err.code === 'SETTINGS_CONFLICT') { markConflict(); return; }
+      if (readModels) {
+        modelsVersion = snapshot.version;
+        modelsStatus = modelsReadFailed;
+        hideIndexStatus();
+      }
+      failure(readModels ? indexText : pageError, err);
     } finally {
       if (poll === request) {
         poll = null; request.abort();
-        if (!conflict && !document.hidden) timer = setTimeout(refresh, 5000);
+        if (!conflict && !document.hidden && (!readModels || currentTab === 'search' && retryIndexStatus())) {
+          timer = setTimeout(refresh, 5000);
+        }
       }
     }
   }
@@ -853,7 +893,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const embeddingStatus = summary(search, l("向量模型"), () => snapshot.settings.embedding.enabled ?
       snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
     embeddingStatus.id = 'settings-embedding-status';
-    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.setAttribute('role', 'status');
+    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
     indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
     search.append(indexText, indexProgress);
     const stargazing = switchInput('settings-stargazing-enabled', snapshot.settings.stargazing.enabled);
@@ -865,7 +905,11 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       rebuild.disabled = true;
       try {
         await requestWhile(page, '/map/rebuild', { method: 'POST', body: {} });
-        if (!page.signal.aborted) snackbar(l("已请求重新生成星图。"));
+        if (!page.signal.aborted) {
+          resetIndexStatus();
+          if (currentTab !== 'review') { stopPoll(); refresh(); }
+          snackbar(l("已请求重新生成星图。"));
+        }
       } catch (err) {
         if (!page.signal.aborted) failure(pageError, err);
       } finally { rebuild.disabled = false; }
@@ -941,6 +985,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         if (!form) render();
         return;
       }
+      resetIndexStatus();
       snapshot = data; conflict = false;
       if (previous) onSaved(data, previous);
       if (!form) render();
@@ -986,6 +1031,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     },
     destroy() {
       lifecycle?.abort(); reloading = null; stopPoll(); editor?.modal.destroy(); timezonePicker?.destroy(); unbindPrivacy?.();
+      resetIndexStatus();
       dataDialog?.destroy();
       root?.remove(); root = form = pageError = reload = history = indexText = indexProgress = unbindPrivacy = account = null;
       tabs.clear(); panels.clear(); summaries.clear();

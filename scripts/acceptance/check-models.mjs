@@ -198,7 +198,8 @@ try {
     await page.locator('#login').click();
     await page.getByRole('button', { name: '进入 Moerise', exact: true }).click();
     await page.locator('#settings-tab-search').click();
-    await page.locator('#settings-index-status').filter({ hasText: '已关闭' }).waitFor();
+    await page.locator('#settings-embedding-status').filter({ hasText: '已关闭' }).waitFor();
+    await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
     assert.equal((await models()).embedding.enabled, false);
     await request(url, '/api/app/v1/models', {}, 401);
     await request(url, '/api/app/v1/models', { headers: { Authorization: `Bearer ${machineKey}` } }, 403);
@@ -270,6 +271,8 @@ try {
     await page.locator('#settings-index-status').filter({ hasText: '构建失败' }).waitFor();
     fixture.documentFailure = 0;
     const active = await readyIndex(); assert.notEqual(active.id, initialID); assert.equal(active.dimensions, 4); initialID = active.id;
+    await page.locator('#settings-embedding-status').filter({ hasText: 'embedding-b' }).waitFor();
+    await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
   });
   await check('Embedding 切换后连接检查正常', async () => {
     await edit();
@@ -279,7 +282,7 @@ try {
   });
   await check('索引重建保留设置、密钥与真实浏览器会话', async () => {
     const before = await api('GET', '/settings');
-    await page.locator('a[data-route][href="/"]').click();
+    await page.goto('about:blank');
     await docker(['stop', core]);
     containers.add(`${name}-rebuild`);
     await docker(['run', ...dockerUser, '--name', `${name}-rebuild`, '--network', name, '--mount', `type=bind,source=${root},target=/data`,
@@ -288,7 +291,17 @@ try {
     await wait('重建后 Core', async () => { try { await request(coreURL, '/health/ready'); return true; } catch { return false; } });
     const active = await readyIndex(); assert.notEqual(active.id, initialID);
     const after = await api('GET', '/settings'); assert.equal(after.version, before.version); assert.deepEqual(after.secrets, before.secrets);
-    await settingPage(); await page.locator('#settings-index-status').filter({ hasText: '已就绪' }).waitFor();
+    const [response] = await Promise.all([
+      page.waitForResponse(response => response.url() === `${url}/api/app/v1/models` && response.request().method() === 'GET'),
+      settingPage(),
+    ]);
+    assert.equal(response.status(), 200);
+    const browserModels = await response.json();
+    assert.equal(browserModels.version, after.version);
+    assert.equal(browserModels.index_status, 'ready');
+    await page.locator('#settings-embedding-status').filter({ hasText: 'embedding-b' }).waitFor();
+    await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
+    await page.locator('#settings-panel-search progress').waitFor({ state: 'hidden' });
     await page.screenshot({ path: resolve(root, 'models-desktop.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -300,6 +313,8 @@ try {
     await edit();
     await field('embedding.enabled').uncheck(); await save();
     assert.equal((await models()).index_status, 'disabled');
+    await page.locator('#settings-embedding-status').filter({ hasText: '已关闭' }).waitFor();
+    await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
     await api('POST', '/notes', { content: 'note after disabling models' }, 201);
     assert.equal((await api('GET', '/notes?query=disabling')).notes.length, 1);
     assert.deepEqual(fixture.violations, []); assert.deepEqual(evidence.pageErrors, []);
