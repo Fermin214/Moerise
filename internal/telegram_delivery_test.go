@@ -122,6 +122,7 @@ func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
 			map[string]any{"name": "attachments/image1", "filename": "原图.png", "type": "image/png"},
 			map[string]any{"name": "attachments/file1", "filename": "file.txt", "type": "text/plain"},
 		}
+		refreshIndexMemo(t, store, memo)
 	}
 	store.Settings.Channel = telegramTestChannel()
 	store.Settings.Notifications.Enabled = true
@@ -205,6 +206,7 @@ func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
 	}
 	// Confirm an image-only note without a platform receipt before continuing to long text.
 	memos[batch.Items[0].Name]["content"] = ""
+	refreshIndexMemo(t, store, memos[batch.Items[0].Name])
 	batch, err = app.Reviews.Get(t.Context(), batch.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -377,6 +379,7 @@ func TestTelegramLongFooterDelivery(t *testing.T) {
 	for _, raw := range memos {
 		raw["content"] = content
 		raw["tags"] = []string{strings.Repeat("tag", 1800)}
+		refreshIndexMemo(t, store, raw)
 	}
 	var texts []string
 	var bodyParts []string

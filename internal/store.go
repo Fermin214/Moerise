@@ -32,6 +32,7 @@ type Store struct {
 	background       *semaphore.Weighted
 	productVersion   int64
 	runtimeMu        *sync.RWMutex
+	embedding        *embeddingGeneration
 	botStates        sync.Map
 	feishuGeneration uint64
 	qqSendMu         sync.Mutex
@@ -658,8 +659,8 @@ func (s *Store) put(tx *sql.Tx, memo Memo) (int, error) {
 	}
 	instance, user := s.Settings.Memos.InstanceID, s.Settings.Memos.User
 	result, err := tx.Exec(`INSERT INTO memos
-		(instance_id, user_name, name, state, update_time, source_hash, content_hash, payload_json, observed_at, create_time, content)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		(instance_id, user_name, name, state, update_time, source_hash, content_hash, payload_json, observed_at, create_time, content, revision)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(instance_id, user_name, name) DO UPDATE SET
 			state = excluded.state,
 			update_time = excluded.update_time,
@@ -668,9 +669,10 @@ func (s *Store) put(tx *sql.Tx, memo Memo) (int, error) {
 			payload_json = excluded.payload_json,
 			observed_at = excluded.observed_at,
 			create_time = excluded.create_time,
-			content = excluded.content
-		WHERE memos.source_hash != excluded.source_hash`,
-		instance, user, memo.Name, memo.State, memo.UpdateTime, memo.SourceHash, memo.ContentHash, string(payload), nowText(), memo.CreateTime, memo.Content)
+			content = excluded.content,
+			revision = excluded.revision
+		WHERE memos.revision < excluded.revision OR (memos.revision = excluded.revision AND memos.source_hash != excluded.source_hash)`,
+		instance, user, memo.Name, memo.State, memo.UpdateTime, memo.SourceHash, memo.ContentHash, string(payload), nowText(), memo.CreateTime, memo.Content, memo.Revision)
 	if err != nil {
 		return 0, err
 	}

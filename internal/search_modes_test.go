@@ -193,12 +193,9 @@ func TestSearchModesProjectionChangeDuringQuery(t *testing.T) {
 		}
 		result, err := service.Search(context.Background(), SearchRequest{Query: "\u82b1", Mode: mode})
 		provider.after = nil
-		if mode == "semantic" {
-			if errorCode(err) != "INDEX_NOT_READY" || len(result.Results) != 0 {
-				t.Fatalf("semantic used a stale matrix: %+v %v", result, err)
-			}
-		} else if err != nil || result.Mode != "keyword" || result.Semantic.Reason != "INDEX_NOT_READY" || len(result.Results) != 1 {
-			t.Fatalf("hybrid used a stale matrix: %+v %v", result, err)
+		if err != nil || result.Mode != mode || !result.Semantic.Used || len(result.Results) != 1 ||
+			result.Results[0].Note.Name != "memos/a" {
+			t.Fatalf("%s did not keep the unchanged published vector: %+v %v", mode, result, err)
 		}
 	}
 }

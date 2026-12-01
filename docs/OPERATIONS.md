@@ -138,6 +138,27 @@ docker compose up -d moerise
 
 同版本 `rollback --backup <备份目录> --safety-backup <新目录>` 使用相同校验和替换流程。停服后可运行 `moerise rebuild-index` 立即重建。普通启动会自动修复缺失或落后的索引。
 
+### 从 `v0.5.0` 升级至 `v0.5.1` 与回退
+
+升级前停止 Core，用 `v0.5.0` 执行完整备份，并单独保存部署配置和状态加密密钥。
+
+```bash
+docker compose stop moerise
+MOERISE_IMAGE_TAG=0.5.0 docker compose run --rm --no-deps -T moerise backup --output /backups/pre-0.5.1
+MOERISE_IMAGE_TAG=0.5.1 docker compose up -d moerise
+```
+
+需要回退时，先导出升级后新增或修改的笔记。停服后，用 `v0.5.1` 将完整备份恢复至升级前的状态。恢复会清除索引，由 `v0.5.0` 启动时重建。安全副本包含被替换的状态库和附件。
+
+```bash
+docker compose stop moerise
+MOERISE_IMAGE_TAG=0.5.1 docker compose run --rm --no-deps -T moerise rollback \
+  --backup /backups/pre-0.5.1 --safety-backup /backups/before-rollback-0.5.0
+MOERISE_IMAGE_TAG=0.5.0 docker compose up -d moerise
+```
+
+原生部署用相应版本的 `moerise` 二进制执行同样的 `backup` 和 `rollback` 命令，恢复后使用原配置和密钥启动 `v0.5.0`。将部署配置中的镜像标签或二进制路径固定到实际运行版本。
+
 ## 五、从 Memos 迁移与回退
 
 1. 在 `v0.4.0` 停写并备份 Core 状态、Memos 数据卷、旧配置与状态加密密钥。保留 Memos 服务供迁移读取。保持实例标识、公开 origin 和数据卷不变。

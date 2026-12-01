@@ -134,6 +134,7 @@ var openAPITypeOptions = &jsonschema.ForOptions{
 	TypeSchemas: map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[json.RawMessage](): {},
 		reflect.TypeFor[[]byte]():          {Type: "string", Format: "byte"},
+		reflect.TypeFor[int64]():           {Type: "integer", Format: "int64"},
 	},
 }
 

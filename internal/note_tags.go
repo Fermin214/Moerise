@@ -178,27 +178,25 @@ func applyOrganizeTags(note *storedNote, add, remove []string) error {
 			}
 		}
 	}
-	beforeTags := tagsFromSpans(beforeSpans)
-	addedTags := tagsFromSpans(tagAdditionSpans(add))
-	merged := make([]string, 0, len(note.Tags)+len(tags))
-	for _, tag := range note.Tags {
-		if slices.Contains(tags, tag) || (!slices.Contains(remove, tag) && !slices.Contains(beforeTags, tag)) {
-			merged = append(merged, tag)
-		}
-	}
-	for _, tag := range tags {
-		if !slices.Contains(merged, tag) && (!slices.Contains(beforeTags, tag) || slices.Contains(addedTags, tag)) {
-			merged = append(merged, tag)
-		}
-	}
-	note.Content, note.Tags = content, merged
+	note.Content, note.Tags = content, mergePreservedTags(note.Tags, tagsFromSpans(beforeSpans), tags, add, remove)
 	return nil
 }
 
-func tagAdditionSpans(tags []string) []noteTagSpan {
-	spans := make([]noteTagSpan, len(tags))
-	for index, tag := range tags {
-		spans[index].tag = tag
+func mergePreservedTags(existingTags, oldInlineTags, newInlineTags, explicitAdd, explicitRemove []string) []string {
+	merged := make([]string, 0, len(existingTags)+len(newInlineTags)+len(explicitAdd))
+	for _, tag := range existingTags {
+		retained := slices.Contains(newInlineTags, tag) || slices.Contains(explicitAdd, tag) ||
+			(!slices.Contains(oldInlineTags, tag) && !slices.Contains(explicitRemove, tag))
+		if retained && !slices.Contains(merged, tag) {
+			merged = append(merged, tag)
+		}
 	}
-	return spans
+	for _, tags := range [][]string{newInlineTags, explicitAdd} {
+		for _, tag := range tags {
+			if !slices.Contains(merged, tag) {
+				merged = append(merged, tag)
+			}
+		}
+	}
+	return merged
 }

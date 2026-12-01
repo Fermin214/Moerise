@@ -131,7 +131,7 @@ Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使�
   - `organize_note`（`notes:organize`）：用 `name`、`source_hash` 指定笔记，只允许调整 `state`（`NORMAL` / `ARCHIVED`）、`add_tags`、`remove_tags`。只移除代码和链接之外完全匹配的独立标签；新增去重标签放入末尾标签行。
   - `edit_note`（`notes:edit`）：用 `name`、`source_hash` 和 `content` 替换正文，不改附件或归档状态。
 
-写工具返回笔记资源名、状态、时间与新 `source_hash`，不返回原正文。创建和编辑的正文上限为 64 KiB UTF-8，MCP JSON 请求上限为 512 KiB；历史长笔记仍可整理标签和归档。可用 `batch_id` 将同一令牌的多笔操作归为一批，用 `reason` 为修改记录补充说明。每次写入与修订快照同事务提交。MCP 与外部 REST 都不提供永久删除、清空回收站或回滚。
+写工具返回笔记资源名、状态、时间、`source_hash` 与 `revision`。创建和编辑的正文上限为 64 KiB UTF-8，MCP JSON 请求上限为 512 KiB；历史长笔记仍可整理标签和归档。可用 `batch_id` 将同一令牌的多笔操作归为一批，用 `reason` 为修改记录补充说明。每次写入与修订快照同事务提交。MCP 与外部 REST 都不提供永久删除、清空回收站或回滚。
 
 ### 本人管理接口
 
@@ -149,8 +149,10 @@ Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使�
 
 ## 四、请求与失败处理
 
-- 创建笔记接收 `content` 和可选 `attachments`，正文最多 65,536 UTF-8 字节；标签写在正文中，由 Core 解析。编辑需提交最新 `source_hash`，可更新 `content`、`state`、`attachments` 和 `remove_attachments`。
-- 创建或编辑结果不明时，保留相同 `Idempotency-Key` 和完整请求体重试；同键不同内容返回冲突。删除要求来源摘要匹配。
+- 创建笔记接收 `content` 和可选 `attachments`，正文最多 65,536 UTF-8 字节。Core 从正文提取标签，编辑正文时保留导入的独立标签。编辑需提交最新 `source_hash`，可更新 `content`、`state`、`attachments` 和 `remove_attachments`。
+- 笔记的 `revision` 从 1 开始，随内容、附件或状态等持久化变更递增。详情、同步条目与写入回执都返回对应笔记版本。`source_hash` 单独用于条件写入。
+- 创建或编辑结果不明时，保留相同 `Idempotency-Key` 和完整请求体重试。命中幂等账本时返回笔记现存状态与 `revision`，版本保持不变；同键不同内容返回冲突。删除要求来源摘要匹配。
+- 客户端处理同步时，同一 `sync_generation` 内只应应用 `revision` 大于或等于本地版本的实体，旧实体缺少 `revision` 时按 0 处理。备份恢复、成功导入新笔记或重建索引后，应用 `reset` 快照替换已确认笔记，另行保留未发草稿和待发任务。如果拉取期间收到本端写入回执，丢弃在途批次并从原游标重拉。
 - 聊天创建需 `request_id`；生成需 `request_id`、`version`、`kind`，以及适用的 `content` 和 `language`。同一请求 ID 的重试复用原 turn；保存回复需携带助手消息的 `version`。
 - 模型连接检查需提交设置 `version`；设置修改后先重新读取版本。
 - `GET /api/app/v1/admin/notifications` 可按 `kind`（`review` 或 `reply`）和 `status` 组合筛选。筛选后优先返回失败记录，同一状态按创建时间倒序，最多 100 条。状态为 `pending`、`running`、`sent`、`failed`；失败记录通过 `POST /api/app/v1/admin/notifications/{id}/retry` 和空对象请求体重试，见[通知调度](NOTIFICATIONS.md)。

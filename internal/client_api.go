@@ -120,9 +120,11 @@ func (a *ClientAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer a.app.runtimeMu.RUnlock()
+		r = r.WithContext(a.app.Store.runtimeReadContext(r.Context()))
 	} else if !check && (r.URL.Path != "/api/app/v1/settings" || r.Method != http.MethodPatch) {
 		a.app.runtimeMu.RLock()
 		defer a.app.runtimeMu.RUnlock()
+		r = r.WithContext(a.app.Store.runtimeReadContext(r.Context()))
 	}
 	result, status, err := a.route(w, r)
 	if check {

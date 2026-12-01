@@ -43,10 +43,11 @@ type mcpNoteVersion struct {
 	State      string `json:"state"`
 	CreateTime string `json:"create_time"`
 	UpdateTime string `json:"update_time"`
+	Revision   int64  `json:"revision,omitempty"`
 }
 
 func noteVersion(note Note) mcpNoteVersion {
-	return mcpNoteVersion{note.Name, note.SourceHash, note.State, note.CreateTime, note.UpdateTime}
+	return mcpNoteVersion{note.Name, note.SourceHash, note.State, note.CreateTime, note.UpdateTime, note.Revision}
 }
 
 func (m mcpWriteMetadata) valid() bool {
@@ -110,7 +111,7 @@ func (s *Store) mutateMCPNote(ctx context.Context, actor machineAccess, meta mcp
 		after.UpdateTime = nativeNoteTime()
 		refreshNativeHash(&after)
 		revision := noteRevisionWrite{Actor: actor, ActorKind: "mcp", Operation: operation, Before: before, mcpWriteMetadata: meta}
-		if err := s.writeNativeMutation(ctx, after, "", "", "", nil, revision); err != nil {
+		if err := s.writeNativeMutation(ctx, &after, "", "", "", nil, revision); err != nil {
 			return mcpNoteVersion{}, err
 		}
 	}
@@ -143,7 +144,8 @@ func (s *Store) editMCPNote(ctx context.Context, actor machineAccess, args editN
 	}
 	return s.mutateMCPNote(ctx, actor, args.mcpWriteMetadata, "edit", args.Name, args.SourceHash, func(note *storedNote) error {
 		if args.Content != note.Content {
-			note.Content, note.Tags = args.Content, nativeTags(args.Content)
+			note.Tags = mergePreservedTags(note.Tags, nativeTags(note.Content), nativeTags(args.Content), nil, nil)
+			note.Content = args.Content
 		}
 		return nil
 	})

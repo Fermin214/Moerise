@@ -379,7 +379,8 @@ func TestNativeMCPRollbackPublishesRestoredContentHash(t *testing.T) {
 		t.Fatalf("rollback: %+v %v", result, err)
 	}
 	memo, err := api.Store.GetMemoLocal(t.Context(), original.Name)
-	if err != nil || memo == nil || memo.ContentHash != hashBytes([]byte(original.Content)) || memo.SourceHash != original.SourceHash {
+	if err != nil || memo == nil || memo.ContentHash != hashBytes([]byte(original.Content)) ||
+		memo.SourceHash != original.SourceHash || memo.Revision != original.Revision+2 {
 		t.Fatalf("restored projection: %+v %v", memo, err)
 	}
 	var indexed string

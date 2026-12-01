@@ -78,6 +78,7 @@ type Memo struct {
 	Pinned      bool             `json:"pinned"`
 	SourceHash  string           `json:"source_hash"`
 	ContentHash string           `json:"content_hash"`
+	Revision    int64            `json:"revision,omitempty"`
 }
 
 type AttachmentReceipt struct {
@@ -100,6 +101,7 @@ type Note struct {
 	CreateTime         string              `json:"create_time"`
 	UpdateTime         string              `json:"update_time"`
 	SourceHash         string              `json:"source_hash"`
+	Revision           int64               `json:"revision,omitempty" jsonschema:"Monotonic note revision within a sync generation"`
 	URL                string              `json:"url"`
 }
 
@@ -268,6 +270,7 @@ func (m Memo) Note(settings Settings) Note {
 		CreateTime:  m.CreateTime,
 		UpdateTime:  m.UpdateTime,
 		SourceHash:  m.SourceHash,
+		Revision:    m.Revision,
 		URL:         noteURL,
 	}
 }

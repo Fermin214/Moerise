@@ -40,7 +40,18 @@ func (s *ReviewService) binding() (string, string) {
 }
 
 func (s *ReviewService) verify(ctx context.Context) error {
+	if source, ok := s.Source.(nativeSource); ok {
+		return source.store.requireReady(ctx)
+	}
 	return NewRecordService(s.Store, s.Source).verify(ctx)
+}
+
+func (s *ReviewService) readMemo(ctx context.Context, name string, local bool) (*Memo, error) {
+	_, native := s.Source.(nativeSource)
+	if local || native {
+		return s.Store.GetMemoLocal(ctx, name)
+	}
+	return s.Source.Get(ctx, name)
 }
 
 // Daily freezes the day's selection and disjoint slot allocations together.
@@ -206,15 +217,7 @@ func (s *ReviewService) selectMemosWith(ctx context.Context, at time.Time, locat
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var memo *Memo
-		if local {
-			memo, err = s.Store.GetMemoLocal(ctx, candidate.Name)
-		} else {
-			memo, err = s.Source.Get(ctx, candidate.Name)
-			if err == nil {
-				err = s.Store.Refresh(candidate.Name, memo)
-			}
-		}
+		memo, err := s.readMemo(ctx, candidate.Name, local)
 		if err != nil {
 			return nil, err
 		}
@@ -298,15 +301,7 @@ func (s *ReviewService) loadRangeWith(ctx context.Context, id string, first, cou
 	}
 	for i := range batch.Items {
 		item := &batch.Items[i]
-		var memo *Memo
-		if local {
-			memo, err = s.Store.GetMemoLocal(ctx, item.Name)
-		} else {
-			memo, err = s.Source.Get(ctx, item.Name)
-			if err == nil {
-				err = s.Store.Refresh(item.Name, memo)
-			}
-		}
+		memo, err := s.readMemo(ctx, item.Name, local)
 		if err != nil {
 			return ReviewBatch{}, err
 		}

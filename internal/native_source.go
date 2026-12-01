@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -143,7 +144,7 @@ func (s *Store) runTrashCleanup(ctx context.Context) error {
 	defer ticker.Stop()
 	for {
 		if err := s.cleanupTrash(ctx); err != nil && ctx.Err() == nil {
-			return err
+			slog.Warn("trash cleanup failed", "code", errorCode(err))
 		}
 		select {
 		case <-ctx.Done():

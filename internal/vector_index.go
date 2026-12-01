@@ -193,7 +193,7 @@ type pendingVector struct {
 
 func (s *VectorIndexService) pending(id string) ([]pendingVector, error) {
 	rows, err := s.Store.indexReader().Query(`SELECT c.name, n.source_hash, c.content_hash, c.content
-		FROM vector_chunks c JOIN vector_notes n ON n.generation_id = c.generation_id AND n.name = c.name
+		FROM vector_chunks c JOIN vector_notes n USING (generation_id, name)
 		WHERE c.generation_id = ? AND c.vector IS NULL ORDER BY c.name, c.ordinal LIMIT ?`,
 		id, s.Store.Settings.Embedding.BatchSize)
 	if err != nil {
@@ -292,12 +292,17 @@ func (s *VectorIndexService) publish(id string) (bool, error) {
 }
 
 // Step persists at most one model batch. A cancelled or failed batch leaves the old generation active.
-func (s *VectorIndexService) Step(ctx context.Context) (worked bool, err error) {
+func (s *VectorIndexService) Step(ctx context.Context) (bool, error) {
 	unlock, err := s.Store.lockBackground(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
+	defer s.Store.lockRuntime()()
+	return s.step(s.Store.runtimeReadContext(ctx))
+}
+
+func (s *VectorIndexService) step(ctx context.Context) (worked bool, err error) {
 	if !s.Store.Settings.Embedding.Enabled {
 		return false, nil
 	}
@@ -314,7 +319,7 @@ func (s *VectorIndexService) Step(ctx context.Context) (worked bool, err error) 
 		return false, err
 	}
 	defer func() {
-		if err != nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			_, saveErr := s.Store.index.Exec("UPDATE vector_generations SET last_error = ? WHERE id = ?", errorCode(err), id)
 			err = errors.Join(err, saveErr)
 		}
@@ -323,37 +328,17 @@ func (s *VectorIndexService) Step(ctx context.Context) (worked bool, err error) 
 	if err != nil {
 		return false, err
 	}
-	if _, err := s.Source.Identity(ctx); err != nil {
+	if current, err := s.verifyBatch(ctx, batch); err != nil || !current {
 		return false, err
 	}
 	if len(batch) == 0 {
 		return s.publish(id)
 	}
-	checked := map[string]bool{}
-	for _, item := range batch {
-		if checked[item.name] {
-			continue
-		}
-		checked[item.name] = true
-		fresh, err := s.Source.Get(ctx, item.name)
-		if err != nil {
-			return false, err
-		}
-		if fresh == nil || fresh.Creator != s.Store.Settings.Memos.User || fresh.SourceHash != item.sourceHash {
-			if fresh != nil && fresh.Creator != s.Store.Settings.Memos.User {
-				fresh = nil
-			}
-			return true, s.Store.Refresh(item.name, fresh)
-		}
-	}
-	if _, err := s.Source.Identity(ctx); err != nil {
-		return false, err
-	}
 	texts := make([]string, len(batch))
 	for i, item := range batch {
 		texts[i] = item.text
 	}
-	result, err := s.Provider.Embed(ctx, texts, EmbeddingDocument)
+	result, err := s.Store.embed(ctx, s.Provider, texts, EmbeddingDocument)
 	if err != nil {
 		return false, err
 	}
@@ -361,6 +346,28 @@ func (s *VectorIndexService) Step(ctx context.Context) (worked bool, err error) 
 		return false, err
 	}
 	return true, s.save(id, batch, result)
+}
+
+func (s *VectorIndexService) verifyBatch(ctx context.Context, batch []pendingVector) (bool, error) {
+	if _, err := s.Source.Identity(ctx); err != nil {
+		return false, err
+	}
+	if _, native := s.Source.(nativeSource); native {
+		return true, nil
+	}
+	checked := map[string]bool{}
+	for _, item := range batch {
+		if checked[item.name] {
+			continue
+		}
+		checked[item.name] = true
+		memo, err := s.Source.Get(ctx, item.name)
+		if err != nil || memo == nil || memo.Creator != s.Store.Settings.Memos.User || memo.SourceHash != item.sourceHash {
+			return false, err
+		}
+	}
+	_, err := s.Source.Identity(ctx)
+	return err == nil, err
 }
 
 func (s *VectorIndexService) incrementalStep(ctx context.Context) (handled bool, worked bool, err error) {
@@ -486,41 +493,21 @@ func (s *VectorIndexService) incrementalStep(ctx context.Context) (handled bool,
 	readTx.Rollback()
 
 	defer func() {
-		if err != nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			_, saveErr := s.Store.index.Exec("UPDATE vector_generations SET last_error = ? WHERE id = ?", errorCode(err), activeID)
 			err = errors.Join(err, saveErr)
 		}
 	}()
 
-	if _, err := s.Source.Identity(ctx); err != nil {
+	if current, err := s.verifyBatch(ctx, batch); err != nil || !current {
 		return true, false, err
 	}
 	if len(batch) > 0 {
-		checked := map[string]bool{}
-		for _, item := range batch {
-			if checked[item.name] {
-				continue
-			}
-			checked[item.name] = true
-			fresh, err := s.Source.Get(ctx, item.name)
-			if err != nil {
-				return true, false, err
-			}
-			if fresh == nil || fresh.Creator != user || fresh.SourceHash != item.sourceHash {
-				if fresh != nil && fresh.Creator != user {
-					fresh = nil
-				}
-				return true, true, s.Store.Refresh(item.name, fresh)
-			}
-		}
-		if _, err := s.Source.Identity(ctx); err != nil {
-			return true, false, err
-		}
 		texts := make([]string, len(batch))
 		for i, item := range batch {
 			texts[i] = item.text
 		}
-		result, err := s.Provider.Embed(ctx, texts, EmbeddingDocument)
+		result, err := s.Store.embed(ctx, s.Provider, texts, EmbeddingDocument)
 		if err != nil {
 			return true, false, err
 		}

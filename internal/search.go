@@ -117,36 +117,49 @@ func (s *SearchService) vectors(ctx context.Context) (*searchMatrix, error) {
 		}
 	}
 	defer s.mu.Unlock()
-	var matrix *searchMatrix
 	tx, err := s.Store.indexReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	var id string
-	var projRev int64
-	err = tx.QueryRowContext(ctx, `SELECT g.id, p.revision FROM vector_generations g JOIN projection_meta p USING (instance_id)
+	var published, projected int64
+	err = tx.QueryRowContext(ctx, `SELECT g.id, g.projection_revision, p.revision
+		FROM vector_generations g JOIN projection_meta p USING (instance_id)
 		WHERE g.instance_id = ? AND g.user_name = ? AND g.status = 'active'
-		AND g.space_hash = ? AND g.projection_revision = p.revision`,
+		AND g.space_hash = ?`,
 		s.Store.Settings.Memos.InstanceID, s.Store.Settings.Memos.User,
-		embeddingSpace(s.Store.Settings.Embedding)).Scan(&id, &projRev)
+		embeddingSpace(s.Store.Settings.Embedding)).Scan(&id, &published, &projected)
 	if err != nil {
 		s.matrix = nil
 		return nil, err
 	}
-	if s.matrix != nil && s.matrix.id == id && s.matrix.revision == projRev {
-		return s.matrix, nil
+	if s.matrix == nil || s.matrix.id != id || s.matrix.revision != published {
+		s.matrix, err = s.loadVectors(ctx, tx, id, published)
+		if err != nil {
+			return nil, err
+		}
 	}
-	s.matrix = nil
-	matrix = &searchMatrix{id: id, revision: projRev}
+	if published != projected {
+		entries, err := currentSearchVectors(ctx, tx, s.matrix)
+		if err != nil {
+			return nil, err
+		}
+		return &searchMatrix{id: id, revision: published, entries: entries}, nil
+	}
+	return s.matrix, nil
+}
+
+func (s *SearchService) loadVectors(ctx context.Context, tx *sql.Tx, id string, revision int64) (*searchMatrix, error) {
+	matrix := &searchMatrix{id: id, revision: revision}
 	rows, err := tx.QueryContext(ctx, `SELECT c.name, n.source_hash, c.ordinal,
 		c.byte_start, c.byte_end, c.line_start, c.line_end, c.content, c.vector, m.payload_json
 		FROM vector_chunks c JOIN vector_notes n USING (generation_id, name)
 		JOIN vector_generations g ON g.id = c.generation_id
-		JOIN memos m ON m.instance_id = g.instance_id AND m.user_name = g.user_name AND m.name = c.name
+		LEFT JOIN memos m ON m.instance_id = g.instance_id AND m.user_name = g.user_name AND m.name = c.name
+			AND m.source_hash = n.source_hash
 		WHERE c.generation_id = ? ORDER BY c.name, c.ordinal`, id)
 	if err != nil {
-		s.matrix = nil
 		return nil, err
 	}
 	defer rows.Close()
@@ -156,19 +169,19 @@ func (s *SearchService) vectors(ctx context.Context) (*searchMatrix, error) {
 		item := &entry.candidate
 		if err := rows.Scan(&item.name, &item.sourceHash, &item.chunk.Ordinal, &item.chunk.ByteStart,
 			&item.chunk.ByteEnd, &item.chunk.LineStart, &item.chunk.LineEnd, &item.chunk.Content, &data, &payload); err != nil {
-			s.matrix = nil
 			return nil, err
 		}
-		memo, err := decodeMemo(payload)
-		if err != nil {
-			s.matrix = nil
-			return nil, err
-		}
-		if memo.Creator != s.Store.Settings.Memos.User {
-			continue
+		if payload != nil {
+			memo, err := decodeMemo(payload)
+			if err != nil {
+				return nil, err
+			}
+			if memo.Creator != s.Store.Settings.Memos.User {
+				continue
+			}
+			entry.state, entry.tags, entry.createTime = memo.State, memo.Tags, memo.CreateTime
 		}
 		if len(data) != 4*s.Store.Settings.Embedding.Dimensions {
-			s.matrix = nil
 			return nil, failure("EMBEDDING_PROTOCOL", "Invalid stored search vector", 503, false)
 		}
 		entry.vector = make([]float32, len(data)/4)
@@ -177,19 +190,56 @@ func (s *SearchService) vectors(ctx context.Context) (*searchMatrix, error) {
 		}
 		entry.norm = vectorNorm(entry.vector)
 		if entry.norm == 0 {
-			s.matrix = nil
 			return nil, failure("EMBEDDING_PROTOCOL", "Invalid stored search vector", 503, false)
 		}
-		entry.state, entry.tags = memo.State, memo.Tags
-		entry.createTime = memo.CreateTime
 		matrix.entries = append(matrix.entries, entry)
 	}
 	if err := rows.Err(); err != nil {
-		s.matrix = nil
 		return nil, err
 	}
-	s.matrix = matrix
 	return matrix, nil
+}
+
+func currentSearchVectors(ctx context.Context, tx *sql.Tx, matrix *searchMatrix) ([]searchVector, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT n.name, m.state, m.create_time, json_extract(m.payload_json,'$.tags')
+		FROM vector_notes n JOIN vector_generations g ON g.id = n.generation_id
+		JOIN memos m ON m.instance_id = g.instance_id AND m.user_name = g.user_name AND m.name = n.name
+			AND m.source_hash = n.source_hash
+		WHERE n.generation_id = ?`, matrix.id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type metadata struct {
+		state, created string
+		tags           []string
+	}
+	current := map[string]metadata{}
+	for rows.Next() {
+		var name string
+		var tags []byte
+		var item metadata
+		if err := rows.Scan(&name, &item.state, &item.created, &tags); err != nil {
+			return nil, err
+		}
+		if tags != nil {
+			if err := json.Unmarshal(tags, &item.tags); err != nil {
+				return nil, err
+			}
+		}
+		current[name] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	entries := make([]searchVector, 0, len(matrix.entries))
+	for _, entry := range matrix.entries {
+		if item, ok := current[entry.candidate.name]; ok {
+			entry.state, entry.tags, entry.createTime = item.state, item.tags, item.created
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
 }
 
 func searchAccepts(request SearchRequest, state string, tags []string) bool {
@@ -244,9 +294,16 @@ func (s *SearchService) semanticQuery(ctx context.Context, query string) (*searc
 	if s.Provider == nil {
 		return unused("EMBEDDING_UNAVAILABLE")
 	}
-	result, err := s.Provider.Embed(ctx, []string{query}, EmbeddingQuery)
+	generation := s.Store.embedding
+	result, err := s.Store.embed(ctx, s.Provider, []string{query}, EmbeddingQuery)
 	if ctx.Err() != nil {
 		return nil, nil, SearchSemantic{}, ctx.Err()
+	}
+	if !s.Store.Settings.Embedding.Enabled {
+		return unused("EMBEDDING_DISABLED")
+	}
+	if generation != s.Store.embedding {
+		return unused("INDEX_NOT_READY")
 	}
 	if err != nil {
 		return unused(errorCode(err))

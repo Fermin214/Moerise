@@ -248,7 +248,7 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 			}
 			before := note
 			restoreRevisionNote(&note, snapshot, note.SourceHash != snapshot.AfterHash)
-			if err := s.writeNativeNote(ctx, tx, note); err != nil {
+			if err := s.writeNativeNote(ctx, tx, &note); err != nil {
 				return err
 			}
 			revision := noteRevisionWrite{Actor: machineAccess{ID: s.Settings.Memos.User, Name: s.Settings.Memos.User},

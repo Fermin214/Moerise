@@ -74,7 +74,7 @@ func (a *ClientAPI) modelsRoute(w http.ResponseWriter, r *http.Request) (any, in
 	if err := validateCheckFields(body, "embedding", nil, []string{"embedding_api_key"}); err != nil {
 		return nil, 0, err
 	}
-	config, provider, err := a.embeddingCheckSnapshot(r.Context(), body.SettingsUpdate)
+	config, provider, release, err := a.embeddingCheckSnapshot(r.Context(), body.SettingsUpdate)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -82,6 +82,7 @@ func (a *ClientAPI) modelsRoute(w http.ResponseWriter, r *http.Request) (any, in
 	if provider == nil {
 		_, err = CheckEmbedding(r.Context(), config)
 	} else {
+		defer release()
 		_, err = checkEmbedding(r.Context(), config, provider)
 	}
 	if err != nil {
@@ -90,19 +91,19 @@ func (a *ClientAPI) modelsRoute(w http.ResponseWriter, r *http.Request) (any, in
 	return ClientModelCheck{body.Version, "ok", time.Since(started).Milliseconds()}, http.StatusOK, nil
 }
 
-func (a *ClientAPI) embeddingCheckSnapshot(ctx context.Context, update SettingsUpdate) (EmbeddingConfig, EmbeddingProvider, error) {
+func (a *ClientAPI) embeddingCheckSnapshot(ctx context.Context, update SettingsUpdate) (EmbeddingConfig, EmbeddingProvider, func(), error) {
 	if err := a.lockTimedRequest(ctx); err != nil {
-		return EmbeddingConfig{}, nil, err
+		return EmbeddingConfig{}, nil, nil, err
 	}
 	defer a.app.runtimeMu.RUnlock()
 	store := a.app.Store
 	if update.Version != store.productVersion {
-		return EmbeddingConfig{}, nil, failure("SETTINGS_CONFLICT", "Settings have changed; reload before checking the model", 409, false)
+		return EmbeddingConfig{}, nil, nil, failure("SETTINGS_CONFLICT", "Settings have changed; reload before checking the model", 409, false)
 	}
 	if len(update.Settings) == 0 && len(update.Secrets) == 0 {
 		provider := a.app.Search.Provider
 		if provider == nil {
-			return EmbeddingConfig{}, nil, failure("EMBEDDING_DISABLED", "Embedding is disabled", 503, false)
+			return EmbeddingConfig{}, nil, nil, failure("EMBEDDING_DISABLED", "Embedding is disabled", 503, false)
 		}
 		config := store.Settings.Embedding
 		if _, production := provider.(*embeddingClient); production {
@@ -112,16 +113,16 @@ func (a *ClientAPI) embeddingCheckSnapshot(ctx context.Context, update SettingsU
 			if config.QueryInstruction != nil {
 				config.QueryInstruction = new(*config.QueryInstruction)
 			}
-			provider = nil
+			return config, nil, nil, nil
 		}
-		return config, provider, nil
+		return config, provider, store.embedding.retain(), nil
 	}
 	settings, err := store.prepareSettings(update)
 	if err != nil {
-		return EmbeddingConfig{}, nil, err
+		return EmbeddingConfig{}, nil, nil, err
 	}
 	if !settings.Embedding.Enabled {
-		return EmbeddingConfig{}, nil, failure("EMBEDDING_DISABLED", "Embedding is disabled", 503, false)
+		return EmbeddingConfig{}, nil, nil, failure("EMBEDDING_DISABLED", "Embedding is disabled", 503, false)
 	}
-	return settings.Embedding, nil, nil
+	return settings.Embedding, nil, nil, nil
 }

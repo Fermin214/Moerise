@@ -43,61 +43,62 @@ class NoteTagScanner private constructor(private val content: String, lightweigh
     private val protected = if ('#' !in content) BooleanArray(content.length) else protectedTagOffsets(content, lightweight, tree)
 
     private fun validStart(offset: Int) = offset in content.indices && content[offset] == '#' && !protected[offset] &&
-        (offset == 0 || tagBoundary(content[offset - 1], before = true))
+        (offset == 0 || tagBoundary(content.codePointBefore(offset)))
 
-    private fun wordChar(offset: Int) = offset in content.indices && !protected[offset] &&
-        content[offset] != '#' && !tagBoundary(content[offset], before = false)
+    private fun wordChar(point: Int) = point == '/'.code || tagCharacter.matches(String(Character.toChars(point)))
 
     fun prefixAt(cursor: Int): NoteTagSpan? {
         if (cursor !in 1..content.length) return null
-        var start = cursor - 1
-        while (wordChar(start)) start--
-        if (!validStart(start)) return null
+        var start = cursor
+        while (start > 0) {
+            val point = content.codePointBefore(start)
+            if (!wordChar(point)) break
+            start -= Character.charCount(point)
+        }
+        val marker = start - 1
+        if (!validStart(marker)) return null
         var end = cursor
-        while (wordChar(end)) end++
-        if (content.getOrNull(end) == '#') return null
-        return NoteTagSpan(start, end, content.substring(start + 1, cursor))
+        while (end < content.length) {
+            val point = content.codePointAt(end)
+            if (!wordChar(point)) break
+            end += Character.charCount(point)
+        }
+        if (!terminatingAt(end) || (start until end).any { protected[it] }) return null
+        if (end > start && !tagName.matches(content.substring(start, end).removeSuffix("/"))) return null
+        return NoteTagSpan(marker, end, content.substring(start, cursor))
     }
 
     fun spans(tags: List<String>? = null): List<NoteTagSpan> {
-        val candidates = tags?.filter { tag -> tag.isNotEmpty() && !tag.startsWith('#') && tag.none(Char::isWhitespace) }
-            ?.distinct()?.sortedByDescending(String::length)
+        val candidates = tags?.toHashSet()
         if (candidates?.isEmpty() == true) return emptyList()
         val spans = mutableListOf<NoteTagSpan>()
-        var offset = 0
-        while (offset < content.length) {
-            if (!validStart(offset)) {
-                offset++
-                continue
-            }
-            val start = offset + 1
-            var end = start
-            if (candidates == null) {
-                while (wordChar(end)) end++
-            } else {
-                val exact = candidates.firstOrNull { tag ->
-                    val stop = start + tag.length
-                    content.startsWith(tag, start) && terminatingAt(stop) && (start until stop).none { protected[it] }
+        var marker = content.indexOf('#')
+        while (marker >= 0) {
+            if (validStart(marker)) {
+                val match = tagName.matchAt(content, marker + 1)
+                if (match != null) {
+                    val end = match.range.last + 1
+                    val tag = match.value
+                    if (terminatingAt(end) && (candidates == null || tag in candidates) &&
+                        (marker + 1 until end).none { protected[it] }) {
+                        spans += NoteTagSpan(marker, end, tag)
+                    }
                 }
-                if (exact != null) end += exact.length
             }
-            if (end > start && terminatingAt(end)) {
-                spans += NoteTagSpan(offset, end, content.substring(start, end))
-            }
-            offset = maxOf(end, start)
+            marker = content.indexOf('#', marker + 1)
         }
         return spans
     }
 
-    private fun terminatingAt(end: Int) = end == content.length || tagBoundary(content[end], before = false)
+    private fun terminatingAt(end: Int) = end == content.length || tagBoundary(content.codePointAt(end))
 }
 
 fun noteTagSpans(content: String, tags: List<String>? = null): List<NoteTagSpan> =
     if ('#' !in content || tags?.isEmpty() == true) emptyList() else NoteTagScanner(content, lightweight = false).spans(tags)
 
 fun tagMarkerAt(content: String, start: Int, end: Int = start): String {
-    val before = if (start == 0 || tagBoundary(content[start - 1], before = true)) "" else " "
-    val after = if (end == content.length || tagBoundary(content[end], before = false)) "" else " "
+    val before = if (start == 0 || tagBoundary(content.codePointBefore(start))) "" else " "
+    val after = if (end == content.length || tagBoundary(content.codePointAt(end))) "" else " "
     return "$before#$after"
 }
 
@@ -250,10 +251,14 @@ private val protectedTagNodes = setOf(
     MarkdownTokenTypes.ATX_HEADER,
 )
 private val bareTagURLs = Regex("""(?:(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://|www\.)[^\s<>]+""")
-private const val tagPunctuation = ".,!?;:()[]{}<>\"'，。！？；：、（）【】《》「」『』“”‘’…*~`|"
+private const val tagCharacterClass = """[\p{L}\p{N}\p{M}\p{So}_+&\u200D-]"""
+private val tagCharacter = Regex(tagCharacterClass)
+private val tagName = Regex("$tagCharacterClass+(?:/$tagCharacterClass+)*")
+private val tagSeparator = Regex("""[\p{Z}\p{P}\u0009-\u000D\u0085]""")
 
-private fun tagBoundary(char: Char, before: Boolean): Boolean =
-    char.isWhitespace() || char in tagPunctuation || (before && char == '-')
+private fun tagBoundary(point: Int): Boolean =
+    point != '#'.code && point != '/'.code && point != '\\'.code && point != '_'.code &&
+        tagSeparator.matches(String(Character.toChars(point)))
 
 private data class TagDisplayLine(val text: String, val ending: String, val tagOnly: Boolean)
 

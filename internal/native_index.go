@@ -101,13 +101,13 @@ func (s *Store) recoverNativeProjection(ctx context.Context) error {
 }
 
 func (s *Store) matchProjectionHashes(ctx context.Context, instance, author string) (bool, error) {
-	source, err := s.state.QueryContext(ctx, `SELECT name,source_hash FROM notes
+	source, err := s.state.QueryContext(ctx, `SELECT name,source_hash,revision FROM notes
 		WHERE instance_id=? AND user_name=? AND state<>'DELETED' ORDER BY name`, instance, author)
 	if err != nil {
 		return false, err
 	}
 	defer source.Close()
-	projection, err := s.indexReader().QueryContext(ctx, `SELECT name,source_hash FROM memos
+	projection, err := s.indexReader().QueryContext(ctx, `SELECT name,source_hash,revision FROM memos
 		WHERE instance_id=? AND user_name=? ORDER BY name`, instance, author)
 	if err != nil {
 		return false, err
@@ -118,10 +118,12 @@ func (s *Store) matchProjectionHashes(ctx context.Context, instance, author stri
 			return false, projection.Err()
 		}
 		var noteKey, noteHash, indexKey, indexHash string
-		if err := errors.Join(source.Scan(&noteKey, &noteHash), projection.Scan(&indexKey, &indexHash)); err != nil {
+		var noteRevision, indexRevision int64
+		if err := errors.Join(source.Scan(&noteKey, &noteHash, &noteRevision),
+			projection.Scan(&indexKey, &indexHash, &indexRevision)); err != nil {
 			return false, err
 		}
-		if noteKey != indexKey || noteHash != indexHash {
+		if noteKey != indexKey || noteHash != indexHash || noteRevision != indexRevision {
 			return false, nil
 		}
 	}

@@ -78,6 +78,7 @@ func writeError(writer http.ResponseWriter, err error, requestID string) {
 func (a *API) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	a.runtimeMu.RLock()
 	defer a.runtimeMu.RUnlock()
+	request = request.WithContext(a.Store.runtimeReadContext(request.Context()))
 	id := newID()
 	writer.Header().Set("X-Request-ID", id)
 	writer.Header().Set("Cache-Control", "no-store")
@@ -132,6 +133,7 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 		}
 		request = request.WithContext(context.WithValue(request.Context(), machineAccessKey{}, access))
 		if path == "/mcp" {
+			defer releaseRuntimeRead(request.Context())()
 			a.MCP.ServeHTTP(privateMCPResponse{writer}, request)
 			return nil, 0, nil
 		}

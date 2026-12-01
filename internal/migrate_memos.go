@@ -127,7 +127,7 @@ func (s *Store) copyMemos(ctx context.Context, client *migrationMemosClient) (Me
 						attachmentNames[file.Name] = true
 						note.Files = append(note.Files, file)
 					}
-					if err := s.writeNativeNote(ctx, tx, note); err != nil {
+					if err := s.writeNativeNote(ctx, tx, &note); err != nil {
 						return err
 					}
 				}

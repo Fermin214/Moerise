@@ -482,7 +482,7 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 		strings.TrimPrefix(other.Name, "memos/") + ")\n\n[外站](https://other.example" + photo + ")\n\n[缺失](" + unknown + ")\n\n" + code
 	first.Relations = []map[string]any{{"type": "REFERENCE", "relatedMemo": map[string]any{"name": other.Name}}}
 	refreshNativeHash(first)
-	if err := source.Store.writeNativeMutation(ctx, *first, "", "", "", nil); err != nil {
+	if err := source.Store.writeNativeMutation(ctx, first, "", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := os.CreateTemp(t.TempDir(), "*.zip")
@@ -530,6 +530,7 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 	}
 	t.Cleanup(destination.Close)
 	collision := *first
+	collision.Revision = 0
 	collision.Content = "不同来源同 ID"
 	collision.Files = []storedAttachment{}
 	for _, file := range first.Files {
@@ -542,14 +543,15 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 		collision.Files = append(collision.Files, copy)
 	}
 	refreshNativeHash(&collision)
-	if err := destination.Store.writeNativeMutation(ctx, collision, "", "", "", nil); err != nil {
+	if err := destination.Store.writeNativeMutation(ctx, &collision, "", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	second, err := source.Store.readNativeNote(ctx, other.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := destination.Store.writeNativeMutation(ctx, *second, "", "", "", nil); err != nil {
+	second.Revision = 0
+	if err := destination.Store.writeNativeMutation(ctx, second, "", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if summary, err := destination.Store.commitImport(ctx, pkg, false); err != nil || summary.Created != 2 {
@@ -581,7 +583,7 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 	second.Content += "\n\n更新的关联笔记"
 	for _, revised := range []*storedNote{first, second} {
 		refreshNativeHash(revised)
-		if err := source.Store.writeNativeMutation(ctx, *revised, "", "", "", nil); err != nil {
+		if err := source.Store.writeNativeMutation(ctx, revised, "", "", "", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
