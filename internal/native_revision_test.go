@@ -2,7 +2,6 @@ package moerise
 
 import (
 	"archive/zip"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,11 +9,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -75,29 +72,8 @@ func TestNativeV050RevisionUpgradeAndDirectoryRollback(t *testing.T) {
 	api.App.Close()
 
 	backup := filepath.Join(t.TempDir(), "pre-upgrade")
-	legacy := os.Getenv("MOERISE_V050_BINARY")
-	config := filepath.Join(t.TempDir(), "config.json")
-	runLegacy := func(action string, args ...string) {
-		t.Helper()
-		command := append([]string{action, "--config", config}, args...)
-		if output, err := exec.CommandContext(t.Context(), legacy, command...).CombinedOutput(); err != nil {
-			t.Fatalf("v0.5.0 %s: %v\n%s", action, err, output)
-		}
-	}
-	if legacy == "" {
-		if _, err := Backup(settings, backup); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		if version, err := exec.CommandContext(t.Context(), legacy, "version").Output(); err != nil || strings.TrimSpace(string(version)) != "0.5.0" {
-			t.Fatalf("invalid baseline executable: %q %v", version, err)
-		}
-		deployment := map[string]any{"state_dir": settings.StateDir, "index_dir": settings.IndexDir,
-			"cursor_secret": settings.CursorSecret, "web": settings.Web}
-		if err := os.WriteFile(config, canonicalJSON(deployment), 0600); err != nil {
-			t.Fatal(err)
-		}
-		runLegacy("backup", "--output", backup)
+	if _, err := Backup(settings, backup); err != nil {
+		t.Fatal(err)
 	}
 
 	upgraded, err := OpenApp(settings)
@@ -178,23 +154,6 @@ func TestNativeV050RevisionUpgradeAndDirectoryRollback(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(settings.IndexDir, "index.sqlite3")); !os.IsNotExist(err) {
 		t.Fatalf("newer index was retained: %v", err)
 	}
-	if legacy != "" {
-		runLegacy("rebuild-index")
-		index, err := openIndexReadPool(filepath.Join(settings.IndexDir, "index.sqlite3"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer index.Close()
-		var data []byte
-		if err := index.QueryRow(`SELECT payload_json FROM memos WHERE name=?`, original.Name).Scan(&data); err != nil {
-			t.Fatal(err)
-		}
-		memo, err := decodeMemo(data)
-		if err != nil || memo.Revision != 0 || memo.SourceHash != original.SourceHash || memo.Content != original.Content {
-			t.Fatalf("v0.5.0 rebuilt projection: %+v %v", memo, err)
-		}
-	}
-
 	db, err := openDB(filepath.Join(settings.StateDir, "state.sqlite3"), true)
 	if err != nil {
 		t.Fatal(err)
@@ -337,23 +296,6 @@ func TestNativeImportDuplicateComparisonAndSyncReset(t *testing.T) {
 	}
 }
 
-type delayedReviewSource struct {
-	Source
-	snapshot *Memo
-	started  chan struct{}
-	resume   <-chan struct{}
-}
-
-func (s delayedReviewSource) Get(ctx context.Context, _ string) (*Memo, error) {
-	close(s.started)
-	select {
-	case <-s.resume:
-		return s.snapshot, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
 func TestNativeReviewReadCannotPublishAnOlderNote(t *testing.T) {
 	api, _, _ := nativeMCPFixture(t)
 	ctx := t.Context()
@@ -361,48 +303,54 @@ func TestNativeReviewReadCannotPublishAnOlderNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := api.Reviews.Daily(ctx, time.Now().AddDate(0, 0, 5))
-	if err != nil || len(batch.Items) != 1 {
-		t.Fatalf("review fixture: %+v %v", batch, err)
-	}
 	snapshot, err := api.Source.Get(ctx, note.Name)
-	if err != nil {
+	if err != nil || snapshot == nil {
 		t.Fatal(err)
 	}
-	resume, started, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(resume) })
-	reviews := NewReviewService(api.Store, delayedReviewSource{api.Source, snapshot, started, resume})
-	var readErr error
-	go func() {
-		defer close(stopped)
-		_, readErr = reviews.Get(ctx, batch.ID)
-	}()
-	t.Cleanup(func() { unblock(); <-stopped })
-	select {
-	case <-started:
-	case <-stopped:
-		t.Fatalf("review finished before the source was read: %v", readErr)
-	case <-time.After(5 * time.Second):
-		t.Fatal("review did not read the source")
-	}
-	updatedBody := "人工编辑后回顾正文"
-	edited, err := api.Notes.Update(ctx, note.Name, "review-edit", UpdateNote{Content: &updatedBody, SourceHash: note.SourceHash})
-	if err != nil {
+	if _, err := api.Store.index.Exec(`CREATE TRIGGER reject_review_insert BEFORE INSERT ON memos
+		WHEN NEW.revision <= (SELECT revision FROM memos WHERE instance_id=NEW.instance_id AND user_name=NEW.user_name AND name=NEW.name)
+		BEGIN SELECT RAISE(ABORT,'review attempted to upsert memos'); END;
+		CREATE TRIGGER reject_review_update BEFORE UPDATE ON memos WHEN NEW.revision <= OLD.revision
+		BEGIN SELECT RAISE(ABORT,'review attempted to update memos'); END;
+		CREATE TRIGGER reject_review_delete BEFORE DELETE ON memos
+		BEGIN SELECT RAISE(ABORT,'review attempted to delete memos'); END`); err != nil {
 		t.Fatal(err)
 	}
 	seq, err := api.Store.MaxChangeSeq()
 	if err != nil {
 		t.Fatal(err)
 	}
-	unblock()
-	<-stopped
-	current, err := api.Reviews.Get(ctx, batch.ID)
-	if readErr != nil || err != nil || len(current.Items) != 1 || current.Items[0].Note == nil ||
-		current.Items[0].Note.Content != edited.Content || current.Items[0].Note.Revision != edited.Revision {
-		t.Fatalf("review overwrote the current projection: %+v, %v, %v", current, err, readErr)
+	batch, err := api.Reviews.Daily(ctx, time.Now().AddDate(0, 0, 5))
+	if err != nil || len(batch.Items) != 1 {
+		t.Fatalf("daily review with write guard: %+v %v", batch, err)
 	}
-	if after, err := api.Store.MaxChangeSeq(); err != nil || after != seq {
-		t.Fatalf("review read wrote a sync change: %d -> %d %v", seq, after, err)
+	var readErr error
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_, readErr = api.Reviews.Get(ctx, batch.ID)
+	}()
+	t.Cleanup(func() { <-stopped })
+	updatedBody := "人工编辑后回顾正文"
+	edited, err := api.Notes.Update(ctx, note.Name, "review-edit", UpdateNote{Content: &updatedBody, SourceHash: note.SourceHash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-stopped
+	if readErr != nil && errorCode(readErr) != "INDEX_NOT_READY" {
+		t.Fatalf("concurrent review read: %v", readErr)
+	}
+	current, err := api.Reviews.Get(ctx, batch.ID)
+	if err != nil || len(current.Items) != 1 || current.Items[0].Note == nil ||
+		current.Items[0].Note.Content != edited.Content || current.Items[0].Note.Revision != edited.Revision {
+		t.Fatalf("review did not read the current projection: %+v %v", current, err)
+	}
+	if after, err := api.Store.MaxChangeSeq(); err != nil || after != seq+1 {
+		t.Fatalf("only the edit should write a sync change: %d -> %d %v", seq, after, err)
+	}
+	if _, err := api.Store.index.Exec(`DROP TRIGGER reject_review_insert;
+		DROP TRIGGER reject_review_update; DROP TRIGGER reject_review_delete`); err != nil {
+		t.Fatal(err)
 	}
 	if err := api.Store.Refresh(snapshot.Name, snapshot); err != nil {
 		t.Fatal(err)

@@ -123,6 +123,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/v040/moerise_0.4.0_linux_amd64.tar.gz" -C "$RUNNER_TEMP/v040"
           export MOERISE_V040_BINARY="$RUNNER_TEMP/v040/moerise_0.4.0_linux_amd64/moerise"
           test -x "$MOERISE_V040_BINARY"
+          mkdir -p "$RUNNER_TEMP/v050"
+          gh release download v0.5.0 --pattern moerise_0.5.0_linux_amd64.tar.gz --dir "$RUNNER_TEMP/v050"
+          tar -xzf "$RUNNER_TEMP/v050/moerise_0.5.0_linux_amd64.tar.gz" -C "$RUNNER_TEMP/v050"
+          export MOERISE_V050_BINARY="$RUNNER_TEMP/v050/moerise_0.5.0_linux_amd64/moerise"
+          test -x "$MOERISE_V050_BINARY"
           go test -tags=integration ./tests -v -count=1
   go:
     needs: [scope, go-suites]

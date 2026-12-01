@@ -102,6 +102,7 @@ type rollbackNoteResult struct {
 	ID         int64  `json:"id"`
 	Name       string `json:"name,omitempty"`
 	SourceHash string `json:"source_hash,omitempty"`
+	Revision   int64  `json:"revision,omitempty"`
 }
 
 type rollbackNotesResult struct {
@@ -279,7 +280,14 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 	for _, state := range changed {
 		updates = append(updates, state.note)
 	}
-	return result, s.publishNativeNotes(ctx, updates)
+	if err := s.publishNativeNotes(ctx, updates); err != nil {
+		return result, err
+	}
+	for index := range result.RolledBack {
+		item := &result.RolledBack[index]
+		item.Revision = changed[item.Name].note.Revision
+	}
+	return result, nil
 }
 
 func (a *ClientAPI) noteRevisionsRoute(w http.ResponseWriter, r *http.Request) (any, int, error) {

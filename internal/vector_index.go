@@ -352,8 +352,22 @@ func (s *VectorIndexService) verifyBatch(ctx context.Context, batch []pendingVec
 	if _, err := s.Source.Identity(ctx); err != nil {
 		return false, err
 	}
+	instance, user := s.Store.Settings.Memos.InstanceID, s.Store.Settings.Memos.User
 	if _, native := s.Source.(nativeSource); native {
-		return true, nil
+		if len(batch) == 0 {
+			return true, nil
+		}
+		expected := make(map[string]string, len(batch))
+		for _, item := range batch {
+			expected[item.name] = item.sourceHash
+		}
+		var current bool
+		err := s.Store.state.QueryRowContext(ctx, `SELECT NOT EXISTS(
+			SELECT 1 FROM json_each(?) AS expected WHERE NOT EXISTS(
+				SELECT 1 FROM notes WHERE instance_id=? AND user_name=? AND name=expected.key
+					AND state<>'DELETED' AND source_hash=expected.value))`,
+			string(canonicalJSON(expected)), instance, user).Scan(&current)
+		return current, err
 	}
 	checked := map[string]bool{}
 	for _, item := range batch {
@@ -362,7 +376,7 @@ func (s *VectorIndexService) verifyBatch(ctx context.Context, batch []pendingVec
 		}
 		checked[item.name] = true
 		memo, err := s.Source.Get(ctx, item.name)
-		if err != nil || memo == nil || memo.Creator != s.Store.Settings.Memos.User || memo.SourceHash != item.sourceHash {
+		if err != nil || memo == nil || memo.Creator != user || memo.SourceHash != item.sourceHash {
 			return false, err
 		}
 	}

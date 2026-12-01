@@ -2,6 +2,7 @@ package moerise
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -60,6 +61,70 @@ func nativeEmbeddingApp(t *testing.T) (*API, string, *runtimeTestEmbedding) {
 }
 
 const runtimeSearchRequest = `{"mode":"semantic","query":"needle"}`
+
+func TestNativeVectorBatchRechecksAuthoritativeNoteBeforeSending(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		incremental bool
+		deleted     bool
+	}{
+		{"building edit", false, false},
+		{"building delete", false, true},
+		{"incremental edit", true, false},
+		{"incremental delete", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			api, _, _ := nativeEmbeddingApp(t)
+			ctx := t.Context()
+			provider := &indexEmbedding{dimensions: api.Store.Settings.Embedding.Dimensions}
+			api.Vector.Provider = provider
+			if _, _, err := api.Records.Create(ctx, "stable-note", CreateNote{Content: "stable body"}); err != nil {
+				t.Fatal(err)
+			}
+			if test.incremental {
+				finishIndex(t, api.Vector)
+			}
+			original, _, err := api.Records.Create(ctx, "pending-note", CreateNote{Content: "stale private body"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			note, err := api.Store.readNativeNote(ctx, original.Name)
+			if err != nil || note == nil {
+				t.Fatalf("pending note: %+v %v", note, err)
+			}
+			if test.deleted {
+				softDeleteNative(note)
+			} else {
+				note.Content = "replacement body"
+			}
+			refreshNativeHash(note)
+			if err := transactionContext(ctx, api.Store.state, func(tx *sql.Tx) error {
+				return api.Store.writeNativeNote(ctx, tx, note)
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			provider.texts = nil
+			if worked, err := api.Vector.Step(ctx); err != nil || worked || len(provider.texts) != 0 {
+				t.Fatalf("stale batch before projection publication: worked=%t sent=%v err=%v", worked, provider.texts, err)
+			}
+			if err := api.Store.publishNativeNotes(ctx, []storedNote{*note}); err != nil {
+				t.Fatal(err)
+			}
+			finishIndex(t, api.Vector)
+			var sentReplacement bool
+			for _, text := range provider.texts {
+				if text == original.Content {
+					t.Fatal("original private body was sent to the provider")
+				}
+				sentReplacement = sentReplacement || text == note.Content
+			}
+			if sentReplacement == test.deleted {
+				t.Fatalf("unexpected document batch after publication: %v", provider.texts)
+			}
+		})
+	}
+}
 
 func TestEmbeddingDisableWhileDocumentOrQueryIsInFlight(t *testing.T) {
 	for _, endpoint := range []string{"worker", "client", "external", "mcp"} {

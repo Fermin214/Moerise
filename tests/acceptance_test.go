@@ -233,6 +233,14 @@ func (h *harness) allNotes(state string) []map[string]any {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	h := newNativeHarness(t, "")
+	h.start()
+	h.ready()
+	return h
+}
+
+func newNativeHarness(t *testing.T, binary string) *harness {
+	t.Helper()
 	root := t.TempDir()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -247,7 +255,10 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{t: t, root: root, base: base, password: randomToken(), reader: randomToken(), operator: randomToken(),
 		config: filepath.Join(root, "config.json"), log: logFile,
 		client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}}
-	h.binary = buildHarnessBinary(t, filepath.Join(root, "moerise"))
+	if binary == "" {
+		binary = buildHarnessBinary(t, filepath.Join(root, "moerise"))
+	}
+	h.binary = binary
 	h.settings = moerise.DefaultSettings()
 	h.settings.InstanceID = "acceptance-instance"
 	h.settings.Memos.InstanceID, h.settings.Memos.User = h.settings.InstanceID, "users/acceptance-author"
@@ -270,8 +281,6 @@ func newHarness(t *testing.T) *harness {
 			t.Logf("service diagnostics:\n%s", data)
 		}
 	})
-	h.start()
-	h.ready()
 	return h
 }
 
