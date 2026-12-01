@@ -1044,13 +1044,13 @@ test('filtered hybrid results follow local edits and restart pagination after a 
   const { page, state, url } = await fixture(t);
   await page.goto(`${url}/?${new URLSearchParams({ query: '任意联想', mode: 'hybrid', tag: '灵感' })}`);
   await login(page);
-  await page.locator('#notes[aria-busy="false"] [data-name="memos/n46"]').waitFor();
+  await page.locator('#notes[aria-busy="false"] article[data-name="memos/n46"]').waitFor();
   await menu(page, 'n46', '编辑');
   const editor = page.getByRole('dialog', { name: '编辑笔记' });
   await editor.getByRole('textbox').fill('保留正文 #想法');
   await editor.getByRole('button', { name: '保存', exact: true }).click();
-  await page.locator('[data-name="memos/n46"]').waitFor({ state: 'detached' });
-  await page.locator('[data-name="memos/n44"]').waitFor();
+  await page.locator('#notes article[data-name="memos/n46"]').waitFor({ state: 'detached' });
+  await page.locator('#notes article[data-name="memos/n44"]').waitFor();
 
   const delayed = Promise.withResolvers(), captured = Promise.withResolvers();
   const isPagination = request => request.url().endsWith('/search') && !!request.postDataJSON().page_token;

@@ -498,13 +498,15 @@ test('focus and live note changes keep the daily snapshot without automatic refr
   const { page, state, url } = await fixture(t); await login(page, url); await ready(page);
   const count = state.requests.filter(req => req.path === '/map').length;
   const saved = await view(page);
+  await marker(page, 0).click();
+  const content = card(page).locator('.note-content');
+  await content.getByText('原文末尾', { exact: true }).waitFor();
   state.notes[0].content = '实时修改后的原文'; state.notes[0].source_hash = 'live-change';
   await page.evaluate(() => {
     window.dispatchEvent(new Event('focus'));
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await marker(page, 0).click(); await card(page).waitFor();
-  assert.equal(await card(page).locator('.note-content').innerText(), '实时修改后的原文');
+  await content.getByText('实时修改后的原文', { exact: true }).waitFor();
   await page.waitForTimeout(3200);
   assert.equal(state.requests.filter(req => req.path === '/map').length, count);
   assert.equal((await view(page)).scale, saved.scale);
