@@ -15,7 +15,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
-/** 在计时区间外检查主页实际写入的首屏缓存。 */
 class PrepareBenchmarkActivity : Activity() {
     private var preparation: Job? = null
 
@@ -40,9 +39,9 @@ class PrepareBenchmarkActivity : Activity() {
                     withContext(Dispatchers.IO) {
                         val database = androidDatabase(applicationContext)
                         try {
-                            val cached = checkNotNull(NoteRepository(database).snapshot(key))
-                            check(cached.notes.size == 20 && cached.nextPageToken.isNotBlank())
-                            val long = cached.notes.single { it.content.startsWith("Long Markdown") }
+                            val (notes, hasMore) = NoteRepository(database).localNotesPage(key, "NORMAL", limit = 20, offset = 0)
+                            check(notes.size == 20 && hasMore)
+                            val long = notes.single { it.content.startsWith("Long Markdown") }
                             check(long.content.encodeToByteArray().size == 65536 && long.attachments.size == 10)
                         } finally {
                             database.close()

@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -889,8 +890,10 @@ class AndroidUiRegressionTest {
                 host.get().setContent {
                     MoeriseTheme {
                         Button(onClick = { open.value = true }) { Text("Open merge") }
-                        if (open.value)
-                            ConflictDialog(editor.state.value, editor, strings, { _, _ -> error("Unexpected fork") }, { open.value = false })
+                        if (open.value) {
+                            val editorState = editor.state.collectAsState().value
+                            ConflictDialog(editorState, editor, strings, { _, _ -> error("Unexpected fork") }, { open.value = false })
+                        }
                     }
                 }
             }

@@ -254,7 +254,7 @@ scripts/android/benchmark.sh run
 
 脚本构建 APK 后通过 `benchmark-device.py` 执行带安装日志的 `adb install -r -t` 和 instrumentation，清空性能包的数据，通过独立 Core 准备后端固定数据集 100 篇笔记。
 启动首屏实际缓存 20 篇，其中包含一篇 64 KiB 长文及其 10 个附件元数据；
-登录和首屏缓存准备在计时区间外完成，之后测量冷启动与后台返回。
+登录和 Room 副本首屏校验在计时区间外完成，之后测量冷启动与后台返回。
 100 条本机快照的长列表场景通过额外分页加载检查。
 Profile 采集使用 API 33 及以上设备，
 将设备生成的规则写入 `androidApp/src/main/baselineProfiles/` 下的
