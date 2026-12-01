@@ -535,7 +535,10 @@ test('first login paint resolves appearance without waiting for app.js and keeps
     const policy = response.headers()['content-security-policy'];
     assert.match(policy, /(?:^|;\s*)script-src 'self'(?:;|$)/);
     assert.match(policy, /(?:^|;\s*)style-src 'self'(?:;|$)/);
-    await page.waitForFunction(() => getComputedStyle(document.getElementById('auth')).backgroundColor === 'rgb(22, 22, 20)');
+    await page.waitForFunction(() => {
+      const auth = document.getElementById('auth');
+      return auth !== null && getComputedStyle(auth).backgroundColor === 'rgb(22, 22, 20)';
+    });
     assert.deepEqual(await page.evaluate(() => [
       document.documentElement.dataset.theme, document.documentElement.dataset.themePreference,
       document.querySelector('meta[name="color-scheme"]').content, getComputedStyle(document.documentElement).colorScheme,
