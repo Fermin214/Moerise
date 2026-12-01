@@ -115,6 +115,8 @@ class SettingsController(
         return (draft ?: SettingsUiState()).copy(snapshot = snapshot, values = SettingsForm.values(snapshot) + retained,
             secrets = draft?.secrets ?: SettingsForm.secretNames.associateWith { SecretEdit() },
             times = draft?.times?.takeIf { original != null && it != SettingsForm.times(original) } ?: SettingsForm.times(snapshot),
+            models = state.value.models?.takeIf { versionMatches(it, SettingsForm.version(snapshot, positive = false)) },
+            checkErrors = draft?.checkErrors.orEmpty() - "models",
             loading = false, ready = ready, error = null, conflict = false)
     }
 
@@ -133,7 +135,8 @@ class SettingsController(
         cancelWork()
         visible = true
         if (draft == null) resetRevisions()
-        mutable.value = draft?.copy(ready = false, error = null, atomicValues = emptyMap())
+        mutable.value = draft?.copy(ready = false, error = null, atomicValues = emptyMap(),
+            models = null, checkErrors = draft.checkErrors - "models")
             ?: sessionSnapshot?.let { presentSnapshot(it) } ?: SettingsUiState(loading = true)
         val active = client
         val key = owner
@@ -175,6 +178,7 @@ class SettingsController(
         cancelWork()
         mutable.update { it.copy(loading = false, ready = false, busy = false,
             secrets = it.secrets.mapValues { SecretEdit() }, checking = emptySet(), resending = emptySet(),
+            models = it.models?.takeIf { result -> indexStatus(result) in setOf("ready", "disabled") },
             checks = emptyMap(), checkErrors = emptyMap(), status = null, atomicValues = emptyMap()) }
     }
 
@@ -348,7 +352,8 @@ class SettingsController(
         val stamp = generation
         fun activeSubmission() = if (editing) owns(stamp, active, key) else ownsSession(active, key)
         cancelModels()
-        mutable.update { it.copy(busy = editing || it.busy, error = null, status = null, checks = emptyMap(), checkErrors = emptyMap()) }
+        mutable.update { it.copy(busy = editing || it.busy, error = null, status = null, checks = emptyMap(),
+            checkErrors = it.checkErrors.filterKeys { target -> target == "models" }) }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 submitLock.withLock {
@@ -388,6 +393,7 @@ class SettingsController(
                             secrets = live.secrets.mapValues { (name, edit) ->
                                 if (editing && name in secrets && secretRevisions[name] == secretsAtSubmit[name]) SecretEdit() else edit
                             },
+                            models = null, checkErrors = live.checkErrors - "models",
                             conflict = false, error = null, status = if (editing && revision == editRevision) "SETTINGS_SAVED" else null)
                     }
                     onChanged(snapshot, saved, secrets.keys)
@@ -492,7 +498,8 @@ class SettingsController(
             try {
                 active.api(HttpMethod.Post, "/map/rebuild", "{}")
                 if (owns(stamp, active, key)) {
-                    mutable.update { it.copy(status = "SETTINGS_MAP_REBUILT") }
+                    mutable.update { it.copy(status = "SETTINGS_MAP_REBUILT", models = null, checkErrors = it.checkErrors - "models") }
+                    if (settingsTab == 1 && state.value.ready && submissions.isEmpty() && operation == null) poll(stamp, active, key)
                     onFeedback("SETTINGS_MAP_REBUILT")
                 }
             } catch (error: Exception) {
@@ -506,10 +513,17 @@ class SettingsController(
 
     private fun poll(stamp: Long, active: CoreClient, key: String) {
         polling?.cancel()
+        polling = null
         if (settingsTab !in 1..2) return
+        val tab = settingsTab
+        if (tab == 1) {
+            val snapshot = state.value.snapshot ?: return
+            if ((SettingsForm.original(snapshot, "embedding.enabled") as? JsonPrimitive)?.booleanOrNull != true) return
+            state.value.models?.let { if (!retryIndexStatus(it)) return }
+        }
         polling = scope.launch(start = CoroutineStart.LAZY) {
             while (owns(stamp, active, key) && !state.value.conflict) {
-                if (settingsTab == 2) {
+                if (tab == 2) {
                     try {
                         val version = state.value.snapshot?.let { SettingsForm.version(it, positive = false) } ?: return@launch
                         val response = read(active.api(HttpMethod.Get, "/settings"))
@@ -532,20 +546,22 @@ class SettingsController(
                         if (!owns(stamp, active, key)) return@launch
                         mutable.update { it.copy(checkErrors = it.checkErrors + ("history" to errorCode(error))) }
                     }
-                } else if (settingsTab == 1) {
+                } else {
                     val target = "models"
                     try {
                         val version = state.value.snapshot?.let { SettingsForm.version(it, positive = false) } ?: return@launch
                         val models = read(active.api(HttpMethod.Get, "/models"))
+                        ensureActive()
                         if (!owns(stamp, active, key)) return@launch
                         if (!versionMatches(models, version)) { conflict(); return@launch }
                         require(SettingsForm.modelGroups.all { models[it] is JsonObject }) { "MODEL_STATUS_PROTOCOL" }
                         mutable.update { it.copy(models = models, checkErrors = it.checkErrors - target) }
+                        if (!retryIndexStatus(models)) return@launch
                     } catch (error: Exception) {
-                        if (error is CancellationException) throw error
+                        ensureActive()
                         if (!owns(stamp, active, key)) return@launch
                         if (error is CoreException && error.detail.code == "SETTINGS_CONFLICT") { conflict(); return@launch }
-                        mutable.update { it.copy(checkErrors = it.checkErrors + (target to errorCode(error))) }
+                        mutable.update { it.copy(models = null, checkErrors = it.checkErrors + (target to errorCode(error))) }
                     }
                 }
                 delay(5000)
@@ -553,6 +569,10 @@ class SettingsController(
         }
         polling?.start()
     }
+
+    private fun indexStatus(models: JsonObject?): String? = (models?.get("index_status") as? JsonPrimitive)?.contentOrNull
+
+    private fun retryIndexStatus(models: JsonObject?): Boolean = indexStatus(models) in setOf("waiting", "building", "unavailable")
 
     private fun conflict() {
         cancelModels()

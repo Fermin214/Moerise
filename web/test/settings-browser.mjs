@@ -35,7 +35,8 @@ function settings() {
 async function fixture(t, { language = 'zh-CN', mobile = false, returning = true } = {}) {
   const state = { value: settings(), sessions: new Map(), sessionRequests: [], sessionReadUnavailable: false,
     gets: 0, patches: [], checks: [], telemetry: false, batches: [],
-    index: 'disabled', mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
+    index: 'disabled', modelReads: 0, modelError: null, holdModels: null,
+    mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
     hold: null, holdCheck: null, holdNotes: null, notesFail: null, nextSettingsRead: null, csrf: false,
     notes: [], notesReads: [], mapData: null, modelVersion: null, holdLogout: null };
   const core = http.createServer(async (req, res) => {
@@ -78,8 +79,11 @@ async function fixture(t, { language = 'zh-CN', mobile = false, returning = true
       state.batches.push(JSON.parse(raw)); res.writeHead(204); res.end(); return;
     }
     if (path === '/api/app/v1/models') {
+      state.modelReads++;
+      await state.holdModels;
+      if (state.modelError) { error(state.modelError, 503); return; }
       json({ version: state.modelVersion ?? state.value.version, embedding: state.value.settings.embedding, index_status: state.index,
-        vector_index: { building: state.index === 'building' ? { chunks: 12, completed_chunks: 4 } : null } }); return;
+        vector_index: { building: ['building', 'unavailable'].includes(state.index) ? { chunks: 12, completed_chunks: 4 } : null } }); return;
     }
     if (path === '/api/app/v1/map') {
       state.mapReads++;
@@ -470,6 +474,96 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
   assert.deepEqual(state.patches.slice(-2).map(({ version, settings }) => [version, settings.stargazing.enabled]), [[4, false], [5, true]]);
 });
 
+test('disabled embeddings skip model reads even after switching tabs and waiting', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.clock.install();
+  await login(page, url); await tab(page, 'search');
+  await page.locator('#settings-embedding-status').getByText('已关闭').waitFor();
+  await tab(page, 'general'); await tab(page, 'search');
+  await page.clock.fastForward(10_001);
+  assert.equal(state.modelReads, 0);
+  assert.equal(await page.locator('#settings-index-status').isVisible(), false);
+  assert.equal(await page.locator('#settings-panel-search progress').isVisible(), false);
+});
+
+test('index status stays silent until needed and stops reading after recovery', async t => {
+  const { page, state, url } = await fixture(t);
+  state.value.settings.embedding.enabled = true;
+  state.index = 'ready';
+  const gate = Promise.withResolvers();
+  state.holdModels = gate.promise;
+  t.after(() => gate.resolve());
+  await page.clock.install();
+  await login(page, url); await tab(page, 'search');
+  const status = page.locator('#settings-index-status');
+  const progress = page.locator('#settings-panel-search progress');
+  assert.equal(await status.isVisible(), false);
+  assert.equal(await progress.isVisible(), false);
+  const initial = page.waitForResponse('**/api/app/v1/models');
+  gate.resolve();
+  await (await initial).finished();
+  await page.clock.fastForward(10_001);
+  await tab(page, 'general'); await tab(page, 'search');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  assert.equal(state.modelReads, 1);
+  assert.equal(await status.isVisible(), false);
+  assert.equal(await progress.isVisible(), false);
+
+  state.index = 'waiting';
+  await page.locator('#settings-rebuild-map').click();
+  await status.filter({ hasText: '等待同步或构建' }).waitFor();
+  assert.equal(await progress.isVisible(), false);
+
+  state.index = 'building';
+  await page.clock.fastForward(5000);
+  await status.filter({ hasText: '构建中，4/12 个片段' }).waitFor();
+  assert.equal(await progress.isVisible(), true);
+  assert.equal(await progress.getAttribute('value'), '4');
+
+  state.index = 'unavailable';
+  await page.clock.fastForward(5000);
+  await status.filter({ hasText: '构建失败' }).waitFor();
+  assert.equal(await progress.isVisible(), true);
+
+  state.modelError = 'SOURCE_UNAVAILABLE';
+  const failed = page.waitForResponse(response => response.url().endsWith('/models') && response.status() === 503);
+  await page.clock.fastForward(5000);
+  await (await failed).finished();
+  await progress.waitFor({ state: 'hidden' });
+  assert.equal(await status.isVisible(), true);
+  assert.doesNotMatch(await status.textContent(), /构建失败/);
+
+  state.modelError = null;
+  state.index = 'ready';
+  await page.clock.fastForward(5000);
+  await status.waitFor({ state: 'hidden' });
+  assert.equal(await status.textContent(), '');
+  assert.equal(await progress.isVisible(), false);
+  await page.clock.fastForward(10_001);
+  assert.equal(state.modelReads, 6);
+
+  state.index = 'building';
+  await page.locator('#settings-rebuild-map').click();
+  await status.filter({ hasText: '构建中' }).waitFor();
+  const inFlight = Promise.withResolvers();
+  state.holdModels = inFlight.promise;
+  t.after(() => inFlight.resolve());
+  const polling = page.waitForRequest('**/api/app/v1/models');
+  const cancelled = page.waitForEvent('requestfailed', request => request.url().endsWith('/models'));
+  await page.clock.fastForward(5000);
+  await polling;
+  await edit(page, '向量模型');
+  state.checkFail = 'SETTINGS_CONFLICT';
+  await dialog(page).getByRole('button', { name: '检查 Embedding 连接' }).click();
+  await dialog(page).getByText('设置已在其他页面更新。重新加载后再编辑。', { exact: true }).waitFor();
+  await cancelled;
+  inFlight.resolve();
+  assert.equal(await status.isVisible(), false);
+  assert.equal(await progress.isVisible(), false);
+  await page.clock.fastForward(5000);
+  assert.equal(state.modelReads, 8);
+});
+
 test('embedding tests a frozen candidate, preserves an edited draft and disables with a cleared key', async t => {
   const { page, state, url, errors } = await fixture(t, { mobile: true });
   await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
@@ -495,7 +589,9 @@ test('embedding tests a frozen candidate, preserves an edited draft and disables
   assert.equal(await dialog(page).locator('details').getAttribute('open'), '');
   assert.equal(state.patches.length, 0);
   state.checkFail = null;
+  state.index = 'waiting';
   await save(page); await dialog(page).waitFor({ state: 'hidden' });
+  await page.locator('#settings-index-status').filter({ hasText: '等待同步或构建' }).waitFor();
   const { path, ...candidate } = state.checks.at(-1);
   assert.match(path, /embedding\/check$/);
   assert.deepEqual(state.patches[0], candidate);
@@ -507,6 +603,7 @@ test('embedding tests a frozen candidate, preserves an edited draft and disables
   await secretButton(page, 'Embedding API Key').click();
   const total = state.checks.length;
   await save(page); await dialog(page).waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#settings-index-status').isVisible(), false);
   assert.equal(state.checks.length, total);
   assert.deepEqual(state.patches.at(-1), { version: 2, settings: { embedding: { enabled: false } },
     secrets: { embedding_api_key: { action: 'clear' } } });
@@ -580,7 +677,10 @@ test('settings use private credential fields and report connection checks where 
 test('Embedding connection results belong to the saved settings version', async t => {
   const { page, state, url } = await fixture(t);
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  state.index = 'waiting';
+  await login(page, url); await tab(page, 'search');
+  await page.locator('#settings-index-status').filter({ hasText: '等待同步或构建' }).waitFor();
+  await edit(page, '向量模型');
   const editor = dialog(page);
   const target = '/models/embedding/check';
   const check = editor.getByRole('button', { name: '检查 Embedding 连接' });

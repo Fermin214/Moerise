@@ -29,7 +29,6 @@
 .main:is([data-page="home"],[data-page="archived"]) #notes > * + article.card::before { content:""; position:absolute; inset:0 16px auto; height:1px; background:var(--line); }
 #composer { position:relative; background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:14px 18px 10px; box-shadow:none; }
 #composer:focus-within { border-color:var(--accent); }
-body:has(.note-edit-dialog[open]) #composer { visibility:hidden; }
 .note-edit-dialog { margin:auto; width:min(48rem,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; border:0; border-radius:var(--radius); padding:clamp(16px,3vw,32px); color:var(--ink); background:var(--paper); box-shadow:var(--shadow-float); font:var(--t3)/var(--body-lh) var(--font-body); }
 .note-edit-dialog::backdrop { background:var(--scrim); }
 .note-edit-dialog h2 { margin:0 0 16px; font-size:var(--t2); font-weight:var(--weight-heading); }
