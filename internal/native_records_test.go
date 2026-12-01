@@ -77,6 +77,18 @@ func TestNativeAttachmentOnlyCreateAndEditReplayAfterRestart(t *testing.T) {
 	if err != nil || !bytes.Equal(file.Content, files[0].Content) {
 		t.Fatalf("replacement data: %+v %v", file, err)
 	}
+	conflict := UpdateNote{Content: new("must not overwrite"), SourceHash: note.SourceHash}
+	if _, err := app.Notes.Update(ctx, note.Name, "stale-edit", conflict); errorCode(err) != "SOURCE_CHANGED" {
+		t.Fatalf("new edit accepted a stale source hash: %v", err)
+	}
+	conflict.SourceHash = updated.SourceHash
+	if _, err := app.Notes.Update(ctx, note.Name, "lost-edit", conflict); errorCode(err) != "IDEMPOTENCY_CONFLICT" {
+		t.Fatalf("completed edit key accepted a different request: %v", err)
+	}
+	stored, err := app.Notes.Get(ctx, note.Name)
+	if err != nil || stored.Content != updated.Content || stored.Revision != updated.Revision {
+		t.Fatalf("rejected edits changed the saved note: %+v %v", stored, err)
+	}
 	if err := app.Notes.Delete(ctx, note.Name, note.SourceHash); errorCode(err) != "SOURCE_CHANGED" {
 		t.Fatalf("stale delete succeeded: %v", err)
 	}

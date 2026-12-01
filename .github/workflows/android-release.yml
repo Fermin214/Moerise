@@ -59,17 +59,17 @@ jobs:
         with:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-      - name: Read 0.4.0 upgrade baseline
+      - name: Read official 0.5.0 upgrade baseline
         id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.4.0 --pattern moerise-android-v0.4.0.apk --dir "$RUNNER_TEMP/upgrade"
-          baseline_apk="$RUNNER_TEMP/upgrade/moerise-android-v0.4.0.apk"
+          gh release download v0.5.0 --pattern moerise-android-v0.5.0.apk --dir "$RUNNER_TEMP/upgrade"
+          baseline_apk="$RUNNER_TEMP/upgrade/moerise-android-v0.5.0.apk"
           version_code=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$baseline_apk" |
             sed -n "s/^package: .* versionCode='\([0-9][0-9]*\)'.*/\1/p")
           [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
-          printf 'version_code=%s\n' "$version_code" >> "$GITHUB_OUTPUT"
+          printf 'apk=%s\nversion_code=%s\n' "$baseline_apk" "$version_code" >> "$GITHUB_OUTPUT"
       - name: Prepare release signing identity
         if: inputs.sign
         env:
@@ -97,10 +97,20 @@ jobs:
           run_code=$((GITHUB_RUN_NUMBER + 100))
           version_code=$((run_code > BASELINE_VERSION_CODE ? run_code : BASELINE_VERSION_CODE + 1))
           MOERISE_ANDROID_VERSION_CODE="$version_code" scripts/android/release.sh --sign
-      - name: Verify official signing certificate
+      - name: Verify official APK upgrade compatibility
         if: inputs.sign
+        shell: bash
+        env:
+          APK: ${{ steps.build.outputs.apk }}
+          BASELINE_APK: ${{ steps.baseline.outputs.apk }}
+          BASELINE_VERSION_CODE: ${{ steps.baseline.outputs.version_code }}
         run: |
-          python3 scripts/android/verify-apk.py "${{ steps.build.outputs.apk }}" --release --package io.github.fermin214.moerise --same-signer-as "$RUNNER_TEMP/upgrade/moerise-android-v0.4.0.apk"
+          apk_info=$(python3 scripts/android/verify-apk.py "$APK" --release \
+            --package io.github.fermin214.moerise --same-signer-as "$BASELINE_APK" | tail -n 1)
+          if ! jq -e --argjson baseline "$BASELINE_VERSION_CODE" '.version_code > $baseline' <<< "$apk_info"; then
+            echo "APK versionCode must be greater than $BASELINE_VERSION_CODE" >&2
+            exit 1
+          fi
       - name: Remove signing file
         if: always()
         run: rm -f "$RUNNER_TEMP/moerise-release.jks"

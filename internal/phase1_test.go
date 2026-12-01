@@ -53,11 +53,6 @@ func TestPhase1SyncNotesConvergenceAndResetTriggers(t *testing.T) {
 
 	replica := map[string]string{}
 	apply := func(res SyncNotesResponse) {
-		if res.Mode == "reset" || (res.Mode == "full" && len(replica) == 0) {
-			if res.Mode == "reset" {
-				clear(replica)
-			}
-		}
 		for _, item := range res.Items {
 			replica[item.Name] = item.Content
 		}
@@ -119,14 +114,18 @@ func TestPhase1SyncNotesConvergenceAndResetTriggers(t *testing.T) {
 	}
 	_ = fetch(cursor, 2)
 	apply(d1)
-	refreshIndexMemo(t, store, rawMemo("d-3", "mid-delta create"))
-	expected["memos/d-3"] = "mid-delta create"
+	input := CreateNote{Content: "mid-delta create"}
+	created, status, err := api.app.Records.Create(t.Context(), "d-3", input)
+	if err != nil || status != 201 {
+		t.Fatalf("create during delta: status=%d err=%v", status, err)
+	}
+	expected[created.Name] = input.Content
 	d2 := fetch(d1.NextCursor, 2)
 	apply(d2)
 	d3 := fetch(d2.NextCursor, 2)
 	apply(d3)
 	if !reflect.DeepEqual(replica, expected) {
-		t.Fatalf("replica diverged from authoritative index: got=%d want=%d", len(replica), len(expected))
+		t.Fatalf("replica diverged from saved notes: got=%d want=%d", len(replica), len(expected))
 	}
 
 	if _, err := store.index.Exec(`UPDATE projection_meta SET min_change_seq = ?`, store.MaxChangeSeqNoErr()+1); err != nil {
@@ -150,9 +149,23 @@ func TestPhase1SyncNotesConvergenceAndResetTriggers(t *testing.T) {
 		t.Fatal(err)
 	}
 	api = NewClientAPI(openTestApp(t, settings))
-	afterRebuild := fetch(d3.NextCursor, 50)
+	const resetPageSize = 50
+	afterRebuild := fetch(d3.NextCursor, resetPageSize)
 	if afterRebuild.Mode != "reset" || afterRebuild.SyncGeneration == d3.SyncGeneration {
 		t.Fatalf("expected reset after rebuild-index: %+v", afterRebuild)
+	}
+	clear(replica)
+	apply(afterRebuild)
+	page := afterRebuild
+	for remaining := (len(expected) - 1) / resetPageSize; page.HasMore && remaining > 0; remaining-- {
+		page = fetch(page.NextCursor, resetPageSize)
+		if page.Mode != "reset" || page.SyncGeneration != afterRebuild.SyncGeneration {
+			t.Fatalf("expected reset continuation in the rebuilt generation: %+v", page)
+		}
+		apply(page)
+	}
+	if page.HasMore || !reflect.DeepEqual(replica, expected) {
+		t.Fatalf("rebuilt replica diverged from saved notes: got=%d want=%d more=%t", len(replica), len(expected), page.HasMore)
 	}
 }
 
