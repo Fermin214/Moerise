@@ -112,5 +112,5 @@ Moerise 支持两种飞书接入方式：
 }
 ```
 
-- 无需公网回调域名，只需 Core 能访问飞书 HTTPS 接口；支持 HMAC-SHA256 签名校验。
+- 无需公网回调域名，只需 Core 能访问飞书 HTTPS 接口；配置 `webhook_secret` 后，Core 会为出站请求附上 HMAC-SHA256 签名。
 - 如需随 Webhook 推送图片，开启 `channel.webhook_images` 并填写具备 `im:resource` 权限的 `webhook_app_id` 与 `webhook_app_secret`（对应环境变量 `MOERISE_FEISHU_WEBHOOK_IMAGES`、`MOERISE_FEISHU_WEBHOOK_APP_ID`、`MOERISE_FEISHU_WEBHOOK_APP_SECRET`）。

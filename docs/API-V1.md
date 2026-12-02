@@ -53,11 +53,13 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/calendar` | 获取指定月份每天的笔记数量分布。 |
 | `GET`, `HEAD` | `/api/app/v1/notes/{memo_id}/attachments/{attachment_id}/content` | 受保护的媒体附件内容流，支持分段 Range 请求。 |
 
+导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是相对路径，单条目最多 64 MiB，默认总上限 512 MiB。导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
+
 ### 3. 检索、漫步与观星
 
 | 方法 | 路径 | 功能说明 |
 | --- | --- | --- |
-| `POST` | `/api/app/v1/search` | 基于本地索引执行检索；`keyword` 走 FTS5 分词与标签交集，`semantic` 与 `hybrid` 使用向量索引融合召回并按相关度分页。 |
+| `POST` | `/api/app/v1/search` | 查询 Core 本地索引：`keyword` 使用 FTS5 与标签条件，`semantic` 按向量相似度排序，`hybrid` 融合关键词、标签与语义排名，结果支持分页。 |
 | `POST` | `/api/app/v1/walks/start` | 启动一次随机漫步，可指定起始笔记或由系统随机挑选起点。 |
 | `POST` | `/api/app/v1/walks/next` | 提交走过的路径，基于语义关联抽取未访问过的下一篇漫步笔记。 |
 | `GET` | `/api/app/v1/map` | 读取观星快照，包含完整点集 `points`（含 `excerpt` 摘要与 `create_time`）、语义主题 `topics` 和笔记关联 `links`；主题可包含语义子主题 `districts`。 |
@@ -101,19 +103,14 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/ext/v1/sync/notes` | `notes:read` | 按 `cursor` 和 `limit` 读取全量或增量笔记与删除标记。 |
 | `GET` | `/api/ext/v1/search/index` | `notes:read` | 查看向量构建与发布代次。 |
 | `GET` | `/api/ext/v1/me` | `notes:read` | 查看实例绑定、凭据名称与 Scope。 |
-| `GET` | `/api/ext/v1/jobs/{job_id}` | `sync:read` | 只读查询历史同步任务；Core 不再创建或领取 Memos 扫描任务。 |
+| `GET` | `/api/ext/v1/jobs/{job_id}` | `sync:read` | 查询已保存的同步任务元数据。 |
 | `POST` | `/api/ext/v1/discovery/walk` | `notes:read` | 提交起点及路径，执行只读语义漫步。 |
 
 `sync:read` 只返回状态、计数和任务元数据。REST 列表、检索与相关候选默认只返回 `NORMAL`。使用 `include_archived=true` 纳入归档；单查归档时同时传 `state=ARCHIVED`。显式使用 `state=ALL` 也需要开启该开关。POST 检索在 JSON 中传 `include_archived`。
 
----
-
-
-导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是相对路径，单条目最多 64 MiB，默认总上限 512 MiB。导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
-
 ## 三、Model Context Protocol (`/mcp`)
 
-Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使各类 AI 工具能够安全检索知识库。
+`/mcp` 为 MCP 客户端提供笔记检索、主题探索及按权限授权的写入工具。
 
 - **传输方式**：`/mcp` 使用无会话 Streamable HTTP 并返回 JSON。通过反向代理访问时可保留公网 `Host`。调用方需携带 Bearer 令牌，已认证的跨站浏览器请求返回 `403`。`tools/list` 仅列出该令牌授权的工具，直接调用未授权工具返回 JSON-RPC 错误。
 - **暴露的 MCP 工具**：
@@ -153,7 +150,6 @@ Moerise 实现了 Anthropic 提出的 Model Context Protocol (MCP) 标准，使�
 - 笔记的 `revision` 从 1 开始，随内容、附件或状态等持久化变更递增。详情、同步条目与写入回执都返回对应笔记版本。`source_hash` 单独用于条件写入。
 - 创建或编辑结果不明时，保留相同 `Idempotency-Key` 和完整请求体重试。命中幂等账本时返回笔记现存状态与 `revision`，版本保持不变；同键不同内容返回冲突。删除要求来源摘要匹配。
 - 客户端处理同步时，同一 `sync_generation` 内只应应用 `revision` 大于或等于本地版本的实体，旧实体缺少 `revision` 时按 0 处理。备份恢复、成功导入新笔记或重建索引后，应用 `reset` 快照替换已确认笔记，另行保留未发草稿和待发任务。如果拉取期间收到本端写入回执，丢弃在途批次并从原游标重拉。
-- 聊天创建需 `request_id`；生成需 `request_id`、`version`、`kind`，以及适用的 `content` 和 `language`。同一请求 ID 的重试复用原 turn；保存回复需携带助手消息的 `version`。
 - 模型连接检查需提交设置 `version`；设置修改后先重新读取版本。
 - `GET /api/app/v1/admin/notifications` 可按 `kind`（`review` 或 `reply`）和 `status` 组合筛选。筛选后优先返回失败记录，同一状态按创建时间倒序，最多 100 条。状态为 `pending`、`running`、`sent`、`failed`；失败记录通过 `POST /api/app/v1/admin/notifications/{id}/retry` 和空对象请求体重试，见[通知调度](NOTIFICATIONS.md)。
 - REST 错误响应为 `{"error":{"code":"...","message":"...","retryable":false,"request_id":"..."}}`。MCP 工具的业务错误带 `isError: true`，协议错误使用 JSON-RPC `error`。外部读接口在来源不可用时不返回缓存正文；当日回顾未生成时返回 `REVIEW_NOT_FOUND`。

@@ -189,6 +189,49 @@ func searchQualitySummarize(rows []searchQualitySearchResult) searchQualitySumma
 	return result
 }
 
+var searchQualityDiscoverySeeds = []string{
+	"docs/OPERATIONS.md#四、备份、恢复和索引重建",
+	"docs/DAILY-REVIEW.md#二、候选选取与去重规则",
+}
+
+func loadSearchQualityCorpus(t *testing.T) (searchQualityDataset, []searchQualityNote, [32]byte) {
+	t.Helper()
+	data, err := os.ReadFile("testdata/search-quality.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dataset searchQualityDataset
+	if err := json.Unmarshal(data, &dataset); err != nil || dataset.Version != 1 || len(dataset.Questions) != 20 {
+		t.Fatal("expected twenty prelabelled questions")
+	}
+	notes := searchQualityCorpus(t, dataset)
+	refs := map[string]bool{}
+	for _, note := range notes {
+		if refs[note.Ref] {
+			t.Fatal("duplicate corpus reference: " + note.Ref)
+		}
+		refs[note.Ref] = true
+	}
+	for _, question := range dataset.Questions {
+		for _, ref := range question.Expected {
+			if !refs[ref] {
+				t.Fatal("missing expected source: " + ref)
+			}
+		}
+	}
+	for _, seed := range searchQualityDiscoverySeeds {
+		if !refs[seed] {
+			t.Fatal("missing discovery seed: " + seed)
+		}
+	}
+	t.Logf("repository corpus: %d public engineering notes, twenty labelled questions", len(notes))
+	return dataset, notes, sha256.Sum256(data)
+}
+
+func TestSearchQualityCorpus(t *testing.T) {
+	loadSearchQualityCorpus(t)
+}
+
 // Real provider calls are opt-in; ordinary CI keeps using isolated protocol fixtures.
 func TestSearchQualityLiveAcceptance(t *testing.T) {
 	configPath, output := os.Getenv("MOERISE_SEARCH_QUALITY_CONFIG"), os.Getenv("MOERISE_SEARCH_QUALITY_OUTPUT")
@@ -202,30 +245,8 @@ func TestSearchQualityLiveAcceptance(t *testing.T) {
 	if err != nil || !config.Embedding.Enabled {
 		t.Fatal("live evaluation requires a valid, enabled embedding configuration")
 	}
-	data, err := os.ReadFile("testdata/search-quality.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var dataset searchQualityDataset
-	if err := json.Unmarshal(data, &dataset); err != nil || dataset.Version != 1 || len(dataset.Questions) != 20 {
-		t.Fatal("expected twenty prelabelled questions")
-	}
-	notes := searchQualityCorpus(t, dataset)
+	dataset, notes, datasetHash := loadSearchQualityCorpus(t)
 	refs, names := map[string]string{}, map[string]string{}
-	for _, note := range notes {
-		if refs[note.Ref] != "" {
-			t.Fatal("duplicate corpus reference: " + note.Ref)
-		}
-		refs[note.Ref], names[note.Name] = note.Name, note.Ref
-	}
-	for _, question := range dataset.Questions {
-		for _, ref := range question.Expected {
-			if refs[ref] == "" {
-				t.Fatal("missing expected source: " + ref)
-			}
-		}
-	}
-	t.Logf("repository corpus: %d public engineering notes, twenty labelled questions", len(notes))
 	target, err := url.Parse(*config.Embedding.BaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +319,7 @@ func TestSearchQualityLiveAcceptance(t *testing.T) {
 	}
 	saveConfig()
 	report := map[string]any{
-		"dataset_version": dataset.Version, "dataset_sha256": fmt.Sprintf("%x", sha256.Sum256(data)),
+		"dataset_version": dataset.Version, "dataset_sha256": fmt.Sprintf("%x", datasetHash),
 		"model": config.Embedding.Model, "dimensions": config.Embedding.Dimensions,
 		"batch_size": config.Embedding.BatchSize, "max_concurrency": config.Embedding.MaxConcurrency,
 		"notes": notes, "questions": dataset.Questions, "go_version": runtime.Version(), "goarch": runtime.GOARCH,
@@ -363,7 +384,7 @@ func TestSearchQualityLiveAcceptance(t *testing.T) {
 	report["after_search_resources"] = searchQualityProcess(t, h.process.Process.Pid)
 	beforeDiscovery := snapshotUsage()
 	discovery := []map[string]any{}
-	for _, seed := range []string{"docs/OPERATIONS.md#3. 索引重建 (Reindex)", "docs/DAILY-REVIEW.md#二、候选选取与去重规则"} {
+	for _, seed := range searchQualityDiscoverySeeds {
 		raw := h.call(h.base, "/api/ext/v1/notes/"+strings.TrimPrefix(refs[seed], "memos/")+"/related?limit=5", "GET", h.reader, nil, 200)
 		related := []string{}
 		for _, item := range raw["results"].([]any) {

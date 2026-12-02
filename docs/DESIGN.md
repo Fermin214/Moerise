@@ -1,33 +1,29 @@
 # Moerise Web 集成与系统设计
 
-本文档阐述 Moerise Web 客户端的系统集成设计、前后端通信契约以及核心交互模块的技术实现方案。
-
----
-
 ## 一、集成方案与系统拓扑
 
-Moerise 由 **内嵌 Web 的 Moerise Core** 与独立布局服务组成：
+Core 在同一 origin 提供 Web 页面与客户端 API；启用观星时，Core 将已有笔记向量交给独立布局服务。
 
 ```mermaid
 flowchart LR
-    Browser["用户浏览器"] -->|"同源 HTTPS / Cookie"| Core["Moerise Core (内嵌网页与 API)"]
-    Core --> State["本地 SQLite 与附件"]
-    Core --> State[("state.sqlite3 (业务状态)")]
-    Core --> Index[("index.sqlite3 (可重建索引)")]
-    Core -->|"后台向量布局"| Layout["私有 Python 布局服务 (8766)"]
+    Browser["浏览器"] -->|"同源 HTTPS / 会话 Cookie"| Core["Moerise Core（内嵌网页与 API）"]
+    Core --> State[("state.sqlite3（业务状态）")]
+    Core --> Attachments["附件目录"]
+    Core --> Index[("index.sqlite3（可重建索引）")]
+    Core -.-> Layout["私有 Python 布局服务（可选，端口 8766）"]
 ```
 
 ### 关键设计决定
 
 1. **统一单域名与同源接口**：
    - 浏览器仅访问 Moerise Web 暴露的对外服务地址（如 `https://notes.example.com`），无需跨域。
-   - Core 内嵌静态资源与 HTML，直接处理 `/api/app/v1/*`，附件与 SSE 无需经过额外代理。
+   - Core 内嵌静态资源与 HTML，直接处理 `/api/app/v1/*` 并提供附件内容流。
 2. **多层鉴权凭据隔离**：
    - 浏览器持有 Moerise 颁发的不透明会话 Cookie（`HttpOnly`、`SameSite=Lax`、`Secure`）。
    - Core 保存本地密码摘要，浏览器访问只使用会话 Cookie。
    - 外部自动化与 AI 工具通过独立 Bearer 令牌访问只读 `/api/ext/v1` 或分级 `/mcp`。
 3. **原生模块与职责边界**：
-   - Web 前端使用原生 JavaScript、HTML 和 CSS，没有第三方运行时依赖。浏览器负责输入、呈现、导航与视口；静态分发、身份、写前作者核验、业务规则和持久状态由 Core 管理。
+   - Web 使用原生 JavaScript、HTML 和 CSS，CodeMirror 随静态资源同源打包。浏览器负责输入、呈现、导航与视口，Core 负责静态分发、身份与写入校验、业务规则和持久状态。
 
 ---
 
@@ -66,7 +62,7 @@ flowchart LR
 - **双语自适应与热切换**：
   - 采用中文词条作为 Message Key，通过 `i18n.js` 进行客户端映射。
   - 按浏览器语言顺序匹配，登录页和设置支持手动切换或恢复跟随浏览器，偏好仅保存在本机。
-  - 原地更新界面文案，保留表单、草稿、地图视口与对话状态。
+  - 原地更新界面文案，保留表单、草稿与地图视口。
 - 设置按模块使用顶部横向页签，高级参数直接展示，切换页签保留输入并统一保存。
 - 回顾与漫步使用卡片动画，遵守 `prefers-reduced-motion`；漫步预览和关联结果均来自 Core 接口。
 
@@ -99,7 +95,7 @@ flowchart LR
 - `dom.js`、`notes.js`、`modal.js` 和 `menus.js` 提供共享 DOM、卡片、原生模态与菜单。菜单对 Popover、Invoker、Anchor 和 focusgroup 分别检测；显式 ARIA 语义与键盘回退保持一致。
 - `router.js` 管理 URL 和 history entry，进入页面聚焦正文，筛选保留输入焦点，详情返回恢复来源链接。同一页面的片段记录共用页面 key 并保持节点，继承地图视口、笔记来源和列表位置；跳回地址相同但 key 不同的页面记录时恢复其独立状态。未提交的设置遇到跨页历史返回时，先恢复来源 entry，再确认是否返回。
 - 历史位置优先读取 `Navigation.currentEntry.index`，History API 回退只使用同一索引链。旧浏览器遇到没有索引的记录时，重建来源记录后确认，保持地址与表单一致；该兼容分支清理目标记录之后的前进历史。
-- `leave-guard.js` 仅在存在输入时注册 `beforeunload`，确认默认聚焦“继续编辑”。笔记草稿留在会话内，未提交的设置字段离开前确认；浏览器存储仅保存语言偏好。
+- `leave-guard.js` 在存在未完成的编辑或写入时注册 `beforeunload`，确认窗口默认聚焦「继续编辑」。新建纯文本草稿与编辑草稿保存在浏览器本地，附件和待发任务留在会话内存；离开未提交的设置前需要确认，存储行为详见[Web 界面](WEB.md#一界面与交互设计规范)。
 - 页面工厂持有请求与事件的生命周期，销毁时取消；共享请求以会话代次隔离私人数据，退出清理草稿、快照和有界尺寸缓存。隐藏页面暂停轮询，恢复时重读持久状态。
 - CSS 按 `tokens → shell → auth → pages → interaction` 分层，保留视觉变量，统一焦点、点击区域与高对比处理。正文排版限定在笔记内容区域，避免覆盖控件和设置说明。
 

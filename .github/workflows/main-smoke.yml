@@ -25,3 +25,20 @@ jobs:
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+  android-cache:
+    name: Warm Android dependency caches
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/android-setup
+        with:
+          save-gradle: 'true'
+      - name: Seed shared Robolectric SDK cache
+        uses: ./.github/actions/android-robolectric
+        with:
+          save: 'true'
+          lookup-only: 'true'

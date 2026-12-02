@@ -11,7 +11,7 @@
 3. **业务服务**：沿路由找到笔记、检索、回顾或地图服务。路由负责协议和权限，业务规则放在共享服务中。
 4. **数据边界**：`internal/native_notes.go` 管理笔记与附件；`internal/store.go` 管理双库和事务。`migrate_memos.go` 专用于历史数据迁移。
 
-从一次手机保存可以看清两种同步。`EditorController.enqueue` 将草稿和冻结请求写入 Room，`SyncController` 调用 `NoteWriteQueue` 发送请求。Core 的 `RecordService.Create` 在状态库里保存笔记和幂等记录，提交后刷新索引。响应丢失时，手机用原幂等键重试。
+Android 保存笔记时，`EditorController.enqueue` 将草稿和冻结请求写入 Room，`SyncController` 通过 `NoteWriteQueue` 发送请求；Core 的 `RecordService.Create` 提交笔记与幂等记录后再刷新索引。响应丢失时，Android 沿用原幂等键重试。
 
 ```mermaid
 flowchart TD
@@ -47,8 +47,8 @@ flowchart TD
 | `web/test/` | Node 单元测试与 Playwright 浏览器流程 |
 | `tests/` | 带 `integration` 构建标签的原生与迁移集成测试 |
 | `tests/testdata/` | 检索问题标注与测试数据 |
-| `mobile/androidApp/` | Android 入口、生命周期、平台资源和设备流程；`src/benchmark/` 仅进入性能包 |
-| `mobile/androidApp/`、`mobile/core/` | 原生 Android 界面、平台存储与纯 Kotlin 模型、同步和 Markdown |
+| `mobile/androidApp/` | 原生 Android 界面、应用生命周期、平台资源与 Room 存储，`src/benchmark/` 仅打入性能包 |
+| `mobile/core/` | 纯 Kotlin 模型、同步与 Markdown 逻辑 |
 | `mobile/benchmark/` | 独立 Macrobenchmark runner 与 Profile 采集流程 |
 | `mobile/gradle/` | 工具链版本、Wrapper 和依赖完整性校验 |
 | `scripts/android/` | 构建、隔离服务、设备验收、性能与发行入口 |
@@ -76,7 +76,7 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | 应用与配置 | `app.go` 装配与关闭；`config.go`、`config_environment.go` 校验部署配置；`resources.go` 识别 CPU/内存并计算后台预算 |
 | 接口与权限 | `api.go`、`external_policy.go` 管理外部只读白名单；`api_tokens.go` 管理动态令牌；`client_api.go` 管理本人会话路由；`mcp.go` 注册分级工具 |
 | AI 笔记操作 | `mcp_reads.go` 提供时间轴、主题摘要和关联线索；`mcp_writes.go` 限定写入行为；`note_tags.go` 解析标签；`note_revisions.go` 管理修订快照与回滚 |
-| 数据契约 | `models.go`、`client_models.go` 定义请求与响应；`openapi_gen.go` 与 `openapi.go` 由 Go DTO 生成 OpenAPI 规范并嵌入 `docs.html` |
+| 数据契约 | `models.go`、`client_models.go` 定义请求与响应；`openapi_gen.go` 与 `openapi.go` 生成 `/openapi.json`，`docs.html` 提供 `/docs` 交互文档 |
 | Memos 迁移 | `migrate_memos.go` 拉取并校验迁移数据；`native_transfer_formats.go` 读取 Memos ZIP 和 flomo。 |
 | 会话与设置 | `local_auth.go` 管理本地账号、会话和 CSRF。`settings.go` 加密持久设置，`settings_runtime.go` 热更新服务配置。 |
 | 笔记与附件 | `notes.go`、`notes_list.go` 提供正文和列表读取；`records.go`、`notes_mutations.go` 校验创建、编辑与删除；`native_notes.go` 提交权威数据；`attachments.go` 管理附件；`native_legacy_writes.go` 续接迁移前的写入记录 |

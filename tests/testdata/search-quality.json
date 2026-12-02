@@ -12,22 +12,22 @@
   ],
   "questions": [
     {
-      "query": "重新建立搜索索引会不会把我的设置和聊天记录弄没？",
+      "query": "重新建立搜索索引会不会把我的笔记和设置弄没？",
       "expected": [
-        "docs/OPERATIONS.md#3. 索引重建 (Reindex)"
+        "docs/OPERATIONS.md#四、备份、恢复和索引重建"
       ]
     },
     {
-      "query": "只想备份那些不能从 Memos 找回的数据，具体要保存什么？",
+      "query": "只想备份那些不能从搜索索引重建的数据，具体要保存什么？",
       "expected": [
-        "docs/OPERATIONS.md#四、数据备份与容灾恢复",
+        "docs/OPERATIONS.md#四、备份、恢复和索引重建",
         "docs/PRODUCT-ARCHITECTURE.md#一、架构设计原则"
       ]
     },
     {
       "query": "线上状态坏了，怎样用快照替换现有数据？",
       "expected": [
-        "docs/OPERATIONS.md#2. 数据恢复"
+        "docs/OPERATIONS.md#四、备份、恢复和索引重建"
       ]
     },
     {
@@ -39,15 +39,14 @@
     {
       "query": "机器人说发送结果不明，为什么不能直接重发？",
       "expected": [
-        "docs/NOTIFICATIONS.md#二、发送状态机与重试策略",
-        "docs/NOTIFICATIONS.md#四、异常处理与管理员管理接口"
+        "docs/NOTIFICATIONS.md#发送与重试"
       ]
     },
     {
       "query": "我想每天早上九点收到旧笔记，需要配置哪里？",
       "expected": [
         "docs/FEISHU.md#四、定时回顾推送规格",
-        "docs/NOTIFICATIONS.md#一、调度配置与全天计划绑定"
+        "docs/NOTIFICATIONS.md#调度"
       ]
     },
     {
@@ -110,7 +109,7 @@
     {
       "query": "消息渠道鉴权失败能靠自动重试恢复吗？",
       "expected": [
-        "docs/NOTIFICATIONS.md#错误重试与限流退避"
+        "docs/NOTIFICATIONS.md#发送与重试"
       ]
     },
     {

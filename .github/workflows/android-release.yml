@@ -35,30 +35,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || github.sha }}
-      - uses: actions/setup-java@v4
+      - name: Check out the workflow setup for rehearsals of another revision
+        if: github.event_name == 'workflow_dispatch' && inputs.source_ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          distribution: temurin
-          java-version: '17'
-          cache: ${{ inputs.sign && 'gradle' || '' }}
-          cache-dependency-path: |
-            mobile/**/*.gradle.kts
-            mobile/gradle.properties
-            mobile/gradle/wrapper/gradle-wrapper.properties
-            mobile/gradle/libs.versions.toml
-            mobile/gradle/verification-metadata.xml
-      - name: Reuse PR Gradle dependencies and compilation outputs
-        if: ${{ !inputs.sign }}
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-android-gradle-${{ hashFiles('mobile/**/*.gradle.kts', 'mobile/gradle.properties', 'mobile/gradle/libs.versions.toml', 'mobile/gradle/verification-metadata.xml', 'mobile/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: ${{ runner.os }}-android-gradle-
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          ref: ${{ github.sha }}
+          path: .local/android-workflow
+          sparse-checkout: .github/actions/android-setup
+          persist-credentials: false
+      - name: Set up Android for a rehearsal of another revision
+        if: github.event_name == 'workflow_dispatch' && inputs.source_ref != ''
+        uses: ./.local/android-workflow/.github/actions/android-setup
+      - uses: ./.github/actions/android-setup
+        if: github.event_name != 'workflow_dispatch' || inputs.source_ref == ''
       - name: Read official 0.5.0 upgrade baseline
         id: baseline
         env:

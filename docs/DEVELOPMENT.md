@@ -25,14 +25,21 @@ go mod verify
 ```
 
 ### 2. 本地 Core 服务调试
-1. 复制配置文件模板：`cp config.example.json .local/config.json`；
-2. 在 `.local/config.json` 中配置本地数据目录、独立的 `access_tokens` 与 `cursor_secret`，并通过 `moerise init-account` 创建测试账号；
-3. 将 `state_dir` 和 `index_dir` 分别设为 `.local/state` 和 `.local/index`；
-4. 启用 `web.enabled`，将 `web.public_origin` 设为 `http://localhost:3000`，用 `openssl rand -base64 32` 生成独立的 `web.state_encryption_key`；
-5. 校验并启动核心服务：
+
+1. 复制配置模板到本地：
+
+   ```bash
+   mkdir -p .local
+   cp config.example.json .local/config.json
+   ```
+
+2. 将 `state_dir` 和 `index_dir` 分别设为 `.local/state` 与 `.local/index`，生成独立的 `cursor_secret`；如需调试外部接口，为 `access_tokens` 配置独立令牌及所需 Scope。
+3. 启用 `web.enabled`，将 `web.public_origin` 设为 `http://localhost:3000`，用 `openssl rand -base64 32` 生成独立的 `web.state_encryption_key`。
+4. 用 `moerise init-account`（源码运行可执行 `go run . init-account --username dev`）创建测试账号。按下一节完成 Web 构建后，校验配置并启动 Core：
+
    ```bash
    go run . check-config
-   go run . serve --host 127.0.0.1
+   go run . serve --host 127.0.0.1 --port 3000
    ```
 
 ### 3. Web 前端开发与热运行
@@ -152,7 +159,7 @@ go test -tags=integration ./tests -v -count=1
 go test -tags=integration ./tests -run '^TestSearchQualityLiveAcceptance$' -v -count=1 -timeout=30m
 ```
 
-检索评测读取 `tests/testdata/search-quality.json` 的来源列表和问题标注，并记录各篇材料的 SHA-256；修改文档标题时需同步标注引用。
+检索评测读取 `tests/testdata/search-quality.json` 的来源列表和问题标注，并记录各篇材料的 SHA-256。修改文档标题时需同步标注引用，可用 `go test -tags=integration ./tests -run '^TestSearchQualityCorpus$'` 检查语料引用，无需真实模型配置。
 
 ---
 

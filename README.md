@@ -1,43 +1,41 @@
 # Moerise
 
-Moerise 0.5.1 · 单用户自托管个人笔记系统。
+Moerise 0.5.1 · 单用户自托管笔记系统，基于本地 SQLite 存储，提供内嵌双语 Web 界面与离线优先的原生 Android 客户端。
 
 [English](README.en.md) · [快速上手](docs/GETTING-STARTED.md) · [运行与恢复](docs/OPERATIONS.md) · [API 文档](docs/API-V1.md) · [参与贡献](CONTRIBUTING.md)
 
-Moerise 提供内嵌于服务端的双语 Web 界面、原生 Android 客户端、全文与语义混合检索，以及「回顾」「漫步」和可选的「观星」，并支持通过 QQ、Telegram 和飞书机器人私聊速记与定时接收回顾。
-
-Core 在本地保存 Markdown 正文、标签与附件，提交写入时同步刷新检索索引。
-
 ## 核心功能
 
-- **多端记录与阅读**：Web 使用会话内笔记副本切页、筛选和阅读，保存后可以继续写。原生 Android 客户端支持离线记录、筛选与草稿恢复。双端均支持 Markdown、`#标签` 和附件。
-- **全文与语义混合检索**：使用 SQLite FTS5 中文预分词索引实现关键词筛选；接入 OpenAI 兼容或阿里云百炼 Embedding 后，支持语义搜索和基于 RRF 的混合检索。
-- **漫步 (Walk)**：从指定笔记或随机起点出发，按向量相似度与受控随机抽样在历史笔记间跳转，单次漫步自动去重。
-- **观星 (Stargazing)**：使用均衡 UMAP 将笔记向量投影为二维星群，支持增量定位（未变笔记坐标固定）、主题聚类命名、平移缩放、全屏及点星阅读原文。布局由独立 Python 服务后台计算，页面直接读取快照，详见[观星指南](docs/STARGAZING.md)。
-- **每日回顾 (Review)**：按成熟等待期与近期去重规则随机抽取历史笔记，生成固定的全天回顾计划并按时段分配。不设未读红点或打卡计数，可按需推送至 QQ 私聊、Telegram、飞书应用私聊或飞书群 Webhook。
-- **只读 REST 与分级 MCP**：`/api/ext/v1` 只读；`/mcp` 支持检索、主题梳理及独立授权的创建、整理、编辑。Web 和 Android 可吊销令牌、查看 AI 修改并回滚。接入方法见 [Moerise Skill](skills/moerise/SKILL.md)。
-- **单作者隔离与双库存储**：`state.sqlite3` 与附件目录保存笔记、账号、设置和回顾计划。`index.sqlite3` 保存可重建的检索、向量与星图索引。
+- **多端记录与阅读**：Web 在浏览器会话内载入笔记副本用于翻页、筛选和阅读，提交新笔记后可继续输入；Android 将草稿和待发笔记保存在本机，支持离线记录与筛选，联网后自动同步。两端均支持 Markdown、`#标签` 和附件。
+- **全文与语义混合检索**：Core 使用 SQLite FTS5 中文预分词索引执行关键词检索；配置 OpenAI 兼容或阿里云百炼 Embedding 后，支持语义检索及基于 RRF 的混合排序。
+- **每日回顾 (Review)**：按成熟等待期与近期去重规则随机抽取历史笔记，生成固定的全天计划并分配到各时段。不设未读红点或打卡计数，可定时推送至 QQ 私聊、Telegram、飞书应用私聊或飞书群 Webhook。
+- **漫步 (Walk)**：从指定笔记或随机起点出发，按向量相似度与受控随机抽样在历史笔记间跳转，单次路径自动去重；Android 离线时可从本机正常笔记中随机抽取。
+- **可选观星 (Stargazing)**：使用均衡 UMAP 将笔记向量投影为二维星群，支持主题命名、平移缩放、全屏与点星阅读，增量更新保持未变笔记的坐标固定。布局由独立 Python 服务后台计算，客户端读取已发布快照，详见[观星指南](docs/STARGAZING.md)。
+- **机器人私聊速记**：通过 QQ、Telegram 和飞书应用机器人私聊保存笔记，也可在私聊中查询当天回顾。
+- **只读 REST 与分级 MCP**：`/api/ext/v1` 提供只读查询；`/mcp` 提供检索与主题梳理，创建、整理和编辑分别授权。可在 Web 或 Android 创建与吊销令牌、查看 AI 修改并回滚，接入方法见 [Moerise Skill](skills/moerise/SKILL.md)。
+- **本地双库存储**：`state.sqlite3` 保存笔记正文、附件清单、账号、设置与回顾计划，附件文件单独存放在状态目录；Core 提交写入后同步刷新 `index.sqlite3` 中的可重建索引。
 
-基础记录、阅读、关键词检索和每日回顾不依赖外部模型。语义检索、漫步与观星需要 Embedding 模型。启用向量功能后，相关笔记正文会发往你配置的模型服务。
+记录、阅读、关键词检索和每日回顾不依赖外部模型。语义检索、在线语义漫步和观星需要 Embedding；启用向量功能后，Core 会将相关笔记正文发送至你配置的 Embedding 服务。
 
 ## 系统架构
 
 ```mermaid
 flowchart LR
-    Web["Web 浏览器"] -->|"内嵌网页 / 同源 Cookie API"| Core["Moerise Core"]
-    Android["Android 客户端"] -->|"HTTPS / Cookie API + 增量同步"| Core
-    Agent["外部 Agent / MCP 客户端"] -->|"分级 Bearer Token"| Core
-    Bots["QQ / Telegram / 飞书机器人"] <-->|"私聊速记与定时回顾"| Core
+    Web["Web 浏览器"] -->|"内嵌网页 / 同源会话 API"| Core["Moerise Core"]
+    Android["Android 客户端"] -->|"HTTPS / 会话 API 与增量同步"| Core
+    Clients["外部 REST / MCP 客户端"] -->|"分级 Bearer 令牌"| Core
+    Bots["QQ / Telegram / 飞书机器人"] <-->|"私聊速记与回顾"| Core
 
-    Core --> State["state.sqlite3（业务状态）"]
+    Core --> State["state.sqlite3（权威笔记与应用状态）"]
+    Core --> Attachments["附件目录"]
     Core --> Index["index.sqlite3（可重建索引）"]
-    Core -.->|"已有向量 / 后台布局"| Layout["私有 Python 布局服务（可选）"]
-    Core -.-> Embedding["向量服务（可选）"]
+    Core -.-> Layout["私有 Python 布局服务（可选）"]
+    Core -.-> Embedding["Embedding 服务（可选）"]
 ```
 
 ## 快速开始
 
-复制环境变量模板，配置两个独立随机密钥。
+在仓库根目录复制配置模板，分别生成游标签名密钥和状态加密密钥，填入 `.env` 后启动 Core：
 
 ```bash
 cp .env.example .env
@@ -46,9 +44,9 @@ openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
 docker compose up -d --build moerise
 ```
 
-在 `http://localhost:3000` 使用 `MOERISE_SETUP_TOKEN` 或 `/data/state/.setup-token` 中的令牌认领实例，设置本地用户名和密码。也可停服后运行 `moerise init-account`。Android 使用同一账号，远程部署请配置 HTTPS 与匹配的 `MOERISE_PUBLIC_ORIGIN`。
+打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN` 或 `/data/state/.setup-token` 中的令牌认领实例并设置本地用户名和密码。也可按[部署与账号](docs/OPERATIONS.md#1-部署与账号)停服，通过 Compose 创建账号。Android 使用同一账号；远程访问请配置 HTTPS，并将 `MOERISE_PUBLIC_ORIGIN` 设为实际访问的源地址。
 
-在「设置 → 通用 → 同步与数据」可以导出 ZIP、预览并导入存档、恢复或永久清除回收站笔记。历史 Memos 实例的迁移步骤见[运行与恢复](docs/OPERATIONS.md#五从-memos-迁移与回退)。
+在「设置 → 通用 → 同步与数据」可导出 ZIP、预览并导入存档，以及恢复或永久删除回收站笔记。已有 Memos 实例可按[迁移指南](docs/OPERATIONS.md#五从-memos-迁移与回退)单向导入历史数据。
 
 ## 文档导航
 
@@ -56,28 +54,28 @@ docker compose up -d --build moerise
 
 | 领域 | 文档 | 说明 |
 | --- | --- | --- |
-| **入门与运维** | [快速上手](docs/GETTING-STARTED.md) | 首次安装、账号绑定与 Compose 升级 |
-| | [运行与恢复](docs/OPERATIONS.md) | 环境变量、资源档位、热备份、恢复与回滚 |
-| | [Android 安装与升级](docs/android/INSTALL.md) | APK 安装、校验与覆盖升级说明 |
-| **功能说明** | [Web 界面](docs/WEB.md) | 页面交互、双语切换、观星操作与本地构建 |
-| | [观星](docs/STARGAZING.md) | 均衡 UMAP、语义主题、增量更新与布局服务 |
-| | [每日回顾](docs/DAILY-REVIEW.md) | 抽取规则、全天计划与时段分配 |
-| | [通知与推送](docs/NOTIFICATIONS.md) | 通知调度、发送记录重试与机器人收发 |
-| | [飞书接入](docs/FEISHU.md) | 飞书应用私聊速记与群 Webhook 推送 |
-| | [QQ 接入](docs/QQ.md) | 私人 QQ 机器人私聊速记与回顾 |
-| | [Telegram 接入](docs/TELEGRAM.md) | Telegram 私聊速记与定时回顾推送 |
-| | [向量模型](docs/EMBEDDING.md) | Embedding 协议适配、分块与索引代次 |
-| | [检索与漫步](docs/SEARCH.md) | FTS5 分词、向量检索、RRF 融合与随机漫步 |
-| | [系统设置](docs/SETTINGS.md) | 分层配置、凭据加密与版本化热更新 |
-| | [隐私与统计](docs/PRIVACY.md) | 可选匿名统计范围、保留期与关闭方式 |
-| **架构与开发** | [产品与架构](docs/PRODUCT-ARCHITECTURE.md) | 组件职责、数据边界与安全模型 |
-| | [代码导览](docs/CODEBASE.md) | 源码入口、目录职责与修改清单 |
-| | [系统设计](docs/DESIGN.md) | Web 集成、通信契约与前端模块设计 |
-| | [API 规范](docs/API-V1.md) | `/api/app/v1`、只读 `/api/ext/v1` 与分级 `/mcp` 接口 |
-| | [开发指南](docs/DEVELOPMENT.md) | 本地研发环境、测试套件与发布流程 |
-| | [Android 开发](docs/ANDROID.md) | Android 工程结构、工具链、性能与发行 |
-| | [开发脚本](scripts/README.md) | 联合验收、性能基准与质量评测 |
-| | [路线图](docs/ROADMAP.md) | 已完成阶段与后续规划 |
+| **入门与运维** | [快速上手](docs/GETTING-STARTED.md) | 安装、实例认领和首次登录 |
+| | [运行与恢复](docs/OPERATIONS.md) | 配置、资源档位、备份、恢复与回退 |
+| | [Android 安装与升级](docs/android/INSTALL.md) | APK 校验、安装和覆盖升级 |
+| **功能说明** | [Web 界面](docs/WEB.md) | 页面交互、双语切换、观星操作和本地构建 |
+| | [观星](docs/STARGAZING.md) | 均衡 UMAP、语义主题、增量更新和布局服务 |
+| | [每日回顾](docs/DAILY-REVIEW.md) | 抽取规则、全天计划和时段分配 |
+| | [通知与推送](docs/NOTIFICATIONS.md) | 调度、发送记录、重试和机器人收发 |
+| | [飞书接入](docs/FEISHU.md) | 应用机器人私聊与群 Webhook |
+| | [QQ 接入](docs/QQ.md) | 私聊速记与回顾 |
+| | [Telegram 接入](docs/TELEGRAM.md) | 私聊速记与定时回顾 |
+| | [向量模型](docs/EMBEDDING.md) | Embedding 协议、分块和索引代次 |
+| | [检索与漫步](docs/SEARCH.md) | FTS5 分词、向量检索、RRF 和随机漫步 |
+| | [系统设置](docs/SETTINGS.md) | 分层配置、凭据加密和版本化更新 |
+| | [隐私与统计](docs/PRIVACY.md) | 可选统计的字段、保留期和关闭方式 |
+| **架构与开发** | [产品与架构](docs/PRODUCT-ARCHITECTURE.md) | 组件职责、数据流和权限 |
+| | [代码导览](docs/CODEBASE.md) | 源码入口、目录职责和修改清单 |
+| | [系统设计](docs/DESIGN.md) | Web 集成、通信契约和前端模块 |
+| | [API 规范](docs/API-V1.md) | `/api/app/v1`、只读 `/api/ext/v1` 和分级 `/mcp` |
+| | [开发指南](docs/DEVELOPMENT.md) | 开发环境、测试和发布 |
+| | [Android 开发](docs/ANDROID.md) | 工程结构、工具链、性能和发行 |
+| | [开发脚本](scripts/README.md) | 联合验收、性能基准和质量评测 |
+| | [路线图](docs/ROADMAP.md) | 已交付能力和后续规划 |
 
 ## 开源协议
 

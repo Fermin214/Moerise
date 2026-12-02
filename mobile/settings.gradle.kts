@@ -1,18 +1,18 @@
 pluginManagement {
     repositories {
         google()
-        mavenCentral()
         maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        mavenCentral()
     }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
         mavenCentral {
             content { excludeModule("org.robolectric", "nativeruntime-dist-compat") }
         }
-        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
     }
 }
 rootProject.name = "MoeriseMobile"
