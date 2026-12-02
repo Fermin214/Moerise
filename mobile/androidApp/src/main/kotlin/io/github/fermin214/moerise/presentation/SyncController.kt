@@ -181,8 +181,9 @@ class SyncController internal constructor(
                     mutable.update { it.copy(status = SyncStatus.SYNCING, notes = queued) }
                 }
                 if (!checkConnection()) {
+                    if (!currentAccount(key)) return@cycle false
                     privacy?.record("sync", "failure", started, source)
-                    if (currentAccount(key)) mutable.update {
+                    mutable.update {
                         it.copy(status = if (session.state.value.needsLogin) SyncStatus.SIGN_IN else SyncStatus.OFFLINE)
                     }
                     return@cycle false
@@ -266,7 +267,7 @@ class SyncController internal constructor(
     }
 
     private fun resumeDue(): Boolean =
-        lastSuccessMonotonicMs?.let { clockMillis() - it >= 10_000L } ?: true
+        lastSuccessMonotonicMs?.let { clockMillis() - it >= 2_000L } ?: true
 }
 
 internal fun syncTelemetryResult(trigger: SyncTrigger, drain: DrainResult, outcome: SyncNotesOutcome?, success: Boolean): String? = when {

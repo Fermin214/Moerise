@@ -91,6 +91,14 @@ async function mcp(bearer, name, args, status = 200) {
 let succeeded = false;
 try {
   if (!prebuilt) await runCompose(['build', 'moerise']);
+  const imageContainer = await runDocker(['create', image]);
+  try {
+    const imageTmp = resolve(directory, 'image-tmp');
+    await runDocker(['cp', `${imageContainer}:/tmp`, imageTmp]);
+    assert.equal((await stat(imageTmp)).mode & 0o7777, 0o1777);
+  } finally {
+    await runDocker(['rm', imageContainer]);
+  }
   await runCompose(['up', '-d', '--no-build', 'moerise']);
   await ready();
   assert.equal((await api('GET', '/api/app/v1/capabilities')).setup_required, true);
@@ -108,6 +116,17 @@ try {
   await api('DELETE', notePath, { source_hash: note.source_hash }, 204);
   assert.equal((await api('GET', '/api/app/v1/trash')).notes[0].name, note.name);
   await api('POST', `/api/app/v1/trash/${note.name.split('/').at(-1)}/restore`, undefined, 204);
+  const coreContainer = await runCompose(['ps', '-q', 'moerise']);
+  const coreSettings = await runDocker(['inspect', '--format',
+    '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{index .HostConfig.Tmpfs "/tmp"}}', coreContainer]);
+  assert.match(coreSettings, /^10001:10001 true (?=.*\bmode=1777\b).*$/);
+  await runCompose(['stop', 'moerise']);
+  const rebuild = await runCompose(['run', '--rm', '--no-deps', '-T', 'moerise', 'rebuild-index']);
+  assert.match(rebuild, /Note index rebuilt from the local state/);
+  await runCompose(['up', '-d', '--no-build', 'moerise']);
+  await ready();
+  const rebuiltSearch = await api('POST', '/api/app/v1/search', { query: '本地真源', mode: 'keyword' });
+  assert.ok(rebuiltSearch.notes.some(item => item.name === note.name));
   if (flags.has('--browser')) {
     const largeAttachment = Buffer.alloc(6 << 20, 7).toString('base64');
     for (let index = 0; index < 3; index++) {
@@ -130,6 +149,8 @@ try {
       assert.ok(await privacySwitch.evaluate(node => node.offsetWidth / node.offsetHeight > 1.4));
       await welcome.getByRole('button', { name: '进入 Moerise' }).click();
       await page.getByText('Compose 本地真源', { exact: false }).first().waitFor();
+      const modes = page.getByRole('group', { name: '搜索方式' });
+      assert.equal(await modes.getByRole('radio', { name: '关键词' }).isChecked(), true);
       await page.locator('#notes[aria-busy="false"]').waitFor();
       const releaseCreate = Promise.withResolvers();
       const createEndpoint = `${origin}/api/app/v1/notes`;
@@ -297,7 +318,8 @@ try {
   await api('GET', '/api/app/v1/session', undefined, 401);
   csrf = (await api('POST', '/api/app/v1/session', { username, password })).csrf_token;
   assert.equal((await api('GET', notePath)).name, note.name);
-  console.log('PASS Compose 原生部署、会话、附件、回收站、备份与恢复' +
+  assert.doesNotMatch(await runCompose(['logs', '--no-color', 'moerise']), /\b6410\b|disk I\/O error/i);
+  console.log('PASS Compose 原生部署、会话、附件、回收站、只读容器索引重建、备份与恢复' +
     (flags.has('--browser') ? '、Web 内存副本与连续记录、导入标签、令牌管理与 AI 回滚' : ''));
   succeeded = true;
 } finally {

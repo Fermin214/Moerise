@@ -46,6 +46,8 @@ openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
 
 复制 `.env.example` 到 `.env`，填入游标密钥和状态加密密钥，再执行 `docker compose up -d --build moerise`。发布镜像可指定 `MOERISE_IMAGE_TAG` 后拉取。Compose 默认只启动 Core。
 
+Core 与布局服务使用只读根文件系统，Compose 为两者挂载权限为 `1777` 的 `/tmp`。自定义部署同样需为非 root 运行用户提供可写的 `/tmp`，以便 SQLite 写入临时文件。
+
 打开 Web 或 Android 登录页，使用部署端设置的 `MOERISE_SETUP_TOKEN` 认领实例。未设置时，用 `docker compose cp moerise:/data/state/.setup-token - | tar -xO` 读取令牌。认领后设置本地登录名和密码，认领入口关闭。
 
 停服后可运行 `docker compose run --rm --no-deps moerise init-account --username <登录名>`。改密使用设置页「修改密码」或停服执行 `docker compose run --rm --no-deps moerise reset-password`。自动化通过 `--password-stdin` 输入密码。更改密码后需要重新登录各端。

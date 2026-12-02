@@ -748,13 +748,13 @@ class WritingSyncTest {
             pumpUntil { cycles.value == 1 }
             sync.foreground(false)
             scheduler.runCurrent()
-            scheduler.advanceTimeBy(2000)
+            scheduler.advanceTimeBy(1_999)
             sync.foreground(true)
             scheduler.runCurrent()
             assertEquals(1, checks.get())
             sync.foreground(false)
             scheduler.runCurrent()
-            scheduler.advanceTimeBy(8001)
+            scheduler.advanceTimeBy(1)
             sync.foreground(true)
             pumpUntil { cycles.value == 2 }
             scheduler.advanceTimeBy(1)
@@ -839,6 +839,86 @@ class WritingSyncTest {
             job.cancel()
             pumpUntil { job.isCompleted }
             core.close()
+            server.shutdown()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun initialSyncWaitsForFirstFrameWithoutOfflineStatusOrFailureTelemetry() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-sync-first-frame-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scheduler = TestCoroutineScheduler()
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        val firstFrame = CompletableDeferred<Unit>()
+        val checking = CompletableDeferred<Unit>()
+        val allowNotes = CountDownLatch(1)
+        val note = Note("instance", "memos/first", "First sync", "NORMAL", "hash")
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/app/v1/session" -> MockResponse().setBody(identity)
+                    "/api/app/v1/capabilities" -> MockResponse().setBody(
+                        """{"login_methods":[],"notes":"ready","version":"0.5.1","telemetry":{"schema":1,"allowed":true}}""")
+                    "/api/app/v1/sync/notes" -> {
+                        check(allowNotes.await(10, TimeUnit.SECONDS))
+                        MockResponse().setBody(CoreJson.encodeToString(
+                            SyncNotesResponse("full", listOf(note), nextCursor = "cursor", syncGeneration = "generation")))
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        val origin = server.url("/").toString().removeSuffix("/")
+        val owner = "$origin\u0000instance\u0000users/owner"
+        val session = SessionController(selectedSecrets(origin), true, scope, beforeStartupConnection = { firstFrame.await() })
+        val preferences = MemoryInstallPreferences().apply {
+            write("choice-v1", "on")
+            write("consent-at", "1")
+            write("owner", owner)
+        }
+        val privacy = PrivacyController(preferences, session, scope)
+        val lock = Mutex()
+        val writes = NoteWriteQueue({ repo }, lock, { emptyList() }, { owner })
+        val sync = SyncController(session, { repo }, writes, scope, {}, privacy = privacy, draftLock = lock,
+            clockMillis = { scheduler.currentTime }, checkConnection = { checking.complete(Unit); session.checkConnection() })
+        val statuses = mutableListOf<SyncStatus>()
+        scope.launch { sync.state.collect { statuses += it.status } }
+        suspend fun pumpUntil(ready: () -> Boolean) = withTimeout(10_000) {
+            do {
+                scheduler.runCurrent()
+                if (!ready()) kotlinx.coroutines.delay(5)
+            } while (!ready())
+        }
+        try {
+            privacy.editorDisplayed(null)
+            pumpUntil { checking.isCompleted }
+            assertEquals(SyncStatus.SYNCING, sync.state.value.status)
+            scheduler.advanceTimeBy(4_999)
+            scheduler.runCurrent()
+            assertEquals(SyncStatus.SYNCING, sync.state.value.status)
+            assertEquals(0, server.requestCount)
+            assertFalse(SyncStatus.OFFLINE in statuses)
+
+            firstFrame.complete(Unit)
+            pumpUntil { privacy.state.value.allowed == true }
+            allowNotes.countDown()
+            pumpUntil { sync.state.value.status == SyncStatus.CONNECTED }
+            assertEquals(4_999L, scheduler.currentTime)
+            assertFalse(SyncStatus.OFFLINE in statuses)
+            val aggregate = CoreJson.decodeFromString<UsageWindow>(assertNotNull(preferences.read("aggregate")))
+            assertEquals(listOf("success"), aggregate.batch.rows.filter { it.operation == "sync" }.map { it.result })
+        } finally {
+            firstFrame.complete(Unit)
+            allowNotes.countDown()
+            session.close()
+            val job = scope.coroutineContext[Job]!!
+            job.cancel()
+            pumpUntil { job.isCompleted }
             server.shutdown()
             db.close()
             folder.deleteRecursively()

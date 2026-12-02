@@ -2,6 +2,7 @@
   outline:2px solid var(--focus);
   outline-offset:3px;
 }
+.search-mode input:focus-visible + label { outline:2px solid var(--focus); outline-offset:-2px; }
 button:disabled { cursor:default; opacity:.5; }
 .skip-link {
   position:fixed; top:12px; left:16px; z-index:50; padding:8px 16px;
@@ -23,6 +24,7 @@ dialog::backdrop { overflow:hidden; overscroll-behavior:contain; }
 .timeline-deferred:not(:focus-within) { content-visibility:auto; contain-intrinsic-block-size:auto 220px; }
 @media (forced-colors:active) {
   :root,.stargazing { --focus:Highlight; }
+  .search-mode input:checked:focus-visible + label { outline-color:HighlightText; }
   .review-positions .dt::before { background:ButtonText; }
   .review-positions .dt.on::before { background:Highlight; }
 }

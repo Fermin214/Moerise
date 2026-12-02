@@ -17,7 +17,8 @@ COPY web/assets.go ./web/
 COPY --from=web /web/dist ./web/dist
 ARG PROJECT_TELEMETRY_RECEIVER
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X moerise/internal.telemetryReceiverURL=${PROJECT_TELEMETRY_RECEIVER}" -o /out/moerise . \
-    && mkdir -p /out/data/state /out/data/index /out/backups
+    && mkdir -p /out/data/state /out/data/index /out/backups /out/rootfs/tmp \
+    && chmod 1777 /out/rootfs/tmp
 
 FROM scratch
 
@@ -27,6 +28,7 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build /out/moerise /usr/local/bin/moerise
 COPY --from=build --chown=10001:10001 /out/data /data
 COPY --from=build --chown=10001:10001 /out/backups /backups
+COPY --from=build /out/rootfs/ /
 
 USER 10001:10001
 EXPOSE 8787

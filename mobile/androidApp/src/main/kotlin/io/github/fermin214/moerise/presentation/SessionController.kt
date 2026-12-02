@@ -66,7 +66,7 @@ class SessionController(
     private var settingsRevision = 0L
     private var connectionRevision = 0L
     private var operation: Job? = null
-    private var startupFrameRequired = false
+    private var startupFrame: CompletableDeferred<Unit>? = null
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
     internal var clearSettingsSnapshot: suspend (String) -> Unit = { account ->
         removalRepository?.invoke()?.deleteCachedSnapshot(account, "settings")
@@ -79,7 +79,7 @@ class SessionController(
         if (initialLanguage == null) scope.launch {
             try {
                 state.first { !it.loading }
-                if (startupFrameRequired) beforeStartupConnection()
+                startupFrame?.await()
                 if (languageRevision != 0L) return@launch
                 val value = withContext(Dispatchers.IO) { secrets.read("ui-language") }
                 val saved = UiLanguage.entries.firstOrNull { it.name == value } ?: UiLanguage.SYSTEM
@@ -189,12 +189,14 @@ class SessionController(
             if (stamp != generation) return
             val waitingForStartupFrame = waitForFrame && profile != null
             if (!waitingForStartupFrame && profile != null) core = client(profile.origin, stamp).also { it.bindAccount(profile.accountKey) }
-            startupFrameRequired = waitingForStartupFrame
+            val frame = if (waitingForStartupFrame) CompletableDeferred<Unit>() else null
+            startupFrame = frame
             try {
                 mutableState.value = SessionUiState(loading = false, profile = profile)
                 if (waitingForStartupFrame) beforeStartupConnection()
             } finally {
-                startupFrameRequired = false
+                if (startupFrame === frame) startupFrame = null
+                frame?.complete(Unit)
             }
             if (profile == null) return
             if (stamp != generation) return
@@ -298,17 +300,22 @@ class SessionController(
         }
     }
 
-    suspend fun checkConnection(): Boolean = connectionLock.withLock {
-        if (state.value.busy || state.value.needsLogin || startupFrameRequired) return@withLock false
+    suspend fun checkConnection(): Boolean {
         val stamp = generation
+        startupFrame?.await()
+        return connectionLock.withLock { checkConnectionLocked(stamp) }
+    }
+
+    private suspend fun checkConnectionLocked(stamp: Long): Boolean {
+        if (stamp != generation || state.value.busy || state.value.needsLogin) return false
         val timeStamp = settingsRevision
         val connectionStamp = connectionRevision
-        val profile = state.value.profile ?: return@withLock false
+        val profile = state.value.profile ?: return false
         val active = core ?: client(profile.origin, stamp).also {
             it.bindAccount(profile.accountKey)
             core = it
         }
-        try {
+        return try {
             refreshConnection(active, profile, stamp, timeStamp, connectionStamp)
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error

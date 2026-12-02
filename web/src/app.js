@@ -77,7 +77,7 @@ const cardObserver = new ResizeObserver(entries => {
   });
 });
 const sidebarCommits = new Map();
-let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null;
+let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null, foregroundSyncTimer = null;
 let epoch = 0, viewSequence = 0;
 let identity = null, authBusy = false, readingFiles = false, store = null;
 let activeCreate = null, createRecovery = null, backgroundSync = null;
@@ -149,7 +149,7 @@ function invalidate() {
   syncStatus.reset();
   dismissSnackbar(); lastSyncAt = null;
   capabilitiesRequest = null;
-  clearTimeout(focusSyncTimer); backgroundSync = null; store = null;
+  clearTimeout(focusSyncTimer); stopForegroundSync(); backgroundSync = null; store = null;
   createRecovery?.destroy();
   timeline?.destroy(); timeline = null;
   sessionSettings?.dispose(); settingsPage = sessionSettings = null;
@@ -215,7 +215,7 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   $('empty').hidden = $('account').hidden = true;
   setText($('account-name'), setText($('calendar-title'), ''));
   cardObserver.disconnect(); observeFoldedBodies($('notes')); noteSizes.clear(); expandedNotes.clear(); measuredCards.clear(); clearMedia();
-  $('search-mode').value = 'keyword';
+  $('search-mode-keyword').checked = true;
   viewports.clear();
   discovery?.clear();
   discovery = null;
@@ -387,6 +387,7 @@ async function enter(value, restored = false) {
   const generation = epoch;
   const opened = showRoute();
   const initialSync = syncReplica();
+  startForegroundSync();
   opened.then(async () => {
     const module = await import('./discovery.js');
     if (!identity || generation !== epoch) return;
@@ -1032,7 +1033,7 @@ async function showRoute({ focus = false } = {}) {
   if (location.pathname === '/' || detail) { setText($('view-title'), title); $('view-title').hidden = false; }
   if (focus) $('main').focus({ preventScroll: true });
   if ($('q').value !== sourceTimeline().values.query) $('q').value = sourceTimeline().values.query;
-  $('search-mode').value = sourceTimeline().values.mode;
+  $(`search-mode-${sourceTimeline().values.mode}`).checked = true;
   lastTimeline = sourceTimeline();
   if (sidebarDate()) month = sidebarDate().slice(0, 7);
   document.querySelectorAll('[data-route]').forEach(link => {
@@ -1146,14 +1147,14 @@ function updateComposer() {
   selectedFiles($('draft-attachments'), draft, () => readingFiles, updateComposer);
   leaveGuard.update();
 }
-function syncReplica() {
+function syncReplica({ silent = false } = {}) {
   if (!store) return Promise.resolve(false);
   if (backgroundSync) return backgroundSync;
   const current = store;
-  const transfer = syncStatus.start(refreshSync);
+  const transfer = silent ? null : syncStatus.start(refreshSync);
   const pending = current.sync().then(() => {
     if (current !== store) return false;
-    transfer('success');
+    transfer?.('success');
     recordSync();
     if (!timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
       showError($('list-error'), null); $('list-retry').hidden = true;
@@ -1166,9 +1167,9 @@ function syncReplica() {
     return true;
   }, error => {
     if (current !== store) return false;
-    transfer(resultOf(error));
+    transfer?.(resultOf(error));
     if (error.status === 401) handleFailure($('list-error'), error);
-    else if (!timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
+    else if (!silent && !timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
       handleFailure($('list-error'), error);
       setText($('list-retry'), l("重试")); $('list-retry').hidden = false;
       $('notes').setAttribute('aria-busy', 'false');
@@ -1177,6 +1178,20 @@ function syncReplica() {
   }).finally(() => { if (backgroundSync === pending) backgroundSync = null; });
   backgroundSync = pending;
   return pending;
+}
+function startForegroundSync() {
+  if (foregroundSyncTimer !== null || !identity || document.hidden) return;
+  foregroundSyncTimer = setInterval(() => {
+    if (!identity || document.hidden || backgroundSync || activeCreate || readingFiles || editors.size || createRecovery ||
+        draft.content || draft.attachments.length || [...pendingWrites.values()].some(operation => operation.busy)) return;
+    const active = document.activeElement;
+    if (active?.isContentEditable || active?.matches('input, textarea, select, #notes *')) return;
+    syncReplica({ silent: true });
+  }, 30_000);
+}
+function stopForegroundSync() {
+  clearInterval(foregroundSyncTimer);
+  foregroundSyncTimer = null;
 }
 function syncOnFocus() {
   refreshServiceDay();
@@ -1353,9 +1368,9 @@ async function sendCreates() {
     }
   }
 }
-$('search-mode').addEventListener('change', () => {
+$('search-mode').addEventListener('change', event => {
   searchInput.cancel();
-  sidebarFilter({ mode: $('search-mode').value });
+  sidebarFilter({ mode: event.target.value });
 });
 $('month-prev').addEventListener('click', () => changeMonth(-1));
 $('month-next').addEventListener('click', () => changeMonth(1));
@@ -1391,7 +1406,11 @@ for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout',
 window.addEventListener('pagehide', () => { clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
 window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
 window.addEventListener('focus', syncOnFocus);
-document.addEventListener('visibilitychange', syncOnFocus);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopForegroundSync();
+  else startForegroundSync();
+  syncOnFocus();
+});
 document.addEventListener('visibilitychange', monitorLoginAutofill);
 initTheme();
 initI18n();
