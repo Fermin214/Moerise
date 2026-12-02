@@ -8,7 +8,7 @@ Moerise 是单用户自托管笔记系统。Moerise Core 负责笔记存储、�
 2. **单实例单作者**：登录名与作者 ID 分开保存，从 Memos 单向迁移时继承原 `users/<id>` 资源名。
 3. **状态与索引分离（双 SQLite 架构）**：
    - `state.sqlite3`：保存需要备份的笔记与产品状态，包括账号、会话、加密凭据、用户设置、回顾计划、通知发送记录与 AI 修订。
-   - `index.sqlite3`：保存本地笔记投影、同步变更日志、FTS5 全文索引、向量与观星快照。Core 可直接从状态库重建投影与全文索引，向量与星图则由已配置的 Embedding 和布局服务重新生成。
+   - `index.sqlite3`：保存本地笔记投影、同步变更日志、FTS5 全文索引和向量。Core 可从状态库重建投影与全文索引，再从已提交投影计算折枝。
 4. **按接口授权**：`/api/ext/v1` 限制为只读白名单；`/mcp` 分别授予阅读、创建、整理和编辑权限。令牌管理、回滚、永久删除与清空回收站仅限本人会话。
 
 ## 二、系统组件与职责
@@ -16,8 +16,7 @@ Moerise 是单用户自托管笔记系统。Moerise Core 负责笔记存储、�
 | 组件 | 职责 | 存储与运行形态 |
 | --- | --- | --- |
 | **Moerise Core（含内嵌 Web）** | 保存真源并维护索引，提供内嵌 Web、客户端 `/api/app/v1`、只读 `/api/ext/v1`、分级 `/mcp`、检索、回顾与机器人收发。 | Go 单体二进制、`state.sqlite3`、`index.sqlite3` |
-| **Android 客户端** | 原生 Jetpack Compose 应用，支持离线写入队列、增量同步、本地索引直读、漫步与观星。 | Android APK、Room（系统 SQLite）、Keystore |
-| **布局服务（可选）** | 基于已有笔记向量计算均衡 UMAP、语义主题、增量坐标与星体属性。 | 私有 Python HTTP 服务、`layout-data` 缓存卷 |
+| **Android 客户端** | 原生 Jetpack Compose 应用，支持离线写入队列、增量同步、本地索引直读、漫步与折枝。 | Android APK、Room（系统 SQLite）、Keystore |
 | **消息渠道适配器** | QQ 私人机器人、Telegram 机器人、飞书应用机器人（私聊速记、查询回顾与定时推送）及飞书群 Webhook（定时推送）。 | Core 内部常驻协程驱动 |
 
 ## 三、总体架构与数据流
@@ -32,7 +31,7 @@ flowchart LR
     end
     subgraph Runtime["Moerise Core（内嵌 Web，默认对外 3000）"]
         Core["HTTP 服务与共享业务层"]
-        Worker["向量、回顾、观星与回收站清理"]
+        Worker["向量、回顾与回收站清理"]
         Core --> Worker
     end
     subgraph Storage["数据存储"]
@@ -48,7 +47,6 @@ flowchart LR
     Core --> State
     Core --> Index
     Worker --> Index
-    Worker -.->|"已有笔记向量"| Layout["私有 Python 布局服务（可选）"]
     Core -.->|"查询向量"| Embedding["Embedding（可选）"]
     Worker -.->|"正文向量"| Embedding
 ```
@@ -75,16 +73,13 @@ flowchart LR
   - 网络超时或连接中断后，客户端沿用相同幂等键和请求体重试，避免生成重复笔记；编辑与删除同时校验 `source_hash` 防止覆盖外部改动。
 - **AI 写入与回滚**：笔记和写前快照同事务提交。本人可按令牌和批次倒序回滚，默认跳过找不到或摘要不符的笔记，永久删除时级联清除修订。
 
-### 3. 检索与观星
+### 3. 检索与折枝
 
 - **混合检索**：
   - 关键词通道使用 SQLite FTS5，对中文按单字与相邻双字分词，英文数字整词小写化。
   - 语义通道通过配置的 Embedding 模型生成分块向量，在内存中计算余弦相似度。
   - 混合模式用 Reciprocal Rank Fusion（RRF，k=60）融合关键词、标签与语义通道得分。
-- **观星布局**：
-  - 使用均衡 UMAP 将聚合后的笔记向量降为二维；独立 10 维 UMAP 与 HDBSCAN 识别主题，结合 c-TF-IDF 关键词生成星系名称。
-  - 向量索引首次就绪时触发初次布局，之后在每日服务时区 `03:00` 按需检查增量变化或重建，也可手动触发重新生成。增量更新复用未变笔记的坐标与星体属性；计算期间旧快照保持可读。
-  - 细节见[观星指南](STARGAZING.md)。
+- **折枝布局**：Core 从笔记投影计算确定性的树体、花蕾与岁月回响，并缓存快照。向量就绪后补充相似度。参见[折枝指南](STARGAZING.md)。
 
 ### 4. 每日回顾与消息渠道
 
@@ -112,7 +107,7 @@ flowchart LR
 | `internal/native_index.go`、`store*.go`、`migrations/` | 双库管理、增量同步、本地直读查询与版本化迁移 |
 | `internal/search*.go`、`discovery*.go`、`related.go` | FTS5、向量检索、RRF 融合与随机漫步 |
 | `internal/embedding.go`、`vector_index.go` | 分块、Embedding 适配与增量向量维护 |
-| `internal/map*.go`、`services/layout/` | 观星调度、UMAP 布局服务与快照管理 |
+| `internal/map*.go`、`internal/bough_*.go` | 折枝快照、骨架、红梅和回响 |
 | `internal/reviews*.go` | 每日回顾计划 |
 | `internal/notifications.go`、`bot_*.go`、`feishu*.go`、`telegram_*.go` | 通知调度、分片推送与 QQ/Telegram/飞书私聊收发 |
 | `internal/maintenance.go` | 迁移前状态库快照、停服备份、恢复、回滚与索引重建 |

@@ -10,12 +10,12 @@ Moerise 0.5.1 · 单用户自托管笔记系统，基于本地 SQLite 存储，�
 - **全文与语义混合检索**：Core 使用 SQLite FTS5 中文预分词索引执行关键词检索；配置 OpenAI 兼容或阿里云百炼 Embedding 后，支持语义检索及基于 RRF 的混合排序。
 - **每日回顾 (Review)**：按成熟等待期与近期去重规则随机抽取历史笔记，生成固定的全天计划并分配到各时段。不设未读红点或打卡计数，可定时推送至 QQ 私聊、Telegram、飞书应用私聊或飞书群 Webhook。
 - **漫步 (Walk)**：从指定笔记或随机起点出发，按向量相似度与受控随机抽样在历史笔记间跳转，单次路径自动去重；Android 离线时可从本机正常笔记中随机抽取。
-- **可选观星 (Stargazing)**：使用均衡 UMAP 将笔记向量投影为二维星群，支持主题命名、平移缩放、全屏与点星阅读，增量更新保持未变笔记的坐标固定。布局由独立 Python 服务后台计算，客户端读取已发布快照，详见[观星指南](docs/STARGAZING.md)。
+- **折枝 (Bough)**：以一株水墨古梅展开全部正常笔记，支持点花阅读、年份与主枝聚焦。Core 直接生成布局，已有向量可丰富「岁月回响」。详见[折枝指南](docs/STARGAZING.md)。
 - **机器人私聊速记**：通过 QQ、Telegram 和飞书应用机器人私聊保存笔记，也可在私聊中查询当天回顾。
 - **只读 REST 与分级 MCP**：`/api/ext/v1` 提供只读查询；`/mcp` 提供检索与主题梳理，创建、整理和编辑分别授权。可在 Web 或 Android 创建与吊销令牌、查看 AI 修改并回滚，接入方法见 [Moerise Skill](skills/moerise/SKILL.md)。
 - **本地双库存储**：`state.sqlite3` 保存笔记正文、附件清单、账号、设置与回顾计划，附件文件单独存放在状态目录；Core 提交写入后同步刷新 `index.sqlite3` 中的可重建索引。
 
-记录、阅读、关键词检索和每日回顾不依赖外部模型。语义检索、在线语义漫步和观星需要 Embedding；启用向量功能后，Core 会将相关笔记正文发送至你配置的 Embedding 服务。
+记录、阅读、关键词检索、每日回顾和折枝不依赖外部模型。语义检索和在线语义漫步需要 Embedding；启用向量功能后，Core 会将相关笔记正文发送至你配置的 Embedding 服务。
 
 ## 系统架构
 
@@ -29,7 +29,6 @@ flowchart LR
     Core --> State["state.sqlite3（权威笔记与应用状态）"]
     Core --> Attachments["附件目录"]
     Core --> Index["index.sqlite3（可重建索引）"]
-    Core -.-> Layout["私有 Python 布局服务（可选）"]
     Core -.-> Embedding["Embedding 服务（可选）"]
 ```
 
@@ -57,8 +56,8 @@ docker compose up -d --build moerise
 | **入门与运维** | [快速上手](docs/GETTING-STARTED.md) | 安装、实例认领和首次登录 |
 | | [运行与恢复](docs/OPERATIONS.md) | 配置、资源档位、备份、恢复与回退 |
 | | [Android 安装与升级](docs/android/INSTALL.md) | APK 校验、安装和覆盖升级 |
-| **功能说明** | [Web 界面](docs/WEB.md) | 页面交互、双语切换、观星操作和本地构建 |
-| | [观星](docs/STARGAZING.md) | 均衡 UMAP、语义主题、增量更新和布局服务 |
+| **功能说明** | [Web 界面](docs/WEB.md) | 页面交互、双语切换、折枝操作和本地构建 |
+| | [折枝](docs/STARGAZING.md) | 水墨古梅、年份聚焦和岁月回响 |
 | | [每日回顾](docs/DAILY-REVIEW.md) | 抽取规则、全天计划和时段分配 |
 | | [通知与推送](docs/NOTIFICATIONS.md) | 调度、发送记录、重试和机器人收发 |
 | | [飞书接入](docs/FEISHU.md) | 应用机器人私聊与群 Webhook |

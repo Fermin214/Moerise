@@ -6,7 +6,7 @@
 | 快速上手 | [指南](GETTING-STARTED.md) |
 | 运行与恢复 | [指南](OPERATIONS.md) |
 | Web 界面 | [指南](WEB.md) |
-| 观星 | [布局、增量快照与渲染](STARGAZING.md) |
+| 折枝 | [水墨古梅、年份聚焦与岁月回响](STARGAZING.md) |
 | 每日回顾 | [指南](DAILY-REVIEW.md) |
 | 通知调度 | [指南](NOTIFICATIONS.md) |
 | 飞书接入 | [指南](FEISHU.md) |

@@ -177,7 +177,7 @@ function updateStargazing(enabled = identity?.stargazing_enabled !== false) {
     if (history.state?.mapView || history.state?.mapReader) {
       history.replaceState({ ...history.state, mapView: null, mapReader: null }, '');
     }
-    setText($('capability'), l("观星已关闭。")); $('capability').hidden = false;
+    setText($('capability'), l("折枝已关闭。")); $('capability').hidden = false;
   }
 }
 function clearDrafts({ discard = false } = {}) {
@@ -1040,7 +1040,6 @@ async function showRoute({ focus = false } = {}) {
   const detail = notePath.exec(location.pathname);
   if (!store.hydrated && (isTimeline() || detail)) syncReplica();
   const title = detail ? l("笔记") : pages.get(location.pathname) || l("页面不存在");
-  setText(document.querySelector('title'), () => `${resolveText(title)} - Moerise`);
   setAttr($('main'), 'aria-label', title);
   $('view-title').classList.toggle('sr', location.pathname === '/' || !!detail);
   if (location.pathname === '/' || detail) { setText($('view-title'), title); $('view-title').hidden = false; }
@@ -1065,7 +1064,7 @@ async function showRoute({ focus = false } = {}) {
     await timeline.open();
   } else if (detail) {
     const from = safeFrom(new URLSearchParams(location.search).get('from'));
-    const label = pages.get(new URL(from, location.origin).pathname) || l("主页");
+    const label = pages.get(new URL(from, location.origin).pathname) || l("随笔");
     routeReturnKey = history.state?.returnKey || null;
     setText($('back'), l("‹ 返回{0}", { 0: label })); $('back').hidden = false; window.scrollTo(0, 0);
     renderDetail();
@@ -1078,10 +1077,10 @@ async function showRoute({ focus = false } = {}) {
     });
     await discoveryPage.mount($('workspace'));
   } else if (location.pathname === '/map') {
-    setText($('view-title'), l("观星")); $('view-title').hidden = false;
+    setText($('view-title'), l("折枝")); $('view-title').hidden = false;
     window.scrollTo(0, 0);
     if (identity.stargazing_enabled === false) {
-      setText($('capability'), l("观星已关闭。")); $('capability').hidden = false;
+      setText($('capability'), l("折枝已关闭。")); $('capability').hidden = false;
       return;
     }
     const module = await routeModule(() => import('./map.js'), generation, sequence);

@@ -13,7 +13,7 @@ import (
 func TestClientStargazingTogglePreservesIndexAndSnapshot(t *testing.T) {
 	api, fixture := clientFixture(t)
 	cookie, identity := settingsSession(t, api)
-	calls := clientMapIndex(t, api)
+	seedClientBough(t, api)
 	store := api.app.Store
 	before, err := api.app.Map.Read(t.Context())
 	if err != nil {
@@ -44,9 +44,6 @@ func TestClientStargazingTogglePreservesIndexAndSnapshot(t *testing.T) {
 	validateAPISchema(t, clientSchema(t, "MapResponse"), reply.Body.Bytes())
 	assertSettingsError(t, clientCall(api, "POST", "/api/app/v1/map/rebuild", "", cookie,
 		fixture.Web.PublicOrigin, identity.CSRFToken), 409, "STARGAZING_DISABLED")
-	if err := api.app.Map.Update(t.Context()); err != nil || calls.Load() != 1 {
-		t.Fatalf("disabled stars scheduled a layout: %d %v", calls.Load(), err)
-	}
 	reply = clientCall(api, "GET", "/api/app/v1/session", "", cookie, "", "")
 	var session SessionIdentity
 	if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &session) != nil || session.StargazingEnabled {
@@ -54,7 +51,7 @@ func TestClientStargazingTogglePreservesIndexAndSnapshot(t *testing.T) {
 	}
 	validateAPISchema(t, clientSchema(t, "ClientSession"), reply.Body.Bytes())
 	loaded, err := loadPersistedProduct(fixture)
-	if err != nil || loaded.Stargazing.Enabled || !loaded.Embedding.Enabled {
+	if err != nil || loaded.Stargazing.Enabled || loaded.Embedding.Enabled {
 		t.Fatalf("persisted independent toggle: %+v %v", loaded.Stargazing, err)
 	}
 	toggle(true)
@@ -63,7 +60,7 @@ func TestClientStargazingTogglePreservesIndexAndSnapshot(t *testing.T) {
 		t.Fatalf("snapshot changed: %+v %v", restored, err)
 	}
 	after, err := store.VectorStatusContext(t.Context())
-	if err != nil || !reflect.DeepEqual(vectors, after) || !store.Settings.Embedding.Enabled {
+	if err != nil || !reflect.DeepEqual(vectors, after) || store.Settings.Embedding.Enabled {
 		t.Fatalf("embedding index changed: %+v %v", after, err)
 	}
 }
@@ -75,14 +72,14 @@ func TestClientMapContractAndMachineIsolation(t *testing.T) {
 	assertSettingsError(t, clientCall(api, "GET", path, "", nil, "", ""), 401, "SESSION_UNAUTHORIZED")
 	response := clientCall(api, "GET", path, "", cookie, "", "")
 	var result MapResponse
-	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Status != "disabled" {
-		t.Fatalf("disabled response: %d %s", response.Code, response.Body)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Status != "empty" {
+		t.Fatalf("empty response: %d %s", response.Code, response.Body)
 	}
 	validateAPISchema(t, clientSchema(t, "MapResponse"), response.Body.Bytes())
-	clientMapIndex(t, api)
+	seedClientBough(t, api)
 	response = clientCall(api, "GET", path, "", cookie, "", "")
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Status != "ready" ||
-		len(result.Points) != 3 || len(result.LayoutVersion) != 64 || result.VectorGeneration == "" || result.ProjectionRevision < 1 ||
+		len(result.Points) != 2 || len(result.LayoutVersion) != 64 || result.Algorithm != boughAlgorithm || result.ProjectionRevision < 1 ||
 		response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("X-Request-ID") == "" ||
 		len(response.Header().Values("Set-Cookie")) != 0 {
 		t.Fatalf("map contract: %d %s %v", response.Code, response.Body, response.Header())
@@ -94,8 +91,8 @@ func TestClientMapContractAndMachineIsolation(t *testing.T) {
 		}
 	}
 	for _, point := range result.Points {
-		if point.Name == "memos/archived" && point.Excerpt != "" {
-			t.Fatalf("archived point exposed excerpt: %+v", point)
+		if point.Name == "memos/archived" {
+			t.Fatalf("archived point included: %+v", point)
 		}
 		if point.Name == "memos/a" && (point.Excerpt != "private body a" || point.CreateTime == "") {
 			t.Fatalf("point missed expected excerpt or create_time: %+v", point)
@@ -129,14 +126,15 @@ func TestClientMapContractAndMachineIsolation(t *testing.T) {
 func TestClientMapLogoutCancelsColdSnapshotRead(t *testing.T) {
 	api, _ := clientFixture(t)
 	cookie, _ := settingsSession(t, api)
-	clientMapIndex(t, api)
-	api.app.Map.Reset()
-	db := api.app.Store.index
-	held, err := db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
+	seedClientBough(t, api)
+	db := api.app.Store.indexReader()
+	for range db.Stats().MaxOpenConnections {
+		held, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = held.Rollback() })
 	}
-	defer held.Rollback()
 	before := db.Stats().WaitCount
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- clientCall(api, "GET", "/api/app/v1/map", "", cookie, "", "") }()
@@ -157,6 +155,17 @@ func TestClientMapLogoutCancelsColdSnapshotRead(t *testing.T) {
 		t.Fatal("logout did not cancel snapshot read")
 	}
 	assertSettingsError(t, clientCall(api, "GET", "/api/app/v1/map", "", cookie, "", ""), 401, "SESSION_UNAUTHORIZED")
+}
+
+func seedClientBough(t *testing.T, api *ClientAPI) {
+	t.Helper()
+	for _, name := range []string{"a", "b", "archived"} {
+		raw := rawMemo(name, "private body "+name)
+		if name == "archived" {
+			raw["state"] = "ARCHIVED"
+		}
+		writeTestNote(t, api.app.Store, raw)
+	}
 }
 
 func TestMapNotDiscoverableOrCallableThroughMCP(t *testing.T) {

@@ -1,0 +1,514 @@
+package io.github.fermin214.moerise.presentation
+
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.BlendMode
+import android.graphics.Canvas as NativeCanvas
+import android.graphics.Color as NativeColor
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.fermin214.moerise.data.epochMillis
+import io.github.fermin214.moerise.domain.*
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlin.math.*
+
+private const val maxBoughPixels = 2_600_000
+private const val replaySteps = 24
+
+internal fun boughRasterSize(width: Int, height: Int): IntSize {
+    val ratio = min(1.0, sqrt(maxBoughPixels / (width.toDouble() * height)))
+    val rasterWidth = max(1, (width * ratio).toInt())
+    return IntSize(rasterWidth, max(1, min((height * ratio).toInt(), maxBoughPixels / rasterWidth)))
+}
+
+private data class InkSample(val point: BoughChainPoint, val width: Double)
+
+private class InkBrush(private val canvas: NativeCanvas, private val assets: BoughAssets) {
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bounds = RectF()
+    private val palette = assets.palette
+
+    private fun stamp(bitmap: Bitmap, x: Double, y: Double, angle: Double, width: Double, height: Double,
+        alpha: Double, anchor: Double = .5) {
+        if (width <= 0 || height <= 0) return
+        bitmapPaint.alpha = (alpha.coerceIn(0.0, 1.0) * 255).roundToInt()
+        canvas.save()
+        canvas.translate(x.toFloat(), y.toFloat())
+        canvas.rotate((angle * 180 / PI).toFloat())
+        bounds.set((-width * anchor).toFloat(), (-height / 2).toFloat(),
+            (width * (1 - anchor)).toFloat(), (height / 2).toFloat())
+        canvas.drawBitmap(bitmap, null, bounds, bitmapPaint)
+        canvas.restore()
+    }
+
+    fun branch(branch: BoughBranch, growth: Double, alpha: Double) {
+        val progress = ((growth - branch.birthStart) / (branch.birthEnd - branch.birthStart)).coerceIn(0.0, 1.0)
+        if (progress <= .001) return
+        val end = max(1, ((branch.points.size - 1) * progress).toInt())
+        val samples = List(end + 1) { index ->
+            val point = branch.points[index]
+            val taper = if (progress < .99 && index == end) .22 else 1.0
+            val joint = if (point.joint) 1.24 else 1.0
+            val width = inkMix(branch.w0, branch.w1, point.t.pow(.86)) *
+                (.88 + inkFlow(branch.seed * .019 + point.t * 5.2) * .28) * taper * joint
+            InkSample(point, max(.45, width))
+        }
+        if (branch.depth <= 1) {
+            oldWood(branch, samples, alpha)
+            bristles(branch, samples, alpha)
+        } else twig(branch, samples, alpha)
+    }
+
+    private fun oldWood(branch: BoughBranch, samples: List<InkSample>, alpha: Double) {
+        val baseStep = if (branch.depth == 0) 3.2 else 2.6
+        for (index in 0 until samples.lastIndex) {
+            val (first, w0) = samples[index]
+            val (next, w1) = samples[index + 1]
+            val length = hypot(next.x - first.x, next.y - first.y)
+            val steps = max(1, ceil(length / max(1.4, min(baseStep, w0 * .28))).toInt())
+            val nx = -sin(first.angle)
+            val ny = cos(first.angle)
+            for (step in 0 until steps) {
+                val fraction = step.toDouble() / steps
+                val x = inkMix(first.x, next.x, fraction)
+                val y = inkMix(first.y, next.y, fraction)
+                val time = inkMix(first.t, next.t, fraction)
+                val width = inkMix(w0, w1, fraction)
+                val wet = inkFlow(branch.seed * .031 + time * 4.4)
+                val fade = if (branch.fadeRoot) (1 - time).pow(1.35) else 1.0
+                if (fade < .04) continue
+                val seed = (branch.seed + index * 37L + step * 13L) and 0xffffffffL
+                val jitter = (inkHash(seed * .71) - .5) * width * .16
+                if (wet > .32 || branch.depth == 0) {
+                    stamp(assets.washDabs[(seed % 3).toInt()], x + nx * jitter, y + ny * jitter,
+                        first.angle + (inkHash(seed * 1.13) - .5) * .35,
+                        width * (2.35 + wet * .45), width * (1.85 + wet * .35),
+                        (if (branch.depth == 0) .36 else .28) * (.65 + wet * .5) * alpha * fade)
+                }
+                stamp(assets.inkDabs[(seed % 4).toInt()], x + nx * jitter * .6, y + ny * jitter * .6,
+                    first.angle + (inkHash(seed * 2.17) - .5) * .28, width * 1.92, width * 1.48,
+                    (.38 + wet * .44) * alpha * fade)
+                if (!branch.fadeRoot && (wet > .46 || first.joint)) {
+                    val bias = width * (.20 + (inkHash(seed * 3.1) - .5) * .14)
+                    stamp(assets.deepDabs[(seed % 3).toInt()], x + nx * bias, y + ny * bias,
+                        first.angle + (inkHash(seed * 1.77) - .5) * .40,
+                        width * (if (first.joint) 1.55 else 1.24), width * (if (first.joint) 1.28 else .92),
+                        (if (first.joint) .58 else .34 + (wet - .46) * .65) * alpha)
+                }
+            }
+        }
+    }
+
+    private fun bristles(branch: BoughBranch, samples: List<InkSample>, alpha: Double) {
+        val count = if (branch.depth == 0) 9 else 6
+        paint.strokeCap = Paint.Cap.ROUND
+        repeat(count) { bristle ->
+            val lane = bristle.toDouble() / (count - 1) - .5
+            val seed = branch.seed + bristle * 197
+            val edge = abs(lane) > .32
+            val color = if (lane > .12) palette.deep else palette.ink
+            var previous: Pair<Float, Float>? = null
+            for ((index, sample) in samples.withIndex()) {
+                val (point, width) = sample
+                val fade = if (branch.fadeRoot) (1 - point.t).pow(1.25) else 1.0
+                val flow = inkFlow(seed * .041 + point.t * 6.8)
+                val threshold = if (branch.fadeRoot) .28 + point.t * .42 else if (edge) .36 else .44
+                if (flow <= threshold || fade <= .08) {
+                    previous = null
+                    continue
+                }
+                val off = lane * width * .84 + (inkNoise(seed * .07 + index * .85) - .5) * width * .14
+                val x = (point.x - sin(point.angle) * off).toFloat()
+                val y = (point.y + cos(point.angle) * off).toFloat()
+                previous?.let { (px, py) ->
+                    paint.color = inkAlpha(color, (.28 + (flow - threshold) * .92) * alpha * fade)
+                    paint.strokeWidth = max(.55, width * if (edge) .16 else .13).toFloat()
+                    canvas.drawLine(px, py, x, y, paint)
+                }
+                previous = x to y
+            }
+        }
+    }
+
+    private fun twig(branch: BoughBranch, samples: List<InkSample>, alpha: Double) {
+        fun outline(wash: Boolean): Path {
+            val path = Path()
+            for (step in 0 until samples.size * 2) {
+                val left = step < samples.size
+                val index = if (left) step else samples.size * 2 - step - 1
+                val (point, width) = samples[index]
+                val wobble = (inkNoise(branch.seed * .083 + index * .92) - .5) * min(1.1, width * .45)
+                val half = width * .5 * (.86 + inkNoise(branch.seed * .047 + index * 1.25) * .28)
+                val stroke = if (wash) half * 1.55 + .35 else half
+                val offset = wobble + if (left) stroke else -stroke
+                val x = (point.x - sin(point.angle) * offset).toFloat()
+                val y = (point.y + cos(point.angle) * offset).toFloat()
+                if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close()
+            return path
+        }
+        if (branch.depth == 2) {
+            paint.color = inkAlpha(palette.wash, .20 * alpha)
+            canvas.drawPath(outline(true), paint)
+        }
+        val first = samples.first().point
+        val last = samples.last().point
+        val base = if (branch.depth == 2) .80 else .66
+        paint.color = NativeColor.BLACK
+        paint.shader = LinearGradient(first.x.toFloat(), first.y.toFloat(), last.x.toFloat(), last.y.toFloat(),
+            intArrayOf(inkAlpha(palette.ink, base * 1.05 * alpha), inkAlpha(palette.twig, base * .86 * alpha),
+                inkAlpha(palette.twig, base * .72 * alpha)), floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawPath(outline(false), paint)
+        paint.shader = null
+        if (branch.depth == 2) {
+            for ((index, sample) in samples.withIndex()) {
+                if (!sample.point.joint || index == samples.lastIndex) continue
+                stamp(assets.inkDabs[((branch.seed + index) % 4).toInt()], sample.point.x, sample.point.y,
+                    0.0, sample.width * 2.2, sample.width * 2.2, .28 * alpha)
+            }
+        }
+    }
+
+    fun moss(mark: BoughMoss) {
+        paint.color = inkAlpha(palette.moss, .62)
+        canvas.save()
+        canvas.translate(mark.x.toFloat(), mark.y.toFloat())
+        canvas.rotate((mark.rot * 180 / PI).toFloat())
+        canvas.drawOval(-mark.rx.toFloat(), -mark.ry.toFloat(), mark.rx.toFloat(), mark.ry.toFloat(), paint)
+        canvas.restore()
+    }
+
+    fun flower(point: BoughPoint, appearance: BoughAppearance, growth: Double) {
+        val blossom = appearance.kind == "blossom"
+        val red = appearance.kind == "red_bud"
+        val images = when {
+            blossom -> assets.blossoms
+            red -> assets.redBuds
+            else -> assets.buds
+        }
+        val bloom = if (growth >= 1) 1.0 else 1 - (1 - ((growth - point.birth) / .055).coerceIn(0.0, 1.0)).pow(3)
+        val size = (if (red) min(point.size, 10.6) else point.size) * 2.30 * bloom
+        stamp(images[point.sprite % images.size], point.x, point.y, if (blossom) point.rotation else point.outAngle,
+            size, size, appearance.alpha, if (blossom) .5 else .42)
+    }
+}
+
+private suspend fun bakeBough(bitmap: Bitmap, map: StarMap, assets: BoughAssets, view: BoughView,
+    activeGroup: String?, focusYear: Int?, bucket: Int, growth: Double) {
+    val canvas = NativeCanvas(bitmap)
+    val job = currentCoroutineContext()
+    val brush = InkBrush(canvas, assets)
+    val latest = map.years.last()
+    canvas.save()
+    canvas.translate(bitmap.width / 2f, bitmap.height / 2f)
+    canvas.scale((view.scale * view.squeeze).toFloat(), view.scale.toFloat())
+    canvas.translate(-view.x.toFloat(), -view.y.toFloat())
+    val branches = map.branches.map { branch ->
+        val tone = if (branch.skeleton) 1.0 else boughYearAlpha(branch.year, latest, focusYear, branch.seed)
+        branch to if (activeGroup != null && branch.groupId != "trunk" && branch.groupId != activeGroup) tone * .22 else tone
+    }.sortedWith(compareBy<Pair<BoughBranch, Double>> { it.second }.thenBy { it.first.depth })
+    for ((branch, alpha) in branches) {
+        job.ensureActive()
+        brush.branch(branch, growth, alpha)
+    }
+    for (moss in map.moss) if (moss.birth <= growth) brush.moss(moss)
+    for (blossom in listOf(false, true)) {
+        for (point in map.points) {
+            job.ensureActive()
+            if (point.birth > growth) continue
+            val appearance = boughAppearance(point, latest, focusYear, activeGroup, bucket) ?: continue
+            if ((appearance.kind == "blossom") == blossom) brush.flower(point, appearance, growth)
+        }
+    }
+    canvas.restore()
+    val texture = Paint().apply {
+        shader = BitmapShader(assets.tooth, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        blendMode = BlendMode.DST_OUT
+    }
+    canvas.drawRect(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat(), texture)
+}
+
+private class BoughPaper(private val assets: BoughAssets, size: IntSize, density: Float) {
+    private val paper = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        shader = BitmapShader(assets.paper, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).also {
+            it.setLocalMatrix(Matrix().apply { setScale(density, density) })
+        }
+    }
+    private val shadow = Paint().apply {
+        val radius = max(size.width, size.height) * .78f
+        shader = RadialGradient(size.width * .5f, size.height * .48f, radius,
+            intArrayOf(NativeColor.TRANSPARENT, NativeColor.TRANSPARENT, assets.palette.vignette),
+            floatArrayOf(0f, min(size.width, size.height) * .30f / radius, 1f), Shader.TileMode.CLAMP)
+    }
+    private val ink = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        blendMode = if (assets.dark) BlendMode.SRC_OVER else BlendMode.MULTIPLY
+    }
+    private val overlay = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val curve = Path()
+    private val destination = RectF()
+
+    fun draw(canvas: NativeCanvas, width: Float, height: Float, bitmap: Bitmap?, bakeView: BoughView,
+        view: BoughView?, selected: String?, visible: List<BoughPoint>, links: List<BoughLink>, density: Float) {
+        canvas.drawRect(0f, 0f, width, height, paper)
+        canvas.drawRect(0f, 0f, width, height, shadow)
+        if (bitmap == null || bitmap.isRecycled || view == null) return
+        val scale = view.scale / bakeView.scale
+        val center = view.screen(bakeView.x, bakeView.y, width.toDouble(), height.toDouble())
+        val halfWidth = bitmap.width * scale * view.squeeze / bakeView.squeeze / 2
+        val halfHeight = bitmap.height * scale / 2
+        destination.set((center.x - halfWidth).toFloat(), (center.y - halfHeight).toFloat(),
+            (center.x + halfWidth).toFloat(), (center.y + halfHeight).toFloat())
+        canvas.drawBitmap(bitmap, null, destination, ink)
+        val point = visible.firstOrNull { it.name == selected } ?: return
+        val start = view.screen(point.x, point.y, width.toDouble(), height.toDouble())
+        for (link in links) {
+            val target = when (point.name) {
+                link.source -> link.target
+                link.target -> link.source
+                else -> continue
+            }
+            val echo = visible.firstOrNull { it.name == target } ?: continue
+            val end = view.screen(echo.x, echo.y, width.toDouble(), height.toDouble())
+            curve.rewind()
+            curve.moveTo(start.x.toFloat(), start.y.toFloat())
+            curve.quadTo(((start.x + end.x) / 2).toFloat(),
+                ((start.y + end.y) / 2 - min(65 * density.toDouble(), abs(start.x - end.x) * .22)).toFloat(),
+                end.x.toFloat(), end.y.toFloat())
+            overlay.color = assets.palette.echo
+            overlay.strokeWidth = (.7 + link.weight * .4).toFloat() * density
+            canvas.drawPath(curve, overlay)
+        }
+        overlay.color = assets.palette.ring
+        overlay.strokeWidth = density
+        canvas.drawCircle(start.x.toFloat(), start.y.toFloat(), max(6 * density, (point.size * view.scale * .7).toFloat()), overlay)
+    }
+}
+
+private data class BoughFrame(val bitmap: Bitmap, val points: List<BoughPoint>)
+
+private class BoughRaster {
+    var published by mutableStateOf<BoughFrame?>(null)
+        private set
+
+    suspend fun produce(size: IntSize, points: List<BoughPoint>, dispatcher: CoroutineDispatcher,
+        bake: suspend (Bitmap) -> Unit) {
+        val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+        try {
+            withContext(dispatcher) { bake(bitmap) }
+            currentCoroutineContext().ensureActive()
+            published = BoughFrame(bitmap, points)
+        } finally {
+            if (published?.bitmap !== bitmap) bitmap.recycle()
+        }
+    }
+
+    fun clear() {
+        val old = published
+        published = null
+        old?.bitmap?.recycle()
+    }
+}
+
+internal fun boughLabel(label: BoughLabel, strings: Strings) = when (label.id) {
+    "misc" -> strings.text("散记", "Misc")
+    "season:spring" -> strings.text("春", "Spring")
+    "season:summer" -> strings.text("夏", "Summer")
+    "season:autumn" -> strings.text("秋", "Autumn")
+    "season:winter" -> strings.text("冬", "Winter")
+    else -> label.label
+}
+
+@Composable
+internal fun BoughCanvas(
+    state: StarMapState, strings: Strings, dark: Boolean, growth: Double, focusRequester: FocusRequester,
+    onSize: (Double, Double, Double) -> Unit, onTransform: (Double, Double, Double, Double, Double) -> Unit,
+    onGroup: (String) -> Unit, onPick: (String) -> Unit, onFit: () -> Unit, onRefresh: () -> Unit, onDrawn: (Long) -> Unit,
+    bakeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
+    val density = LocalDensity.current
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    val map = state.snapshot
+    val view = state.view
+    val bakeStep = (growth * replaySteps).toInt().coerceIn(0, replaySteps)
+    val progress = bakeStep.toDouble() / replaySteps
+    val bucket = boughLod(view?.scale ?: state.fitScale, state.fitScale)
+    val assets = remember(dark) { BoughAssets(dark) }
+    val nextPoints = remember(map?.layoutVersion, bucket, state.focusYear, state.activeGroup, bakeStep) {
+        map?.let { visibleBoughPoints(it, bucket, state.focusYear, state.activeGroup, progress) }.orEmpty()
+    }
+    val rasterSize = if (size.width > 0 && size.height > 0) boughRasterSize(size.width, size.height) else null
+    val paper = remember(assets, size, density.density) {
+        if (size.width > 0 && size.height > 0) BoughPaper(assets, size, density.density) else null
+    }
+    val fit = remember(map?.layoutVersion, size, density.density) {
+        fitBough(map?.bounds, size.width.toDouble(), size.height.toDouble(), density.density.toDouble())
+    }
+    val bakeView = remember(fit, rasterSize, size) {
+        fit.copy(scale = fit.scale * (rasterSize?.height ?: 1) / max(1, size.height))
+    }
+    val raster = remember(map?.layoutVersion, dark, state.activeGroup, state.focusYear, bucket, rasterSize, bakeView, bakeStep) { BoughRaster() }
+    DisposableEffect(raster) { onDispose { raster.clear() } }
+    LaunchedEffect(raster) {
+        if (rasterSize != null && map?.bounds != null) {
+            val start = epochMillis()
+            raster.produce(rasterSize, nextPoints, bakeDispatcher) {
+                bakeBough(it, map, assets, bakeView, state.activeGroup, state.focusYear, bucket, progress)
+            }
+            if (bakeStep == replaySteps) onDrawn((epochMillis() - start).coerceAtLeast(0))
+        }
+    }
+    val visible = raster.published?.points.orEmpty()
+    val activeView by rememberUpdatedState(view)
+    val activeRaster by rememberUpdatedState(raster)
+    val transform by rememberUpdatedState(onTransform)
+    val selectPoint by rememberUpdatedState(onPick)
+    var focused by remember(map?.layoutFrame) { mutableStateOf<String?>(null) }
+    val keyboardPoint = visible.firstOrNull { it.name == focused }
+    Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged {
+        size = it
+        onSize(it.width.toDouble(), it.height.toDouble(), density.density.toDouble())
+    }.focusRequester(focusRequester).onKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown || event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) return@onKeyEvent false
+        val step = (if (event.isShiftPressed) 100 else 40) * density.density.toDouble()
+        when (event.key) {
+            Key.Tab -> if (visible.isNotEmpty()) {
+                val current = visible.indexOfFirst { it.name == focused }
+                val index = if (current < 0 && event.isShiftPressed) visible.lastIndex else
+                    (current + (if (event.isShiftPressed) -1 else 1) + visible.size) % visible.size
+                focused = visible[index].name
+                val point = visible[index]
+                if (view != null) {
+                    val location = view.screen(point.x, point.y, size.width.toDouble(), size.height.toDouble())
+                    if (location.x !in 0.0..size.width.toDouble() || location.y !in 0.0..size.height.toDouble()) {
+                        onTransform(1.0, 0.0, 0.0, size.width / 2.0 - location.x, size.height / 2.0 - location.y)
+                    }
+                }
+                true
+            } else false
+            Key.Enter, Key.NumPadEnter -> keyboardPoint?.let { onPick(it.name); true } ?: false
+            Key.R -> { onRefresh(); true }
+            Key.Home, Key.MoveHome -> { onFit(); true }
+            Key.Plus, Key.Equals -> { onTransform(1.25, 0.0, 0.0, 0.0, 0.0); true }
+            Key.Minus -> { onTransform(.8, 0.0, 0.0, 0.0, 0.0); true }
+            Key.DirectionLeft -> { onTransform(1.0, 0.0, 0.0, step, 0.0); true }
+            Key.DirectionRight -> { onTransform(1.0, 0.0, 0.0, -step, 0.0); true }
+            Key.DirectionUp -> { onTransform(1.0, 0.0, 0.0, 0.0, step); true }
+            Key.DirectionDown -> { onTransform(1.0, 0.0, 0.0, 0.0, -step); true }
+            else -> false
+        }
+    }.focusable()) {
+        Canvas(Modifier.fillMaxSize().testTag("bough_canvas").semantics {
+            contentDescription = keyboardPoint?.excerpt?.takeIf { it.isNotBlank() } ?: strings.text("折枝", "Bough")
+        }.pointerInput(density.density, map?.layoutFrame) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val base = activeView ?: return@awaitEachGesture
+                val frame = activeRaster.published
+                var moved = false
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        if (!moved && frame != null && activeRaster.published === frame) pickBough(frame.points, base, size.width.toDouble(), size.height.toDouble(),
+                            down.position.x.toDouble(), down.position.y.toDouble(), density.density.toDouble())?.let { selectPoint(it.name) }
+                        break
+                    }
+                    val multi = event.changes.count { it.pressed } > 1
+                    val movement = change.position - down.position
+                    val firstMove = !moved
+                    if (multi || movement.getDistance() > viewConfiguration.touchSlop) moved = true
+                    if (!moved) continue
+                    val center = event.calculateCentroid(useCurrent = false)
+                    val pan = if (firstMove && !multi) movement else event.calculatePan()
+                    if (center.x.isFinite() && center.y.isFinite()) transform(event.calculateZoom().toDouble(),
+                        center.x.toDouble() - size.width / 2.0, center.y.toDouble() - size.height / 2.0,
+                        pan.x.toDouble(), pan.y.toDouble())
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                }
+            }
+        }) {
+            drawIntoCanvas { canvas ->
+                val frame = raster.published
+                paper?.draw(canvas.nativeCanvas, this.size.width, this.size.height, frame?.bitmap, bakeView, view,
+                    state.selected ?: keyboardPoint?.name, frame?.points.orEmpty(), map?.links.orEmpty(), density.density)
+            }
+        }
+        if (view != null) {
+            for (point in visible) {
+                val position = view.screen(point.x, point.y, size.width.toDouble(), size.height.toDouble())
+                if (position.x !in 0.0..size.width.toDouble() || position.y !in 0.0..size.height.toDouble()) continue
+                val label = point.excerpt.ifBlank { point.tags.joinToString(" ") { "#$it" }.ifBlank { strings.text("附件笔记", "Attachment note") } }
+                key(point.name) {
+                    Box(Modifier.offset { IntOffset(position.x.roundToInt() - 9.dp.roundToPx(), position.y.roundToInt() - 9.dp.roundToPx()) }
+                        .size(18.dp).semantics {
+                            contentDescription = label
+                            onClick { onPick(point.name); true }
+                        }.testTag("map_point_${point.name}"))
+                }
+            }
+            for (label in map?.labels.orEmpty()) {
+                if (label.birth > progress) continue
+                val position = view.screen(label.x, label.y, size.width.toDouble(), size.height.toDouble())
+                if (position.x !in 0.0..size.width.toDouble() || position.y !in 0.0..size.height.toDouble()) continue
+                BoughLabelAt(boughLabel(label, strings), position, assets.palette, label.id == state.activeGroup) { onGroup(label.id) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoughLabelAt(text: String, position: BoughPosition, palette: BoughPalette, active: Boolean, tap: () -> Unit) {
+    var bounds by remember { mutableStateOf(IntSize.Zero) }
+    Text(text, Modifier.offset { IntOffset(position.x.roundToInt() - bounds.width / 2, position.y.roundToInt() - bounds.height / 2) }
+        .onSizeChanged { bounds = it }.clickable(role = Role.Button, onClick = tap).padding(horizontal = 4.dp, vertical = 3.dp),
+        style = MaterialTheme.typography.bodyMedium, fontSize = 15.sp, color = Color(if (active) palette.ring else palette.label),
+        maxLines = 1)
+}

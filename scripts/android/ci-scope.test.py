@@ -82,7 +82,7 @@ class ScopeTest(unittest.TestCase):
             "web/assets.go": ["go", "web", "android", "linux_release"],
             "web/subdir/assets.go": ["web", "linux_release"],
             "web/src/app.js": ["web", "linux_release"],
-            "services/layout/server.py": ["go", "linux_release"],
+            "internal/bough_layout.go": ["go", "android", "linux_release"],
             "Dockerfile": ["linux_release"],
             ".dockerignore": ["linux_release"],
             ".env.example": ["linux_release"],

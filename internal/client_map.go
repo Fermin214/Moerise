@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 )
 
 func isMapRead(r *http.Request) bool {
@@ -21,9 +22,12 @@ func (a *ClientAPI) mapRoute(r *http.Request) (any, int, error) {
 	if r.Method != http.MethodGet {
 		return nil, 0, failure("METHOD_NOT_ALLOWED", "Method Not Allowed", 405, false)
 	}
-	result, err := a.app.Map.Read(r.Context())
+	snapshot, err := a.app.Map.snapshotAt(r.Context(), time.Now())
 	if errors.Is(err, context.Canceled) {
 		err = failure("MAP_REQUEST_CANCELED", "Map request was canceled", 503, true)
 	}
-	return result, http.StatusOK, err
+	if err != nil {
+		return nil, 0, err
+	}
+	return snapshot.body, http.StatusOK, nil
 }

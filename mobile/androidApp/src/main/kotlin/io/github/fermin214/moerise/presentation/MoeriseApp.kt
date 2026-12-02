@@ -157,7 +157,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     }
     val homeScroll = key(account) { rememberLazyListState() }
     val archiveScroll = key(account) { rememberLazyListState() }
-    val mapNotesScroll = key(account) { rememberLazyListState() }
     val query = search.query
     val filtered = query.filtered
     var searchRefreshing by remember(account, page, filtered) { mutableStateOf(false) }
@@ -376,7 +375,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                         page in setOf("review", "walk") -> key(page) { DiscoveryScreen(page, mobile, strings, onMenu = ::openDrawer,
                             onSearch = { searchOpen = !searchOpen }, onWalk = ::startWalk,
                             onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading, composerEcho = echoVisible) }
-                        page == "map" -> StarMapScreen(mobile, strings, mapNotesScroll,
+                        page == "map" -> StarMapScreen(mobile, strings,
                             onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen }, onTag = tagFromReading)
                         else -> Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().testTag("home")) {
                             WebToolbar(strings, onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen },

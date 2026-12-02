@@ -1,3 +1,4 @@
+import { boughFixture } from './bough-fixture.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -38,8 +39,7 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
       '/api/app/v1/sync/notes': url.pathname.endsWith('/sync/notes') ? sync(url.searchParams, []) : null,
       '/api/app/v1/models': { embedding: { enabled: false } },
       '/api/app/v1/reviews/daily': { id: 'upgrade-review', date: '2026-10-30', timezone: 'UTC', items: [] },
-      '/api/app/v1/map': { status: 'disabled', algorithm: 'umap-balanced-v1', projection_revision: 0,
-        layout_version: '', layout_frame: '', vector_generation: '', points: [] },
+      '/api/app/v1/map': boughFixture(),
     }[url.pathname];
     res.writeHead(data ? 200 : 404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(data || {}));

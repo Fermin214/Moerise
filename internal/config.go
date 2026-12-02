@@ -137,7 +137,6 @@ type Settings struct {
 	Stargazing          StargazingConfig   `json:"stargazing"`
 	Channel             ChannelConfig      `json:"channel"`
 
-	stargazingExplicit   bool
 	daily                *dailySettings
 	notificationChannels map[string]ChannelConfig
 	productExtras        map[string]json.RawMessage
@@ -156,7 +155,8 @@ func DefaultSettings() Settings {
 		Notifications: NotificationConfig{Times: []string{"09:00"}},
 		Embedding: EmbeddingConfig{Provider: "bailian", Protocol: "dashscope", Model: &embeddingModel,
 			Dimensions: 1024, BatchSize: 20, TimeoutSeconds: 30, MaxConcurrency: 2, MaxRetries: 2},
-		Channel: ChannelConfig{Kind: "none"},
+		Stargazing: StargazingConfig{Enabled: true},
+		Channel:    ChannelConfig{Kind: "none"},
 	}
 }
 
@@ -274,9 +274,6 @@ func decodeDeploymentSettings(content []byte, settings *Settings) error {
 		return filterDeploymentObject(raw, func(name string, value json.RawMessage) (json.RawMessage, error) {
 			if strings.EqualFold(name, "llm_naming") {
 				return nil, nil
-			}
-			if strings.EqualFold(name, "enabled") && (bytes.Equal(value, []byte("true")) || bytes.Equal(value, []byte("false"))) {
-				settings.stargazingExplicit = true
 			}
 			return value, nil
 		})

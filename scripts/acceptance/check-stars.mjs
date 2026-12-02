@@ -1,233 +1,259 @@
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile, writeFile, mkdir, open } from 'node:fs/promises';
-import { resolve, basename } from 'node:path';
-import { parseArgs } from 'node:util';
+import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runProcess } from '../lib/process.mjs';
 
 const { values } = parseArgs({ options: {
   notes: { type: 'string' }, vectors: { type: 'string' }, dimensions: { type: 'string', default: '1024' },
-  keep: { type: 'boolean', default: false },
-  resume: { type: 'string' },
+  keep: { type: 'boolean' }, 'skip-web-build': { type: 'boolean' }, 'fixed-snapshots': { type: 'string' },
 } });
-assert.ok(values.notes && values.vectors, '需要 --notes、--vectors，使用已有笔记与向量');
+assert.ok(!values.vectors || values.notes, '--vectors 需要 --notes');
 const repo = resolve(import.meta.dirname, '../..');
-const corpus = JSON.parse(await readFile(resolve(values.notes), 'utf8'));
-const dimensions = Number(values.dimensions), vectors = await readFile(resolve(values.vectors));
-assert.equal(vectors.length, corpus.length * dimensions * 4);
-const vectorByText = new Map(corpus.map((note, row) => [note.content,
-  Array.from({ length: dimensions }, (_, column) => vectors.readFloatLE((row * dimensions + column) * 4))]));
-const resumed = values.resume ? JSON.parse(await readFile(resolve(values.resume, 'fixture.json'), 'utf8')) : null;
-const resumedConfig = values.resume ? await readFile(resolve(values.resume, 'config.json'), 'utf8').then(JSON.parse).catch(() => null) : null;
-const id = values.resume ? basename(resolve(values.resume)).slice('stars-acceptance-'.length) : randomBytes(6).toString('hex');
-assert.match(id, /^[a-f0-9]{12}$/);
-const name = `moerise-stars-${id}`;
-const root = resolve(repo, '.local', `stars-acceptance-${id}`);
-const runtimeRoot = resolve(root, `runtime-${randomBytes(4).toString('hex')}`);
-const report = { notes: corpus.length, dimensions, checks: [], errors: [], mapRequests: [], frames: [] };
-const username = 'stars-owner', password = resumed?.password || randomBytes(24).toString('hex');
-const modelKey = resumed?.modelKey || randomBytes(24).toString('hex');
-let coreURL, url, core, coreExit, web, model, browser, page, log, cookie = '', csrf = '', success = false;
+const root = resolve(repo, '.local/tmp', `bough-${randomBytes(6).toString('hex')}`);
+const binary = resolve(root, 'moerise');
+const username = 'bough-owner', password = randomBytes(24).toString('hex');
+const modelKey = randomBytes(24).toString('hex');
+const tags = ['想法', 'Prompt', '开发', '灵感', '摘录'];
+const samples = [
+  { id: '100', count: 100, from: '2026-08-02', to: '2026-12-02' },
+  { id: '2200', count: 2200, from: '2022-01-12', to: '2026-12-02' },
+  { id: 'seasons', count: 36, from: '2023-01-08', to: '2026-12-02', untagged: true },
+];
+if (values.notes) {
+  const notes = JSON.parse(await readFile(values.notes, 'utf8'));
+  assert.ok(Array.isArray(notes) && notes.length > 0 && notes.every(note => typeof note.content === 'string'));
+  samples.splice(0, samples.length, { id: 'corpus', count: notes.length, notes });
+}
 
-async function freePort() {
-  const server = http.createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const port = server.address().port; await new Promise(resolve => server.close(resolve)); return port;
+let child, childExit, log, model, browser;
+const stop = new AbortController();
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
+const timings = [];
+
+async function listen(server) {
+  stop.signal.throwIfAborted();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
 }
-async function request(base, path, options = {}, expected = 200) {
-  const started = performance.now();
-  const response = await fetch(base + path, {
-    ...options, headers: { ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }), ...options.headers },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    signal: AbortSignal.timeout(65_000), redirect: 'error',
-  });
-  const text = await response.text();
-  let value;
-  try { value = text ? JSON.parse(text) : null; } catch { value = { invalid: true }; }
-  assert.ok([expected].flat().includes(response.status), `${path}: ${response.status} ${JSON.stringify(value).slice(0, 300)}`);
-  return { value, response, ms: performance.now() - started, bytes: Buffer.byteLength(text) };
+
+async function closeServer(server) {
+  if (server) await new Promise(resolveClose => { server.close(resolveClose); server.closeAllConnections(); });
 }
-async function api(method, path, body, expected = 200, key = randomUUID()) {
-  const result = await request(url, '/api/app/v1' + path, {
-    method, body, headers: { Cookie: cookie, Origin: url, 'X-CSRF-Token': csrf, 'Idempotency-Key': key },
-  }, expected);
-  for (const item of result.response.headers.getSetCookie()) if (item.startsWith('moerise_local_session=')) cookie = item.split(';')[0];
-  if (result.value?.csrf_token) csrf = result.value.csrf_token;
-  if (path === '/map' && result.value.status === 'ready') report.mapRequests.push({ ms: result.ms, bytes: result.bytes });
-  return result.value;
-}
-async function wait(label, predicate, timeout = 300_000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    if (await predicate()) return;
-    await delay(1500);
-  }
-  throw new Error('等待超时：' + label);
-}
-async function check(label, action) {
-  console.log(label); const start = performance.now();
-  await action(); report.checks.push({ label, ms: performance.now() - start });
-  await writeFile(resolve(root, 'report.json'), JSON.stringify(report, null, 2));
-}
-async function startCore() {
-  core = spawn(resolve(root, 'moerise'), ['serve', '--config', resolve(root, 'config.json'),
-    '--host', '127.0.0.1', '--port', new URL(coreURL).port], {
-    cwd: repo, stdio: ['ignore', log.fd, log.fd],
-    env: { ...process.env, MOERISE_LAYOUT_URL: process.env.MOERISE_LAYOUT_URL || 'http://127.0.0.1:8766', MOERISE_LAYOUT_CHECK_SECONDS: '2' },
-  });
-  coreExit = once(core, 'exit');
-  await wait('Core', async () => { try { await request(coreURL, '/health/ready'); return true; } catch { return false; } }, 30_000);
-}
+
 async function stopCore() {
-  if (!core) return;
-  const child = core; core = null; child.kill('SIGTERM'); await coreExit;
+  if (!child) return;
+  if (child.exitCode === null) child.kill('SIGTERM');
+  await childExit;
+  child = undefined;
+  await log.close();
 }
-async function readyMap(count, previousVersion = '') {
-  let result;
-  await wait('观星快照', async () => {
-    try { result = await api('GET', '/map'); }
-    catch (error) { if (error.actual === 503 || error.actual === 429) return false; throw error; }
-    return result.status === 'ready' && result.points.length === count &&
-      result.algorithm === 'umap-balanced-v1' && result.layout_version !== previousVersion && !result.update_state;
-  }, 900_000);
-  return result;
+
+function makeNotes(sample) {
+  const start = Date.parse(sample.from), end = Date.parse(sample.to);
+  return Array.from({ length: sample.count }, (_, index) => {
+    const time = new Date(start + (end - start) * index / Math.max(1, sample.count - 1));
+    const tagIndex = (index * 7 + Math.floor(index / 17)) % tags.length;
+    const days = [0, 1, 8, 33][index % 4] * 86_400_000;
+    const theme = ['纸本留存和记录', '独立检修和走读', '季节花木和散步', '知识整理和重读'][index % 4];
+    return {
+      date: time.toISOString(), updated: new Date(time.getTime() + days).toISOString(),
+      tags: sample.untagged ? [] : [tags[tagIndex]],
+      content: `${theme}。第 ${index + 1} 篇。傍晚路过老院墙，记下那一日窗外的光和手边读完的书。${index % 11 === 0 ? '隔日重读，补了两行自己的想法。' : ''}`,
+    };
+  });
 }
-async function rss(pid) {
-  const status = await readFile(`/proc/${pid}/status`, 'utf8');
-  return { rssMiB: Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1]) / 1024,
-    peakMiB: Number(/^VmHWM:\s+(\d+)/m.exec(status)?.[1]) / 1024 };
+
+async function start(sample) {
+  const directory = resolve(root, sample.id);
+  await mkdir(directory);
+  const probe = createServer();
+  const port = await listen(probe);
+  await closeServer(probe);
+  const origin = `http://127.0.0.1:${port}`;
+  const config = JSON.parse(await readFile(resolve(repo, 'config.example.json'), 'utf8'));
+  config.instance_id = `bough-reference-${sample.id}`;
+  config.timezone = 'UTC';
+  config.state_dir = resolve(directory, 'state');
+  config.index_dir = resolve(directory, 'index');
+  config.cursor_secret = randomBytes(32).toString('hex');
+  config.access_tokens = [];
+  config.web = { enabled: true, public_origin: origin, state_encryption_key: randomBytes(32).toString('base64') };
+  config.stargazing.enabled = true;
+  config.embedding.enabled = false;
+  if (model) config.embedding = { ...config.embedding, enabled: true, provider: 'openai-compatible', protocol: 'openai-compatible',
+    base_url: `http://127.0.0.1:${model.address().port}/v1`, api_key: modelKey, model: 'bough-fixture',
+    dimensions: Number(values.dimensions), max_retries: 0 };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('MOERISE_')));
+  const path = resolve(directory, 'config.json');
+  await writeFile(path, JSON.stringify(config), { mode: 0o600 });
+  await runProcess(binary, ['init-account', '--config', path, '--username', username, '--password-stdin'],
+    { cwd: repo, env, input: `${password}\n` });
+  log = await open(resolve(directory, 'core.log'), 'w', 0o600);
+  child = spawn(binary, ['serve', '--config', path, '--host', '127.0.0.1', '--port', String(port)],
+    { cwd: repo, env: { ...env, GOMAXPROCS: '2' }, stdio: ['ignore', log.fd, log.fd] });
+  childExit = once(child, 'exit');
+  let ready = false;
+  for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {
+    try { ready = (await fetch(origin + '/health/ready', { signal: AbortSignal.timeout(250) })).ok; } catch {}
+    if (ready) break;
+    await delay(100);
+  }
+  assert.ok(ready, 'Core 启动失败');
+  let cookie, csrf;
+  const api = async (method, route, body, expected = 200) => {
+    const headers = { Origin: origin, 'Idempotency-Key': randomUUID() };
+    if (cookie) Object.assign(headers, { Cookie: cookie, 'X-CSRF-Token': csrf });
+    if (body !== undefined) headers['Content-Type'] = Buffer.isBuffer(body) ? 'application/zip' : 'application/json';
+    const reply = await fetch(origin + '/api/app/v1' + route, { method, headers,
+      body: body == null || Buffer.isBuffer(body) ? body : JSON.stringify(body),
+      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(120_000)]) });
+    const text = await reply.text();
+    assert.equal(reply.status, expected, `${route}: ${text.slice(0, 200)}`);
+    const setCookie = reply.headers.get('set-cookie');
+    if (setCookie) cookie = setCookie.split(';')[0];
+    return text ? JSON.parse(text) : null;
+  };
+  csrf = (await api('POST', '/session', { username, password })).csrf_token;
+  const notes = sample.notes || makeNotes(sample);
+  const archive = resolve(directory, 'notes.zip');
+  const archiveEntries = notes.map((note, index) => ({
+    name: `fixture-${String(index).padStart(5, '0')}.md`,
+    content: note.date ? [
+      '---', `created_at: ${JSON.stringify(note.date)}`, `updated_at: ${JSON.stringify(note.updated || note.date)}`,
+      `tags: ${JSON.stringify(note.tags || [])}`, '---', note.content,
+    ].join('\n') : note.content,
+  }));
+  await runProcess('python3', ['-c', [
+    'import json, sys, zipfile',
+    'with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:',
+    '    for item in json.load(sys.stdin):',
+    '        archive.writestr(item["name"], item["content"])',
+  ].join('\n'), archive], { input: JSON.stringify(archiveEntries), cwd: repo });
+  const preview = await api('POST', '/import/preview?format=markdown-zip', await readFile(archive));
+  assert.equal((await api('POST', '/import/commit', { preview_id: preview.preview_id })).created, notes.length);
+  if (model) {
+    let indexed = false;
+    for (let attempt = 0; attempt < 240; attempt++) {
+      const status = await api('GET', '/models');
+      if (status.index_status === 'ready') { indexed = true; break; }
+      await delay(500);
+    }
+    assert.ok(indexed, '向量索引未就绪');
+  }
+  const started = performance.now(), snapshot = await api('GET', '/map');
+  const cold = performance.now() - started;
+  const hotReads = [];
+  for (let count = 0; count < 8; count++) {
+    const start = performance.now();
+    assert.equal((await api('GET', '/map')).layout_version, snapshot.layout_version);
+    hotReads.push(performance.now() - start);
+  }
+  timings.push({ sample: sample.id, cold, hotMedian: hotReads.sort((a, b) => a - b)[4] });
+  assert.equal(snapshot.algorithm, 'bough-v1');
+  assert.equal(snapshot.points.length, sample.count);
+  assert.equal(new Set(snapshot.points.map(point => point.name)).size, sample.count);
+  if (sample.untagged) assert.deepEqual(snapshot.labels.map(label => label.id),
+    ['season:spring', 'season:summer', 'season:autumn', 'season:winter']);
+  if (values.keep) await writeFile(resolve(directory, 'snapshot.json'), JSON.stringify(snapshot));
+  return { origin, cookie, api, snapshot, directory };
+}
+
+async function fixedSnapshot(sample) {
+  if (!values['fixed-snapshots'] || sample.untagged) return null;
+  const path = resolve(values['fixed-snapshots'], sample.id, 'snapshot.json');
+  const snapshot = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(snapshot.algorithm, 'bough-v1');
+  assert.equal(snapshot.points.length, sample.count);
+  return snapshot;
+}
+
+async function pictures(sample, fixture, fixed) {
+  for (const [width, height] of [[1600, 960], [390, 844]]) {
+    for (const colorScheme of sample.untagged ? ['light'] : ['light', 'dark']) {
+      const context = await browser.newContext({ locale: 'zh-CN', colorScheme, viewport: { width, height }, reducedMotion: 'reduce' });
+      try {
+        await context.addCookies([{ name: fixture.cookie.split('=')[0], value: fixture.cookie.split('=')[1], url: fixture.origin }]);
+        const page = await context.newPage();
+        await page.addInitScript(() => localStorage.setItem('moerise.privacy.v1', 'off'));
+        if (fixed) await page.route('**/api/app/v1/map', route => route.fulfill({ json: fixed }));
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await page.goto(fixture.origin + '/map');
+        await page.locator('#map-field[data-rendered="true"]').waitFor();
+        assert.equal(await page.title(), 'Moerise');
+        const fits = await page.evaluate(({ bounds }) => {
+          const canvas = document.querySelector('.map-canvas');
+          const { scale, squeeze, x, y } = history.state.mapView;
+          return (bounds.min_x - x) * scale * squeeze >= -canvas.clientWidth / 2 &&
+            (bounds.max_x - x) * scale * squeeze <= canvas.clientWidth / 2 &&
+            (bounds.min_y - y) * scale >= -canvas.clientHeight / 2 &&
+            (bounds.max_y - y) * scale <= canvas.clientHeight / 2 &&
+            document.documentElement.scrollWidth <= innerWidth;
+        }, fixed || fixture.snapshot);
+        assert.ok(fits, `折枝裁切：${sample.id} ${width}×${height}`);
+        await page.screenshot({ path: resolve(root, `${sample.id}-${width}-${colorScheme}.png`) });
+        if (sample.id === '2200' && colorScheme === 'light') {
+          await page.locator('[data-year="2023"]').click();
+          await page.waitForFunction(() => history.state.mapView.focusYear === 2023);
+          await page.evaluate(() => new Promise(requestAnimationFrame));
+          await page.screenshot({ path: resolve(root, `${sample.id}-${width}-2023.png`) });
+        }
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    }
+  }
 }
 
 try {
-  await mkdir(runtimeRoot, { recursive: true }); log = await open(resolve(root, 'core.log'), 'w', 0o600);
-  await check('构建 Core 与 Web', async () => {
-    await runProcess(process.execPath, ['web/build.mjs'], { cwd: repo });
-    await runProcess('go', ['build', '-o', resolve(root, 'moerise'), '.'], { cwd: repo });
-  });
-  coreURL = `http://127.0.0.1:${await freePort()}`;
-  url = resumedConfig?.web.public_origin || coreURL;
-  coreURL = url;
-  await check('正式向量索引与后台 UMAP 快照', async () => {
-    model = http.createServer(async (req, res) => {
-      let raw = ''; for await (const chunk of req) raw += chunk;
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  if (!values['skip-web-build']) await runProcess(process.execPath, ['web/build.mjs'], { cwd: repo, signal: stop.signal });
+  await runProcess('go', ['build', '-p', '2', '-o', binary, '.'],
+    { cwd: repo, env: { ...process.env, GOMAXPROCS: '2' }, signal: stop.signal });
+  if (values.vectors) {
+    const notes = samples[0].notes, dimensions = Number(values.dimensions), raw = await readFile(values.vectors);
+    assert.equal(raw.length, notes.length * dimensions * 4);
+    const vectors = new Map(notes.map((note, row) => [note.content.trim(),
+      Array.from({ length: dimensions }, (_, column) => raw.readFloatLE((row * dimensions + column) * 4))]));
+    model = createServer(async (request, response) => {
       try {
-        const body = JSON.parse(raw);
-        assert.equal(req.headers.authorization, `Bearer ${modelKey}`);
-        const data = body.input.map((text, index) => {
-          const vector = vectorByText.get(text);
-          assert.ok(vector, '每条向量请求必须匹配既有笔记正文');
-          return { index, embedding: vector };
+        assert.equal(request.headers.authorization, `Bearer ${modelKey}`);
+        const parts = [];
+        for await (const part of request) parts.push(part);
+        const data = JSON.parse(Buffer.concat(parts)).input.map((text, index) => {
+          const embedding = vectors.get(text.trim());
+          assert.ok(embedding, '向量输入缺少对应笔记');
+          return { index, embedding };
         });
-        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ data }));
-      } catch (error) { report.errors.push(error.message); res.writeHead(400); res.end('{}'); }
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ data }));
+      } catch { response.writeHead(400); response.end('{}'); }
     });
-    model.listen(resumedConfig ? Number(new URL(resumedConfig.embedding.base_url).port) : 0, '127.0.0.1');
-    await once(model, 'listening');
-    const config = JSON.parse(await readFile(resolve(repo, 'config.example.json'), 'utf8'));
-    config.instance_id = name;
-    config.web = { enabled: true, public_origin: url,
-      state_encryption_key: resumedConfig?.web.state_encryption_key || randomBytes(32).toString('base64') };
-    config.state_dir = resumedConfig?.state_dir || resolve(runtimeRoot, 'state');
-    config.index_dir = resumedConfig?.index_dir || resolve(runtimeRoot, 'index');
-    config.cursor_secret = resumedConfig?.cursor_secret || randomBytes(32).toString('hex');
-    config.access_tokens = [{ name: 'read', token: randomBytes(32).toString('hex'), scopes: ['notes:read'] }];
-    config.notifications.enabled = false;
-    config.stargazing.enabled = true;
-    config.embedding = { ...config.embedding, enabled: true, provider: 'openai-compatible', protocol: 'openai-compatible',
-      base_url: `http://127.0.0.1:${model.address().port}/v1`, api_key: modelKey, model: 'qwen3-local-fixture',
-      dimensions, max_retries: 0, batch_size: 20 };
-    await writeFile(resolve(root, 'config.json'), JSON.stringify(config), { mode: 0o600 });
-    if (!resumed) {
-      await runProcess(resolve(root, 'moerise'), ['init-account', '--config', resolve(root, 'config.json'),
-        '--username', username, '--password-stdin'], { cwd: repo, input: password + '\n' });
-      await writeFile(resolve(root, 'fixture.json'), JSON.stringify({ password, modelKey }), { mode: 0o600 });
-    }
-    await startCore();
-    await api('POST', '/session', { username, password });
-    for (let index = 0; index < corpus.length; index++) {
-      await api('POST', '/notes', { content: corpus[index].content }, [200, 201], `stars-fixture-${index}`);
-      if (!resumed && (index + 1) % 100 === 0) console.log(`已导入 ${index + 1} / ${corpus.length}`);
-    }
-    const first = await readyMap(corpus.length);
-    assert.equal(new Set(first.points.map(point => point.name)).size, corpus.length);
-    assert.ok(first.points.every(point => point.semantic && point.stellar));
-    await writeFile(resolve(root, 'snapshot.json'), JSON.stringify(first));
-    report.core = await rss(core.pid);
-  });
-  await check('快照读取延迟与重启稳定性', async () => {
-    const first = await api('GET', '/map');
-    for (let i = 0; i < 30; i++) await api('GET', '/map');
-    await stopCore(); await startCore();
-    const coldStart = performance.now(), cold = await api('GET', '/map');
-    report.coldReadMs = performance.now() - coldStart;
-    assert.deepEqual(cold, first);
-    report.coreRestart = await rss(core.pid);
-  });
-  await check('桌面、窄屏、点星阅读与连续缩放', async () => {
-    const { chromium } = await import(pathToFileURL(process.env.MOERISE_PLAYWRIGHT_MODULE || resolve(repo, 'web/node_modules/playwright/index.mjs')).href);
-    browser = await chromium.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
-    page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 } });
-    page.on('pageerror', error => report.errors.push(error.message));
-    let browserRebuilds = 0;
-    page.on('request', request => { if (new URL(request.url()).pathname.endsWith('/map/rebuild')) browserRebuilds++; });
-    await page.goto(url + '/map'); await page.locator('#username').fill(username); await page.locator('#password').fill(password);
-    const start = performance.now(); await page.locator('#login').click();
-    await page.getByRole('button', { name: '进入 Moerise' }).click();
-    await page.waitForSelector(`#map-field[data-stars="${corpus.length}"][data-rendered="true"]`);
-    report.loginToStarsMs = performance.now() - start;
-    await page.screenshot({ path: resolve(root, 'stars-desktop.png') });
-    for (let i = 0; i < 80; i++) {
-      const field = page.locator('#map-field'), box = await field.boundingBox();
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await page.mouse.wheel(0, i < 40 ? -25 : 25);
-      await page.evaluate(() => new Promise(requestAnimationFrame));
-      report.frames.push(Number(await field.getAttribute('data-draw-ms')));
-    }
-    await page.getByRole('button', { name: '显示全图', exact: true }).click();
-    const point = page.locator('.map-dot').first(); const target = await point.getAttribute('data-name');
-    await point.focus(); await point.press('Enter'); await page.locator(`.map-note[data-name="${target}"]`).waitFor();
-    const expected = (await api('GET', `/notes/${target.slice(6)}`)).content;
-    assert.ok((await page.locator('.map-note').innerText()).includes(expected.slice(0, 12)));
-    await page.setViewportSize({ width: 390, height: 844 });
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.screenshot({ path: resolve(root, 'stars-mobile.png') });
-    await page.getByRole('button', { name: '关闭笔记详情', exact: true }).click();
-    assert.equal(await page.getByRole('button', { name: '重新生成星图', exact: true }).count(), 1);
-    assert.equal(browserRebuilds, 0);
-  });
-  await check('新增真实笔记后旧坐标与星体属性保持', async () => {
-    const before = await api('GET', '/map');
-    // Reuse an existing body and its actual vector; the source resource is new.
-    const added = await api('POST', '/notes', { content: corpus[0].content }, 201);
-    const after = await readyMap(corpus.length + 1, before.layout_version);
-    assert.equal(after.layout_frame, before.layout_frame);
-    const old = new Map(before.points.map(point => [point.name, point]));
-    for (const point of after.points) {
-      if (point.name === added.name) continue;
-      const prior = old.get(point.name);
-      assert.deepEqual([point.x, point.y, point.stellar], [prior.x, prior.y, prior.stellar]);
-    }
-  });
-  await check('主动重建建立新坐标框架', async () => {
-    const before = await api('GET', '/map');
-    await api('POST', '/map/rebuild', {}, 202);
-    const after = await readyMap(corpus.length + 1, before.layout_version);
-    assert.notEqual(after.layout_frame, before.layout_frame);
-    report.coreFinal = await rss(core.pid);
-    report.worker = (await request(process.env.MOERISE_LAYOUT_URL || 'http://127.0.0.1:8766', '/health')).value;
-  });
-  assert.deepEqual(report.errors, []);
-  success = true;
-  console.log(JSON.stringify({ report: root, core: report.core, coreFinal: report.coreFinal,
-    coldReadMs: report.coldReadMs, loginToStarsMs: report.loginToStarsMs }));
+    await listen(model);
+  }
+  const module = process.env.MOERISE_PLAYWRIGHT_MODULE || resolve(repo, 'web/node_modules/playwright/index.mjs');
+  const { chromium } = await import(pathToFileURL(module).href);
+  browser = await chromium.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
+  stop.signal.addEventListener('abort', () => { void browser.close().catch(() => {}); }, { once: true });
+  for (const sample of samples) {
+    const fixture = await start(sample);
+    const fixed = await fixedSnapshot(sample);
+    await pictures(sample, fixture, fixed);
+    assert.equal((await fixture.api('POST', '/map/rebuild', {}, 202)).status, 'queued');
+    assert.notEqual((await fixture.api('GET', '/map')).layout_frame, fixture.snapshot.layout_frame);
+    await stopCore();
+  }
+  console.log(JSON.stringify({ samples: timings, ...(values.keep ? { artifacts: root } : {}) }));
 } finally {
-  await mkdir(root, { recursive: true }); report.success = success;
-  await writeFile(resolve(root, 'report.json'), JSON.stringify(report, null, 2));
-  await browser?.close(); await stopCore();
-  for (const server of [web, model]) if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
-  await log?.close();
+  await browser?.close();
+  await stopCore();
+  await closeServer(model);
+  if (!values.keep) await rm(root, { recursive: true, force: true });
 }

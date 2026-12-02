@@ -18,21 +18,21 @@ node scripts/acceptance/check-compose.mjs --browser
 | 脚本 | 覆盖内容 |
 | --- | --- |
 | `check-telemetry.mjs <接收端二进制>` | 在隔离目录启动真实接收端，验证 HTTP 入库与周报 CSV，退出后清理数据库 |
-| `check-compose.mjs` | Compose 构建、启动、健康检查、账号认领、会话、附件、回收站、备份恢复，以及只读容器的 SQLite 索引重建和临时文件读写；`--browser` 使用 Chromium 验证内存水合、连续记录、ZIP 导入标签、筛选、回收站恢复、令牌管理和 AI 回滚 |
+| `check-compose.mjs` | Compose 构建、启动、健康检查、账号认领、会话、附件、回收站、备份恢复、折枝，以及只读容器的 SQLite 索引重建和临时文件读写；`--browser` 使用 Chromium 验证内存水合、连续记录、ZIP 导入标签、筛选、回收站恢复、令牌管理和 AI 回滚 |
 | `check-discovery.mjs` | Web 每日回顾、语义漫步、只读机器接口和模型异常 |
 | `check-models.mjs` | 设置热更新、模型诊断、Embedding 协议与失败响应 |
-| `check-stars.mjs` | 既有真实向量、UMAP 快照、浏览器星图、API/绘制延迟、内存、增量与主动重建 |
+| `check-stars.mjs` | 单二进制折枝、100／2200 记、四时分枝、宽窄屏、双主题和单年截图，可选读取预生成向量 |
 | `check-map.mjs` | `check-stars.mjs` 的兼容入口，参数相同 |
 
-除 Compose 脚本的可选浏览器模式外，其余联合验收都需要 `MOERISE_PLAYWRIGHT_MODULE`。若使用已安装的 Chrome，可设置 `MOERISE_PLAYWRIGHT_CHANNEL=chrome`。观星脚本需要 Linux、已运行的布局服务以及顺序对应的笔记 JSON 和 Float32 小端向量：
+折枝验收使用 Playwright 与 Python 3 的 ZIP 标准库。若使用已安装的 Chrome，可设置 `MOERISE_PLAYWRIGHT_CHANNEL=chrome`。默认导入固定样本。`--notes` 接受笔记 JSON，`--vectors` 接受同序 Float32 小端向量：
 
 ```bash
-node scripts/acceptance/check-stars.mjs \
-  --notes .local/corpus/notes.json \
+node scripts/acceptance/check-stars.mjs --keep
+node scripts/acceptance/check-stars.mjs --notes .local/corpus/notes.json \
   --vectors .local/corpus/vectors.f32 --dimensions 1024
 ```
 
-脚本使用独立容器与测试账号。观星导入指定语料并复用已有向量；其他脚本使用虚构笔记。模型服务由本地替身提供，不需要真实模型凭据。报告和截图写入 `.local/` 下各自的随机目录。观星脚本失败时保留本地数据，使用相同语料参数加 `--resume .local/stars-acceptance-<id>` 可复用已导入的笔记、状态与索引。成功退出后清理数据，`--keep` 可保留它。Compose 脚本支持 `--help`；`--keep` 在成功后保留测试环境，`--skip-build` 复用已构建镜像。
+折枝验收退出时清理临时数据，`--keep` 可保留 `.local/tmp/bough-*` 中的截图和快照。用 `--fixed-snapshots <上次保留的目录>` 可复用 100 记和 2200 记快照逐像素对照，四时样本仍读取真实 Core。Compose 脚本支持 `--help`，`--keep` 保留成功现场，`--skip-build` 复用已构建镜像。
 
 ## 二、性能与检索质量
 
@@ -79,10 +79,10 @@ GitHub Actions 运行 JVM 测试、Lint、APK 构建和真实 Core API 联调。
 | 入口 | 用途 |
 | --- | --- |
 | `android/environment.sh`、`android/check.sh` | 配置工具链，运行 JVM 测试、Lint 和 Debug APK 构建 |
-| `android/live-check.sh`、`android/stars-check.sh` | 对隔离 Core 运行 JVM API 或观星专项联调 |
+| `android/live-check.sh`、`android/stars-check.sh` | 对隔离 Core 运行 JVM API 或折枝专项联调 |
 | `android/start-fixture.sh` | 启动隔离服务，生成设备可用的连接信息 |
 | `android/ci-scope.py`、`android/ci-pr-gate.py` | 按 Git 路径判定 Android `none` 或 `build`，汇总适用的 PR 检查 |
-| `android/benchmark.sh` | 在 Linux 或 WSL2 的 USB 真机上采集 Profile，测量启动与观星 |
+| `android/benchmark.sh` | 在 Linux 或 WSL2 的 USB 真机上采集 Profile，测量启动与折枝 |
 | `android/release.sh`、`android/verify-apk.py`、`android/licenses.py` | 发行构建、签名、16 KiB 对齐和第三方许可检查 |
 
 CI 路径、联调策略和发布守护可在宿主机验证：

@@ -40,7 +40,7 @@
     "query_instruction": null
   },
   "stargazing": {
-    "enabled": false
+    "enabled": true
   },
   "channel": {
     "kind": "none",

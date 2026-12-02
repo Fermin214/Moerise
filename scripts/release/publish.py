@@ -30,19 +30,16 @@ def linux_release(root, repo):
     if (root / 'linux-arm64/version-arm64.txt').read_text().strip() != value:
         raise SystemExit('Linux package versions differ')
     files = [root / f'linux-{arch}/moerise_{value}_linux_{arch}.tar.gz' for arch in ARCHES]
-    images = {}
-    for component, suffix in [('core', ''), ('layout', '-layout')]:
-        image = f'ghcr.io/{repo.lower()}{suffix}'
-        refs = []
-        for arch in ARCHES:
-            path = root / f'linux-{arch}/{component}-{arch}.txt'
-            if not path.is_file():
-                path = root / f'image-{component}-{arch}/{component}-{arch}.txt'
-            refs.append(path.read_text().strip())
-        if any(not re.fullmatch(re.escape(image) + r'@sha256:[0-9a-f]{64}', ref) for ref in refs):
-            raise SystemExit(f'Invalid image digest for {image}')
-        images[f'{image}:{value}'] = refs
-    return f'v{value}', files, images, []
+    image = f'ghcr.io/{repo.lower()}'
+    refs = []
+    for arch in ARCHES:
+        path = root / f'linux-{arch}/core-{arch}.txt'
+        if not path.is_file():
+            path = root / f'image-core-{arch}/core-{arch}.txt'
+        refs.append(path.read_text().strip())
+    if any(not re.fullmatch(re.escape(image) + r'@sha256:[0-9a-f]{64}', ref) for ref in refs):
+        raise SystemExit(f'Invalid image digest for {image}')
+    return f'v{value}', files, {f'{image}:{value}': refs}, []
 
 
 def previous_release_tag(sha, tag):

@@ -1,6 +1,6 @@
 # Moerise 运行、维护与恢复指南
 
-Moerise Core 支持 Docker Compose 与 Linux 原生二进制运行。常规部署只需运行 Core，即可使用 Web、Android、检索与回顾；观星需单独启用布局服务。
+Moerise Core 支持 Docker Compose 与 Linux 原生二进制运行。单个 Core 提供 Web、Android 接口、检索、回顾与折枝。
 
 ---
 
@@ -23,10 +23,7 @@ Moerise Core 支持 Docker Compose 与 Linux 原生二进制运行。常规部�
 | `MOERISE_TIMEZONE` | `timezone` | `Asia/Hong_Kong` | IANA 时区标识，用于每日回顾计算与时间线显示 |
 | `MOERISE_STATE_DIR` | `state_dir` | `/data/state` | 保存业务数据库 `state.sqlite3` 的持久化目录 |
 | `MOERISE_INDEX_DIR` | `index_dir` | `/data/index` | 保存可重建索引库 `index.sqlite3` 的持久化目录 |
-| `MOERISE_LAYOUT_URL` | — | 原生 `http://127.0.0.1:8766`；Compose `http://layout:8766` | Core 访问的私有布局服务地址 |
-| `MOERISE_STARGAZING_ENABLED` | `stargazing.enabled` | 新实例为 `false` | 已保存设置优先，尚未保存时可用部署值显式启停 |
-| `MOERISE_LAYOUT_STATE` | — | `/data` | Python 布局服务的模型、缓存和任务目录 |
-| `LAYOUT_MEMORY_LIMIT` / `LAYOUT_CPU_LIMIT` | — | `1g` / `1.0` | Compose 布局服务的内存和 CPU 上限 |
+| `MOERISE_STARGAZING_ENABLED` | `stargazing.enabled` | 新实例为 `true` | 初始化折枝开关，已保存设置优先 |
 
 ### 独立随机密钥生成
 
@@ -46,23 +43,25 @@ openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
 
 复制 `.env.example` 到 `.env`，填入游标密钥和状态加密密钥，再执行 `docker compose up -d --build moerise`。发布镜像可指定 `MOERISE_IMAGE_TAG` 后拉取。Compose 默认只启动 Core。
 
-Core 与布局服务使用只读根文件系统，Compose 为两者挂载权限为 `1777` 的 `/tmp`。自定义部署同样需为非 root 运行用户提供可写的 `/tmp`，以便 SQLite 写入临时文件。
+Core 使用只读根文件系统，Compose 挂载权限为 `1777` 的 `/tmp`。自定义部署同样需为非 root 运行用户提供可写的 `/tmp`，以便 SQLite 写入临时文件。
 
 打开 Web 或 Android 登录页，使用部署端设置的 `MOERISE_SETUP_TOKEN` 认领实例。未设置时，用 `docker compose cp moerise:/data/state/.setup-token - | tar -xO` 读取令牌。认领后设置本地登录名和密码，认领入口关闭。
 
 停服后可运行 `docker compose run --rm --no-deps moerise init-account --username <登录名>`。改密使用设置页「修改密码」或停服执行 `docker compose run --rm --no-deps moerise reset-password`。自动化通过 `--password-stdin` 输入密码。更改密码后需要重新登录各端。
 
-### 观星按需启用
+### 2. 从旧版 Compose 升级折枝
 
-在 `.env` 中设置 `COMPOSE_PROFILES=stargazing` 并启动 `layout`，随后在「设置 → 检索与观星 → 向量模型」配置 Embedding，再开启同一页签中的「启用观星」。
+将 Core 和 Android APK 同时升级到支持 `bough-v1` 的版本。Android 0.5.1 及更早的观星客户端不能读取新版快照，连接新版 Core 后可能显示「服务返回的地图格式无效，请刷新页面」；刷新不会解决，需升级 APK。新版 Android 客户端也不能用旧版 Core 的观星快照。
 
-停用观星时，先关闭「设置 → 检索与观星 → 启用观星」，停止布局服务，再从 `COMPOSE_PROFILES` 中移除 `stargazing`：
+备份状态和附件，并保留旧 Compose 文件及 `.env`。在旧编排下停止并移除 `layout`，再启用新版单服务编排。若旧服务配置了 `stargazing` profile，可在两条命令中加 `--profile stargazing`。
 
 ```bash
-docker compose stop layout
+docker compose stop layout && docker compose rm -f layout
 ```
 
-已有持久设置的实例沿用保存值。升级时，既无保存值也无显式部署值的旧实例继续开启观星。应用开关只控制 Core 布局调度。关闭后保留快照、向量和 `layout-data` 卷，语义检索与漫步照常使用。
+删除 `.env` 中的 `MOERISE_LAYOUT_URL`、`MOERISE_LAYOUT_CHECK_SECONDS`、`LAYOUT_MEMORY_LIMIT`、`LAYOUT_CPU_LIMIT` 与 `COMPOSE_PROFILES` 中的 `stargazing`，再启动新版 `moerise`。保留 `state-data`、`index-data` 和 `backup-data`。旧 `layout-data` 保存模型与缓存，可为回退保留。确定无需回退后，可用 `docker volume rm <项目名>_layout-data` 定向删除。
+
+回退时使用旧版 Core、匹配的旧客户端和旧 Compose 文件，再开启旧 profile。若保留旧卷，布局服务可继续使用缓存。旧卷已删除时由旧服务重新计算。按备份恢复流程保全升级后写入的笔记。
 
 ### 3. HTTPS 与运行检查
 
@@ -86,16 +85,7 @@ docker compose logs --tail=100 moerise
 
 发行二进制内嵌 Web，启用 `web.enabled` 后由同一端口提供网页。源码构建依次运行 `npm --prefix web ci --omit=dev`、`npm --prefix web run build` 和 `go build .`。`--config` 优先于 `MOERISE_CONFIG_FILE`；二者省略时读取 `.local/config.json`。
 
-启用观星时，使用 Python 3.12 在独立终端或服务管理器中启动布局服务：
-
-```bash
-python3.12 -m venv .local/layout-venv
-.local/layout-venv/bin/pip install -r services/layout/requirements.txt
-MOERISE_LAYOUT_STATE="$PWD/.local/layout-data" \
-  .local/layout-venv/bin/python services/layout/server.py serve
-```
-
-服务默认仅监听 `127.0.0.1:8766`。将模型目录持久化，Core 默认连接该地址。布局服务不可用时，已发布星图仍可读取；首次生成和后续更新会重试。生产环境通过 systemd 等进程管理器启动 Core 和布局服务。
+折枝随 Core 提供。已有实例使用「设置 → 检索与折枝」保存的值。
 
 ---
 
@@ -110,9 +100,7 @@ Moerise Core 会自动根据 Linux cgroup 的内存限制与 CPU 配额动态计
 | 2 核 / 2–4 GiB | `deploy/resources/2c2g.env` | 512 MiB |
 | 4 核 / 4–8 GiB | `deploy/resources/4c4g.env` | 768 MiB |
 
-表中不含布局服务。启用观星应另计 `LAYOUT_MEMORY_LIMIT` 的 1 GiB 上限，建议整机至少 2 GiB；1 GiB 档仅用于基础服务预算。布局任务结束后科学计算子进程退出，父进程保持轻量。笔记长度、分块数量、向量维度和模型并发均影响开销；为操作系统及其他服务预留空间。2C4G 主机可使用 `2c2g.env` 作为初始配置。
-
-Core 读取 cgroup v1/v2 及父级限制，设置 Go 内存预算与计算并发；显式 `GOMEMLIMIT` 优先。向量构建与地图发布共享后台名额，布局计算由独立服务执行。观星读取只加载快照，每日服务时区 `03:00` 按需调度增量更新并支持手动重建。布局卷 `layout-data` 保存 UMAP 模型与计算缓存，可重建；保留该卷有助于延续增量坐标框架。
+笔记长度、向量维度、分块数量和模型并发影响 Core 的峰值内存。Core 读取 cgroup v1/v2 及父级配额，设置 Go 内存预算与计算并发。显式 `GOMEMLIMIT` 优先。折枝热读复用内存快照。
 
 ---
 

@@ -41,8 +41,6 @@ type Store struct {
 	channelWake      chan struct{}
 	syncWake         chan struct{}
 	vectorWake       chan struct{}
-	mapWake          chan struct{}
-	projectionBump   atomic.Int64
 	noteMu           sync.Mutex
 	attachmentMu     sync.RWMutex
 	projectionDirty  atomic.Bool
@@ -55,7 +53,7 @@ func (s *Store) indexReader() *sql.DB {
 	return s.index
 }
 
-// 同步、向量构建和地图生成按等待顺序共用后台名额，交互读取独立执行。
+// 同步和向量构建按等待顺序共用后台名额，交互读取独立执行。
 func (s *Store) lockBackground(ctx context.Context) (func(), error) {
 	if err := s.background.Acquire(ctx, 1); err != nil {
 		return nil, err
@@ -262,7 +260,7 @@ func NewStore(settings Settings) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{Settings: settings, state: state, index: index, background: semaphore.NewWeighted(1),
-		channelWake: make(chan struct{}, 1), syncWake: make(chan struct{}, 1), vectorWake: make(chan struct{}, 1), mapWake: make(chan struct{}, 1)}
+		channelWake: make(chan struct{}, 1), syncWake: make(chan struct{}, 1), vectorWake: make(chan struct{}, 1)}
 	for _, migration := range []struct {
 		db   *sql.DB
 		kind string
@@ -615,9 +613,6 @@ func (s *Store) RefreshContext(ctx context.Context, name string, memo *Memo) err
 
 func (s *Store) advanceProjection(tx *sql.Tx) error {
 	_, err := tx.Exec("UPDATE projection_meta SET revision = revision + 1 WHERE instance_id = ?", s.Settings.Memos.InstanceID)
-	if err == nil {
-		s.projectionBump.Add(1)
-	}
 	return err
 }
 

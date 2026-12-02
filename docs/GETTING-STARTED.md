@@ -20,5 +20,5 @@
 
 - 笔记使用 Markdown，支持标签和附件，可归档或移入回收站。回收站保留 30 天，支持恢复、单条永久删除和清空。
 - 在「设置 → 通用 → 同步与数据 → 导入与导出」可选择 Moerise ZIP、Memos ZIP、flomo HTML 或 Markdown ZIP，预览条数、兼容提示和冲突后确认导入；导出的 ZIP 包含笔记正文与附件。
-- 在「设置 → 检索与观星 → 向量模型」配置 Embedding 后，可使用语义检索和在线语义漫步；启用[观星](STARGAZING.md)还需开启布局服务。
+- 在「设置 → 检索与折枝 → 向量模型」配置 Embedding 后，可使用语义检索和在线语义漫步。[折枝](STARGAZING.md)默认开启，可直接浏览。
 - 日常备份、故障恢复与 Core 版本升级见[运行与恢复](OPERATIONS.md)；已有 Memos 实例可按[迁移步骤](OPERATIONS.md#五从-memos-迁移与回退)单向导入历史数据。

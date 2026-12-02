@@ -12,7 +12,7 @@
 - **Node.js 24+ 与 npm**：构建和测试 Web 前端。
 - **Docker Engine 与 Compose 2.24+**：运行迁移夹具及 Compose 联合验收。日常单元测试无需 Docker。
 - **Git**：版本控制。
-- **Python 3.12**：原生运行布局服务；使用布局容器时无需在宿主安装科学计算依赖。
+- **Python 3**：运行发布守护和含 ZIP 夹具的验收。
 
 ---
 
@@ -54,17 +54,6 @@ go run . serve --host 127.0.0.1 --port 3000 --web-dir web/dist
 
 仅构建发行产物时使用 `npm --prefix web ci --omit=dev` 安装 CodeMirror 和 esbuild。浏览器测试使用完整的 `npm --prefix web ci` 安装 Playwright。
 
-### 4. 观星布局服务
-
-```bash
-python3.12 -m venv .local/layout-venv
-.local/layout-venv/bin/pip install -r services/layout/requirements.txt
-MOERISE_LAYOUT_STATE="$PWD/.local/layout-data" \
-  .local/layout-venv/bin/python services/layout/server.py serve
-```
-
-Core 默认连接 `127.0.0.1:8766`，可通过 `MOERISE_LAYOUT_URL` 修改。也可运行 `docker compose up -d --build layout`，将 Core 放入同一 Compose 网络。算法、快照与模型文件说明见[观星](STARGAZING.md)。
-
 ---
 
 ## 三、代码检查与测试套件
@@ -96,7 +85,7 @@ go test -race ./...
 
 ## 四、Playwright 浏览器自动化测试
 
-发往 `main` 的 PR 按变更路径运行检查。Go 或 Layout 改动并行运行构建与单元测试、竞态检测和原生及迁移集成测试。Web 或其共用脚本改动运行 Web 检查。Android 客户端、Core 或隔离联调输入改动运行 Android JVM 测试、Lint、APK 构建与真实 Core API 联调。发布守护测试由 `scope` 按路径执行。手动运行 `Checks` 覆盖全部组及 Linux 发布预演。同一 PR 推送新提交会取消旧检查，`PR gate` 要求新提交的全部适用检查通过。失败步骤、耗时和产物的查询方法见 [CI 排查技能](../.agents/skills/moerise-ci/SKILL.md)。
+发往 `main` 的 PR 按变更路径运行检查。Go 改动并行运行构建与单元测试、竞态检测和原生及迁移集成测试。Web 或其共用脚本改动运行 Web 检查。Android 客户端、Core 或隔离联调输入改动运行 Android JVM 测试、Lint、APK 构建与真实 Core API 联调。发布守护测试由 `scope` 按路径执行。手动运行 `Checks` 覆盖全部组及 Linux 发布预演。同一 PR 推送新提交会取消旧检查，`PR gate` 要求新提交的全部适用检查通过。失败步骤、耗时和产物的查询方法见 [CI 排查技能](../.agents/skills/moerise-ci/SKILL.md)。
 
 Moerise Web 前端使用 Playwright 覆盖真实的端到端浏览器交互：
 
@@ -115,7 +104,7 @@ npm run test:browser
 - `web/test/browser.mjs`：基础页面交互、Markdown 渲染与实时预览、写作区输入法和严格 CSP、多维筛选。
 - `web/test/settings-browser.mjs`：动态设置保存、凭据加密、版本冲突与时区热更新。
 - `web/test/discovery-browser.mjs`：每日回顾全天计划浏览、随机漫步路径步进与中断重试。
-- `web/test/map-browser.mjs`：旧快照迁移渲染、鼠标与键盘操作、节点点选阅读；正式星图与真实向量的联合流程见 `scripts/acceptance/check-stars.mjs`。
+- `web/test/map-browser.mjs`：年份与 LOD、键盘阅读、回响跳转和版本不匹配；单二进制截图流程见 `scripts/acceptance/check-stars.mjs`。
 
 ---
 
@@ -123,7 +112,7 @@ npm run test:browser
 
 存储、迁移、备份恢复和通知改动使用隔离实例验收。
 
-先解压正式 `v0.4.0` 与 `v0.5.0` Linux 发行包，保留包内的 `moerise` 与同目录的 `config.example.json`。观星集成场景需要运行布局服务，默认地址为 `http://127.0.0.1:8766`，也可通过 `MOERISE_LAYOUT_URL` 指定。
+先解压正式 `v0.4.0` 与 `v0.5.0` Linux 发行包，保留包内的 `moerise` 与同目录的 `config.example.json`。折枝集成场景使用隔离 Core。
 
 ```bash
 MOERISE_V040_BINARY=/path/to/moerise_0.4.0_linux_amd64/moerise \
@@ -165,21 +154,14 @@ go test -tags=integration ./tests -run '^TestSearchQualityLiveAcceptance$' -v -c
 
 ## 六、基准测试与检索质量评测
 
-### 1. 向量扫描与观星联合验收
-```bash
-# 向量点积与内存扫描 Benchmark
-go test ./internal -run '^$' -bench 'Benchmark(VectorIndex|Semantic)' -benchmem
-```
-
-观星联合验收使用既有笔记和对应的 Float32 小端向量，不调用真实模型：
+### 1. 向量扫描与折枝联合验收
 
 ```bash
-node scripts/acceptance/check-stars.mjs \
-  --notes .local/corpus/notes.json \
-  --vectors .local/corpus/vectors.f32 --dimensions 1024
+go test -p 2 -parallel 2 ./internal -run '^$' -bench 'Benchmark(VectorIndex|Semantic|Bough)' -benchmem
+node scripts/acceptance/check-stars.mjs --keep
 ```
 
-脚本记录快照 API 延迟、Core 内存、首次星图显示时间和连续缩放绘制耗时，同时检查新增笔记的坐标稳定性与主动重建。
+折枝验收使用单个 Core 导入 100 记、2200 记和无标签四时夹具，测量快照读耗时，在宽窄屏检查全岁、单年与双主题构图。已有 Web 构建时可传 `--skip-web-build`。自定义笔记和预生成向量见[脚本说明](../scripts/README.md#一联合验收)。
 
 ### 2. 检索效果评测脚本
 提供标准评测脚本 `scripts/performance/evaluate-search.py`，用于对标注问题集评测 Hit@5、MRR@5 及查询延迟：
@@ -200,12 +182,12 @@ python3 scripts/performance/evaluate-search.py --config .local/config.json --cre
 
 ## 发布
 
-PR 按改动范围运行 Linux 发布预演。AMD64 和 ARM64 各自构建安装包和 Core、Layout 镜像，并验证镜像启动与服务探测。AMD64 还验证打包与外部布局服务两种 Compose 部署。手动运行 `Android release` 使用临时密钥，验证 APK 构建、签名、16 KiB 对齐和发布附件。
+PR 按改动范围运行 Linux 发布预演。AMD64 和 ARM64 各自构建安装包和 Core 镜像，并验证镜像启动与服务探测。AMD64 还验证单容器 Compose 部署。手动运行 `Android release` 使用临时密钥，验证 APK 构建、签名、16 KiB 对齐和发布附件。
 
 合并后，`Main CI` 并行运行两个 Linux 架构任务和一个 Android 任务。Linux 任务保存安装包和镜像摘要。Android 任务使用生产密钥签名，校验产物的签名证书与 `v0.5.0` 正式 APK 一致、`versionCode` 严格高于该包，并保存 APK、校验和及构建附件。发布前用该次运行的正式签名 APK 完成[发版前真机检查](android/RELEASE-CHECKLIST.md)。
 
 准备联合发版时，通过一个 PR 对齐 Core、Web 和 Android 的版本号，同时更新 OpenAPI、npm 锁文件、Compose 和 `.env.example` 中的版本。Core 与 Web 的版本以 `internal/config.go` 和 `web/package.json` 为准。Android 在 `mobile/androidApp/build.gradle.kts` 中更新 `versionName` 并递增 `versionCode`。
 
-在 Actions 启动 `Publish release`，填写发布提交对应的成功 `Main CI` 运行 ID。默认的 `both` 先核对两个平台的版本，再用同一次运行的产物发布一个 `v<版本>` Release。公开附件为 Linux AMD64 和 ARM64 安装包及签名 APK。APK 的校验和、构建元数据、许可归档、安装说明和混淆映射保存在 `Main CI` 的 `android-release` 产物中，供发布前核验。Core、Layout 的同版本镜像使用该次运行记录的摘要。
+在 Actions 启动 `Publish release`，填写发布提交对应的成功 `Main CI` 运行 ID。默认的 `both` 先核对两个平台的版本，再用同一次运行的产物发布一个 `v<版本>` Release。公开附件为 Linux AMD64 和 ARM64 安装包及签名 APK。APK 的校验和、构建元数据、许可归档、安装说明和混淆映射保存在 `Main CI` 的 `android-release` 产物中，供发布前核验。同版本 Core 镜像使用该次运行记录的摘要。
 
 单独发布 Core/Web 时选择 `core-web`，标签为 `v<版本>`。单独发布 Android 时选择 `android`，标签为 `android-v<版本>`，公开附件为签名 APK。标签已指向其他提交或已公开的同标签附件不同，工作流会终止。工作流产物保留 90 天，或以仓库设置允许的期限为准。

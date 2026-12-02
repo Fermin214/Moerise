@@ -172,7 +172,6 @@ func (s *Store) rebuildNativeProjection(ctx context.Context) error {
 	})
 	if err == nil {
 		s.projectionDirty.Store(false)
-		s.projectionBump.Add(1)
 		s.wakeBackground()
 	}
 	return err

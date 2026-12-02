@@ -1,3 +1,4 @@
+import { boughFixture } from './bough-fixture.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
@@ -95,8 +96,7 @@ async function fixture(t, { language = 'zh-CN', mobile = false, returning = true
     }
     if (path === '/api/app/v1/map') {
       state.mapReads++;
-      json(state.mapData || { status: 'disabled', algorithm: 'umap-balanced-v1', projection_revision: 0, layout_version: '',
-        layout_frame: '', vector_generation: '', points: [] }); return;
+      json(state.mapData || boughFixture('disabled')); return;
     }
     if (path === '/api/app/v1/map/rebuild') {
       assert.equal(req.headers['x-csrf-token'], csrf);
@@ -350,11 +350,8 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   await apiKey.fill('');
   assert.equal(await showKey.count(), 0);
   await dialog(page).getByRole('button', { name: '关闭' }).click();
-  const rebuild = page.locator('#settings-rebuild-map');
-  await page.mouse.move(0, 0);
-  await assertTextAction(rebuild);
-  assert.equal(await rebuild.evaluate(node => Math.abs(node.getBoundingClientRect().right -
-    node.parentElement.getBoundingClientRect().right) < 1), true);
+  await page.getByLabel('显示折枝', { exact: true }).waitFor();
+  assert.equal(await page.locator('#settings-rebuild-map').count(), 0);
 });
 
 test('settings editors separate fields with space and retain a single control underline', async t => {
@@ -457,7 +454,7 @@ for (const language of ['zh-CN', 'en-US']) for (const mobile of [false, true]) {
     assert.deepEqual(state.patches[0], { version: 1, settings: { stargazing: { enabled: false } }, secrets: {} });
     assert.equal(await page.locator('#settings-rebuild-map').isVisible(), false);
     await page.goto(`${url}/map`);
-    await page.locator('#capability').filter({ hasText: language === 'zh-CN' ? '观星已关闭。' : 'Stargazing is disabled.' }).waitFor();
+    await page.locator('#capability').filter({ hasText: language === 'zh-CN' ? '折枝已关闭。' : 'Bough is disabled.' }).waitFor();
     assert.equal(state.mapReads, 0);
     await page.goto(`${url}/settings`); await tab(page, 'search');
     await settingsField(page, 'stargazing.enabled').check();
@@ -556,8 +553,9 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
 
+  const reopenSearch = async () => { await page.reload(); await tab(page, 'search'); };
   state.index = 'waiting';
-  await page.locator('#settings-rebuild-map').click();
+  await reopenSearch();
   await status.filter({ hasText: '等待同步或构建' }).waitFor();
   assert.equal(await progress.isVisible(), false);
 
@@ -577,7 +575,7 @@ test('index status stays silent until needed and stops reading after recovery', 
 
   state.modelError = 'SOURCE_UNAVAILABLE';
   const failed = page.waitForResponse(response => response.url().endsWith('/models') && response.status() === 503);
-  await page.locator('#settings-rebuild-map').click();
+  await reopenSearch();
   await (await failed).finished();
   await progress.waitFor({ state: 'hidden' });
   assert.equal(await status.isVisible(), true);
@@ -585,7 +583,7 @@ test('index status stays silent until needed and stops reading after recovery', 
 
   state.modelError = null;
   state.index = 'ready';
-  await page.locator('#settings-rebuild-map').click();
+  await reopenSearch();
   await status.waitFor({ state: 'hidden' });
   assert.equal(await status.textContent(), '');
   assert.equal(await progress.isVisible(), false);
@@ -594,7 +592,7 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(state.modelReads, recoveredReads);
 
   state.index = 'building';
-  await page.locator('#settings-rebuild-map').click();
+  await reopenSearch();
   await status.filter({ hasText: '构建中' }).waitFor();
   const inFlight = Promise.withResolvers();
   state.holdModels = inFlight.promise;
@@ -674,9 +672,7 @@ test('embedding tests a frozen candidate, preserves an edited draft and disables
   assert.match(path, /embedding\/check$/);
   assert.deepEqual(state.patches[0], candidate);
   assert.equal(candidate.settings.embedding.model, 'replacement-model');
-  await page.locator('#settings-rebuild-map').click();
-  await confirmation(page, '已请求重新生成星图。');
-  assert.equal(state.rebuilds, 1);
+  assert.equal(await page.locator('#settings-rebuild-map').count(), 0);
   await edit(page, '向量模型');
   await secretButton(page, 'Embedding API Key').click();
   const total = state.checks.length;
@@ -1338,10 +1334,7 @@ test('import keeps committing after the dialog closes and updates the replica', 
 
 test('saving a queued stargazing disable immediately removes the already open map', async t => {
   const { page, state, url, errors } = await fixture(t);
-  state.mapData = { status: 'ready', algorithm: 'umap-balanced-v1', projection_revision: 1, layout_version: 'a'.repeat(64),
-    layout_frame: 'b'.repeat(64), vector_generation: 'first', topics: [], links: [],
-    points: [{ name: 'memos/star', source_hash: 'star-hash', x: 0, y: 0, semantic: true, tags: [],
-      stellar: { seed: 0.1, role: 'ordinary', radius: 1, luminosity: 0.9 } }] };
+  state.mapData = boughFixture();
   await login(page, url); await tab(page, 'search');
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
@@ -1351,7 +1344,7 @@ test('saving a queued stargazing disable immediately removes the already open ma
   await page.locator('#map-field[data-rendered="true"]').waitFor();
   assert.equal(state.mapReads, 1);
   release(); state.hold = null;
-  await page.locator('#capability').filter({ hasText: '观星已关闭。' }).waitFor();
+  await page.locator('#capability').filter({ hasText: '折枝已关闭。' }).waitFor();
   assert.equal(await page.locator('#map-field').count(), 0);
   assert.equal(await page.locator('nav a[href="/map"]').isHidden(), true);
   assert.equal(state.mapReads, 1);

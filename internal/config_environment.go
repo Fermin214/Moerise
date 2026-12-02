@@ -82,9 +82,6 @@ func (s *Settings) loadEnvironment() error {
 		if err != nil {
 			return fmt.Errorf("invalid environment variable %s", name)
 		}
-		if field.name == "STARGAZING_ENABLED" {
-			s.stargazingExplicit = true
-		}
 	}
 	if token := os.Getenv("MOERISE_ACCESS_TOKEN"); token != "" {
 		scopes := []string{"notes:read", "sync:read", "reviews:read"}

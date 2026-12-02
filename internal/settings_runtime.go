@@ -200,10 +200,6 @@ func (a *App) prepareRuntime(settings Settings) (*runtimeReplacements, error) {
 }
 
 func (a *App) installRuntime(settings Settings, replacements *runtimeReplacements) {
-	if (replacements.embeddingChanged || a.Store.Settings.Stargazing.Enabled != settings.Stargazing.Enabled ||
-		a.Store.Settings.Timezone != settings.Timezone) && a.Map != nil {
-		a.Map.Reset()
-	}
 	oldChannel := a.Store.Settings.Channel
 	if feishuReceiverConfig(oldChannel) != feishuReceiverConfig(settings.Channel) {
 		a.Store.botStates.Delete([2]string{"feishu-app", configured(oldChannel.AppID)})
@@ -278,12 +274,6 @@ func (a *App) runVector(ctx context.Context) error {
 				return err
 			}
 			delay = 0
-		}
-		if worked {
-			select {
-			case a.Store.mapWake <- struct{}{}:
-			default:
-			}
 		}
 	}
 }

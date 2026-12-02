@@ -1,49 +1,52 @@
 package io.github.fermin214.moerise.data
 
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
-
 import io.github.fermin214.moerise.domain.*
+import io.github.fermin214.moerise.presentation.boughRasterSize
+import io.github.fermin214.moerise.presentation.decodeBough
 import kotlin.test.*
 
-@RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [29])
-class StarMapContractTest {
-    private fun fixture(name: String) = CoreJson.decodeFromString<StarMap>(
-        javaClass.getResourceAsStream("/contracts/map/$name.json")!!.bufferedReader().use { it.readText() })
+internal fun boughContract(name: String): String =
+    StarMapContractTest::class.java.getResourceAsStream("/contracts/map/$name.json")!!.bufferedReader().use { it.readText() }
 
+class StarMapContractTest {
     @Test
-    fun publishedFixturesValidateAndMalformedGeometryCannotBecomeStars() {
-        val names = listOf("disabled", "waiting", "building", "unavailable", "ready", "empty", "updating", "update-unavailable")
-        assertEquals(6, names.map { fixture(it).validate().status }.distinct().size)
-        val ready = fixture("ready")
+    fun validatesThreeStatesAndRejectsMalformedGeometry() {
+        for (status in listOf("ready", "empty", "disabled")) assertEquals(status, decodeBough(boughContract(status)).status)
+        val ready = decodeBough(boughContract("ready"))
         val point = ready.points.single()
         assertFailsWith<IllegalArgumentException> { ready.copy(points = listOf(point, point)).validate() }
         assertFailsWith<IllegalArgumentException> { ready.copy(points = listOf(point.copy(x = Double.NaN))).validate() }
-        assertFailsWith<IllegalArgumentException> { ready.copy(points = listOf(point.copy(stellar = null))).validate() }
-        assertFailsWith<IllegalArgumentException> { ready.copy(links = listOf(StarLink(point.name, "memos/missing", .8))).validate() }
-        assertFailsWith<IllegalArgumentException> { ready.copy(topics = listOf(
-            StarTopic("topic-0000000000000001", "topic", 0.0, 0.0, listOf("memos/missing")))).validate() }
-        assertEquals("MAP_INCOMPATIBLE", assertFailsWith<IllegalArgumentException> { ready.copy(algorithm = "pca-topics-v3", points = listOf(point.copy(stellar = null))).validate() }.message)
-        assertEquals("MAP_INCOMPATIBLE", assertFailsWith<IllegalArgumentException> { ready.copy(algorithm = "unknown").validate() }.message)
+        assertFailsWith<IllegalArgumentException> { ready.copy(links = listOf(BoughLink(point.name, "memos/missing", .8))).validate() }
+        assertEquals("MAP_INCOMPATIBLE", assertFailsWith<IllegalArgumentException> {
+            decodeBough("""{"algorithm":"umap-balanced-v1","status":"ready","points":[]}""")
+        }.message)
     }
 
     @Test
-    fun drawingAndHitTestingShareTheTransformAndOnlySemanticNotesAreFitted() {
-        val p = fixture("ready").points.single()
-        val points = listOf(p.copy(name = "memos/a", x = -1.0), p.copy(name = "memos/b", x = 1.0),
-            p.copy(name = "memos/unplaced", semantic = false, x = 10000.0))
-        val view = fitStars(points, 800.0, 600.0)
-        assertEquals(0.0, view.x)
-        val at = view.screen(1.0, 0.0, 800.0, 600.0)
-        assertEquals("memos/b", hitStar(points, view, 800.0, 600.0, at.x, at.y, 24.0))
-        val transformed = view.transform(2.0, at.x - 400, at.y - 300, 17.0, -12.0)
-        val moved = transformed.screen(1.0, 0.0, 800.0, 600.0)
-        assertEquals(at.x + 17, moved.x, .00001)
-        assertEquals(at.y - 12, moved.y, .00001)
-        assertEquals("memos/b", hitStar(points, transformed, 800.0, 600.0, moved.x, moved.y, 24.0))
-        assertNull(hitStar(points, transformed, 800.0, 600.0, 0.0, 0.0, 24.0))
-        assertEquals(view, view.transform(Double.NaN, 0.0, 0.0))
+    fun filtersYearsAndLodBeforeHitTestingAndBoundsPhysicalPixels() {
+        val ready = decodeBough(boughContract("ready"))
+        val point = ready.points.single()
+        val older = point.copy(name = "memos/older", year = 2023, lod = 2, x = point.x + 80)
+        val scene = ready.copy(years = listOf(2023, 2026), points = listOf(point, older))
+        val view = fitBough(scene.bounds, 390.0, 844.0, 1.0)
+        val screen = view.screen(older.x, older.y, 390.0, 844.0)
+        fun hit(bucket: Int, year: Int?, group: String? = null) =
+            pickBough(visibleBoughPoints(scene, bucket, year, group), view, 390.0, 844.0, screen.x, screen.y, 1.0)
+        assertNull(hit(0, null))
+        assertNull(hit(2, 2026))
+        assertNull(hit(2, null, "other"))
+        assertEquals(older, hit(2, null))
+        assertEquals(older, hit(0, 2023))
+        assertEquals(BoughAppearance(.18, "red_bud"), boughAppearance(older, 2026, 2026, null, 2))
+        val pan = view.transform(1.7, screen.x - 195.0, screen.y - 422.0, 17.0, -12.0, view.scale)
+        val shifted = pan.screen(older.x, older.y, 390.0, 844.0)
+        assertEquals(screen.x + 17, shifted.x, .0001)
+        assertEquals(screen.y - 12, shifted.y, .0001)
+        val phone = boughRasterSize(1080, 2400)
+        assertEquals(1080, phone.width)
+        assertEquals(2400, phone.height)
+        val tablet = boughRasterSize(2560, 1600)
+        assertTrue(tablet.width * tablet.height <= 2_600_000)
+        assertEquals(2560.0 / 1600, tablet.width.toDouble() / tablet.height, .002)
     }
 }
