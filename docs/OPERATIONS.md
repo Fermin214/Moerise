@@ -1,6 +1,6 @@
 # Moerise 运行、维护与恢复指南
 
-Moerise 支持 Linux 原生二进制运行以及 Docker 容器部署。本文档提供生产环境配置、容器化编排、服务器资源规格推荐、数据备份恢复及索引重建的完整运维指导。
+Moerise Core 支持 Docker Compose 与 Linux 原生二进制运行。常规部署只需运行 Core，即可使用 Web、Android、检索与回顾；观星需单独启用布局服务。
 
 ---
 
@@ -52,9 +52,9 @@ openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
 
 ### 观星按需启用
 
-启用观星时设置 `COMPOSE_PROFILES=stargazing`，启动 `layout` 后配置 Embedding，并在「设置 → 检索与观星」启用观星。
+在 `.env` 中设置 `COMPOSE_PROFILES=stargazing` 并启动 `layout`，随后在「设置 → 检索与观星 → 向量模型」配置 Embedding，再开启同一页签中的「启用观星」。
 
-停用观星时，在「设置 → 通用」关闭「启用观星」，停止布局服务，再从 `COMPOSE_PROFILES` 移除 `stargazing`：
+停用观星时，先关闭「设置 → 检索与观星 → 启用观星」，停止布局服务，再从 `COMPOSE_PROFILES` 中移除 `stargazing`：
 
 ```bash
 docker compose stop layout
@@ -116,9 +116,9 @@ Core 读取 cgroup v1/v2 及父级限制，设置 Go 内存预算与计算并发
 
 ## 四、备份、恢复和索引重建
 
-`state.sqlite3` 保存笔记、附件清单、账号、设置、投递记录、API 令牌摘要和笔记修订，附件字节位于 `<state_dir>/attachments/`。`index.sqlite3` 可以从状态库重建，重建时会轮换同步代次。
+备份范围包含 `state.sqlite3` 与 `<state_dir>/attachments/`。状态库保存笔记、附件清单、账号、设置、投递记录、API 令牌摘要和笔记修订；`index.sqlite3` 可重建，重建时会轮换同步代次。
 
-停止 Core，再运行备份命令。使用新的输出目录，并将 `.env` 或 `config.json` 和状态加密密钥独立保管。备份目录包含 `format: 2` 的 `manifest.json`、一致的 SQLite 快照和 SHA-256 校验过的附件。原生 Core 的同进程备份在复制快照附件期间暂缓清理。
+停服后运行 `moerise backup`，指定一个尚不存在的输出目录，并单独保管 `.env`（或 `config.json`）与状态加密密钥。备份目录包含 `format: 2` 的 `manifest.json`、一致的 SQLite 快照和经 SHA-256 校验的附件。Core 在迁移已有状态库前自动生成的快照位于 `<state_dir>/backups/`，仅含数据库文件，完整备份仍需带上附件目录。
 
 ```bash
 docker compose stop moerise
@@ -162,6 +162,8 @@ MOERISE_IMAGE_TAG=0.5.0 docker compose up -d moerise
 原生部署用相应版本的 `moerise` 二进制执行同样的 `backup` 和 `rollback` 命令，恢复后使用原配置和密钥启动 `v0.5.0`。将部署配置中的镜像标签或二进制路径固定到实际运行版本。
 
 ## 五、从 Memos 迁移与回退
+
+此流程用于将 `v0.4.0` 实例绑定的 Memos 0.31.x 数据单向导入 Moerise 本地存储。迁移完成后，增量同步只在 Core 与 Moerise 客户端之间进行。
 
 1. 在 `v0.4.0` 停写并备份 Core 状态、Memos 数据卷、旧配置与状态加密密钥。保留 Memos 服务供迁移读取。保持实例标识、公开 origin 和数据卷不变。
 2. 用原数据目录运行 `v0.5.1` Core 或 `init-account`。状态库升级为 `013`，升级前快照写入 `<state_dir>/backups/`。初始化账号时继承原作者 ID，用户名可重新指定。

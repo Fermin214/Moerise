@@ -4,12 +4,12 @@ Moerise 是单用户自托管笔记系统。Moerise Core 负责笔记存储、�
 
 ## 一、架构设计原则
 
-1. **本地真源**：状态库保存 Markdown、标签、附件元数据和写入幂等记录，附件字节存放在状态目录。
-2. **单实例单作者**：账号登录名与作者 ID 单独保存。历史迁移继承原 `users/<id>` 资源名。
+1. **本地权威存储**：状态库保存 Markdown 正文、标签、附件元数据和写入幂等记录，附件文件存放在 `<state_dir>/attachments/`。
+2. **单实例单作者**：登录名与作者 ID 分开保存，从 Memos 单向迁移时继承原 `users/<id>` 资源名。
 3. **状态与索引分离（双 SQLite 架构）**：
-   - `state.sqlite3`：保存需要备份的产品状态（加密凭据、用户设置、会话、每日回顾计划与通知发送记录）。
-   - `index.sqlite3`：保存可从状态库完整重建的派生数据（本地笔记投影、变更日志、FTS5 全文索引、向量语义索引与观星快照）。
-4. **外部权限最小化**：REST API（`/api/ext/v1`）限制为只读白名单；MCP Server（`/mcp`）按独立权限开放阅读、创建、整理和编辑。永久删除和清空回收站仅限本人会话。
+   - `state.sqlite3`：保存需要备份的笔记与产品状态，包括账号、会话、加密凭据、用户设置、回顾计划、通知发送记录与 AI 修订。
+   - `index.sqlite3`：保存本地笔记投影、同步变更日志、FTS5 全文索引、向量与观星快照。Core 可直接从状态库重建投影与全文索引，向量与星图则由已配置的 Embedding 和布局服务重新生成。
+4. **按接口授权**：`/api/ext/v1` 限制为只读白名单；`/mcp` 分别授予阅读、创建、整理和编辑权限。令牌管理、回滚、永久删除与清空回收站仅限本人会话。
 
 ## 二、系统组件与职责
 
@@ -17,7 +17,7 @@ Moerise 是单用户自托管笔记系统。Moerise Core 负责笔记存储、�
 | --- | --- | --- |
 | **Moerise Core（含内嵌 Web）** | 保存真源并维护索引，提供内嵌 Web、客户端 `/api/app/v1`、只读 `/api/ext/v1`、分级 `/mcp`、检索、回顾与机器人收发。 | Go 单体二进制、`state.sqlite3`、`index.sqlite3` |
 | **Android 客户端** | 原生 Jetpack Compose 应用，支持离线写入队列、增量同步、本地索引直读、漫步与观星。 | Android APK、Room（系统 SQLite）、Keystore |
-| **布局服务** | 基于已有笔记向量计算均衡 UMAP、语义主题、增量坐标与星体属性。 | 私有 Python HTTP 服务、`layout-data` 缓存卷 |
+| **布局服务（可选）** | 基于已有笔记向量计算均衡 UMAP、语义主题、增量坐标与星体属性。 | 私有 Python HTTP 服务、`layout-data` 缓存卷 |
 | **消息渠道适配器** | QQ 私人机器人、Telegram 机器人、飞书应用机器人（私聊速记、查询回顾与定时推送）及飞书群 Webhook（定时推送）。 | Core 内部常驻协程驱动 |
 
 ## 三、总体架构与数据流
@@ -48,7 +48,7 @@ flowchart LR
     Core --> State
     Core --> Index
     Worker --> Index
-    Worker -->|"已有笔记向量"| Layout["私有 Python 布局服务"]
+    Worker -.->|"已有笔记向量"| Layout["私有 Python 布局服务（可选）"]
     Core -.->|"查询向量"| Embedding["Embedding（可选）"]
     Worker -.->|"正文向量"| Embedding
 ```
@@ -64,7 +64,7 @@ flowchart LR
   - 登录校验 `Origin`；登录后的非只读请求（POST / PATCH / DELETE）同时校验 `Origin` 与 `X-CSRF-Token`。
   - 会话 ID 摘要、CSRF 令牌、有效期与密码代次保存于 `local_sessions`。改密递增密码代次并吊销会话。
 - **外部机器接口**：
-  - `/api/ext/v1` 与 `/mcp` 接受静态或动态 Bearer 令牌；没有有效令牌时关闭入口并返回 `404`。动态令牌只保存 SHA-256 摘要，恢复备份时统一吊销。
+  - `/api/ext/v1` 与 `/mcp` 接受静态或动态 Bearer 令牌。未配置静态令牌且无有效动态令牌时返回 `404`；接口启用后缺少或提交无效令牌返回 `401`。动态令牌仅保存 SHA-256 摘要，恢复备份时统一吊销。
   - `sync:read` 只返回状态及任务信息，包含笔记的增量同步要求 `notes:read`。MCP 写操作分别要求 `notes:create`、`notes:organize`、`notes:edit`。
 
 ### 2. 笔记读写与幂等保障
@@ -92,7 +92,7 @@ flowchart LR
   - 索引就绪后，后台在当天首次运行时按时区生成全天回顾计划（客户端读取也可触发）。
   - 候选笔记需满足成熟等待期（默认 72 小时）并排除近期已选笔记（默认 7 天）。
   - 各时段分配互不重叠的笔记，候选不足时优先填满较早时段；计划生成后当天保持固定。
-- **无压力阅读**：不显示未读角标、不要求标记已读、不设打卡连击。
+- **无压力阅读**：仅供浏览与翻页，不设未读红点、已读标记或打卡计数。
 - **发送记录与重试**：
   - 通知发送记录使用 `pending`、`running`、`sent`、`failed` 四种状态，长文按平台限制顺序分片发送。
   - 仅平台明确限流时自动退避重试；其余失败保留在发送记录中，由用户在设置页核对后手动重试，沿用原平台幂等标识。
@@ -115,6 +115,6 @@ flowchart LR
 | `internal/map*.go`、`services/layout/` | 观星调度、UMAP 布局服务与快照管理 |
 | `internal/reviews*.go` | 每日回顾计划 |
 | `internal/notifications.go`、`bot_*.go`、`feishu*.go`、`telegram_*.go` | 通知调度、分片推送与 QQ/Telegram/飞书私聊收发 |
-| `internal/maintenance.go` | 自动热备份、手动备份、恢复、回滚与索引重建 |
+| `internal/maintenance.go` | 迁移前状态库快照、停服备份、恢复、回滚与索引重建 |
 | `web/` | 原生 JS/HTML/CSS 前端，CodeMirror 编辑器随 Web 产物内嵌进 Core |
 | `mobile/` | 原生 Android 应用（Jetpack Compose + Room + 纯 Kotlin 核心模块） |

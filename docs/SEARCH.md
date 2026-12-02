@@ -2,7 +2,7 @@
 
 Moerise 内置检索服务（`SearchService`），为 Web、Android、外部 REST 及 MCP 的读工具提供关键词、向量语义和混合检索。
 
-Web 与 Android（`/api/app/v1/search`）默认使用 `keyword` 模式，所有检索模式均直接查询本地 `index.sqlite3`；外部机器 REST 与 MCP 默认使用 `hybrid` 模式，并在返回前核验本地笔记状态。
+Web 与 Android 默认使用关键词模式，由各自的本地笔记副本执行关键词与筛选操作，语义和混合检索则提交给 Core。直接调用 `/api/app/v1/search` 时，Core 查询本地 `index.sqlite3`，默认模式为 `keyword`；外部 REST 与 MCP 检索默认使用 `hybrid`，并在返回前核验本地笔记状态。
 
 外部检索与列表默认只纳入活跃笔记，`include_archived` 显式纳入归档。MCP 还支持按时间桶抽样、聚合主题证据与沿区分度较高的标签寻找两跳线索，见 [API v1](API-V1.md#三model-context-protocol-mcp)。
 
@@ -50,4 +50,4 @@ Web 与 Android（`/api/app/v1/search`）默认使用 `keyword` 模式，所有�
 4. **单次漫步去重**：由调用方传入已访问路径，服务端排除重复资源名，不写入持久阅读历史。
 5. **边界提示**：相关候选全部访问完后返回边界提示，可重新开启新的漫步。
 
-随机漫步需要 Embedding 已启用且索引就绪；相关笔记接口（`/api/ext/v1/notes/{memo_id}/related`）结合关键词、标签与已有文档向量召回，不额外调用查询模型。
+在线语义漫步需要启用 Embedding 并完成向量索引构建；Android 离线时从本机正常笔记中随机抽取，沿用单次路径去重。相关笔记接口（`/api/ext/v1/notes/{memo_id}/related`）结合关键词、标签与已有文档向量召回，不额外调用查询模型。
