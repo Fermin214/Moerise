@@ -80,6 +80,9 @@ func OpenApp(settings Settings) (_ *App, result error) {
 		return nil, err
 	}
 	cleanup = append(cleanup, func() { _ = lock.Close() })
+	if err := recoverPendingRestore(settings); err != nil {
+		return nil, err
+	}
 	store, err := NewStore(settings)
 	if err != nil {
 		return nil, err

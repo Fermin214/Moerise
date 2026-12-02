@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "io.github.fermin214.moerise.benchmark.runner"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 0 } }
     targetProjectPath = ":androidApp"
     defaultConfig {
         minSdk = providers.gradleProperty("moerise.minSdk").get().toInt()
@@ -25,7 +25,7 @@ android {
         }
     }
     experimentalProperties["android.experimental.self-instrumenting"] = true
-    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/traceProcessor"))
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/traceProcessor").get().asFile)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

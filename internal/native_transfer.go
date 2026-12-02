@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const maxTransferEntry = 64 << 20
+const (
+	maxTransferEntry     = 64 << 20
+	maxTransferDirectory = 16 << 20
+	maxTransferEntries   = 20_000
+	maxTransferManifest  = 8 << 20
+	maxTransferHTML      = 32 << 20
+	maxTransferMarkdown  = 4 << 20
+)
 const importPreviewLifetime = time.Hour
 
 type transferManifest struct {
@@ -339,32 +347,141 @@ func (s *Store) exportAttachment(ctx context.Context, archive *zip.Writer, membe
 
 func openImportPackage(filename, kind string, maxBytes int64) (*importPackage, func(), error) {
 	result := &importPackage{format: kind, rawPath: filename, warnings: []string{}}
-	archive, err := zip.OpenReader(filename)
+	file, err := os.Open(filename)
 	if err != nil {
-		if kind == "flomo" {
-			info, statErr := os.Stat(filename)
-			if statErr == nil && info.Size() <= maxTransferEntry {
-				result.warnings = append(result.warnings, "flomo_html")
-				return result, func() {}, nil
+		return nil, nil, err
+	}
+	closePackage := func() { _ = file.Close() }
+	info, err := file.Stat()
+	if err != nil {
+		closePackage()
+		return nil, nil, err
+	}
+	if err := checkTransferDirectory(file, info.Size()); err != nil {
+		closePackage()
+		if errors.Is(err, zip.ErrFormat) && kind == "flomo" {
+			if info.Size() > maxTransferHTML {
+				return nil, nil, transferTextLimit("flomo HTML", maxTransferHTML)
 			}
+			result.warnings = append(result.warnings, "flomo_html")
+			return result, func() {}, nil
 		}
+		return nil, nil, err
+	}
+	archive, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		closePackage()
 		return nil, nil, errors.New("invalid ZIP archive")
 	}
 	if err := result.indexArchive(archive.File, maxBytes); err != nil {
-		archive.Close()
+		closePackage()
 		return nil, nil, err
 	}
 	if result.format == "markdown-zip" {
 		result.origin, err = fileHash(filename)
 		if err != nil {
-			archive.Close()
+			closePackage()
 			return nil, nil, err
 		}
 	}
-	return result, func() { _ = archive.Close() }, nil
+	return result, closePackage, nil
+}
+
+func checkTransferDirectory(file io.ReaderAt, size int64) error {
+	const endSize = 22
+	order := binary.LittleEndian
+	for _, window := range [...]int64{1024, 65 * 1024} {
+		tail := make([]byte, min(window, size))
+		offset := size - int64(len(tail))
+		if len(tail) < endSize {
+			break
+		}
+		if _, err := file.ReadAt(tail, offset); err != nil {
+			return err
+		}
+		for pos := len(tail) - endSize; pos >= 0; pos-- {
+			end := tail[pos:]
+			if order.Uint32(end) != 0x06054b50 {
+				continue
+			}
+			if int(order.Uint16(end[20:])) > len(end)-endSize {
+				break
+			}
+			count, length, start := uint64(order.Uint16(end[10:])), uint64(order.Uint32(end[12:])), uint64(order.Uint32(end[16:]))
+			directoryEnd := offset + int64(pos)
+			if count == 0xffff || length == 0xffffffff || start == 0xffffffff {
+				return checkTransferDirectory64(file, directoryEnd)
+			}
+			return checkTransferDirectoryEntries(file, directoryEnd, count, length, start)
+		}
+		if offset == 0 {
+			break
+		}
+	}
+	return zip.ErrFormat
+}
+
+func checkTransferDirectory64(file io.ReaderAt, directoryEnd int64) error {
+	var locator [20]byte
+	var end [56]byte
+	order := binary.LittleEndian
+	offset := directoryEnd - int64(len(locator))
+	invalid := errors.New("invalid ZIP64 directory")
+	if offset < int64(len(end)) {
+		return invalid
+	}
+	if _, err := file.ReadAt(locator[:], offset); err != nil ||
+		order.Uint32(locator[:]) != 0x07064b50 || order.Uint32(locator[4:]) != 0 || order.Uint32(locator[16:]) != 1 {
+		return invalid
+	}
+	position := order.Uint64(locator[8:])
+	if position > uint64(offset-int64(len(end))) {
+		return invalid
+	}
+	if _, err := file.ReadAt(end[:], int64(position)); err != nil || order.Uint32(end[:]) != 0x06064b50 {
+		return invalid
+	}
+	return checkTransferDirectoryEntries(file, int64(position), order.Uint64(end[32:]), order.Uint64(end[40:]), order.Uint64(end[48:]))
+}
+
+func checkTransferDirectoryEntries(file io.ReaderAt, end int64, count, length, start uint64) error {
+	if count > maxTransferEntries {
+		return errors.New("ZIP contains more than 20000 entries")
+	}
+	if length > maxTransferDirectory {
+		return errors.New("ZIP central directory exceeds 16 MiB")
+	}
+	invalid := errors.New("invalid ZIP central directory")
+	if length > uint64(end) || start > uint64(end)-length {
+		return invalid
+	}
+	offset := end - int64(length)
+	order := binary.LittleEndian
+	var header [46]byte
+	if start < uint64(offset) {
+		if _, err := file.ReadAt(header[:4], int64(start)); err == nil && order.Uint32(header[:]) == 0x02014b50 {
+			return invalid
+		}
+	}
+	for range count {
+		if end-offset < int64(len(header)) {
+			return invalid
+		}
+		if _, err := file.ReadAt(header[:], offset); err != nil || order.Uint32(header[:]) != 0x02014b50 {
+			return invalid
+		}
+		offset += int64(len(header)) + int64(order.Uint16(header[28:])) + int64(order.Uint16(header[30:])) + int64(order.Uint16(header[32:]))
+	}
+	if offset != end {
+		return invalid
+	}
+	return nil
 }
 
 func (p *importPackage) indexArchive(files []*zip.File, maxBytes int64) error {
+	if len(files) > maxTransferEntries {
+		return errors.New("ZIP contains more than 20000 entries")
+	}
 	p.entries = make(map[string]*zip.File, len(files))
 	seen := make(map[string]bool, len(files))
 	var total uint64
@@ -387,10 +504,12 @@ func (p *importPackage) indexArchive(files []*zip.File, maxBytes int64) error {
 	}
 	slices.Sort(p.paths)
 	if manifest := p.entries["manifest.json"]; manifest != nil {
-		if data, err := readZipEntry(manifest); err == nil {
-			_ = json.Unmarshal(data, &p.manifest)
-			_ = json.Unmarshal(data, &p.memos)
+		data, err := readLimitedZipEntry(manifest, maxTransferManifest)
+		if err != nil {
+			return err
 		}
+		_ = json.Unmarshal(data, &p.manifest)
+		_ = json.Unmarshal(data, &p.memos)
 	}
 	if p.format == "" || p.format == "auto" {
 		switch {
@@ -442,15 +561,34 @@ func (p *importPackage) indexArchive(files []*zip.File, maxBytes int64) error {
 }
 
 func readZipEntry(member *zip.File) ([]byte, error) {
+	return readLimitedZipEntry(member, maxTransferEntry)
+}
+
+func readLimitedZipEntry(member *zip.File, limit int64) ([]byte, error) {
 	if member == nil {
 		return nil, errors.New("required ZIP entry is missing")
+	}
+	if member.UncompressedSize64 > uint64(limit) {
+		return nil, transferTextLimit(member.Name, limit)
 	}
 	input, err := member.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer input.Close()
-	return io.ReadAll(io.LimitReader(input, maxTransferEntry+1))
+	return readTransferText(input, member.Name, limit)
+}
+
+func readTransferText(input io.Reader, name string, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(input, limit+1))
+	if int64(len(data)) > limit {
+		return nil, transferTextLimit(name, limit)
+	}
+	return data, err
+}
+
+func transferTextLimit(name string, limit int64) error {
+	return fmt.Errorf("%s exceeds the %d MiB text limit", name, limit>>20)
 }
 
 func parseTransferMarkdown(data []byte) (transferHeader, string, error) {
@@ -553,7 +691,7 @@ func (p *importPackage) eachNote(ctx context.Context, consume func(string, impor
 		if !strings.EqualFold(path.Ext(name), ".md") || (p.format == "moerise-zip" && !strings.HasPrefix(name, "notes/")) {
 			continue
 		}
-		data, err := readZipEntry(p.entries[name])
+		data, err := readLimitedZipEntry(p.entries[name], maxTransferMarkdown)
 		if err != nil {
 			return err
 		}

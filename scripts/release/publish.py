@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import zipfile
 
 ARCHES = ('amd64', 'arm64')
 
@@ -82,6 +83,13 @@ def android_release(root, sha):
     for path in [apk, digest_file, expected_metadata, notices, guide, metadata.with_name('mapping.txt')]:
         if not path.is_file() or not path.stat().st_size:
             raise SystemExit(f'Missing or empty Android release file: {path}')
+    try:
+        with zipfile.ZipFile(notices) as archive:
+            for name in ('THIRD_PARTY_NOTICES.md', 'licenses/MIT-SLF4J.txt', 'licenses/MPL-2.0.txt'):
+                if not archive.getinfo(name).file_size:
+                    raise ValueError(f'empty ZIP member: {name}')
+    except (zipfile.BadZipFile, KeyError, ValueError) as error:
+        raise SystemExit(f'Invalid Android release notices: {notices}: {error}') from error
     digest = checksum(apk)
     properties = output('git', 'show', f'{sha}:mobile/gradle.properties')
     min_sdk, = re.findall(r'^moerise\.minSdk=(\d+)$', properties, re.M)
@@ -93,7 +101,7 @@ def android_release(root, sha):
         raise SystemExit('Android APK metadata does not match the signed package and source commit')
     if digest_file.read_text().split() != [digest, apk.name]:
         raise SystemExit('Android APK checksum file does not match the package')
-    return f'android-v{value}', [apk], {}, ['--notes-file', str(guide)]
+    return f'android-v{value}', [apk, notices], {}, ['--notes-file', str(guide)]
 
 
 def release_package(root, repo, sha, component):

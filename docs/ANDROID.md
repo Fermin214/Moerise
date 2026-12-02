@@ -26,13 +26,13 @@ Android 工程位于 `mobile/`，应用模块为 `androidApp`，纯 Kotlin 逻�
 需要 Linux x86_64、JDK 17、Android SDK 命令行工具、Python 3.11 以上、curl 和 util-linux。设置 `JAVA_HOME` 和 `ANDROID_HOME`，用 SDK Manager 安装平台、构建工具和 ADB：
 
 ```bash
-"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' platform-tools
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0' platform-tools
 scripts/android/check.sh
 ```
 
 未设置 `JAVA_HOME` 和 `ANDROID_HOME` 时，脚本从 `~/.local/share/moerise-android/` 查找工具链；可通过 `MOERISE_ANDROID_TOOLS` 指定工具目录。
 
-Gradle Wrapper 固定为 8.13，并校验发行包 SHA-256。依赖版本见 [版本目录](../mobile/gradle/libs.versions.toml)：Kotlin 2.2.20、Jetpack Compose 1.9.3、AGP 8.11.1、KSP 2.2.20-2.0.4、Room 2.8.3 和 SQLite 2.6.1。
+Gradle Wrapper 固定为 9.3.1，并校验发行包 SHA-256。依赖版本见 [版本目录](../mobile/gradle/libs.versions.toml)，包括 Kotlin 2.2.20、Jetpack Compose 1.9.3、AGP 9.1.1、KSP 2.2.20-2.0.4、Room 2.8.3 和 SQLite 2.6.1。
 
 ## 检查与 APK
 

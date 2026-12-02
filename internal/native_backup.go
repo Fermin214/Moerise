@@ -81,6 +81,14 @@ func Restore(settings Settings, source, safety string, options ...RestoreOptions
 	if settings.InstanceID != "" {
 		settings.Memos.InstanceID = settings.InstanceID
 	}
+	lock, err := AcquireWriter(settings.StateDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := recoverPendingRestore(settings); err != nil {
+		return err
+	}
 	if err := checkSafetyPath(settings.StateDir, safety); err != nil {
 		return err
 	}
@@ -101,11 +109,6 @@ func Restore(settings Settings, source, safety string, options ...RestoreOptions
 	}
 	settings.Memos.InstanceID, settings.Memos.User = manifest.InstanceID, manifest.User
 	snapshot := filepath.Join(source, "state.sqlite3")
-	lock, err := AcquireWriter(settings.StateDir)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
 	confirmUnreadable := len(options) != 0 && options[0].ConfirmUnreadableState
 	if err := checkRestoreBinding(settings.StateDir, manifest, confirmUnreadable); err != nil {
 		return err
@@ -114,7 +117,11 @@ func Restore(settings Settings, source, safety string, options ...RestoreOptions
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	defer func() {
+		if _, err := os.Lstat(filepath.Join(settings.StateDir, restoreMarkerName)); errors.Is(err, os.ErrNotExist) {
+			_ = os.RemoveAll(staging)
+		}
+	}()
 	stageState := filepath.Join(staging, "state.sqlite3")
 	if err := copyFileAtomic(snapshot, stageState); err != nil {
 		return err
@@ -220,51 +227,197 @@ func checkSafetyPath(state, safety string) error {
 	return nil
 }
 
-func installNativeBackup(settings Settings, staging string) error {
+const restoreMarkerName = ".restore-pending.json"
+
+var restoreSQLiteSuffixes = [...]string{"-wal", "-shm", "-journal"}
+
+type pendingRestore struct {
+	Staging           string `json:"staging"`
+	HadOldAttachments bool   `json:"had_old_attachments"`
+}
+
+func installNativeBackup(settings Settings, staging string) (result error) {
 	state := filepath.Join(settings.StateDir, "state.sqlite3")
 	currentAttachments := filepath.Join(settings.StateDir, "attachments")
-	replacedAttachments := filepath.Join(staging, "replaced-attachments")
-	oldAttachments := true
-	if err := os.Rename(currentAttachments, replacedAttachments); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+	oldAttachments, err := restorePathExists(currentAttachments, true)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(syncRestorePath(filepath.Join(staging, "attachments")), syncRestorePath(filepath.Join(staging, "state.sqlite3")), syncRestorePath(staging)); err != nil {
+		return err
+	}
+	marker := pendingRestore{filepath.Base(staging), oldAttachments}
+	if err := writePendingRestore(settings.StateDir, marker); err != nil {
+		return err
+	}
+	defer func() {
+		result = errors.Join(result, recoverPendingRestore(settings))
+	}()
+	if oldAttachments {
+		if err := os.Rename(currentAttachments, filepath.Join(staging, "replaced-attachments")); err != nil {
 			return err
 		}
-		oldAttachments = false
 	}
 	if err := os.Rename(filepath.Join(staging, "attachments"), currentAttachments); err != nil {
-		if oldAttachments {
-			err = errors.Join(err, os.Rename(replacedAttachments, currentAttachments))
-		}
 		return err
 	}
-	moved := []string{}
-	restoreMoved := func() error {
-		var err error
-		for _, suffix := range moved {
-			err = errors.Join(err, os.Rename(filepath.Join(staging, "replaced"+suffix), state+suffix))
-		}
-		err = errors.Join(err, os.Rename(currentAttachments, filepath.Join(staging, "attachments")))
-		if oldAttachments {
-			err = errors.Join(err, os.Rename(replacedAttachments, currentAttachments))
-		}
-		return err
-	}
-	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		err := os.Rename(state+suffix, filepath.Join(staging, "replaced"+suffix))
-		if err == nil {
-			moved = append(moved, suffix)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return errors.Join(err, restoreMoved())
+	for _, suffix := range restoreSQLiteSuffixes {
+		if err := os.Rename(state+suffix, filepath.Join(staging, "replaced"+suffix)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
-	if err := os.Rename(filepath.Join(staging, "state.sqlite3"), state); err != nil {
-		return errors.Join(err, restoreMoved())
-	}
-	if err := removeDatabase(filepath.Join(settings.IndexDir, "index.sqlite3")); err != nil {
+	if err := errors.Join(syncRestorePath(staging), syncRestorePath(settings.StateDir)); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(settings.StateDir, ".setup-token")); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return os.Rename(filepath.Join(staging, "state.sqlite3"), state)
+}
+
+func writePendingRestore(stateDir string, marker pendingRestore) error {
+	tmp, err := os.CreateTemp(stateDir, ".partial-restore-")
+	if err != nil {
 		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := errors.Join(json.NewEncoder(tmp).Encode(marker), tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(stateDir, restoreMarkerName)); err != nil {
+		return err
+	}
+	return syncRestorePath(stateDir)
+}
+
+func recoverPendingRestore(settings Settings) (result error) {
+	markerPath := filepath.Join(settings.StateDir, restoreMarkerName)
+	data, err := os.ReadFile(markerPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	defer func() {
+		if result != nil {
+			result = fmt.Errorf("cannot recover interrupted restore: %w; recover manually with --safety-backup", result)
+		}
+	}()
+	if err != nil {
+		return err
+	}
+	var marker pendingRestore
+	if err := json.Unmarshal(data, &marker); err != nil {
+		return err
+	}
+	if filepath.Base(marker.Staging) != marker.Staging || !strings.HasPrefix(marker.Staging, ".restore-") || marker.Staging == restoreMarkerName {
+		return errors.New("invalid restore staging directory")
+	}
+	staging := filepath.Join(settings.StateDir, marker.Staging)
+	if exists, err := restorePathExists(staging, true); err != nil || !exists {
+		return fmt.Errorf("restore staging directory is missing or invalid: %s", staging)
+	}
+	hasStagedState, err := restorePathExists(filepath.Join(staging, "state.sqlite3"), false)
+	if err != nil {
+		return err
+	}
+	if err := recoverRestoreAttachments(settings.StateDir, staging, marker.HadOldAttachments, hasStagedState); err != nil {
+		return err
+	}
+	state := filepath.Join(settings.StateDir, "state.sqlite3")
+	if hasStagedState {
+		for _, suffix := range restoreSQLiteSuffixes {
+			oldFile := filepath.Join(staging, "replaced"+suffix)
+			exists, err := restorePathExists(oldFile, false)
+			if err != nil {
+				return err
+			}
+			if exists {
+				if err := os.Rename(oldFile, state+suffix); err != nil {
+					return err
+				}
+			}
+		}
+	} else {
+		if exists, err := restorePathExists(state, false); err != nil || !exists {
+			return errors.New("restored state.sqlite3 is missing or invalid")
+		}
+		index := filepath.Join(settings.IndexDir, "index.sqlite3")
+		if err := removeDatabase(index); err != nil {
+			return err
+		}
+		for _, path := range []string{index + "-journal", filepath.Join(settings.StateDir, ".setup-token")} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		if err := syncRestorePath(settings.IndexDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := errors.Join(syncRestorePath(staging), syncRestorePath(settings.StateDir)); err != nil {
+		return err
+	}
+	if err := os.Remove(markerPath); err != nil {
+		return err
+	}
+	if err := syncRestorePath(settings.StateDir); err != nil {
+		return err
+	}
+	return os.RemoveAll(staging)
+}
+
+func recoverRestoreAttachments(stateDir, staging string, hadOld, revert bool) error {
+	live := filepath.Join(stateDir, "attachments")
+	staged := filepath.Join(staging, "attachments")
+	replaced := filepath.Join(staging, "replaced-attachments")
+	hasLive, liveErr := restorePathExists(live, true)
+	hasStaged, stageErr := restorePathExists(staged, true)
+	hasReplaced, replacedErr := restorePathExists(replaced, true)
+	if err := errors.Join(liveErr, stageErr, replacedErr); err != nil {
+		return err
+	}
+	mismatch := errors.New("restore attachment directories do not match the pending operation")
+	if !revert {
+		if !hasLive || hasStaged || hasReplaced != hadOld {
+			return mismatch
+		}
+		return nil
+	}
+	if !hasStaged {
+		if !hasLive || hasReplaced != hadOld {
+			return mismatch
+		}
+		if err := os.Rename(live, staged); err != nil {
+			return err
+		}
+		hasLive = false
+	}
+	if hasReplaced {
+		if !hadOld || hasLive {
+			return mismatch
+		}
+		return os.Rename(replaced, live)
+	}
+	if hasLive != hadOld {
+		return mismatch
 	}
 	return nil
+}
+
+func restorePathExists(path string, directory bool) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if (directory && !info.IsDir()) || (!directory && !info.Mode().IsRegular()) {
+		return false, fmt.Errorf("unexpected file type at %s", path)
+	}
+	return true, nil
+}
+
+func syncRestorePath(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
 }

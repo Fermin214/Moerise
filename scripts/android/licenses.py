@@ -51,9 +51,31 @@ def embedded_notices(blob, prefix=""):
 
 rows = []
 notices = {}
+supplemental = {
+    "org.slf4j:slf4j-api": (
+        "MIT-SLF4J.txt",
+        "`org.slf4j:slf4j-api` 的完整 MIT 许可和版权声明见 [licenses/MIT-SLF4J.txt](licenses/MIT-SLF4J.txt)。",
+    ),
+    "com.squareup.okhttp3:okhttp-android": (
+        "MPL-2.0.txt",
+        "`okhttp-android` 内嵌的 `assets/PublicSuffixDatabase.list` 来自 "
+        "[Public Suffix List 源数据](https://publicsuffix.org/list/public_suffix_list.dat)，"
+        "适用 [Mozilla Public License 2.0](licenses/MPL-2.0.txt)。"
+        "发行版本的[源数据副本](https://github.com/lysine-dev/okhttp/blob/parent-{version}/"
+        "okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat)"
+        "由 OkHttp 打包为 `okhttp/src/androidMain/assets/PublicSuffixDatabase.list`。",
+    ),
+}
+included_supplements = {}
 for line in sorted(set(inventory.read_text().splitlines())):
     coordinate, path = line.split("\t")
     licenses = pom_info(coordinate)
+    dependency, version = coordinate.rsplit(":", 1)
+    if dependency in supplemental:
+        filename, description = supplemental[dependency]
+        source = destination.parent / "licenses" / filename
+        assert source.is_file() and source.stat().st_size, f"缺少发行许可：{dependency} → {filename}"
+        included_supplements[filename] = description.format(version=version)
     rows.append("| `" + coordinate + "` | " + "；".join(f"[{name}]({url})" for name, url in licenses) + " |")
     for name, text in embedded_notices(Path(path)):
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", coordinate + "-" + name)
@@ -66,6 +88,7 @@ body = """# Android 第三方许可
 
 Apache License 2.0 全文见 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)。
 SQLite 原始引擎属于公有领域，说明见 [licenses/SQLite.txt](licenses/SQLite.txt)。
+""" + "".join(description + "\n" for description in included_supplements.values()) + """\
 依赖归档内附带的许可和声明由脚本提取到
 `mobile/androidApp/build/reports/third-party-notices/licenses/artifacts/`，
 随发行许可 ZIP 分发。
@@ -91,4 +114,6 @@ for name, text in notices.items():
 shutil.copyfile(destination, bundle / destination.name)
 for source in (destination.parent / "licenses").glob("*.txt"):
     shutil.copyfile(source, bundle / "licenses" / source.name)
+for filename in included_supplements:
+    assert (bundle / "licenses" / filename).is_file(), f"发行许可未打包：{filename}"
 print(f"发行依赖：{len(rows)}；归档许可与声明：{len(notices)}。")

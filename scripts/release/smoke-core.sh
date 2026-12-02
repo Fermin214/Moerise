@@ -1,10 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 smoke_root=$(mktemp -d)
-smoke_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 smoke_pid=
 trap 'if [[ -n "$smoke_pid" ]]; then kill "$smoke_pid" 2>/dev/null || true; wait "$smoke_pid" 2>/dev/null || true; fi; rm -rf "$smoke_root"' EXIT
 chmod 755 "$smoke_root"
+license_paths=(
+    LICENSE
+    MEMOS-LICENSE
+    THIRD-PARTY-NOTICES.md
+    third-party-licenses/Go/LICENSE
+    third-party-licenses/Go/modules/modernc.org/sqlite/LICENSE
+    third-party-licenses/Go/modules/github.com/modelcontextprotocol/go-sdk/LICENSE
+)
+if [[ "$1" == --archive ]]; then
+    package_name=$(basename "$2" .tar.gz)
+    tar -tzf "$2" >"$smoke_root/archive-list"
+    for path in "${license_paths[@]}"; do
+        grep -Fxq "$package_name/$path" "$smoke_root/archive-list" || { echo "Missing release license: $path" >&2; exit 1; }
+    done
+    exit
+fi
+if [[ "$1" == --image ]]; then
+    license_dir="$smoke_root/licenses"
+    mkdir "$license_dir"
+    (
+        container=$(docker create "$2")
+        trap 'docker rm "$container" >/dev/null' EXIT
+        docker cp "$container:/usr/share/licenses/moerise/." "$license_dir/"
+    )
+else
+    license_dir=$(dirname "$1")
+fi
+for path in "${license_paths[@]}"; do
+    test -s "$license_dir/$path" || { echo "Missing release license: $path" >&2; exit 1; }
+done
+for name in 'Go 标准库' 'web/MEMOS-LICENSE' 'modernc.org/sqlite' 'github.com/modelcontextprotocol/go-sdk' '@codemirror/view'; do
+    grep -Fq "$name" "$license_dir/THIRD-PARTY-NOTICES.md"
+done
+smoke_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 node --input-type=module - "$smoke_root" "$smoke_port" <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';

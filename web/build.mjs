@@ -40,8 +40,12 @@ const packages = new Set(Object.keys(editor.metafile.inputs).flatMap(path => {
   const match = /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(path);
   return match ? [match[1]] : [];
 }));
-const licenses = await Promise.all([...packages].sort().map(path => readFile(`${path}/LICENSE`, 'utf8')));
-modules.set('cm-editor.js', editor.outputFiles[0].text + licenses.map(text => `\n/*! ${text.trim()} */\n`).join(''));
+const licenses = await Promise.all([...packages].sort().map(async path => {
+  const { name, version } = JSON.parse(await readFile(`${path}/package.json`, 'utf8'));
+  return { name, version, license: await readFile(`${path}/LICENSE`, 'utf8') };
+}));
+if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(licenses));
+modules.set('cm-editor.js', editor.outputFiles[0].text + licenses.map(({ license }) => `\n/*! ${license.trim()} */\n`).join(''));
 const styles = await readFile(`${source}/styles.css`, 'utf8');
 const layerOrder = styles.match(/^@layer [^;{]+;$/m)?.[0] || '';
 const imports = /^@import url\('\/([a-z-]+\.css)'\)(?: layer\(([a-z-]+)\))?;$/gm;

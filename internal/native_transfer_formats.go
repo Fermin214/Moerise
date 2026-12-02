@@ -73,7 +73,7 @@ func (p *importPackage) eachMemosNote(ctx context.Context, consume func(string, 
 			return errors.New("invalid or duplicate Memos note ID or content path")
 		}
 		seen[name] = true
-		data, err := readZipEntry(p.entries[record.ContentPath])
+		data, err := readLimitedZipEntry(p.entries[record.ContentPath], maxTransferMarkdown)
 		if err != nil {
 			return err
 		}
@@ -136,9 +136,14 @@ func (p *importPackage) eachFlomoNote(ctx context.Context, consume func(string, 
 		var content []byte
 		var err error
 		if member == "" {
-			content, err = os.ReadFile(p.rawPath)
+			input, openErr := os.Open(p.rawPath)
+			if openErr != nil {
+				return openErr
+			}
+			content, err = readTransferText(input, "flomo HTML", maxTransferHTML)
+			_ = input.Close()
 		} else {
-			content, err = readZipEntry(p.entries[member])
+			content, err = readLimitedZipEntry(p.entries[member], maxTransferHTML)
 		}
 		if err != nil {
 			return err

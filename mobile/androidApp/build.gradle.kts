@@ -10,7 +10,7 @@ plugins {
 }
 android {
     namespace = "io.github.fermin214.moerise"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 0 } }
     defaultConfig {
         applicationId = "io.github.fermin214.moerise"
         minSdk = providers.gradleProperty("moerise.minSdk").get().toInt()
@@ -82,6 +82,7 @@ dependencies {
     implementation(libs.serialization.json)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)
+    implementation(libs.okhttp)
     ksp(libs.room.compiler)
     testImplementation(kotlin("test"))
     testImplementation(libs.coroutines.test)

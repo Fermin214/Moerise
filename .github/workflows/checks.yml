@@ -57,7 +57,7 @@ jobs:
           select_check linux_release "${core[@]}" tests web \
             Dockerfile .dockerignore .env.example config.example.json LICENSE \
             compose.yaml scripts/lib/process.mjs scripts/acceptance/{check-compose,check-telemetry}.mjs \
-            scripts/release/{build-images,smoke-core}.sh .github/workflows/{checks,main-smoke,publish,release}.yml
+            scripts/release/{build-images.sh,smoke-core.sh,collect-notices.go} .github/workflows/{checks,main-smoke,publish,release}.yml
           select_check release_guards scripts/release .github/workflows/{checks,main-smoke,publish,android-release}.yml
       - name: Check packaged documentation exists
         run: test -f docs/OPERATIONS.md && test -f docs/STARGAZING.md

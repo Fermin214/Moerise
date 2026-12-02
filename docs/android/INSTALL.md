@@ -37,4 +37,4 @@ adb install -r moerise-android-v0.5.1.apk
 
 ## 发行附件
 
-公开 Release 中的 Android 安装包为签名 APK。`Main CI` 的 `android-release` 产物保留 `.apk.sha256`、`.apk.json`、`-notices.zip`、`INSTALL.md` 和 `mapping.txt`，供发布前核验。开发构建与本地签名流程见 [Android 开发指南](https://github.com/Fermin214/Moerise/blob/main/docs/ANDROID.md)。
+公开 Release 提供签名 APK 和 `-notices.zip` 第三方许可包。`Main CI` 的 `android-release` 产物另含 `.apk.sha256`、`.apk.json`、`INSTALL.md` 和 `mapping.txt`，供发布前核验。开发构建与本地签名流程见 [Android 开发指南](https://github.com/Fermin214/Moerise/blob/main/docs/ANDROID.md)。

@@ -5,8 +5,8 @@ android_tools_root="${MOERISE_ANDROID_TOOLS:-$HOME/.local/share/moerise-android}
 export JAVA_HOME="${JAVA_HOME:-$android_tools_root/jdk-17.0.21+9}"
 export ANDROID_HOME="${ANDROID_HOME:-$android_tools_root/android-sdk}"
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-if ! command -v java >/dev/null || ! test -d "$ANDROID_HOME/platforms/android-36"; then
-    echo "需要 JDK 17 和 Android API 36；设置 JAVA_HOME、ANDROID_HOME。" >&2
+if ! command -v java >/dev/null || ! test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"; then
+    echo "需要 JDK 17 和 Android API 37.0；设置 JAVA_HOME、ANDROID_HOME。" >&2
     exit 1
 fi
 

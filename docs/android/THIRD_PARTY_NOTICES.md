@@ -5,6 +5,8 @@
 
 Apache License 2.0 全文见 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)。
 SQLite 原始引擎属于公有领域，说明见 [licenses/SQLite.txt](licenses/SQLite.txt)。
+`okhttp-android` 内嵌的 `assets/PublicSuffixDatabase.list` 来自 [Public Suffix List 源数据](https://publicsuffix.org/list/public_suffix_list.dat)，适用 [Mozilla Public License 2.0](licenses/MPL-2.0.txt)。发行版本的[源数据副本](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat)由 OkHttp 打包为 `okhttp/src/androidMain/assets/PublicSuffixDatabase.list`。
+`org.slf4j:slf4j-api` 的完整 MIT 许可和版权声明见 [licenses/MIT-SLF4J.txt](licenses/MIT-SLF4J.txt)。
 依赖归档内附带的许可和声明由脚本提取到
 `mobile/androidApp/build/reports/third-party-notices/licenses/artifacts/`，
 随发行许可 ZIP 分发。
@@ -15,7 +17,7 @@ SQLite 原始引擎属于公有领域，说明见 [licenses/SQLite.txt](licenses
 | `androidx.activity:activity-ktx:1.11.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.activity:activity:1.11.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.annotation:annotation-experimental:1.5.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| `androidx.annotation:annotation-jvm:1.9.1` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| `androidx.annotation:annotation-jvm:1.10.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.appcompat:appcompat-resources:1.7.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.arch.core:core-common:2.2.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.arch.core:core-runtime:2.2.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -72,8 +74,8 @@ SQLite 原始引擎属于公有领域，说明见 [licenses/SQLite.txt](licenses
 | `com.google.guava:listenablefuture:1.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `com.mikepenz:multiplatform-markdown-renderer-android:0.37.0` | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `com.mikepenz:multiplatform-markdown-renderer-m3-android:0.37.0` | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
-| `com.squareup.okhttp3:okhttp-android:5.1.0` | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
-| `com.squareup.okio:okio-jvm:3.16.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| `com.squareup.okhttp3:okhttp-android:5.5.1` | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
+| `com.squareup.okio:okio-jvm:3.18.1` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `io.ktor:ktor-client-core-jvm:3.3.1` | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `io.ktor:ktor-client-okhttp-jvm:3.3.1` | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `io.ktor:ktor-events-jvm:3.3.1` | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -86,7 +88,7 @@ SQLite 原始引擎属于公有领域，说明见 [licenses/SQLite.txt](licenses
 | `io.ktor:ktor-utils-jvm:3.3.1` | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `io.ktor:ktor-websocket-serialization-jvm:3.3.1` | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `io.ktor:ktor-websockets-jvm:3.3.1` | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
-| `org.jetbrains.kotlin:kotlin-stdlib:2.2.20` | [Apache-2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| `org.jetbrains.kotlin:kotlin-stdlib:2.2.21` | [Apache-2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `org.jetbrains.kotlinx:kotlinx-collections-immutable-jvm:0.4.0` | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2` | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2` | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |

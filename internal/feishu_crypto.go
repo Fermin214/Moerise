@@ -1,12 +1,12 @@
 package moerise
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -22,15 +22,33 @@ func (s *FeishuService) eventJSON(request *http.Request) ([]byte, error) {
 	if key == "" {
 		return body, nil
 	}
+	invalidSignature := failure("UNAUTHENTICATED", "Invalid Feishu signature", 401, false)
+	stamp, nonce := request.Header.Get("X-Lark-Request-Timestamp"), request.Header.Get("X-Lark-Request-Nonce")
+	signature := request.Header.Get("X-Lark-Signature")
+	signed := stamp != "" || nonce != "" || signature != ""
+	if signed && (stamp == "" || nonce == "" || !hmac.Equal([]byte(signature), []byte(hashBytes([]byte(stamp+nonce+key+string(body)))))) {
+		return nil, invalidSignature
+	}
+	plain, err := decryptFeishuEvent(body, key)
+	if signed {
+		return plain, err
+	}
+	var challenge feishuEvent
+	token := configured(s.Store.Settings.Channel.VerificationToken)
+	if err == nil && json.Unmarshal(plain, &challenge) == nil && challenge.Type == "url_verification" && challenge.Challenge != "" &&
+		token != "" && hmac.Equal([]byte(challenge.Token), []byte(token)) {
+		return plain, nil
+	}
+	return nil, invalidSignature
+}
+
+func decryptFeishuEvent(body []byte, key string) ([]byte, error) {
 	var envelope struct {
 		Encrypt string `json:"encrypt"`
 	}
 	if json.Unmarshal(body, &envelope) != nil || envelope.Encrypt == "" {
 		return nil, failure("UNAUTHENTICATED", "Encrypted Feishu event required", 401, false)
 	}
-	// Feishu signs timestamp, nonce, Encrypt Key and the exact encrypted JSON body.
-	stamp, nonce := request.Header.Get("X-Lark-Request-Timestamp"), request.Header.Get("X-Lark-Request-Nonce")
-	signature := hashBytes([]byte(stamp + nonce + key + string(body)))
 	data, err := base64.StdEncoding.DecodeString(envelope.Encrypt)
 	if err != nil || len(data) < 2*aes.BlockSize || (len(data)-aes.BlockSize)%aes.BlockSize != 0 {
 		return nil, failure("INVALID_ARGUMENT", "Invalid Feishu ciphertext", 422, false)
@@ -40,23 +58,15 @@ func (s *FeishuService) eventJSON(request *http.Request) ([]byte, error) {
 	plain := make([]byte, len(data)-aes.BlockSize)
 	cipher.NewCBCDecrypter(block, data[:aes.BlockSize]).CryptBlocks(plain, data[aes.BlockSize:])
 	padding := int(plain[len(plain)-1])
-	if padding < 1 || padding > aes.BlockSize || !bytes.Equal(plain[len(plain)-padding:], bytes.Repeat([]byte{byte(padding)}, padding)) {
+	valid := subtle.ConstantTimeLessOrEq(1, padding) & subtle.ConstantTimeLessOrEq(padding, aes.BlockSize)
+	for offset := 1; offset <= aes.BlockSize; offset++ {
+		match := subtle.ConstantTimeByteEq(plain[len(plain)-offset], byte(padding))
+		valid &= match | (1 ^ subtle.ConstantTimeLessOrEq(offset, padding))
+	}
+	if valid != 1 {
 		return nil, failure("INVALID_ARGUMENT", "Invalid Feishu padding", 422, false)
 	}
-	plain = plain[:len(plain)-padding]
-	var challenge struct {
-		Type  string `json:"type"`
-		Token string `json:"token"`
-	}
-	_ = json.Unmarshal(plain, &challenge)
-	if challenge.Type == "url_verification" &&
-		hmac.Equal([]byte(challenge.Token), []byte(configured(s.Store.Settings.Channel.VerificationToken))) {
-		return plain, nil
-	}
-	if stamp == "" || nonce == "" || !hmac.Equal([]byte(signature), []byte(request.Header.Get("X-Lark-Signature"))) {
-		return nil, failure("UNAUTHENTICATED", "Invalid Feishu signature", 401, false)
-	}
-	return plain, nil
+	return plain[:len(plain)-padding], nil
 }
 
 func (s *FeishuService) queueIdentity(message, peer string) []byte {

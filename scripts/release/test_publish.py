@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import publish
 from publish_source import release_sha
@@ -31,8 +32,11 @@ def write_android_artifact(root, sha, version='0.2.0'):
     info = dict(version_name=version, signed=True, commit=sha, min_sdk=min_sdk,
                 version_code=123, sha256=digest, apk=apk.name)
     metadata.write_text(json.dumps(info))
-    for name in (f'{apk.stem}-notices.zip', 'INSTALL.md', 'mapping.txt'):
+    for name in ('INSTALL.md', 'mapping.txt'):
         (apk_dir / name).write_bytes(name.encode())
+    with zipfile.ZipFile(apk_dir / f'{apk.stem}-notices.zip', 'w') as archive:
+        for name in ('THIRD_PARTY_NOTICES.md', 'licenses/MIT-SLF4J.txt', 'licenses/MPL-2.0.txt'):
+            archive.writestr(name, name)
     return metadata, info
 
 
@@ -70,7 +74,9 @@ class PublishTests(unittest.TestCase):
             metadata, _ = write_android_artifact(root, sha)
             write_linux_artifacts(root)
             _, android_files, _, _ = publish.release_package(root, REPO, sha, 'android')
-            self.assertEqual(android_files, [metadata.with_suffix('')])
+            apk = metadata.with_suffix('')
+            notices = apk.with_name(f'{apk.stem}-notices.zip')
+            self.assertEqual(android_files, [apk, notices])
             for component in ('android', 'both'):
                 with self.subTest(component=component):
                     result = verify_release(root, sha, component)
@@ -139,9 +145,26 @@ class PublishTests(unittest.TestCase):
                 prepare.assert_not_called()
                 write_linux_artifacts(root)
                 publish.main()
+                apk = metadata.with_suffix('')
                 prepare.assert_called_once_with(REPO, sha, 'v0.2.0', [
                     root / 'linux-amd64/moerise_0.2.0_linux_amd64.tar.gz',
-                    root / 'linux-arm64/moerise_0.2.0_linux_arm64.tar.gz', metadata.with_suffix('')])
+                    root / 'linux-arm64/moerise_0.2.0_linux_arm64.tar.gz', apk,
+                    apk.with_name(f'{apk.stem}-notices.zip')])
+
+    def test_release_rejects_invalid_android_notices(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            sha = publish.output('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
+            metadata, _ = write_android_artifact(root, sha)
+            write_linux_artifacts(root)
+            apk = metadata.with_suffix('')
+            notices = apk.with_name(f'{apk.stem}-notices.zip')
+            notices.write_text('invalid notices')
+            for component in ('android', 'both'):
+                with self.subTest(component=component):
+                    result = verify_release(root, sha, component)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn('Invalid Android release notices', result.stderr)
 
     def test_release_notes_skip_author_attribution_and_pr_suffix(self):
         tags = '\n'.join(['v0.3.0', 'android-v0.1.0', 'v0.2.0', 'v0.1.2'])

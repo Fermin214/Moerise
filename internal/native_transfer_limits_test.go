@@ -1,0 +1,117 @@
+package moerise
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestNativeImportPreviewEnforcesDirectoryAndTextLimits(t *testing.T) {
+	app := openTestApp(t, nativeTestSettings(t))
+	api := NewClientAPI(app)
+	for _, test := range []struct {
+		name, format, filename, message string
+		size, entries, comment          int
+	}{
+		{name: "entry count", format: "flomo", entries: maxTransferEntries + 1, message: "more than 20000 entries"},
+		{name: "central directory bytes", entries: 260, comment: 65535, message: "central directory exceeds 16 MiB"},
+		{name: "manifest", filename: "manifest.json", size: maxTransferManifest + 1, message: "manifest.json exceeds the 8 MiB text limit"},
+		{name: "flomo in ZIP", filename: "notes.html", size: maxTransferHTML + 1, message: "notes.html exceeds the 32 MiB text limit"},
+		{name: "bare flomo", format: "flomo", size: maxTransferHTML + 1, message: "flomo HTML exceeds the 32 MiB text limit"},
+		{name: "Markdown", filename: "notes.md", size: maxTransferMarkdown + 1, message: "notes.md exceeds the 4 MiB text limit"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := os.Create(filepath.Join(t.TempDir(), "import"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if test.entries == 0 && test.filename == "" {
+				if err := file.Truncate(int64(test.size)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				archive := zip.NewWriter(file)
+				comment := strings.Repeat("x", test.comment)
+				for index := range test.entries {
+					_, err := archive.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("file-%d", index), Comment: comment})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if test.filename != "" {
+					entry, err := archive.Create(test.filename)
+					if err != nil {
+						t.Fatal(err)
+					}
+					chunk := bytes.Repeat([]byte("x"), 64<<10)
+					for remaining := test.size; remaining > 0; remaining -= len(chunk) {
+						if _, err := entry.Write(chunk[:min(remaining, len(chunk))]); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if err := archive.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := file.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest("POST", "/api/app/v1/import/preview?format="+test.format, file)
+			_, _, err = api.previewImport(httptest.NewRecorder(), request, &SessionIdentity{})
+			var serviceErr *ServiceError
+			if !errors.As(err, &serviceErr) || serviceErr.Code != "IMPORT_INVALID" || serviceErr.Status != 422 ||
+				!strings.Contains(serviceErr.Message, test.message) {
+				t.Fatalf("preview error = %v, want %q", err, test.message)
+			}
+		})
+	}
+}
+
+func TestNativeImportPreflightsZIP64Directory(t *testing.T) {
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	if _, err := writer.Create("note.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	end := buffer.Len() - 22
+	eocd := bytes.Clone(buffer.Bytes()[end:])
+	order := binary.LittleEndian
+	var zip64 [76]byte
+	order.PutUint32(zip64[:], 0x06064b50)
+	order.PutUint64(zip64[4:], 44)
+	order.PutUint64(zip64[24:], 1)
+	order.PutUint64(zip64[32:], 1)
+	order.PutUint64(zip64[40:], uint64(order.Uint32(eocd[12:])))
+	order.PutUint64(zip64[48:], uint64(order.Uint32(eocd[16:])))
+	order.PutUint32(zip64[56:], 0x07064b50)
+	order.PutUint64(zip64[64:], uint64(end))
+	order.PutUint32(zip64[72:], 1)
+	order.PutUint16(eocd[10:], 0xffff)
+	buffer.Truncate(end)
+	buffer.Write(zip64[:])
+	buffer.Write(eocd)
+	if err := checkTransferDirectory(bytes.NewReader(buffer.Bytes()), int64(buffer.Len())); err != nil {
+		t.Fatalf("preflight rejected valid ZIP64: %v", err)
+	}
+	if archive, err := zip.NewReader(bytes.NewReader(buffer.Bytes()), int64(buffer.Len())); err != nil || len(archive.File) != 1 {
+		t.Fatalf("archive/zip rejected ZIP64 fixture: %v", err)
+	}
+	order.PutUint64(buffer.Bytes()[end+32:], maxTransferEntries+1)
+	if err := checkTransferDirectory(bytes.NewReader(buffer.Bytes()), int64(buffer.Len())); err == nil ||
+		!strings.Contains(err.Error(), "more than 20000 entries") {
+		t.Fatalf("oversized ZIP64 preflight error = %v", err)
+	}
+}

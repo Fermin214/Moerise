@@ -13,7 +13,7 @@ Moerise Core 支持 Docker Compose 与 Linux 原生二进制运行。单个 Core
 | `MOERISE_INSTANCE_ID` | `instance_id` | 首次生成 | 单作者实例标识。已有实例沿用状态库中的值。 |
 | `MOERISE_SETUP_TOKEN` | — | 启动时生成 `.setup-token` | 部署者持有的首次认领令牌。 |
 | `MOERISE_ATTACHMENT_QUOTA_BYTES` | `attachment_quota_bytes` | 2 GiB | 附件总容量上限。 |
-| `MOERISE_MAX_IMPORT_BYTES` | `max_import_bytes` | 512 MiB | 导入 ZIP 的容量上限，单条目最多 64 MiB。 |
+| `MOERISE_MAX_IMPORT_BYTES` | `max_import_bytes` | 512 MiB | 导入包的容量上限。条目数、中央目录和正文限制见 [API v1](API-V1.md)。 |
 | `MOERISE_ACCESS_TOKEN` | `access_tokens` | 可选 | 环境变量提供静态只读令牌；JSON 可为每个静态令牌指定独立 Scope。无静态或活跃动态令牌时关闭外部接口。 |
 | `MOERISE_CURSOR_SECRET` | `cursor_secret` | 必填 | 用于分页签名与资源安全哈希的独立随机密钥（至少 32 字符） |
 | `MOERISE_STATE_ENCRYPTION_KEY` | `web.state_encryption_key` | Web 或机器人私聊收件必填 | 加密存储凭据和待写入正文的 32 字节 Base64 编码主密钥 |
@@ -85,6 +85,8 @@ docker compose logs --tail=100 moerise
 
 发行二进制内嵌 Web，启用 `web.enabled` 后由同一端口提供网页。源码构建依次运行 `npm --prefix web ci --omit=dev`、`npm --prefix web run build` 和 `go build .`。`--config` 优先于 `MOERISE_CONFIG_FILE`；二者省略时读取 `.local/config.json`。
 
+Linux 发行压缩包根目录和容器镜像 `/usr/share/licenses/moerise/` 提供同一套第三方许可，清单见 `THIRD-PARTY-NOTICES.md`，全文见 `third-party-licenses/`。
+
 折枝随 Core 提供。已有实例使用「设置 → 检索与折枝」保存的值。
 
 ---
@@ -117,6 +119,8 @@ docker compose up -d moerise
 ```
 
 恢复会校验备份的所有文件及数据库完整性，校验通过后才替换现用数据。`--safety-backup` 指定一个新目录，原样保全被替换的状态库、SQLite 日志和现存附件。恢复撤销旧会话与快照中的所有动态令牌，保留已送达通知的终态，启动后重建索引。静态令牌仍由部署配置控制。
+
+恢复或目录回滚中断时，Core 在下次启动或执行恢复前根据 `.restore-pending.json` 回到原状态，或完成新快照安装。恢复暂存目录缺失或损坏时，保全原状态目录及 `--safety-backup` 副本，将状态目录和索引目录指向新位置，再用经校验的完整备份执行 `restore --safety-backup <新目录>`。
 
 现用库的实例 ID 和作者必须与备份一致，即使部署未显式配置 `instance_id`。如现用库损坏而无法读取绑定，核对备份 `manifest.json` 的 `instance_id` 和 `user` 后，用 `--confirm-unreadable-state` 确认恢复。此参数不允许覆盖已读到的不同绑定。
 

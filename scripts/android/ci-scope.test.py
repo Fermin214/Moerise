@@ -92,6 +92,7 @@ class ScopeTest(unittest.TestCase):
             "scripts/acceptance/check-telemetry.mjs": ["web", "linux_release"],
             "scripts/release/build-images.sh": ["linux_release", "release_guards"],
             "scripts/release/smoke-core.sh": ["linux_release", "release_guards"],
+            "scripts/release/collect-notices.go": ["linux_release", "release_guards"],
             "scripts/release/publish.py": ["release_guards"],
             ".github/workflows/checks.yml": SCOPE_FLAGS,
             ".github/workflows/android-checks.yml": ["android"],
