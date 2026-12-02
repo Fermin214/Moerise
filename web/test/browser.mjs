@@ -2497,13 +2497,11 @@ test('a silent response leaves an in-use card and its menu focused until the int
     await started.promise;
     await trigger.press('Enter');
     const action = card.getByRole('menuitem', { name: '编辑', exact: true });
-    await action.waitFor();
-    const hasFocus = () => action.evaluate(node => node === document.activeElement);
-    assert.equal(await hasFocus(), true);
+    await action.and(page.locator(':focus')).waitFor();
     release.resolve();
     await (await refreshed).finished();
     await action.waitFor();
-    assert.equal(await hasFocus(), true);
+    assert.equal(await action.evaluate(node => node === document.activeElement), true);
     assert.equal(await card.getAttribute('data-source-hash'), original.source_hash);
     await action.press('Escape');
     await page.locator('#q').focus();
