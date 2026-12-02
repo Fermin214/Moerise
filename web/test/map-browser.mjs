@@ -45,6 +45,10 @@ async function fixture(t, mobile = false, language = 'zh-CN') {
     }
     if (!state.session || !req.headers.cookie?.includes('session=map')) { error('SESSION_UNAUTHORIZED', 401, false); return; }
     if (path === '/sync/notes') { reply(sync(url.searchParams, notes)); return; }
+    if (path === '/models') { reply({ embedding: { enabled: false } }); return; }
+    if (path === '/reviews/daily') {
+      reply({ id: 'map-review', date: '2026-10-30', timezone: 'Asia/Hong_Kong', items: [] }); return;
+    }
     if (path === '/map/rebuild') {
       assert.equal(req.method, 'POST');
       reply({ status: 'queued' }); return;
@@ -208,7 +212,7 @@ test('full workspace map, protected complete reading, archive, pure file and ind
   await page.waitForFunction(() => document.querySelector('.map-note')?.dataset.name === 'memos/n5');
   assert.equal(await card(page).locator('a.attachment').getAttribute('href'), '/api/app/v1/notes/n5/attachments/file/content');
   assert.equal(state.requests.filter(req => !['GET', 'HEAD'].includes(req.method) && req.path !== '/session').length, 0);
-  assert.equal(state.requests.filter(req => req.path === '/models').length, 0);
+  assert.equal(state.requests.filter(req => req.path === '/models').length, 2);
   assert.deepEqual(await page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)]), ['moerise.privacy.v1']);
   assert.equal(await page.evaluate(() => JSON.stringify(history.state).includes('\u957f\u6b63\u6587')), false);
 });

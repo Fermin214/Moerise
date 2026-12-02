@@ -87,6 +87,12 @@ async function fixture(t, { language = 'zh-CN', mobile = false, returning = true
       json({ version: state.modelVersion ?? state.value.version, embedding: state.value.settings.embedding, index_status: state.index,
         vector_index: { building: ['building', 'unavailable'].includes(state.index) ? { chunks: 12, completed_chunks: 4 } : null } }); return;
     }
+    if (path === '/api/app/v1/reviews/daily') {
+      json({ id: 'settings-review', date: '2026-10-30', timezone: state.value.settings.timezone, items: [] }); return;
+    }
+    if (path === '/api/app/v1/walks/start') {
+      json({ mode: 'random', path: [], exhausted: true, warnings: [] }); return;
+    }
     if (path === '/api/app/v1/map') {
       state.mapReads++;
       json(state.mapData || { status: 'disabled', algorithm: 'umap-balanced-v1', projection_revision: 0, layout_version: '',
@@ -500,16 +506,29 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
   assert.deepEqual(state.patches.slice(-2).map(({ version, settings }) => [version, settings.stargazing.enabled]), [[4, false], [5, true]]);
 });
 
-test('disabled embeddings skip model reads even after switching tabs and waiting', async t => {
+test('disabled embeddings skip settings polling after session preheat and tab changes', async t => {
   const { page, state, url } = await fixture(t);
   await page.clock.install();
   await login(page, url); await tab(page, 'search');
   await page.locator('#settings-embedding-status').getByText('已关闭').waitFor();
   await tab(page, 'general'); await tab(page, 'search');
   await page.clock.fastForward(10_001);
-  assert.equal(state.modelReads, 0);
+  assert.equal(state.modelReads, 1);
   assert.equal(await page.locator('#settings-index-status').isVisible(), false);
   assert.equal(await page.locator('#settings-panel-search progress').isVisible(), false);
+  const recheck = page.waitForResponse('**/api/app/v1/models');
+  await page.locator('nav a[href="/walk"]').click();
+  await page.getByText('请在设置中启用 Embedding，再开始漫步。').waitFor();
+  await recheck;
+  assert.equal(state.modelReads, 2);
+  await page.getByRole('link', { name: '打开设置' }).click();
+  await tab(page, 'search'); await edit(page, '向量模型');
+  await settingsField(page, 'embedding.enabled').check();
+  await credential(page, 'Embedding API Key').fill('walk-key');
+  state.index = 'ready';
+  await save(page); await dialog(page).waitFor({ state: 'hidden' });
+  await page.locator('nav a[href="/walk"]').click();
+  await page.getByText('没有可漫步的笔记。').waitFor();
 });
 
 test('index status stays silent until needed and stops reading after recovery', async t => {

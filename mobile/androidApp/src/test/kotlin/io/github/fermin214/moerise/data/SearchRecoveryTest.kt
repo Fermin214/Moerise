@@ -10,12 +10,15 @@ import io.github.fermin214.moerise.presentation.SearchController
 import io.github.fermin214.moerise.presentation.SearchPage
 import io.github.fermin214.moerise.presentation.SearchQuery
 import io.github.fermin214.moerise.presentation.SearchSemantic
+import io.github.fermin214.moerise.presentation.timelineEntries
+import io.github.fermin214.moerise.presentation.withoutDeleting
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -89,6 +92,145 @@ class SearchRecoveryTest {
                 assertEquals(listOf(coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
             }
         } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun confirmedDeletionRemovesRankedHitsWithoutAReplicaRowOrSearchRefresh() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-core-hit-delete-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val target = Note("one", "memos/core-only", "仅服务端命中", "NORMAL", "target", revision = 1)
+        val sibling = target.copy(name = "memos/sibling", content = "保留的命中", sourceHash = "sibling")
+        val sent = Channel<Unit>(Channel.CONFLATED)
+        val acknowledge = Channel<Unit>(Channel.CONFLATED)
+        var searches = 0
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                "/search" -> {
+                    searches++
+                    val mode = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString())
+                        .jsonObject.getValue("mode").jsonPrimitive.content
+                    respond(CoreJson.encodeToString(SearchPage(listOf(target, sibling), "cursor", mode, SearchSemantic(used = true))))
+                }
+                "/notes/core-only" -> {
+                    assertEquals(HttpMethod.Delete, request.method)
+                    sent.send(Unit)
+                    acknowledge.receive()
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
+            val search = SearchController({ core }, { key }, scope, repository = { repo })
+            val detail = NoteDetailController({ repo }, { key }, { core }, scope, awaitDeletionProjection = { owner, name ->
+                search.projectionChanged(owner, refreshRanked = false, deletedName = name)
+            })
+            for (mode in listOf("semantic", "hybrid")) {
+                search.change(SearchQuery(text = "相关内容", mode = mode))
+                search.search()
+                assertEquals(listOf(target, sibling), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
+                assertNull(repo.localNote(key, target.name))
+                detail.delete(target)
+                withTimeout(10_000) { sent.receive() }
+                assertEquals(listOf(sibling.name),
+                    timelineEntries(search.state.value.notes, emptyList()).withoutDeleting(detail.state.value).map { it.key })
+                acknowledge.send(Unit)
+                withTimeout(10_000) { detail.state.first { !it.busy } }
+                assertEquals(listOf(sibling), search.state.value.notes)
+                assertEquals("", search.state.value.next)
+            }
+            assertEquals(2, searches)
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletionReceiptRestartsTheNewRankedQueryWhileItsOldResponseIsPending() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-search-restart-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val target = Note("one", "memos/deleted", "旧搜索命中", "NORMAL", "target", revision = 1)
+        val current = target.copy(name = "memos/current", content = "新搜索命中", sourceHash = "current")
+        val deleteSent = CompletableDeferred<Unit>()
+        val acknowledge = CompletableDeferred<Unit>()
+        val searchSent = List(2) { CompletableDeferred<Unit>() }
+        val responses = List(2) { CompletableDeferred<Unit>() }
+        val staleResponseSent = CompletableDeferred<Unit>()
+        val attempts = AtomicInteger()
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                "/search" -> {
+                    val body = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    val result = if (body.getValue("query").jsonPrimitive.content == "old") target else {
+                        assertEquals("new", body.getValue("query").jsonPrimitive.content)
+                        assertEquals("", body.getValue("page_token").jsonPrimitive.content)
+                        val attempt = attempts.getAndIncrement()
+                        searchSent[attempt].complete(Unit)
+                        if (attempt == 0) {
+                            withContext(NonCancellable) { responses[attempt].await() }
+                            staleResponseSent.complete(Unit)
+                            target
+                        } else {
+                            responses[attempt].await()
+                            current
+                        }
+                    }
+                    respond(CoreJson.encodeToString(SearchPage(listOf(result), "", "hybrid", SearchSemantic(used = true))))
+                }
+                "/notes/deleted" -> {
+                    assertEquals(HttpMethod.Delete, request.method)
+                    deleteSent.complete(Unit)
+                    acknowledge.await()
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            val search = SearchController({ core }, { key }, scope, repository = { repo })
+            val detail = NoteDetailController({ repo }, { key }, { core }, scope, awaitDeletionProjection = { owner, name ->
+                search.projectionChanged(owner, refreshRanked = false, deletedName = name)
+            })
+            search.change(SearchQuery(text = "old", mode = "hybrid"))
+            search.search()
+            assertEquals(listOf(target), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
+            detail.delete(target)
+            withTimeout(10_000) { deleteSent.await() }
+            val query = SearchQuery(text = "new", mode = "hybrid")
+            search.change(query)
+            search.search()
+            withTimeout(10_000) { searchSent[0].await() }
+            acknowledge.complete(Unit)
+            withTimeout(10_000) { searchSent[1].await() }
+            assertFalse(staleResponseSent.isCompleted)
+            assertTrue(search.state.value.loading)
+            responses[1].complete(Unit)
+            assertEquals(listOf(current), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
+            responses[0].complete(Unit)
+            withTimeout(10_000) { staleResponseSent.await() }
+            assertEquals(query, search.state.value.query)
+            assertEquals(listOf(current), search.state.value.notes)
+        } finally {
+            responses.forEach { it.complete(Unit) }
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close()
             db.close()

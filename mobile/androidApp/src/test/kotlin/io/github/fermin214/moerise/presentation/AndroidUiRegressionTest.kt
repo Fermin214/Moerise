@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager.LayoutParams
+import android.view.inspector.WindowInspector
 import android.widget.Magnifier
 import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
@@ -40,6 +41,9 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
@@ -87,6 +91,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.*
 import kotlinx.coroutines.CoroutineScope
@@ -390,6 +395,196 @@ class AndroidUiRegressionTest {
         compose.onNode(hasTestTag("light_icon_feedback") and withinAction, useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("edit_note_memos/test").performClick()
         editor.assertIsNotFocused()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun disabledOnlineMenuItemsFadeBothInkColorsAndRecoverInPlace() {
+        createHost()
+        val online = mutableStateOf(false)
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    TimelineNoteCard(TimelineEntry.Remote(Note("instance", "memos/test", "Remote body", "NORMAL", "hash")),
+                        "UTC", strings, null, {}, {}, onState = {}, onDelete = {}, online = online.value)
+                }
+            }
+        }
+        compose.onNodeWithTag("note_more_memos/test").performClick()
+        val archive = compose.onNodeWithTag("archive_note_memos/test")
+        val delete = compose.onNodeWithTag("delete_note_memos/test")
+        archive.assertIsNotEnabled()
+        delete.assertIsNotEnabled()
+        compose.onNodeWithTag("copy_note_memos/test").assertIsEnabled()
+        fun inkContrast(label: String): Float {
+            val popup = compose.runOnUiThread { WindowInspector.getGlobalWindowViews().single { it.javaClass.simpleName == "PopupLayout" } }
+            return withNodeBitmap(compose.onNodeWithText(label, useUnmergedTree = true), popup) { pixels ->
+                val paper = Color(pixels.getPixel(pixels.width - 1, 0)).luminance()
+                (0 until pixels.width).maxOf { column ->
+                    (0 until pixels.height).maxOf { row ->
+                        kotlin.math.abs(Color(pixels.getPixel(column, row)).luminance() - paper)
+                    }
+                }
+            }
+        }
+        val disabledArchive = inkContrast("Archive")
+        val disabledDelete = inkContrast("Delete")
+        compose.runOnIdle { online.value = true }
+        archive.assertIsEnabled()
+        delete.assertIsEnabled()
+        assertTrue(disabledArchive > 0f && disabledArchive < inkContrast("Archive") * .8f)
+        assertTrue(disabledDelete > 0f && disabledDelete < inkContrast("Delete") * .8f)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun composerScrimAndSheetAdvanceTogetherAndReducedMotionStartsAtRest() {
+        createHost()
+        val shows = mutableStateOf(false)
+        val reduced = mutableStateOf(false)
+        val coordinates = AtomicReference<LayoutCoordinates>()
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    Box(Modifier.fillMaxSize().background(MoeriseColors.Paper)) {
+                        if (shows.value) CompositionLocalProvider(LocalReducedMotion provides reduced.value) {
+                            ComposerEntrance(strings, {}) { motion ->
+                                Box(motion.size(220.dp, 120.dp).background(MoeriseColors.Accent)
+                                    .onGloballyPositioned(coordinates::set).testTag("entrance_sheet"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fun paint(): List<Float> {
+            val frame = activityBitmap()
+            try {
+                return listOf(Color(frame.getPixel(frame.width / 2, frame.height / 2)).luminance(),
+                    Color(frame.getPixel(frame.width / 2, (frame.height * .93f).toInt())).luminance())
+            } finally { frame.recycle() }
+        }
+        val paper = paint()
+        val panel = compose.onNodeWithTag("entrance_sheet")
+        fun changeEntrance(visible: Boolean, reduceMotion: Boolean = false) {
+            compose.runOnUiThread {
+                reduced.value = reduceMotion
+                shows.value = visible
+                Snapshot.sendApplyNotifications()
+            }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        fun top() = compose.runOnUiThread { requireNotNull(coordinates.get()).positionInWindow().y }
+        compose.mainClock.autoAdvance = false
+        try {
+            changeEntrance(true)
+            assertEquals(paper, paint())
+            val initialTop = top()
+            compose.mainClock.advanceTimeBy(64)
+            val mid = paint()
+            val middleTop = panel.fetchSemanticsNode().boundsInWindow.top
+            compose.mainClock.advanceTimeBy(500)
+            val resting = paint()
+            val bounds = panel.getUnclippedBoundsInRoot()
+            assertTrue(resting[0] < mid[0] && mid[0] < paper[0], "$paper → $mid → $resting")
+            assertTrue(resting[1] < mid[1] && mid[1] < paper[1], "$paper → $mid → $resting")
+            assertTrue(initialTop > middleTop && middleTop > panel.fetchSemanticsNode().boundsInWindow.top)
+            assertEquals(220.dp, bounds.width)
+            assertEquals(120.dp, bounds.height)
+            assertEquals(70.dp, bounds.left)
+            changeEntrance(false)
+            changeEntrance(true, reduceMotion = true)
+            assertEquals(resting, paint())
+            assertEquals(bounds, panel.getUnclippedBoundsInRoot())
+        } finally { compose.mainClock.autoAdvance = true }
+    }
+
+    @Test
+    fun deletionHidesTheCardBeforeTheReceiptAndRestoresItOnRejection() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-optimistic-delete").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        val session = SessionController(MemorySecrets(), true, scope)
+        val first = Note("instance", "memos/first", "Delete this card", "NORMAL", "first", createTime = "2026-11-26T12:00:00Z")
+        val second = first.copy(name = "memos/second", content = "Following card", createTime = "2026-11-26T11:00:00Z")
+        val requests = AtomicInteger()
+        val releases = List(2) { CountDownLatch(1) }
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/app/v1/capabilities" -> MockResponse().setBody("""{"login_methods":["password"],"notes":"ready"}""")
+                    "/api/app/v1/session" -> MockResponse().setBody("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                    "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(SyncNotesResponse(
+                        "delta", nextCursor = "cursor", syncGeneration = "generation")))
+                    "/api/app/v1/notes/first" -> {
+                        check(request.method == "DELETE")
+                        val attempt = requests.getAndIncrement()
+                        check(releases[attempt].await(10, TimeUnit.SECONDS))
+                        if (attempt == 0) MockResponse().setResponseCode(409).setBody("""{"error":{"code":"SOURCE_CHANGED"}}""")
+                        else MockResponse().setResponseCode(204)
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        try {
+            val origin = server.url("/").toString().removeSuffix("/")
+            val account = "$origin\u0000instance\u0000users/owner"
+            runBlocking {
+                database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+                repository.recordLocalNote(account, first)
+                repository.recordLocalNote(account, second)
+            }
+            val mobile = MobileController(session, { repository }, scope)
+            compose.runOnIdle { session.language(UiLanguage.ENGLISH); session.login(origin, "owner", "test-password") }
+            waitForMainCondition("the session and replica are ready") { session.state.value.connected && mobile.timeline.state.value.notes.size == 2 }
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            val deleting = compose.onNodeWithTag("note_card_${first.name}")
+            val following = compose.onNodeWithTag("note_card_${second.name}")
+            val followingMenu = compose.onNodeWithTag("note_more_${second.name}")
+            val followingDelete = compose.onNodeWithTag("delete_note_${second.name}")
+            val followingConfirm = compose.onNodeWithTag("delete_confirm_${second.name}")
+            val originalTop = following.getUnclippedBoundsInRoot().top
+            followingMenu.performClick()
+            followingDelete.performClick()
+            followingConfirm.assertIsEnabled()
+            fun confirm(attempt: Int) {
+                deleting.assertIsDisplayed()
+                compose.onNodeWithTag("note_more_${first.name}").performClick()
+                compose.onNodeWithTag("delete_note_${first.name}").performClick()
+                compose.onNodeWithTag("delete_confirm_${first.name}").performClick()
+                waitForMainCondition("the background DELETE is awaiting its receipt") { requests.get() == attempt + 1 }
+                deleting.assertDoesNotExist()
+                assertTrue(following.getUnclippedBoundsInRoot().top < originalTop)
+                followingConfirm.assertIsNotEnabled()
+                followingMenu.performClick()
+                followingDelete.assertIsNotEnabled()
+                compose.onNodeWithTag("copy_note_${second.name}").assertIsEnabled()
+                compose.onNodeWithTag("copy_note_${second.name}").performClick()
+                assertEquals(attempt + 1, requests.get())
+                assertNotNull(runBlocking { repository.localNote(account, first.name) })
+                releases[attempt].countDown()
+                waitForMainCondition("the deletion settles") { !mobile.noteActions.state.value.busy }
+                followingConfirm.assertIsEnabled()
+            }
+            confirm(0)
+            deleting.assertIsDisplayed()
+            compose.onNodeWithText("The server note changed. Refresh before deleting.").assertIsDisplayed()
+            confirm(1)
+            deleting.assertDoesNotExist()
+            assertNull(runBlocking { repository.localNote(account, first.name) })
+        } finally {
+            releases.forEach { it.countDown() }
+            try {
+                try { compose.runOnUiThread { session.close(); job.cancel() } }
+                finally { server.shutdown() }
+                waitForMainCondition("deletion coroutines stop") { job.isCompleted }
+            } finally { database.close(); folder.deleteRecursively() }
+        }
     }
 
     @Test
@@ -767,8 +962,11 @@ class AndroidUiRegressionTest {
             waitForMainCondition("the account is connected") { session.state.value.connected && session.state.value.captureAccount == account }
             compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
             fun move(label: String, sibling: Note, release: CountDownLatch) {
-                val card = compose.onNodeWithTag("note_card_${original.name}").assertIsDisplayed()
-                val peek = compose.onNodeWithTag("note_card_${sibling.name}").assertIsDisplayed()
+                val card = compose.onNodeWithTag("note_card_${original.name}")
+                val peek = compose.onNodeWithTag("note_card_${sibling.name}")
+                compose.waitUntil(conditionDescription = "$label shows both cards", timeoutMillis = 10_000) {
+                    card.isDisplayed() && peek.isDisplayed()
+                }
                 val before = peek.getUnclippedBoundsInRoot()
                 val ink = compose.onNodeWithText(original.content).fetchSemanticsNode().boundsInWindow
                 val samples = mutableListOf<Pair<Int, Int>>()

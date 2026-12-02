@@ -12,6 +12,10 @@ const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = r
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=', 'base64');
 const card = page => page.locator('.discovery-note:visible');
 const route = (page, path) => page.locator(`a[data-route][href="${path}"]`);
+const syncFromFocus = page => page.evaluate(() => new Promise(resolve => {
+  window.addEventListener('moerisesync', () => resolve(), { once: true });
+  window.dispatchEvent(new Event('focus'));
+}));
 const until = async predicate => {
   for (let attempt = 0; attempt < 150 && !predicate(); attempt++) await new Promise(resolve => setTimeout(resolve, 20));
   assert.ok(predicate(), 'Expected request or cancellation');
@@ -30,7 +34,8 @@ async function fixture(t, options = {}) {
   }));
   notes[0].attachments.push({ name: 'attachments/image', filename: 'photo.png', type: 'image/png', size: png.length,
     content_url: '/api/app/v1/notes/n0/attachments/image/content' });
-  const state = { notes, requests: [], aborts: [], pending: [], signedIn: false, embedding: true, reviewId: 'day', random: 0 };
+  const state = { notes, requests: [], aborts: [], pending: [], signedIn: false, embedding: true, reviewId: 'day', random: 0,
+    reviewUnavailable: new Set(['memos/n3']) };
   const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost'), path = url.pathname.replace('/api/app/v1', '');
@@ -52,11 +57,29 @@ async function fixture(t, options = {}) {
     }
     if (!state.signedIn) return error('SESSION_UNAUTHORIZED', 401);
     if (path === '/session') return reply(identity);
-    if (path === '/sync/notes') return reply(sync(url.searchParams, notes));
+    if (path === '/sync/notes') return reply(sync(url.searchParams, notes.filter(note => !state.reviewUnavailable.has(note.name))));
+    if (path === '/notes' && req.method === 'POST') {
+      const created = { ...notes[0], name: 'memos/created', content: body.content, source_hash: 'created',
+        create_time: '2026-10-29T18:00:00Z', revision: 1, attachments: [] };
+      notes.push(created);
+      return reply(created, 201);
+    }
+    const index = notes.findIndex(note => path === `/notes/${note.name.slice(6)}`);
+    if (index >= 0 && req.method === 'PATCH') {
+      const prior = notes[index];
+      const revision = (prior.revision || 0) + 1;
+      notes[index] = { ...prior, content: body.content ?? prior.content, state: body.state ?? prior.state,
+        source_hash: `${prior.source_hash}-${revision}`, revision };
+      return reply(notes[index]);
+    }
+    if (index >= 0 && req.method === 'DELETE') {
+      notes.splice(index, 1);
+      res.writeHead(204); res.end(); return;
+    }
     if (path === '/models') return state.modelError ? error(state.modelError) : reply({ embedding: { enabled: state.embedding } });
     if (path === '/reviews/daily') {
       return state.reviewError ? error(state.reviewError) : reply({ id: state.reviewId, date: state.reviewDate || '2026-10-30',
-        timezone: identity.timezone, items: state.emptyReview ? [] : notes.slice(0, 6).map((note, index) => index === 3 ?
+        timezone: identity.timezone, items: state.emptyReview ? [] : notes.slice(0, 6).map(note => state.reviewUnavailable.has(note.name) ?
           { name: note.name, unavailable: true } : { name: note.name, unavailable: false, note }) });
     }
     if (path === '/notes/n0/attachments/image/content') {
@@ -66,10 +89,12 @@ async function fixture(t, options = {}) {
       assert.equal(req.method, 'POST'); assert.equal(req.headers['x-csrf-token'], 'token'); assert.ok(req.headers.origin);
       const start = path.endsWith('/start'), visited = body.path || [];
       if (start && body.name && state.seedError) return error(state.seedError, state.seedError === 'WALK_ARCHIVED' ? 422 : 404);
+      if (start && state.walkStartError) return error(state.walkStartError);
       if (!start && state.walkError) return error(state.walkError);
       if (state.technical) return reply({ mode: 'continue', path: visited, exhausted: false, warnings: ['RESOURCE_LIMIT'] });
-      const note = start ? (body.name ? notes.find(item => item.name === body.name) : notes[state.random++]) :
-        !state.exhausted && notes.find(item => !visited.includes(item.name));
+      const normal = notes.filter(item => item.state === 'NORMAL' && !state.reviewUnavailable.has(item.name));
+      const note = start ? (body.name ? normal.find(item => item.name === body.name) : normal[state.random++]) :
+        !state.exhausted && visited.length < (state.walkLimit ?? Infinity) && normal.find(item => !visited.includes(item.name));
       return reply({ mode: start ? 'random' : 'continue', path: note ? [...visited, note.name] : visited,
         item: note ? { note } : null, exhausted: !note, warnings: [] });
     }
@@ -148,7 +173,7 @@ test('review keeps complete localized dates, long content, position controls and
   await page.getByRole('button', { name: '第 6 / 6 条' }).click();
   await page.getByRole('button', { name: '从这条漫步' }).click();
   await note.filter({ hasText: '末尾文字 5' }).waitFor();
-  assert.deepEqual(requests('/walks/start').map(request => request.body), [{ name: 'memos/n5' }]);
+  assert.deepEqual(requests('/walks/start').filter(request => request.body.name).map(request => request.body), [{ name: 'memos/n5' }]);
   await note.getByRole('button', { name: '#原始标签' }).click();
   await page.waitForURL(value => value.pathname === '/' && value.searchParams.get('tag') === '原始标签');
 });
@@ -210,12 +235,16 @@ test('walk configuration, technical errors, interruption and exhaustion stay on 
 });
 
 test('review and walk refresh missing or older replica entries before reading', async t => {
-  const { page, login, state } = await fixture(t);
+  const { page, login, state, requests } = await fixture(t);
+  state.reviewError = state.walkStartError = 'INDEX_NOT_READY';
   await page.addInitScript(() => window.addEventListener('moerisesync', () => {
     document.body.dataset.synced = 'true';
   }, { once: true }));
   await login('/');
   await page.locator('body[data-synced="true"]').waitFor();
+  await until(() => requests('/reviews/daily').length === 1 && requests('/walks/start').length === 1);
+  assert.equal(await page.locator('#workspace [role="alert"]:visible').count(), 0);
+  state.reviewError = state.walkStartError = null;
   const added = { ...state.notes[1], name: 'memos/external-review', revision: 1, source_hash: 'external-review',
     content: '另一端新增的回顾正文' };
   state.notes.unshift(added);
@@ -237,6 +266,194 @@ test('review and walk refresh missing or older replica entries before reading', 
   updated.revision = 2;
   state.random = 2;
   await check('/walk', updated.content);
+});
+
+test('a fresh review response syncs deleted notes out of the replica', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  await login('/review');
+  const oldBody = card(page).getByText('末尾文字 0', { exact: true });
+  await oldBody.waitFor();
+  await route(page, '/').first().click();
+  await syncFromFocus(page);
+  const reads = requests('/sync/notes').length;
+  state.reviewUnavailable.add('memos/n0');
+  state.hold = '/sync/notes';
+  await route(page, '/review').click();
+  await until(() => state.pending.length === 1);
+  assert.equal(requests('/reviews/daily').length, 2);
+  assert.equal(requests('/sync/notes').length, reads + 1);
+  state.hold = null;
+  state.pending.shift()();
+  await card(page).getByText('这条笔记已不存在或无法访问。', { exact: true }).waitFor();
+  assert.equal(await oldBody.count(), 0);
+});
+
+test('discovery warms after sign-in and preserves reading position through note writes', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  state.notes[0].create_time = '2026-10-28T18:00:00Z';
+  state.notes[1].create_time = '2026-10-27T18:00:00Z';
+  const warmed = ['reviews/daily', 'walks/start'].map(endpoint =>
+    page.waitForResponse(response => response.url().endsWith(`/${endpoint}`) && response.ok()));
+  await login('/');
+  await Promise.all(warmed);
+  const reading = card(page);
+  const step = page.locator('.walk-step');
+  const open = path => route(page, path).first().click();
+  await open('/review');
+  await page.getByRole('button', { name: '第 2 / 6 条' }).click();
+  await reading.getByText('末尾文字 1', { exact: true }).waitFor();
+  assert.equal(requests('/reviews/daily').length, 1);
+  await open('/walk');
+  await page.getByRole('button', { name: '继续漫步' }).click();
+  await step.filter({ hasText: /^第 2 步$/ }).waitFor();
+  await open('/');
+
+  await page.locator('#content').fill('预热后新建');
+  await page.locator('#save').click();
+  await page.locator('#notes').getByText('预热后新建', { exact: true }).waitFor();
+  const note = page.locator('[data-name="memos/n1"]');
+  const action = async (target, name) => {
+    await target.getByRole('button', { name: '更多操作' }).click();
+    await target.getByRole('menuitem', { name, exact: true }).click();
+  };
+  await action(note, '编辑');
+  await page.getByRole('textbox', { name: '编辑笔记内容' }).fill('已修改的漫步正文');
+  await page.locator('form.editor').getByRole('button', { name: '保存', exact: true }).click();
+  await note.getByText('已修改的漫步正文', { exact: true }).waitFor();
+  await open('/review');
+  await reading.getByText('已修改的漫步正文', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '第 2 / 6 条' }).getAttribute('aria-pressed'), 'true');
+  await page.evaluate(() => new MutationObserver(records => {
+    if (records.some(record => [...record.addedNodes].some(node => node.textContent.includes('翻找中…')))) {
+      document.body.dataset.walkLoading = 'true';
+    }
+  }).observe(document.querySelector('#workspace'), { childList: true, subtree: true }));
+  await open('/walk');
+  await reading.getByText('已修改的漫步正文', { exact: true }).waitFor();
+  await step.filter({ hasText: /^第 2 步$/ }).waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-walk-loading'), null);
+
+  await open('/');
+  await action(note, '归档');
+  await note.waitFor({ state: 'detached' });
+  await open('/walk');
+  await reading.getByText('末尾文字 0', { exact: true }).waitFor();
+  assert.equal(requests('/walks/start').length, 1);
+  await open('/');
+  const first = page.locator('[data-name="memos/n0"]');
+  await action(first, '删除');
+  await first.getByRole('button', { name: '删除', exact: true }).click();
+  await first.waitFor({ state: 'detached' });
+  await open('/walk');
+  await step.filter({ hasText: /^第 1 步$/ }).waitFor();
+  assert.equal(requests('/walks/start').length, 2);
+  assert.equal(requests('/models').length, 1);
+});
+
+test('walk updates externally changed embedding settings without flashing on cached navigation', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  const disabled = page.getByText('请在设置中启用 Embedding，再开始漫步。');
+  const modelsRead = () => page.waitForResponse(response => response.url().endsWith('/models') && response.ok());
+  state.embedding = false;
+  const warmed = modelsRead();
+  await login('/');
+  await (await warmed).finished();
+  const firstCheck = modelsRead();
+  await route(page, '/walk').click();
+  await disabled.waitFor();
+  await (await firstCheck).finished();
+  await route(page, '/').first().click();
+
+  state.embedding = true;
+  state.hold = '/models';
+  await route(page, '/walk').click();
+  await disabled.waitFor();
+  await until(() => state.pending.length === 1);
+  state.hold = null;
+  state.pending.shift()();
+  const reading = card(page).filter({ hasText: '末尾文字 0' });
+  await reading.waitFor();
+  const modelReads = requests('/models').length;
+  await route(page, '/').first().click();
+  await route(page, '/walk').click();
+  await reading.waitFor();
+  assert.equal(requests('/models').length, modelReads);
+
+  state.embedding = false;
+  state.hold = '/models';
+  await syncFromFocus(page);
+  await until(() => state.pending.length === 1);
+  assert.equal(await reading.isVisible(), true);
+  assert.equal(await page.getByText('翻找中…', { exact: true }).count(), 0);
+  state.pending.shift()();
+  await disabled.waitFor();
+  assert.equal(await reading.count(), 0);
+});
+
+test('exhausted walk can continue after its archived tail disappears from history', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  state.walkLimit = 2;
+  await login('/walk');
+  const next = page.getByRole('button', { name: '继续漫步' });
+  const reading = card(page);
+  await next.click();
+  await reading.getByText('末尾文字 1', { exact: true }).waitFor();
+  await next.click();
+  await page.getByText('能走的路都走完了。').waitFor();
+  assert.equal(await next.isDisabled(), true);
+  await page.keyboard.press('ArrowLeft');
+  await reading.getByText('末尾文字 0', { exact: true }).waitFor();
+  const readsBeforeArchive = requests('/walks/next').length;
+  const archived = state.notes[1];
+  state.notes[1] = { ...archived, state: 'ARCHIVED', source_hash: 'archived', revision: 2 };
+  state.walkLimit = undefined;
+  await syncFromFocus(page);
+  await next.click();
+  await reading.getByText('末尾文字 2', { exact: true }).waitFor();
+  assert.deepEqual(requests('/walks/next')[readsBeforeArchive].body.path, ['memos/n0']);
+});
+
+test('continuing a walk replaces an archived prefetched candidate within the same turn', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  const prefetch = page.waitForResponse(response => response.url().endsWith('/walks/next') && response.ok());
+  await login('/walk');
+  const reading = card(page);
+  const current = reading.getByText('末尾文字 0', { exact: true });
+  await current.waitFor();
+  const response = await prefetch;
+  assert.equal((await response.json()).item.note.name, 'memos/n1');
+  const archived = state.notes[1];
+  state.notes[1] = { ...archived, state: 'ARCHIVED', source_hash: 'archived', revision: 2 };
+  await syncFromFocus(page);
+
+  state.hold = '/walks/next';
+  const next = page.getByRole('button', { name: '继续漫步' });
+  await next.click();
+  await until(() => state.pending.length === 1);
+  assert.equal(await next.isDisabled(), true);
+  assert.equal(await current.isVisible(), true);
+  assert.equal(await page.locator('.walk-page [role="alert"]').count(), 0);
+  state.hold = null;
+  state.pending.shift()();
+  await reading.getByText('末尾文字 2', { exact: true }).waitFor();
+  assert.deepEqual(requests('/walks/next').filter(request => request.body.name === 'memos/n0').map(request => request.body.path),
+    [['memos/n0'], ['memos/n0']]);
+});
+
+test('the first visit to a warmed review reads a restored note from the hydrated replica', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  state.reviewUnavailable.add('memos/n0');
+  const warmed = page.waitForResponse(response => response.url().endsWith('/reviews/daily') && response.ok());
+  await login('/');
+  await (await warmed).finished();
+  state.notes[0] = { ...state.notes[0], content: '从回收站恢复的正文', source_hash: 'restored', revision: 2,
+    create_time: '2026-10-29T18:00:00Z' };
+  state.reviewUnavailable.delete('memos/n0');
+  await syncFromFocus(page);
+  await page.locator('#notes').getByText('从回收站恢复的正文', { exact: true }).waitFor();
+  await route(page, '/review').click();
+  await card(page).getByText('从回收站恢复的正文', { exact: true }).waitFor();
+  assert.equal(requests('/reviews/daily').length, 1);
 });
 
 test('review keeps cached position on same-day return and distinguishes an empty batch from an error', async t => {
@@ -263,7 +480,7 @@ test('review keeps cached position on same-day return and distinguishes an empty
 });
 
 test('walking past 100 steps keeps the full visited path and can still replay both directions', { timeout: 60_000 }, async t => {
-  const { page, login, requests } = await fixture(t, { reducedMotion: 'reduce' });
+  const { page, login, state, requests } = await fixture(t, { reducedMotion: 'reduce' });
   await login('/walk');
   const step = page.locator('.walk-step'), next = page.getByRole('button', { name: '继续漫步' });
   await step.filter({ hasText: /^第 1 步$/ }).waitFor();
@@ -272,7 +489,7 @@ test('walking past 100 steps keeps the full visited path and can still replay bo
     await step.filter({ hasText: new RegExp(`^第 ${index} 步$`) }).waitFor();
   }
   assert.deepEqual(requests('/walks/next').find(request => request.body.path.length === 101).body.path,
-    Array.from({ length: 101 }, (_, index) => `memos/n${index}`));
+    state.notes.filter(note => !state.reviewUnavailable.has(note.name)).slice(0, 101).map(note => note.name));
   await page.keyboard.press('ArrowLeft'); await step.filter({ hasText: /^第 101 步$/ }).waitFor();
   await page.keyboard.press('ArrowRight'); await step.filter({ hasText: /^第 102 步$/ }).waitFor();
 });

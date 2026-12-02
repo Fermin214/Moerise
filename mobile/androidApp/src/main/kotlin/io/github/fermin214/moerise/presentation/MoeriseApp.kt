@@ -2,6 +2,7 @@ package io.github.fermin214.moerise.presentation
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -175,7 +177,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val visibleQueue = remember(sync, account, connection.needsLogin, clearing) {
         sync.notesFor(account.takeUnless { connection.needsLogin || clearing })
     }
-    val entries = remember(timeline, visibleQueue, search.notes, query, page, homeNote, stateActions, timezone) {
+    val entries = remember(timeline, visibleQueue, search.notes, query, page, homeNote, stateActions, timezone, actions) {
         val notes = (if (filtered) search.notes else timeline.notes).toMutableList()
         val listState = if (page == "archive") "ARCHIVED" else "NORMAL"
         if (listState == "NORMAL" && !filtered) homeNote.note?.takeIf { note ->
@@ -184,8 +186,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         val selected = applyStateActions(notes.map { note ->
             homeNote.note?.takeIf { it.name == note.name && homeNote.snapshotAt >= timeline.snapshotAt } ?: note
         }, stateActions, listState, query, timezone)
-        if (filtered || page == "archive") filteredTimelineEntries(selected, visibleQueue, timeline.displayKeys)
-        else timelineEntries(selected, visibleQueue, timeline.displayKeys)
+        val visible = if (filtered || page == "archive") filteredTimelineEntries(selected, visibleQueue, timeline.displayKeys)
+            else timelineEntries(selected, visibleQueue, timeline.displayKeys)
+        visible.withoutDeleting(actions)
     }
     if (page in setOf("home", "archive") && query.text.isNotBlank() && query.mode != "keyword") {
         val cardNames by rememberUpdatedState(remember(entries) {
@@ -298,6 +301,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         targetPositioned = true
     }
     LaunchedEffect(query.text, query.mode) { if (searchOpen) { delay(250); if (searchOpen) showFilter(query) } }
+    LaunchedEffect(drawerVisible, account) { if (drawerVisible) mobile.recoverConnection() }
     LaunchedEffect(drawerVisible, account, connection.connected, connection.needsLogin) {
         if (drawerVisible) mobile.prefetchWalk()
     }
@@ -438,7 +442,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             onEdit = { mobile.editNote(it) },
                                             onState = { mobile.changeNoteState(it) },
                                             onDelete = { mobile.deleteNote(it) },
+                                            deleteBusy = actions.busy,
                                             onWalk = { startWalk(it) },
+                                            onMenuOpen = mobile::recoverConnection,
                                             online = connection.connected,
                                             busy = noteAction.busy,
                                             error = if (stateAction?.unknown == true) "WRITE_OUTCOME_UNKNOWN" else noteAction.error,
@@ -644,15 +650,9 @@ private fun NoteComposerSheet(state: EditorUiState, controller: EditorController
         val leave: () -> Unit = { focus.clearFocus(); keyboard?.hide() }
         ClearWritingOnStop(leave)
         CompositionLocalProvider(LocalLeaveWriting provides leave) {
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.matchParentSize().background(palette.Scrim)
-                    .clickable(interactionSource = null, indication = null, onClick = dismiss)
-                    .semantics { contentDescription = strings.text("关闭写作", "Close writing") })
-                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().statusBarsPadding().displayCutoutPadding().imePadding(),
-                    contentAlignment = Alignment.BottomCenter) {
-                    SheetEditor(state, controller, strings, onSave, onConflict, dismiss, editorId,
-                        pick, filters, filterRevision)
-                }
+            ComposerEntrance(strings, dismiss) { motion ->
+                SheetEditor(state, controller, strings, onSave, onConflict, dismiss, editorId,
+                    pick, filters, filterRevision, motion)
             }
         }
     }
@@ -672,10 +672,35 @@ internal fun ClearWritingOnStop(leaveWriting: () -> Unit) {
 }
 
 @Composable
+internal fun ComposerEntrance(strings: Strings, dismiss: () -> Unit, sheet: @Composable (Modifier) -> Unit) {
+    val reducedMotion = LocalReducedMotion.current
+    val progress = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) progress.snapTo(1f)
+        else progress.animateTo(1f, MoeriseMotion.responsive())
+    }
+    val palette = MoeriseColors
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().graphicsLayer { alpha = if (reducedMotion) 1f else progress.value.coerceIn(0f, 1f) }
+            .background(palette.Scrim)
+            .clickable(interactionSource = null, indication = null, onClick = dismiss)
+            .semantics { contentDescription = strings.text("关闭写作", "Close writing") })
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().statusBarsPadding().displayCutoutPadding().imePadding(),
+            contentAlignment = Alignment.BottomCenter) {
+            sheet(Modifier.graphicsLayer {
+                val fraction = if (reducedMotion) 1f else progress.value.coerceIn(0f, 1f)
+                alpha = fraction
+                translationY = 24.dp.toPx() * (1f - fraction)
+            })
+        }
+    }
+}
+
+@Composable
 private fun SheetEditor(
     state: EditorUiState, controller: EditorController, strings: Strings, onSave: () -> Unit, onConflict: () -> Unit,
     onCancel: () -> Unit, editorId: String?,
-    pick: (DraftEntity) -> Unit, filters: FilterReads, filterRevision: Long,
+    pick: (DraftEntity) -> Unit, filters: FilterReads, filterRevision: Long, modifier: Modifier,
 ) {
     val haptic = rememberMoeriseHaptic()
     val draft = state.draft ?: return
@@ -788,7 +813,7 @@ private fun SheetEditor(
             }
         }
     }
-    Surface(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth().testTag("quick_editor_sheet")
+    Surface(modifier = modifier.widthIn(max = 800.dp).fillMaxWidth().testTag("quick_editor_sheet")
         .then(if (LocalReducedMotion.current) Modifier else Modifier.animateContentSize(tween(140))),
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
         color = MoeriseColors.SheetSurface, shadowElevation = 3.dp) {

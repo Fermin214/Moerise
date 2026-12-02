@@ -9,7 +9,7 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
   const stale = expected => {
     if (expected !== generation()) throw new DOMException('Stale request', 'AbortError');
   };
-  async function request(path, { method = 'GET', body, file, headers = {}, controller = new AbortController(), maxBytes, timeout = 65_000 } = {}) {
+  async function request(path, { method = 'GET', body, file, headers = {}, controller = new AbortController(), maxBytes, timeout = 65_000, priority } = {}) {
     const expected = generation();
     controllers.add(controller);
     let timedOut = false;
@@ -18,7 +18,7 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
       const response = await fetch(`/api/app/v1${path}`, {
         method, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
         headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
-        body: file ?? (body === undefined ? undefined : JSON.stringify(body)), signal: controller.signal,
+        body: file ?? (body === undefined ? undefined : JSON.stringify(body)), signal: controller.signal, priority,
       });
       stale(expected);
       let data = null;

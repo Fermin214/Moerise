@@ -64,6 +64,8 @@ fun TimelineNoteCard(
     onExpand: (Boolean) -> Unit = {},
     today: String = serviceToday(timezone),
     first: Boolean = true,
+    onMenuOpen: () -> Unit = {},
+    deleteBusy: Boolean = false,
 ) {
     val draft = (entry as? TimelineEntry.Local)?.draft
     val remote = (entry as? TimelineEntry.Remote)?.note
@@ -86,6 +88,7 @@ fun TimelineNoteCard(
     val notice = LocalMobileNotice.current
     val haptic = rememberMoeriseHaptic()
     var confirmDelete by remember(remote?.name) { mutableStateOf(false) }
+    val canDelete = online && !busy && !deleteBusy && !pendingAction
     val menuActions = buildList {
         if (draft != null) add(NoteMenuAction(
             if (hasFailure) strings.text("处理冲突", "Resolve conflict") else strings.text("编辑", "Edit"),
@@ -107,7 +110,7 @@ fun TimelineNoteCard(
             notice(if (copied) "COPIED" else "COPY_FAILED")
         }, tag = "copy_note_$id"))
         if (remote != null && onDelete != null) add(NoteMenuAction(strings.text("删除", "Delete"), { confirmDelete = true },
-            online && !busy && !pendingAction, danger = true, tag = "delete_note_$id"))
+            canDelete, danger = true, tag = "delete_note_$id"))
     }
     NoteCardScaffold(
         date = date,
@@ -137,7 +140,7 @@ fun TimelineNoteCard(
                     }
                 }
             }
-            WebNoteMenu(strings, menuActions, tag = "note_more_$id", modifier = Modifier.padding(top = offset))
+            WebNoteMenu(strings, menuActions, tag = "note_more_$id", modifier = Modifier.padding(top = offset), onOpen = onMenuOpen)
         },
         stagedAttachments = {
             edits?.staged.orEmpty().forEach {
@@ -145,8 +148,11 @@ fun TimelineNoteCard(
             }
         },
         extraContent = {
-            error?.let { Text(editorError(it, strings), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            error?.let {
+                val message = if (it == "SOURCE_CHANGED") strings.text("服务器笔记已变化，请刷新后再删除。",
+                    "The server note changed. Refresh before deleting.") else editorError(it, strings)
+                Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+            }
             if (confirmDelete) {
                 Column(Modifier.motionEnter("delete confirm", distance = 4f, initialScale = .98f)
                     .background(MoeriseColors.DangerSurface, RoundedCornerShape(10.dp)).padding(12.dp)) {
@@ -155,8 +161,9 @@ fun TimelineNoteCard(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { confirmDelete = false }, enabled = !busy,
                             modifier = Modifier.testTag("delete_cancel_$id")) { Text(strings.text("取消", "Cancel")) }
-                        TextButton(onClick = { confirmDelete = false; remote?.let { onDelete?.invoke(it) } }, enabled = online && !busy && !pendingAction,
-                            modifier = Modifier.testTag("delete_confirm_$id")) { Text(strings.text("删除", "Delete"), color = MaterialTheme.colorScheme.error) }
+                        TextButton(onClick = { confirmDelete = false; remote?.let { onDelete?.invoke(it) } }, enabled = canDelete,
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("delete_confirm_$id")) { Text(strings.text("删除", "Delete")) }
                     }
                 }
             }
@@ -267,12 +274,16 @@ data class NoteMenuAction(val label: String, val onClick: () -> Unit, val enable
     val tag: String? = null)
 
 @Composable
-fun WebNoteMenu(strings: Strings, actions: List<NoteMenuAction>, tag: String = "note_more", modifier: Modifier = Modifier) {
+fun WebNoteMenu(strings: Strings, actions: List<NoteMenuAction>, tag: String = "note_more", modifier: Modifier = Modifier,
+    onOpen: () -> Unit = {}) {
     val leaveWriting = LocalLeaveWriting.current
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         LightIconButton(WebIcon.More, strings.text("更多操作", "More actions"), onClick = {
-            if (!open) leaveWriting()
+            if (!open) {
+                leaveWriting()
+                onOpen()
+            }
             open = !open
         }, modifier = Modifier.testTag(tag).semantics {
             stateDescription = if (open) strings.text("已展开", "Expanded") else strings.text("已收起", "Closed")
@@ -280,8 +291,10 @@ fun WebNoteMenu(strings: Strings, actions: List<NoteMenuAction>, tag: String = "
         DropdownMenu(expanded = open, onDismissRequest = { open = false },
             modifier = Modifier.platformTestTags()) {
             actions.forEach { action ->
+                val ink = if (action.danger) MaterialTheme.colorScheme.error else MoeriseColors.Ink
                 DropdownMenuItem(
-                    text = { Text(action.label, color = if (action.danger) MaterialTheme.colorScheme.error else MoeriseColors.Ink) },
+                    text = { Text(action.label) },
+                    colors = MenuDefaults.itemColors(textColor = ink, disabledTextColor = ink.copy(alpha = .38f)),
                     enabled = action.enabled, onClick = { open = false; action.onClick() },
                     modifier = Modifier.heightIn(min = 44.dp).then(action.tag?.let { Modifier.testTag(it) } ?: Modifier),
                 )

@@ -237,11 +237,11 @@ class AndroidRuntime(application: MoeriseApplication) {
         }
     }
 
-    private fun networkChanged(ready: Boolean, recovered: Boolean) {
+    private fun networkChanged(available: Boolean) {
         scope.launch {
             queueChecks.trySend(Unit)
-            if (!ready) mobile.sync.networkUnavailable()
-            if (recovered) mobile.sync.request(SyncTrigger.NETWORK_RECOVERED)
+            if (available) mobile.sync.request(SyncTrigger.NETWORK_RECOVERED)
+            else mobile.sync.networkUnavailable()
         }
     }
 }
@@ -264,22 +264,27 @@ internal class StartupConnectionGate {
     }
 }
 
-internal class NetworkAvailability<T : Any>(private val changed: (ready: Boolean, recovered: Boolean) -> Unit) {
+internal class NetworkAvailability<T : Any>(private val changed: (available: Boolean) -> Unit) {
     private var current: T? = null
     private var validated = false
 
-    fun available(network: T) { current = network }
+    fun available(network: T) {
+        if (network == current) return
+        current = network
+        validated = false
+        changed(true)
+    }
 
     fun validation(network: T, ready: Boolean) {
         if (network != current || ready == validated) return
         validated = ready
-        changed(ready, ready)
+        if (ready) changed(true)
     }
 
     fun lost(network: T) {
         if (network != current) return
         current = null
         validated = false
-        changed(false, false)
+        changed(false)
     }
 }

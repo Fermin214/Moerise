@@ -55,19 +55,117 @@ function discoveryText(value) {
   }[code] || (typeof value === 'string' ? l("服务提示：{0}", { 0: value }) : errorText(value));
 }
 
-export function createDiscovery({ request, sessionRequest, getIdentity, localToday, getNote, hydrated, syncNotes, discoveryCard, startFromNote, expire }) {
+export function createDiscovery({ request, sessionRequest, getIdentity, localToday, getNote, hydrated, syncNotes,
+  discoveryCard, startFromNote, expire, onModelsChanged }) {
   let reviewView = null, walkView = null;
-  async function refreshNotes(versions) {
-    const needsSync = () => versions.some(expected => {
-      const current = getNote(expected.name), revision = current?.revision || 0;
-      return !current || revision < expected.revision ||
-        (revision === expected.revision && current.source_hash !== expected.source_hash);
-    });
+  let warmReview = null, warmWalk = null, modelsRequest = null, embeddingEnabled;
+  let modelsNeedCheck = false;
+  const reviewKey = () => `${localToday()}\0${getIdentity()?.timezone}`;
+  const currentWalk = () => walkView?.history[walkView.cursor];
+  const walkable = ({ item }) => !hydrated() || getNote(item.name)?.state === 'NORMAL';
+  const emptyWalk = key => ({ key, history: [], cursor: -1, exhausted: false, warnings: [] });
+
+  function repairWalk() {
+    if (!currentWalk()) return false;
+    const { history, cursor } = walkView;
+    const available = history.filter(walkable);
+    if (available.length === history.length) return false;
+    walkView.history = available;
+    walkView.cursor = Math.min(history.slice(0, cursor).filter(walkable).length, available.length - 1);
+    if (available.at(-1) !== history.at(-1)) {
+      walkView.exhausted = false;
+      walkView.warnings = [];
+    }
+    return true;
+  }
+
+  const needsNotes = (versions, unavailable = []) => unavailable.some(name => getNote(name)) || versions.some(expected => {
+    const current = getNote(expected.name), revision = current?.revision || 0;
+    return !current || revision < expected.revision ||
+      (revision === expected.revision && current.source_hash !== expected.source_hash);
+  });
+  async function refreshNotes(versions, unavailable = []) {
+    const needsSync = () => needsNotes(versions, unavailable);
     if (needsSync() && !await syncNotes(needsSync)) throw Object.assign(new Error('Could not sync reading notes'), { code: 'NETWORK_ERROR' });
+  }
+  async function fetchReview(controller, priority) {
+    const batch = await request('/reviews/daily', { controller, priority });
+    if (!batch?.id || !/^\d{4}-\d{2}-\d{2}$/.test(batch.date) || !batch.timezone || !Array.isArray(batch.items) ||
+        batch.items.some(item => !item || !noteID(item.name) || typeof item.unavailable !== 'boolean' ||
+          (!item.unavailable && (!validNote(item.note) || item.note.name !== item.name)))) {
+      throw Object.assign(new Error('Invalid daily review'), { code: 'REVIEW_RESPONSE_INVALID' });
+    }
+    const versions = batch.items.filter(item => !item.unavailable).map(item => noteVersion(item.note));
+    const unavailable = batch.items.filter(item => item.unavailable).map(item => item.name);
+    return { batch: { ...batch, items: batch.items.map(({ name, unavailable }) => ({ name, unavailable })) }, versions, unavailable };
+  }
+  function loadModels(priority, refresh = false) {
+    if (!refresh && embeddingEnabled !== undefined) return Promise.resolve(embeddingEnabled);
+    if (modelsRequest) return modelsRequest.promise;
+    const pending = modelsRequest = { controller: new AbortController() };
+    pending.promise = sessionRequest('/models', { controller: pending.controller, priority }).then(models => {
+      if (typeof models?.embedding?.enabled !== 'boolean') {
+        throw Object.assign(new Error('Invalid models response'), { code: 'WALK_RESPONSE_INVALID' });
+      }
+      pending.controller.signal.throwIfAborted();
+      const previous = embeddingEnabled;
+      embeddingEnabled = models.embedding.enabled;
+      if (refresh && previous !== embeddingEnabled) onModelsChanged();
+      return embeddingEnabled;
+    }).finally(() => {
+      if (modelsRequest === pending) modelsRequest = null;
+    });
+    return pending.promise;
+  }
+  function recheckModels(defer = false) {
+    modelsNeedCheck = defer;
+    if (!defer && embeddingEnabled !== undefined) loadModels('low', true).catch(() => {});
+  }
+  async function fetchWalk(path, body, controller, priority) {
+    const result = await sessionRequest(path, { method: 'POST', body, controller, priority });
+    const validPath = Array.isArray(result?.path) && result.path.every(name => typeof name === 'string' && noteID(name)) &&
+      new Set(result.path).size === result.path.length;
+    const prior = path === '/walks/next' ? body.path : [];
+    if (!validPath || typeof result.mode !== 'string' || typeof result.exhausted !== 'boolean' ||
+        !Array.isArray(result.warnings) || result.warnings.some(value => typeof value !== 'string') ||
+        prior.some((name, index) => result.path[index] !== name) ||
+        (result.item ? !validNote(result.item.note) || result.item.note.state !== 'NORMAL' || result.path.at(-1) !== result.item.note.name ||
+          result.path.length !== prior.length + 1 || (body.name && !prior.length && result.item.note.name !== body.name)
+          : result.path.length !== prior.length)) {
+      throw Object.assign(new Error('Invalid walk response'), { code: 'WALK_RESPONSE_INVALID' });
+    }
+    return { ...result, item: result.item ? noteVersion(result.item.note) : null };
+  }
+  function preheat({ review, walk }, replicaReady) {
+    if (review && !reviewView && !warmReview) {
+      const pending = warmReview = { key: reviewKey(), controller: new AbortController() };
+      pending.promise = fetchReview(pending.controller, 'low').then(async ({ batch, versions, unavailable }) => {
+        if (needsNotes(versions, unavailable)) await replicaReady;
+        if (warmReview === pending && pending.key === reviewKey() && !reviewView && !needsNotes(versions, unavailable)) {
+          reviewView = { batch, position: 0, warmed: true };
+        }
+      }).catch(() => {}).finally(() => {
+        if (warmReview === pending) warmReview = null;
+      });
+    }
+    if (walk && !walkView && !warmWalk) {
+      const pending = warmWalk = { controller: new AbortController() };
+      pending.promise = loadModels('low').then(async enabled => {
+        if (!enabled || warmWalk !== pending || walkView) return;
+        const result = await fetchWalk('/walks/start', {}, pending.controller, 'low');
+        if (result.item && needsNotes([result.item])) await replicaReady;
+        if (warmWalk !== pending || walkView || !embeddingEnabled ||
+            (result.item ? needsNotes([result.item]) || !walkable(result) : !result.exhausted)) return;
+        walkView = { ...emptyWalk(null), history: result.item ? [result] : [], cursor: result.item ? 0 : -1,
+          exhausted: result.exhausted, warnings: result.warnings };
+      }).catch(() => {}).finally(() => {
+        if (warmWalk === pending) warmWalk = null;
+      });
+    }
   }
   function createPage(kind, { key: pageKey, seedName }) {
     let alive = true, sequence = 0, controller = null, busy = false, failure = null, retry = null;
-    let modelHint = '', configured = false, modelController = null, preparedNext = null, failedSeed = false;
+    let modelHint = '', configured = false, loadingModels = false, preparedNext = null, failedSeed = false;
     let positions, positionedBatch, moveReview, renderedNote, waitingForNote;
     const root = el('div', `stage discovery-page ${kind}-page`);
     root.id = 'discovery-page';
@@ -103,7 +201,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     }
     function updateBusy() {
       root.setAttribute('aria-busy', String(kind === 'review' ? busy && !reviewView :
-        busy || !!modelController));
+        busy || loadingModels));
     }
     function render(keepWalkPosition = false) {
       if (!alive) return;
@@ -127,7 +225,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     }
     function currentName() {
       const item = kind === 'review' ? reviewView?.batch.items[reviewView.position] : currentWalk()?.item;
-      return item?.unavailable ? null : item?.name;
+      return item?.unavailable && !hydrated() ? null : item?.name;
     }
     function readingCard() {
       if (renderedNote) return discoveryCard(renderedNote);
@@ -188,16 +286,17 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       controller = new AbortController(); busy = true; failure = null; retry = loadReview; render();
       let changed = false;
       try {
-        const batch = await request('/reviews/daily', { controller });
+        if (warmReview?.key === reviewKey()) await warmReview.promise;
         if (!active(ticket)) return;
-        if (!batch?.id || !/^\d{4}-\d{2}-\d{2}$/.test(batch.date) || !batch.timezone || !Array.isArray(batch.items) ||
-            batch.items.some(item => !item || !noteID(item.name) || typeof item.unavailable !== 'boolean' ||
-              (!item.unavailable && (!validNote(item.note) || item.note.name !== item.name)))) {
-          throw Object.assign(new Error('Invalid daily review'), { code: 'REVIEW_RESPONSE_INVALID' });
+        if (reviewView?.warmed) {
+          reviewView.warmed = false;
+          changed = true;
+          return;
         }
-        await refreshNotes(batch.items.filter(item => !item.unavailable).map(item => noteVersion(item.note)));
+        const { batch, versions, unavailable } = await fetchReview(controller);
         if (!active(ticket)) return;
-        batch.items = batch.items.map(({ name, unavailable }) => ({ name, unavailable }));
+        await refreshNotes(versions, unavailable);
+        if (!active(ticket)) return;
         changed = JSON.stringify(batch) !== JSON.stringify(reviewView?.batch);
         usage('review', 'success', performance.now() - started);
         const position = reviewView?.batch.id === batch.id ? reviewView.position : 0;
@@ -215,10 +314,9 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         }
       }
     }
-    const currentWalk = () => walkView?.history[walkView.cursor];
     function startWalk(name) {
       cancel();
-      walkView = { key: pageKey, history: [], cursor: -1, exhausted: false, warnings: [] };
+      walkView = emptyWalk(pageKey);
       return walkRequest('/walks/start', name ? { name } : {});
     }
     function moveWalk(delta) {
@@ -232,7 +330,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     }
     function nextWalk() {
       const result = currentWalk();
-      if (!result) return;
+      if (!result || !configured || busy) return;
       if (walkView.cursor < walkView.history.length - 1) moveWalk(1);
       else if (!walkView.exhausted) return walkRequest('/walks/next', {
         name: result.item.name, path: [...result.path],
@@ -251,7 +349,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
           if (Math.abs(distance) < Math.min(96, notes.clientWidth / 4)) return;
           if (distance > 0) moveWalk(-1); else nextWalk();
         });
-      } else if (busy || modelController) {
+      } else if (busy || loadingModels) {
         message(l("翻找中…"));
       }
       for (const warning of new Set([...(result?.warnings || []), ...(walkView?.warnings || [])])) message(discoveryText(warning));
@@ -269,21 +367,6 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         controls.append(actions);
       }
     }
-    async function fetchWalk(path, body, pending) {
-      const result = await sessionRequest(path, { method: 'POST', body, controller: pending });
-      const validPath = Array.isArray(result?.path) && result.path.every(name => typeof name === 'string' && noteID(name)) &&
-        new Set(result.path).size === result.path.length;
-      const prior = path === '/walks/next' ? body.path : [];
-      if (!validPath || typeof result.mode !== 'string' || typeof result.exhausted !== 'boolean' ||
-          !Array.isArray(result.warnings) || result.warnings.some(value => typeof value !== 'string') ||
-          prior.some((name, index) => result.path[index] !== name) ||
-          (result.item ? !validNote(result.item.note) || result.item.note.state !== 'NORMAL' || result.path.at(-1) !== result.item.note.name ||
-            result.path.length !== prior.length + 1 || (body.name && !prior.length && result.item.note.name !== body.name)
-            : result.path.length !== prior.length)) {
-        throw Object.assign(new Error('Invalid walk response'), { code: 'WALK_RESPONSE_INVALID' });
-      }
-      return { ...result, item: result.item ? noteVersion(result.item.note) : null };
-    }
     function prepareNext() {
       const source = currentWalk();
       if (!alive || busy || !configured || !source || walkView.exhausted ||
@@ -292,7 +375,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       const body = { name: source.item.name, path: [...source.path] };
       const pending = { source, key: JSON.stringify(body), controller: new AbortController(), outcome: null, loadedAt: 0 };
       preparedNext = pending;
-      pending.promise = fetchWalk('/walks/next', body, pending.controller).then(result => {
+      pending.promise = fetchWalk('/walks/next', body, pending.controller, 'low').then(result => {
         pending.loadedAt = Date.now();
         return pending.outcome = { result };
       }, error => {
@@ -318,9 +401,20 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         const outcome = pending ? pending.outcome || await pending.promise : { result: await fetchWalk(path, body, controller) };
         if (!active(ticket)) return;
         if (outcome.error) throw outcome.error;
-        const result = outcome.result;
+        let result = outcome.result;
         if (result.item) await refreshNotes([result.item]);
         if (!active(ticket)) return;
+        if (pending && result.item && !walkable(result)) {
+          pending = null;
+          render(true);
+          result = await fetchWalk(path, body, controller);
+          if (!active(ticket)) return;
+          if (result.item) await refreshNotes([result.item]);
+          if (!active(ticket)) return;
+        }
+        if (result.item && !walkable(result)) {
+          throw Object.assign(new Error('Walk note unavailable'), { code: 'SOURCE_NOT_FOUND' });
+        }
         usage('walk', result.item || result.exhausted ? 'success' : 'over_limit', pending ? undefined : performance.now() - started);
         walkView.warnings = result.warnings;
         if (!result.item && !result.exhausted) {
@@ -337,6 +431,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         if (!active(ticket) || err.name === 'AbortError') return;
         if (err.status === 401) { expire(err); return; }
         failure = err;
+        if (err.code === 'EMBEDDING_DISABLED') embeddingEnabled = configured = false;
         if (path === '/walks/start' && body.name && unavailableSeed.has(err.code)) {
           failedSeed = true; retry = null;
         }
@@ -349,36 +444,33 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       }
     }
     async function loadWalk() {
-      const pending = new AbortController();
-      modelController?.abort(); modelController = pending;
       failure = null; retry = loadWalk; failedSeed = false;
-      render();
       try {
-        const models = await sessionRequest('/models', { controller: pending });
-        if (!alive || modelController !== pending) return;
-        if (typeof models?.embedding?.enabled !== 'boolean') {
-          throw Object.assign(new Error('Invalid models response'), { code: 'WALK_RESPONSE_INVALID' });
+        if (embeddingEnabled === undefined || (!seedName && warmWalk)) {
+          loadingModels = true; render();
+          if (!seedName && warmWalk) await warmWalk.promise;
         }
-        configured = models.embedding?.enabled === true;
+        configured = embeddingEnabled ?? await loadModels();
+        if (!alive) return;
         modelHint = configured ? '' : l("请在设置中启用 Embedding，再开始漫步。");
-        if (!configured) discardNext();
       } catch (err) {
-        if (!alive || modelController !== pending || err.name === 'AbortError') return;
+        if (!alive || err.name === 'AbortError') return;
         if (err.status === 401) { expire(err); return; }
         failure = err;
       } finally {
-        if (alive && modelController === pending) {
-          modelController = null;
-          render();
-        }
+        loadingModels = false;
       }
-      if (alive && configured && !failure) {
-        if (walkView?.key !== pageKey || (!currentWalk() && !walkView.exhausted)) {
-          if (seedName && !noteID(seedName)) {
-            failure = { code: 'SOURCE_NOT_FOUND' }; failedSeed = true; retry = null; render(); return;
-          }
-          await startWalk(seedName);
-        } else prepareNext();
+      if (!alive) return;
+      const lostCurrent = currentWalk() && !walkable(currentWalk());
+      repairWalk();
+      if (configured && !failure && !currentWalk() && !walkView?.exhausted) {
+        if (seedName && !noteID(seedName)) {
+          failure = { code: 'SOURCE_NOT_FOUND' }; failedSeed = true; retry = null; render(); return;
+        }
+        await startWalk(lostCurrent ? undefined : seedName);
+      } else {
+        render();
+        prepareNext();
       }
     }
     return {
@@ -387,22 +479,43 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         document.addEventListener('keydown', keydown);
         if (kind === 'review') await loadReview();
         else {
-          if (walkView?.key !== pageKey) walkView = null;
+          if (seedName && walkView?.key !== pageKey) walkView = null;
+          const recheck = embeddingEnabled !== undefined && (modelsNeedCheck || embeddingEnabled === false);
+          modelsNeedCheck = false;
           await loadWalk();
+          if (alive && recheck) recheckModels();
         }
       },
+      updateModels() {
+        if (kind !== 'walk' || loadingModels || configured === embeddingEnabled) return;
+        cancel();
+        loadWalk();
+      },
       updateNotes() {
+        const source = kind === 'walk' && currentWalk();
+        if (kind === 'walk' && repairWalk()) {
+          const sameNote = source === currentWalk();
+          if (!sameNote) { cancel(); failure = retry = null; }
+          if (currentWalk()) { render(sameNote); prepareNext(); }
+          else if (configured) startWalk();
+          return;
+        }
         if (getNote(currentName()) !== renderedNote || (waitingForNote && hydrated())) render(true);
       },
-      destroy() { alive = false; cancel(); document.removeEventListener('keydown', keydown); modelController?.abort(); root.remove(); },
+      destroy() { alive = false; cancel(); document.removeEventListener('keydown', keydown); root.remove(); },
     };
   }
+  function settingsChanged() {
+    warmWalk?.controller.abort(); warmWalk = null;
+    modelsRequest?.controller.abort(); modelsRequest = null;
+    embeddingEnabled = undefined; walkView = null; modelsNeedCheck = false;
+  }
   return {
-    createPage,
-    clear() { reviewView = walkView = null; },
-    invalidate({ settings = false } = {}) {
-      walkView = null;
-      if (!settings) reviewView = null;
+    createPage, preheat, settingsChanged, recheckModels,
+    clear() {
+      warmReview?.controller.abort(); warmReview = null;
+      reviewView = null;
+      settingsChanged();
     },
   };
 }

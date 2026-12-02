@@ -78,6 +78,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     }
     if (!state.session || !req.headers.cookie?.includes('session=webtest')) { error('SESSION_UNAUTHORIZED', 401); return; }
     if (path === '/capabilities') { json({ version: '0.5.0', telemetry: { schema: 1, allowed: false } }); return; }
+    if (path === '/models') { json({ embedding: { enabled: false } }); return; }
     if (path === '/sync/notes') {
       const snapshot = sync(url.searchParams, notes.values(), state.syncGeneration);
       await state.holdSync;
@@ -1578,7 +1579,19 @@ test('refreshing a conflicted edit preserves its baseline and comparison across 
   assert.equal(source.content, '另一端写入的内容');
   await text.fill('浏览器保留的编辑与另一端内容');
   assert.equal((await savedDraft()).baselineSourceHash, baseline);
-  await dialog.getByRole('button', { name: '合并并保存', exact: true }).click();
+  let releaseMerge, captureMerge;
+  const mergeRelease = new Promise(resolve => { releaseMerge = resolve; });
+  const mergeSent = new Promise(resolve => { captureMerge = resolve; });
+  t.after(releaseMerge);
+  await page.route('**/api/app/v1/notes/n00', async route => {
+    captureMerge(); await mergeRelease; await route.continue();
+  }, { times: 1 });
+  const merge = dialog.getByRole('button', { name: '合并并保存', exact: true });
+  await merge.click();
+  await mergeSent;
+  assert.equal(await merge.isDisabled(), true);
+  assert.equal(await dialog.getByRole('button', { name: '重试原提交', exact: true }).count(), 0);
+  releaseMerge();
   await page.locator('[data-name="memos/n00"]').filter({ hasText: '浏览器保留的编辑与另一端内容' }).waitFor();
   assert.equal(state.requests.filter(({ method }) => method === 'PATCH').length, 2);
   assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, 'external-hash');
@@ -1984,6 +1997,7 @@ test('a sync 401 interrupts an in-flight edit without losing its retry or leavin
   await page.locator('[data-name="memos/n00"]').waitFor();
   let release, captured;
   const delayed = new Promise(resolve => { release = resolve; }), submitted = new Promise(resolve => { captured = resolve; });
+  t.after(release);
   await page.route('**/api/app/v1/notes/n00', async route => {
     if (route.request().method() !== 'PATCH') { await route.continue(); return; }
     const response = await route.fetch();
@@ -1994,6 +2008,8 @@ test('a sync 401 interrupts an in-flight edit without losing its retry or leavin
   const editor = page.locator('form.editor');
   await replaceEditorText(editor.locator(editField), '来源已保存但响应尚未到达');
   await editor.locator(editField).press('Control+Enter'); await submitted;
+  assert.equal(await editor.getByRole('button', { name: '保存', exact: true }).isDisabled(), true);
+  assert.equal(await editor.getByRole('button', { name: '重试原提交', exact: true }).count(), 0);
   await page.route('**/api/app/v1/sync/notes?*', async route => {
     state.session = false;
     await route.continue();
@@ -2305,7 +2321,8 @@ test('attachment quota rejection keeps the edit and attachments available for co
   const editor = page.getByRole('dialog', { name: '编辑笔记' });
   const text = editor.getByRole('textbox');
   const content = '附件配额不足时保留的正文';
-  await text.fill(content);
+  await replaceEditorText(text, content);
+  assert.equal(await editorValue(text), content);
   await editor.locator('input[type="file"]').setInputFiles({
     name: 'quota.txt', mimeType: 'text/plain', buffer: Buffer.from('quota'),
   });
@@ -2327,6 +2344,7 @@ test('attachment quota rejection keeps the edit and attachments available for co
   await remove.click();
   await save.click();
   await editor.waitFor({ state: 'detached' });
+  assert.equal(rejected[0].postDataJSON().content, content);
   assert.equal(rejected[0].postDataJSON().attachments[0].filename, 'quota.txt');
   const patch = state.requests.findLast(item => item.path === '/notes/n00' && item.method === 'PATCH');
   assert.notEqual(patch.headers['idempotency-key'], rejected[0].headers()['idempotency-key']);
