@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,6 +24,16 @@ assert.ok(imageTag && /^[\w][\w.-]{0,127}$/.test(imageTag));
 const image = `ghcr.io/fermin214/moerise:${imageTag}`;
 const control = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => control.abort());
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COMPOSE_|MOERISE_)/.test(key)));
+const runDocker = (args, options = {}) => runProcess('docker', args, { cwd: repo, env, ...options });
+const dependencyCheck = { signal: control.signal, timeout: 10_000 };
+await runProcess('python3', ['-c', 'import sys, zipfile; assert sys.version_info.major == 3'], dependencyCheck)
+  .catch(error => { throw new Error('Compose 验收需要 Python 3（python3，含标准库 zipfile）。', { cause: error }); });
+const version = await runDocker(['compose', 'version', '--short'], dependencyCheck)
+  .catch(error => { throw new Error('Compose 验收需要 Docker Compose 2.24.4 或更高版本。', { cause: error }); });
+const [, major, minor, patch] = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version) || [];
+assert.ok(Number(major) > 2 || Number(major) === 2 && (Number(minor) > 24 || Number(minor) === 24 && Number(patch) >= 4),
+  `Compose 验收需要 Docker Compose 2.24.4 或更高版本，检测到 ${version}。`);
 const username = 'acceptance-owner';
 const password = randomBytes(24).toString('hex');
 const setupToken = randomBytes(32).toString('hex');
@@ -33,7 +43,6 @@ await once(socket, 'listening');
 const port = socket.address().port;
 await new Promise(resolveClose => socket.close(resolveClose));
 const origin = `http://127.0.0.1:${port}`;
-const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COMPOSE_|MOERISE_)/.test(key)));
 await mkdir(directory, { recursive: true, mode: 0o700 });
 await writeFile(envFile, [
   `MOERISE_IMAGE_TAG=${imageTag}`, `MOERISE_PORT=${port}`, `MOERISE_PUBLIC_ORIGIN=${origin}`,
@@ -41,25 +50,26 @@ await writeFile(envFile, [
   `MOERISE_STATE_ENCRYPTION_KEY=${randomBytes(32).toString('base64')}`, `MOERISE_ACCESS_TOKEN=${token}`,
 ].join('\n') + '\n', { mode: 0o600 });
 env.MOERISE_ENV_FILE = envFile;
-const runDocker = (args, options = {}) => runProcess('docker', args, { cwd: repo, env, ...options });
-const compose = (args, options = {}) => runDocker(['compose', '--file', resolve(repo, 'compose.yaml'),
-  '--project-name', project, '--env-file', envFile, ...args], options);
-async function runCompose(args) {
+const compose = (args, { override, ...options } = {}) => runDocker(['compose', '--file', resolve(repo, 'compose.yaml'),
+  ...(override ? ['--file', override] : []), '--project-name', project, '--env-file', envFile, ...args], options);
+async function runCompose(args, override) {
   let diagnostics = '';
   try {
-    return await compose(args, { signal: control.signal, timeout: 300_000,
+    return await compose(args, { override, signal: control.signal, timeout: 300_000,
       onStderr: chunk => { diagnostics = (diagnostics + chunk.toString()).slice(-8000); } });
   } catch (error) {
     throw new Error(`Compose ${args.join(' ')}: ${diagnostics}`, { cause: error });
   }
 }
 let cookie, csrf;
-async function api(method, path, body, status = 200, key = 'compose-native-note') {
+async function api(method, path, body, status = 200, key = 'compose-native-note', timeout = 30_000) {
   const headers = { Origin: origin, 'Idempotency-Key': key };
   if (cookie) Object.assign(headers, { Cookie: cookie, 'X-CSRF-Token': csrf });
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(origin + path, { method, headers, signal: AbortSignal.timeout(30_000),
-    body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await fetch(origin + path, { method, headers, signal: AbortSignal.timeout(timeout),
+    body: body === undefined ? undefined : JSON.stringify(body) }).catch(error => {
+    throw new Error(`${method} ${path}: ${error.message}`, { cause: error });
+  });
   assert.equal(response.status, status, `${method} ${path}`);
   const nextCookie = response.headers.get('set-cookie');
   if (nextCookie) cookie = nextCookie.split(';')[0];
@@ -91,6 +101,14 @@ async function mcp(bearer, name, args, status = 200) {
 let succeeded = false;
 try {
   if (!prebuilt) await runCompose(['build', 'moerise']);
+  const imageContainer = await runDocker(['create', image]);
+  try {
+    const imageTmp = resolve(directory, 'image-tmp');
+    await runDocker(['cp', `${imageContainer}:/tmp`, imageTmp]);
+    assert.equal((await stat(imageTmp)).mode & 0o7777, 0o1777);
+  } finally {
+    await runDocker(['rm', imageContainer]);
+  }
   await runCompose(['up', '-d', '--no-build', 'moerise']);
   await ready();
   assert.equal((await api('GET', '/api/app/v1/capabilities')).setup_required, true);
@@ -108,6 +126,17 @@ try {
   await api('DELETE', notePath, { source_hash: note.source_hash }, 204);
   assert.equal((await api('GET', '/api/app/v1/trash')).notes[0].name, note.name);
   await api('POST', `/api/app/v1/trash/${note.name.split('/').at(-1)}/restore`, undefined, 204);
+  const coreContainer = await runCompose(['ps', '-q', 'moerise']);
+  const coreSettings = await runDocker(['inspect', '--format',
+    '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{index .HostConfig.Tmpfs "/tmp"}}', coreContainer]);
+  assert.match(coreSettings, /^10001:10001 true (?=.*\bmode=1777\b).*$/);
+  await runCompose(['stop', 'moerise']);
+  const rebuild = await runCompose(['run', '--rm', '--no-deps', '-T', 'moerise', 'rebuild-index']);
+  assert.match(rebuild, /Note index rebuilt from the local state/);
+  await runCompose(['up', '-d', '--no-build', 'moerise']);
+  await ready();
+  const rebuiltSearch = await api('POST', '/api/app/v1/search', { query: '本地真源', mode: 'keyword' });
+  assert.ok(rebuiltSearch.notes.some(item => item.name === note.name));
   if (flags.has('--browser')) {
     const largeAttachment = Buffer.alloc(6 << 20, 7).toString('base64');
     for (let index = 0; index < 3; index++) {
@@ -130,6 +159,8 @@ try {
       assert.ok(await privacySwitch.evaluate(node => node.offsetWidth / node.offsetHeight > 1.4));
       await welcome.getByRole('button', { name: '进入 Moerise' }).click();
       await page.getByText('Compose 本地真源', { exact: false }).first().waitFor();
+      const modes = page.getByRole('group', { name: '搜索方式' });
+      assert.equal(await modes.getByRole('radio', { name: '关键词' }).isChecked(), true);
       await page.locator('#notes[aria-busy="false"]').waitFor();
       const releaseCreate = Promise.withResolvers();
       const createEndpoint = `${origin}/api/app/v1/notes`;
@@ -297,7 +328,40 @@ try {
   await api('GET', '/api/app/v1/session', undefined, 401);
   csrf = (await api('POST', '/api/app/v1/session', { username, password })).csrf_token;
   assert.equal((await api('GET', notePath)).name, note.name);
-  console.log('PASS Compose 原生部署、会话、附件、回收站、备份与恢复' +
+  assert.doesNotMatch(await runCompose(['logs', '--no-color', 'moerise']), /\b6410\b|disk I\/O error/i);
+  const spillFixture = resolve(directory, 'sqlite-spill.zip');
+  const fixtureSize = 440;
+  await runProcess('python3', ['-c', [
+    'import sys, zipfile',
+    'with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:',
+    '    for index in range(int(sys.argv[2])):',
+    '        paragraph = "tempfilespill " + "x" * 1020 + "\\n\\n"',
+    '        content = f"Fixture {index}\\n\\n" + paragraph * 62',
+    '        archive.writestr(f"spill-{index}.md", content)',
+  ].join('\n'), spillFixture, String(fixtureSize)]);
+  const preview = await fetch(origin + '/api/app/v1/import/preview?format=markdown-zip', {
+    method: 'POST', headers: { Origin: origin, Cookie: cookie, 'X-CSRF-Token': csrf, 'Content-Type': 'application/zip' },
+    body: await readFile(spillFixture), signal: AbortSignal.timeout(60_000),
+  });
+  assert.equal(preview.status, 200, 'SQLite spill fixture preview');
+  const imported = await api('POST', '/api/app/v1/import/commit', { preview_id: (await preview.json()).preview_id },
+    200, 'compose-spill-fixture', 120_000);
+  assert.equal(imported.created, fixtureSize);
+  const spillSearch = { query: 'tempfilespill', mode: 'keyword' };
+  assert.equal((await api('POST', '/api/app/v1/search', spillSearch)).notes.length, 20);
+  assert.doesNotMatch(await runCompose(['logs', '--no-color', 'moerise']), /\b6410\b|disk I\/O error/i);
+  const blockedTmp = resolve(directory, 'blocked-tmp.yaml');
+  await writeFile(blockedTmp, 'services:\n  moerise:\n    tmpfs: !override ["/tmp:size=16m,mode=0755"]\n');
+  await runCompose(['up', '-d', '--no-build', '--force-recreate', 'moerise'], blockedTmp);
+  await ready();
+  assert.ok((await api('POST', '/api/app/v1/search', { query: '本地真源', mode: 'keyword' })).notes.some(item => item.name === note.name));
+  const blocked = await api('POST', '/api/app/v1/search', spillSearch, 500);
+  assert.equal(blocked.error.code, 'INTERNAL');
+  if (flags.has('--keep')) {
+    await runCompose(['up', '-d', '--no-build', '--force-recreate', 'moerise']);
+    await ready();
+  }
+  console.log('PASS Compose 原生部署、会话、附件、回收站、只读容器索引重建、备份与恢复' +
     (flags.has('--browser') ? '、Web 内存副本与连续记录、导入标签、令牌管理与 AI 回滚' : ''));
   succeeded = true;
 } finally {

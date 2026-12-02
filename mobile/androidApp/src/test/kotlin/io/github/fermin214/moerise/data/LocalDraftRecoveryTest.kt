@@ -163,11 +163,12 @@ class LocalDraftRecoveryTest {
             beforeStartupConnection = { waiting.complete(Unit); frame.await() })
         try {
             withTimeout(10_000) { waiting.await() }
-            assertFalse(session.checkConnection())
+            val checking = async { session.checkConnection() }
+            yield()
+            assertFalse(checking.isCompleted)
             assertEquals(0, server.requestCount)
             frame.cancel()
-            yield()
-            assertTrue(withTimeout(10_000) { session.checkConnection() })
+            assertTrue(withTimeout(10_000) { checking.await() })
             assertEquals(1, server.requestCount)
         } finally {
             session.close()

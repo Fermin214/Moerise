@@ -123,7 +123,11 @@ class TimelineController(
         request?.start()
     }
 
-    internal fun keepDisplayKey(account: String, name: String, displayKey: String) {
-        if (canRead(account, generation)) mutable.update { it.copy(displayKeys = it.displayKeys + (name to displayKey)) }
+    internal fun acceptCreatedNote(account: String, note: Note, displayKey: String) {
+        if (!canRead(account, generation)) return
+        mutable.update { previous ->
+            val notes = if (previous.notes.any { it.name == note.name }) previous.notes else listOf(note) + previous.notes
+            previous.copy(notes = notes, displayKeys = previous.displayKeys + (note.name to displayKey))
+        }
     }
 }

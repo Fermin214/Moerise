@@ -35,6 +35,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -53,6 +54,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +76,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
+import kotlin.math.ceil
+import kotlin.math.floor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -233,8 +237,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     LaunchedEffect(newTimelineKey, entries, revealSaved) {
         if (revealSaved != null && newTimelineKey == revealSaved && entries.any { it.key == revealSaved }) {
             if (page == "home" && !filtered) {
-                withFrameNanos { }
-                if (reducedMotion) homeScroll.scrollToItem(0) else homeScroll.animateScrollToItem(0)
+                homeScroll.requestScrollToItem(0)
             }
             revealSaved = null
         }
@@ -728,6 +731,20 @@ private fun SheetEditor(
     var field by remember(draft.id) {
         mutableStateOf(TextFieldValue(draft.content, TextRange(if (requestFocus) initialEditorSelection(draft.content) else 0)))
     }
+    val editorScroll = rememberScrollState()
+    var textLayout by remember(draft.id) { mutableStateOf<TextLayoutResult?>(null) }
+    val viewport = editorScroll.viewportSize
+    val cursorInset = with(LocalDensity.current) { 4.dp.roundToPx() }
+    LaunchedEffect(focused, field.text, field.selection.end, textLayout, viewport, editorScroll.maxValue, cursorInset) {
+        val layout = textLayout ?: return@LaunchedEffect
+        if (!focused || viewport == 0 || layout.layoutInput.text.text != field.text) return@LaunchedEffect
+        val cursor = layout.getCursorRect(field.selection.end)
+        val top = floor(cursor.top).toInt()
+        val bottom = ceil(cursor.bottom).toInt() + cursorInset
+        val position = editorScroll.value
+        if (bottom > position + viewport) editorScroll.scrollTo(bottom - viewport)
+        else if (top < position) editorScroll.scrollTo(top)
+    }
     LaunchedEffect(draft.content) {
         if (field.text != draft.content) {
             field = if (draft.content.isEmpty()) TextFieldValue("", TextRange.Zero)
@@ -824,10 +841,11 @@ private fun SheetEditor(
             drawLine(palette.CardBorder, Offset(edge, line / 2), Offset(size.width - edge, line / 2), strokeWidth = line)
         }.navigationBarsPadding().padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(editorScroll).testTag("writing_scroll")) {
             BasicTextField(
                 value = field, onValueChange = ::changeField, visualTransformation = transformation,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                onTextLayout = { textLayout = it },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(bottom = 4.dp)
                     .testTag(editorTag).onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
                             onCancel(); true

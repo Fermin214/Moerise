@@ -5,7 +5,7 @@ import { usage, resultOf } from './privacy.js';
 const pageSize = 20;
 const element = id => document.getElementById(id);
 
-export function createTimeline({ store, viewport, sessionRequest, timezone, render, showError, handleFailure }) {
+export function createTimeline({ store, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle }) {
   const path = location.pathname, values = filters(location.search);
   const enhanced = enhancedSearch(values), state = path === '/archived' ? 'ARCHIVED' : 'NORMAL';
   let limit = viewport.limit || pageSize;
@@ -50,7 +50,7 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     controls();
     return items.some(note => note.name === change.entering);
   }
-  async function search(reset) {
+  async function search(reset, silent = false) {
     if (closed || active) return;
     const owner = active = new AbortController();
     const started = performance.now();
@@ -61,6 +61,10 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     try {
       const page = await sessionRequest('/search', { method: 'POST',
         body: searchBody(path, values, reset ? '' : nextToken), controller: owner });
+      if (silent) {
+        const waiting = waitForReplicaIdle();
+        if (waiting) await waiting;
+      }
       if (closed || active !== owner) return;
       if (!Array.isArray(page?.notes) || page.notes.some(note => !validNote(note) || note.state !== state) ||
           !['keyword', values.mode].includes(page.mode) || typeof page.semantic?.reason !== 'string' ||
@@ -68,7 +72,7 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
         throw Object.assign(new Error('Invalid search response'), { code: 'NOTE_LIST_INVALID' });
       }
       if (reset) {
-        usage(`search_${values.mode}`, 'success', performance.now() - started);
+        if (!silent) usage(`search_${values.mode}`, 'success', performance.now() - started);
         ranked = new Map();
       }
       for (const note of page.notes) ranked.set(note.name, note);
@@ -78,7 +82,12 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
         l("搜索结果按相关度排列。");
     } catch (error) {
       if (closed || active !== owner) return;
-      if (reset) usage(`search_${values.mode}`, resultOf(error), performance.now() - started);
+      if (silent && error.status !== 401) {
+        const waiting = waitForReplicaIdle();
+        if (waiting) await waiting;
+        if (closed || active !== owner) return;
+      }
+      if (reset && !silent) usage(`search_${values.mode}`, resultOf(error), performance.now() - started);
       handleFailure(element('list-error'), error.code === 'SOURCE_CHANGED' ? { ...error, code: 'SEARCH_SOURCE_CHANGED' } : error);
       if (closed) return;
       restartSearch = reset || ['INVALID_PAGE_TOKEN', 'SOURCE_CHANGED'].includes(error.code);
@@ -131,7 +140,7 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
       if (enhanced && change.replaced) {
         active?.abort(); active = null;
         ranked.clear(); nextToken = status = '';
-        search(true);
+        search(true, change.silent);
         return false;
       }
       const visible = display(change);

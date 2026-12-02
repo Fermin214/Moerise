@@ -84,13 +84,15 @@
           </div>
           <button id="search-close" class="btn mobile-only" type="button" aria-label="收起搜索" data-i18n-aria-label="收起搜索"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"></path></svg></button>
         </div>
-        <label class="search-mode" for="search-mode" data-i18n="搜索方式">搜索方式
-          <select id="search-mode">
-            <option value="keyword" data-i18n="关键词">关键词</option>
-            <option value="semantic" data-i18n="语义">语义</option>
-            <option value="hybrid" data-i18n="混合">混合</option>
-          </select>
-        </label>
+        <fieldset id="search-mode" class="search-mode">
+          <legend class="sr" data-i18n="搜索方式">搜索方式</legend>
+          <input class="sr" id="search-mode-keyword" type="radio" name="search-mode" value="keyword" checked>
+          <label for="search-mode-keyword" data-i18n="关键词">关键词</label>
+          <input class="sr" id="search-mode-semantic" type="radio" name="search-mode" value="semantic">
+          <label for="search-mode-semantic" data-i18n="语义">语义</label>
+          <input class="sr" id="search-mode-hybrid" type="radio" name="search-mode" value="hybrid">
+          <label for="search-mode-hybrid" data-i18n="混合">混合</label>
+        </fieldset>
       </section>
       <section id="sidebar-tags" aria-label="标签" class="tg" data-i18n-aria-label="标签">
         <div class="lab"><span data-i18n="标签">标签</span></div>

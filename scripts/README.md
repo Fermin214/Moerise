@@ -6,7 +6,7 @@
 
 ## 一、联合验收
 
-`acceptance/` 将 Core、Web 与浏览器串起来，验证跨服务行为。需要 Docker Engine、Compose 2.24+、Go 1.27+、Node.js 24+ 以及已安装的 Playwright 浏览器。
+`acceptance/` 将 Core、Web 与浏览器串起来，验证跨服务行为。需要 Docker Engine、Go 1.27+ 和 Node.js 24+。`check-compose.mjs` 在构建镜像前检查 Docker Compose 2.24.4+ 和 Python 3（命令为 `python3`，含标准库 `zipfile`）。浏览器验收另需安装 Playwright 浏览器。
 
 ```bash
 npm --prefix web ci
@@ -18,7 +18,7 @@ node scripts/acceptance/check-compose.mjs --browser
 | 脚本 | 覆盖内容 |
 | --- | --- |
 | `check-telemetry.mjs <接收端二进制>` | 在隔离目录启动真实接收端，验证 HTTP 入库与周报 CSV，退出后清理数据库 |
-| `check-compose.mjs` | Compose 构建、启动、健康检查、账号认领、会话、附件、回收站和备份恢复；`--browser` 使用 Chromium 与 Python 3 验证内存水合、连续记录、ZIP 导入标签、筛选、回收站恢复、令牌管理和 AI 回滚 |
+| `check-compose.mjs` | Compose 构建、启动、健康检查、账号认领、会话、附件、回收站、备份恢复，以及只读容器的 SQLite 索引重建和临时文件读写；`--browser` 使用 Chromium 验证内存水合、连续记录、ZIP 导入标签、筛选、回收站恢复、令牌管理和 AI 回滚 |
 | `check-discovery.mjs` | Web 每日回顾、语义漫步、只读机器接口和模型异常 |
 | `check-models.mjs` | 设置热更新、模型诊断、Embedding 协议与失败响应 |
 | `check-stars.mjs` | 既有真实向量、UMAP 快照、浏览器星图、API/绘制延迟、内存、增量与主动重建 |

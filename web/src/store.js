@@ -30,7 +30,7 @@ export function createNoteStore({ request, onChange = () => {} }) {
     return changed;
   }
 
-  async function pull() {
+  async function pull({ silent = false, beforePublish }) {
     let staged = null, restart = false;
     for (;;) {
       const mutationCount = localMutationCount;
@@ -73,6 +73,13 @@ export function createNoteStore({ request, onChange = () => {} }) {
         staged.cursor = page.next_cursor;
         continue;
       }
+      if (beforePublish && (staged || page.items.length || page.deleted.length || !hydrated)) {
+        const waiting = beforePublish();
+        if (waiting) {
+          if (await waiting === false) return;
+          if (mutationCount !== localMutationCount) continue;
+        }
+      }
       let changed = false;
       if (replacing) notes = staged.notes;
       else {
@@ -86,7 +93,7 @@ export function createNoteStore({ request, onChange = () => {} }) {
       hydrated ||= !page.has_more;
       restart = false;
       if (!page.has_more && !snapshot) pendingSync = false;
-      if (changed || replacing || firstComplete) publish({ replaced: !!replacing });
+      if (changed || replacing || firstComplete) publish({ replaced: !!replacing, silent });
       if (!page.has_more && !snapshot && !pendingSync) return;
     }
   }
@@ -124,10 +131,10 @@ export function createNoteStore({ request, onChange = () => {} }) {
     get syncGeneration() { return syncGeneration; },
     get hydrated() { return hydrated; },
     get pendingSync() { return pendingSync; },
-    sync() {
+    sync(options = {}) {
       if (active) return active;
       pendingSync = true;
-      active = pull().finally(() => { active = null; });
+      active = pull(options).finally(() => { active = null; });
       return active;
     },
     markPendingSync() { localMutationCount++; pendingSync = true; },

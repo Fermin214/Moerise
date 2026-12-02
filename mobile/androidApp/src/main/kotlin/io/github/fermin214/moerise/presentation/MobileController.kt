@@ -182,7 +182,7 @@ class MobileController(
     private fun writeCommitted(key: String, remaining: DraftEntity?, write: PendingWriteEntity, remote: Note?) {
         if (!accountVisible(key)) return
         if (write.method == "POST" && remote != null && remaining?.conflictJson == null) {
-            timeline.keepDisplayKey(key, remote.name, "queued:${write.draftId}")
+            timeline.acceptCreatedNote(key, remote, "queued:${write.draftId}")
         }
         sync.updateDraft(write.draftId, remaining)
     }

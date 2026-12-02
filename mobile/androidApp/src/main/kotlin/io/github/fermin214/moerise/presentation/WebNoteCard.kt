@@ -193,7 +193,7 @@ private fun NoteCardScaffold(
         Column(Modifier.padding(top = if (first) 10.dp else 14.dp)) {
             Box(Modifier.fillMaxWidth().testTag("note_card_body")) {
                 FoldableNoteBody(expanded, onExpand, strings) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (presentation.body.isNotBlank()) MarkdownBody(presentation.body, note = note, core = core,
                             tags = presentation.inlineTags, onTag = onTag, originalContent = content, strings = strings,
                             modifier = Modifier.testTag("note_markdown"))
@@ -208,7 +208,7 @@ private fun NoteCardScaffold(
             val enlarged = density.fontScale > 1f
             val dateHeight = if (enlarged) Modifier.heightIn(min = scaledLineHeight) else Modifier.height(16.dp)
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.Top) {
-                Box(Modifier.weight(1f).padding(top = 14.dp).then(dateHeight).testTag("note_card_date")
+                Box(Modifier.weight(1f).padding(top = 10.dp).then(dateHeight).testTag("note_card_date")
                     .semantics(mergeDescendants = true) {},
                     contentAlignment = Alignment.CenterStart) {
                     Text(date, modifier = Modifier.fillMaxWidth(),
@@ -250,12 +250,12 @@ private fun FoldableNoteBody(
         val toggle = if (long) subcompose(FoldSlot.Toggle) {
             val interactions = remember { MutableInteractionSource() }
             val pressed by interactions.collectIsPressedAsState()
-            Box(Modifier.heightIn(min = 36.dp).testTag("note_fold_toggle").clip(RoundedCornerShape(6.dp))
+            Box(Modifier.sizeIn(minHeight = 36.dp, minWidth = 44.dp).testTag("note_fold_toggle").clip(RoundedCornerShape(6.dp))
                 .background(if (pressed) MoeriseColors.AccentSurface else Color.Transparent)
                 .clickable(interactionSource = interactions, indication = null, role = Role.Button) { onExpand(!expanded) },
-                contentAlignment = Alignment.TopStart) {
+                contentAlignment = Alignment.BottomStart) {
                 Text(if (expanded) strings.text("收起", "Collapse") else strings.text("展开", "Expand"),
-                    modifier = Modifier.padding(top = 4.dp).testTag("note_fold_label"),
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).testTag("note_fold_label"),
                     style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Accent)
             }
         }.single().measure(constraints.copy(minWidth = 0, minHeight = 0)) else null

@@ -366,17 +366,20 @@ class AndroidUiRegressionTest {
             val cardBounds = compose.onNode(card).getUnclippedBoundsInRoot()
             val date = compose.onNode(hasTestTag("note_card_date") and withinCard, useUnmergedTree = true).getUnclippedBoundsInRoot()
             val body = compose.onNode(hasTestTag("note_card_body") and withinCard, useUnmergedTree = true).getUnclippedBoundsInRoot()
-            assertTrue(date.top - body.bottom in 13.dp..15.dp, "$cardTag: $body → $date")
-            assertTrue(cardBounds.bottom - date.bottom in 13.dp..15.dp, "$cardTag: $date → $cardBounds")
+            assertTrue(date.top - body.bottom in 9.dp..11.dp, "$cardTag: $body → $date")
+            assertTrue(cardBounds.bottom - date.bottom in 17.dp..19.dp, "$cardTag: $date → $cardBounds")
             for (tag in actionTags) {
                 val bounds = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
                 assertEquals(44.dp, bounds.width)
                 assertEquals(44.dp, bounds.height)
                 assertTrue(bounds.top >= body.bottom)
                 assertTrue(date.top >= bounds.top && date.bottom <= bounds.bottom)
-                if (tag.startsWith("note_more")) assertEquals(date.top + date.height / 2, bounds.top + bounds.height / 2)
             }
         }
+        val markdown = compose.onNode(hasTestTag("note_markdown") and hasAnyAncestor(hasTestTag("note_card_memos/test")))
+            .getUnclippedBoundsInRoot()
+        val tailTag = compose.onNodeWithText("#marked").getUnclippedBoundsInRoot()
+        assertEquals(6.dp, tailTag.top - markdown.bottom)
         val action = compose.onNodeWithTag("note_more_memos/test")
 
         editor.performClick().assertIsFocused()
@@ -606,7 +609,7 @@ class AndroidUiRegressionTest {
         val body = compose.onNodeWithTag("note_card_body").getUnclippedBoundsInRoot()
         val date = compose.onNodeWithTag("note_card_date").getUnclippedBoundsInRoot()
         assertTrue(date.height >= 32.dp)
-        assertTrue(date.top - body.bottom in 13.dp..15.dp)
+        assertTrue(date.top - body.bottom in 9.dp..11.dp)
         assertTrue(card.bottom - body.bottom > 44.dp)
         val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and
@@ -1810,29 +1813,44 @@ class AndroidUiRegressionTest {
     @Test
     fun longNoteFoldKeepsItsCallToActionTightToTheShortFeather() {
         createHost()
-        val note = Note("instance", "memos/fold", (1..35).joinToString("\n\n") { "Paragraph $it" }, "NORMAL", "hash")
+        val note = Note("instance", "memos/fold", (1..35).joinToString("\n\n") { "Paragraph $it" }, "NORMAL", "hash",
+            tags = listOf("tail"))
         val expanded = mutableStateOf(false)
+        val large = mutableStateOf(false)
         compose.runOnUiThread {
             host.get().setContent {
-                MoeriseTheme {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        TimelineNoteCard(TimelineEntry.Remote(note), "UTC", strings, null, {}, {},
-                            expanded = expanded.value, onExpand = { expanded.value = it })
+                val density = androidx.compose.ui.platform.LocalDensity.current.density
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                    androidx.compose.ui.unit.Density(density, if (large.value) 2f else 1f)) {
+                    MoeriseTheme(darkTheme = large.value) {
+                        Column(Modifier.width(if (large.value) 280.dp else 360.dp).verticalScroll(rememberScrollState())) {
+                            TimelineNoteCard(TimelineEntry.Remote(note), "UTC", strings, null, {}, {},
+                                expanded = expanded.value, onExpand = { expanded.value = it })
+                        }
                     }
                 }
             }
         }
-        val shade = compose.onNodeWithTag("note_fold_shade").getUnclippedBoundsInRoot()
-        val toggle = compose.onNodeWithTag("note_fold_toggle")
-        val bounds = toggle.getUnclippedBoundsInRoot()
-        val caption = compose.onNodeWithTag("note_fold_label", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertTrue(shade.height in 37.dp..40.dp)
-        assertEquals(shade.bottom, bounds.top)
-        assertTrue(bounds.height >= 36.dp)
-        assertEquals(4.dp, caption.top - bounds.top)
-        toggle.performClick()
-        compose.onNodeWithTag("note_fold_shade").assertDoesNotExist()
-        compose.onNodeWithText("Collapse").performScrollTo().assertIsDisplayed()
+        for (largeDarkNarrow in listOf(false, true)) {
+            compose.runOnIdle { large.value = largeDarkNarrow; expanded.value = false }
+            val shade = compose.onNodeWithTag("note_fold_shade").getUnclippedBoundsInRoot()
+            val toggle = compose.onNodeWithTag("note_fold_toggle")
+            val bounds = toggle.getUnclippedBoundsInRoot()
+            val caption = compose.onNodeWithTag("note_fold_label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val date = compose.onNodeWithTag("note_card_date").getUnclippedBoundsInRoot()
+            val more = compose.onNodeWithTag("note_more_memos/fold").getUnclippedBoundsInRoot()
+            if (!largeDarkNarrow) assertTrue(shade.height in 37.dp..40.dp)
+            assertEquals(shade.bottom, bounds.top)
+            assertTrue(bounds.height >= 36.dp && bounds.width >= 44.dp)
+            assertTrue(date.top - caption.bottom in 10.dp..12.dp)
+            assertTrue(bounds.bottom <= more.top && bounds.right <= more.left)
+            toggle.performClick()
+            compose.onNodeWithTag("note_fold_shade").assertDoesNotExist()
+            compose.onNodeWithText("Collapse").performScrollTo().assertIsDisplayed()
+            val body = compose.onNodeWithTag("note_markdown").getUnclippedBoundsInRoot()
+            val tag = compose.onNodeWithText("#tail").getUnclippedBoundsInRoot()
+            assertEquals(6.dp, tag.top - body.bottom)
+        }
     }
 
     @Test
@@ -2740,6 +2758,125 @@ class AndroidUiRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun composerTracksRepeatedNewlinesAndTopCardSurvivesConfirmationBeforeRoomRead() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-top-save-").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val initial = (1..60).joinToString("\n") { "第 $it 行 **正文**" }
+        val saved = Note("instance", "memos/new-top", "$initial\n\n\n", "NORMAL", "new",
+            createTime = Instant.now().toString())
+        val older = saved.copy(name = "memos/older", content = "Older note", sourceHash = "old",
+            createTime = "2026-11-25T10:00:00Z")
+        val posted = CompletableDeferred<Unit>()
+        val confirmPost = CountDownLatch(1)
+        val pauseProjection = CompletableDeferred<Unit>()
+        val readingProjection = CompletableDeferred<Unit>()
+        val resumeProjection = CompletableDeferred<Unit>()
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/app/v1/session" -> MockResponse().setBody(
+                        """{"instance_id":"instance","user":{"name":"users/owner"},"csrf_token":"csrf","timezone":"UTC","expires_at":"2099-01-01T00:00:00Z"}""")
+                    "/api/app/v1/notes" -> if (request.method == "POST") {
+                        posted.complete(Unit)
+                        check(confirmPost.await(10, TimeUnit.SECONDS))
+                        MockResponse().setResponseCode(201).setBody(CoreJson.encodeToString(saved))
+                    } else MockResponse().setResponseCode(404)
+                    "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(
+                        SyncNotesResponse("delta", nextCursor = "next", syncGeneration = "generation")))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        val origin = server.url("/").toString().removeSuffix("/")
+        val account = "$origin\u0000instance\u0000users/owner"
+        val secrets = MemorySecrets()
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(
+                ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
+            database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+            repository.recordLocalNote(account, older)
+        }
+        val session = SessionController(secrets, true, scope)
+        try {
+            val mobile = MobileController(session, { repository }, scope, initialForeground = false,
+                readHomePage = { repo, key, filter, size ->
+                    if (pauseProjection.isCompleted) {
+                        readingProjection.complete(Unit)
+                        resumeProjection.await()
+                    }
+                    repo.localNotesPage(key, filter, size, 0)
+                })
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            val existing = compose.onNodeWithTag("note_card_${older.name}")
+            compose.waitUntil(10_000) { existing.isDisplayed() && session.state.value.connected }
+            val timeline = compose.onNodeWithTag("home_timeline")
+            val start = existing.getUnclippedBoundsInRoot().top - timeline.getUnclippedBoundsInRoot().top
+            compose.onNodeWithTag("compose_capsule").performClick()
+            val editor = compose.onNodeWithTag("quick_editor")
+            compose.waitUntil(10_000) { editor.isDisplayed() }
+            editor.performClick().performTextReplacement(initial)
+            editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange,
+                androidx.compose.ui.text.TextRange(initial.length)))
+            val scroll = compose.onNodeWithTag("writing_scroll", useUnmergedTree = true)
+            fun position() = scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            val viewport = scroll.getUnclippedBoundsInRoot().height
+            assertTrue(viewport > 64.dp)
+            var lastPosition = position()
+            assertTrue(lastPosition > 0)
+            repeat(3) {
+                editor.performTextInput("\n")
+                val offset = position()
+                assertTrue(offset > lastPosition)
+                lastPosition = offset
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                editor.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                val layout = layouts.single()
+                val cursorBottom = layout.getCursorRect(layout.layoutInput.text.length).bottom - offset
+                assertTrue(cursorBottom <= viewport.value * host.get().resources.displayMetrics.density + 1)
+                assertEquals(viewport, scroll.getUnclippedBoundsInRoot().height)
+                compose.onNodeWithTag("quick_save").assertIsDisplayed()
+            }
+            pauseProjection.complete(Unit)
+            compose.onNodeWithTag("quick_save").performClick()
+            waitForMainCondition("new note enters the write queue") { mobile.newTimelineKey.value != null }
+            val queuedId = requireNotNull(mobile.newTimelineKey.value).removePrefix("queued:")
+            val queued = compose.onNodeWithTag("queued_note_$queuedId")
+            fun topOf(card: SemanticsNodeInteraction) = card.getUnclippedBoundsInRoot().top - timeline.getUnclippedBoundsInRoot().top
+            compose.waitUntil(10_000) { queued.isDisplayed() && topOf(queued) == start }
+            val delivery = compose.runOnIdle { scope.async { mobile.sync.synchronizeOnce(SyncTrigger.MANUAL) } }
+            waitForMainCondition("create request is waiting for its receipt") { posted.isCompleted }
+            queued.assertIsDisplayed()
+            confirmPost.countDown()
+            waitForMainCondition("create is confirmed while the timeline projection is suspended") {
+                readingProjection.isCompleted && delivery.isCompleted
+            }
+            val card = compose.onNodeWithTag("note_card_${saved.name}")
+            queued.assertDoesNotExist()
+            card.assertIsDisplayed()
+            assertEquals(start, topOf(card))
+            assertEquals("queued:$queuedId", mobile.timeline.state.value.displayKeys[saved.name])
+            resumeProjection.complete(Unit)
+            assertTrue(runBlocking { delivery.await() })
+            card.assertIsDisplayed()
+            assertEquals(start, topOf(card))
+        } finally {
+            confirmPost.countDown()
+            resumeProjection.complete(Unit)
+            compose.runOnUiThread { job.cancel(); session.close() }
+            compose.waitForIdle()
+            server.shutdown()
+            database.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun floatingComposerPreservesTheTimelineAndFirstScreenPrewarmsFilters() {
         createHost()
         val folder = Files.createTempDirectory("moerise-composer-focus").toFile()
@@ -2924,7 +3061,7 @@ class AndroidUiRegressionTest {
             val confirmed = note.copy(name = "memos/confirmed", content = queuedBody, tags = emptyList(), sourceHash = "confirmed")
             runBlocking { repository.recordLocalNote(account, confirmed) }
             compose.runOnIdle {
-                mobile.timeline.keepDisplayKey(account, confirmed.name, queuedKey)
+                mobile.timeline.acceptCreatedNote(account, confirmed, queuedKey)
                 mobile.sync.updateDraft(queued.id, null)
             }
             waitForTag("note_card_${confirmed.name}")

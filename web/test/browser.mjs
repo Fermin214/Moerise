@@ -10,6 +10,8 @@ import { test } from 'node:test';
 import { createWebServer } from './fixture-server.mjs';
 
 const editField = '.cm-content';
+const searchMode = (page, mode) => page.locator(`#search-mode label[for="search-mode-${mode}"]`);
+const selectedMode = page => page.locator('#search-mode input:checked').inputValue();
 const editorValue = field => field.evaluate(async node => {
   const bundle = name => document.querySelector(`link[rel="modulepreload"][href^="/${name}."]`).href;
   const { EditorView } = await import(bundle('cm-editor'));
@@ -77,7 +79,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
       json({ instance_id: state.instance, user: { name: state.user, display_name: '测试作者' }, csrf_token: 'csrf', timezone: 'Asia/Hong_Kong' }); return;
     }
     if (!state.session || !req.headers.cookie?.includes('session=webtest')) { error('SESSION_UNAUTHORIZED', 401); return; }
-    if (path === '/capabilities') { json({ version: '0.5.0', telemetry: { schema: 1, allowed: false } }); return; }
+    if (path === '/capabilities') { json({ version: '0.5.0', telemetry: { schema: 1, allowed: !!state.telemetry } }); return; }
     if (path === '/models') { json({ embedding: { enabled: false } }); return; }
     if (path === '/sync/notes') {
       const snapshot = sync(url.searchParams, notes.values(), state.syncGeneration);
@@ -645,8 +647,8 @@ test('long timeline notes fold by height and collapse beneath the mobile sticky 
     const text = document.createRange(); text.selectNodeContents(button);
     const bounds = button.getBoundingClientRect();
     return [bounds.top - button.previousElementSibling.getBoundingClientRect().bottom, bounds.height >= 36,
-      text.getBoundingClientRect().top - bounds.top < 10];
-  }), [0, true, true]);
+      bounds.width >= 44, bounds.bottom - text.getBoundingClientRect().bottom <= 4];
+  }), [0, true, true, true]);
   assert.equal(await preview.locator('.attachment-list a').count(), 4);
   assert.equal(await preview.locator('.note-tags').count(), 1);
   const colophon = card.locator(':scope > .note-colophon');
@@ -988,11 +990,20 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   await page.goto(url);
   await login(page);
   await page.locator('[data-name="memos/n00"]').waitFor();
-  assert.equal(await page.locator('#search-mode').inputValue(), 'keyword');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('q')).borderTopColor ===
+    getComputedStyle(document.getElementById('composer')).borderTopColor), true);
+  assert.equal(await selectedMode(page), 'keyword');
   assert.equal(state.requests.some(request => request.path === '/search'), false);
   await page.locator('#q').fill('园艺联想');
-  await page.locator('#search-mode').selectOption('semantic');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#search-mode-keyword').evaluate(node => node === document.activeElement), true);
+  assert.equal(await searchMode(page, 'keyword').evaluate(node => getComputedStyle(node).outlineWidth), '2px');
+  await page.keyboard.press('ArrowRight');
   await page.locator('[data-name="memos/n46"]').waitFor();
+  assert.equal(await selectedMode(page), 'semantic');
+  assert.equal(await page.locator('#search-mode-semantic').evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#search-mode').evaluate(node => node.contains(document.activeElement)), false);
   assert.equal(await page.locator('#notes [data-name]').first().getAttribute('data-name'), 'memos/n46');
   const first = state.requests.findLast(request => request.path === '/search');
   assert.deepEqual(first.body, { query: '园艺联想', mode: 'semantic', tags: [], date: '', state: 'NORMAL', page_size: 20, page_token: '' });
@@ -1005,7 +1016,7 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   await page.locator('#back').click();
   await page.locator('[data-name="memos/n46"]').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('mode'), 'semantic');
-  assert.equal(await page.locator('#search-mode').inputValue(), 'semantic');
+  assert.equal(await selectedMode(page), 'semantic');
   await page.locator('#tags button', { hasText: '#灵感' }).click();
   await page.locator('#calendar button[aria-label^="2026-10-29"]').click();
   await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29');
@@ -1016,20 +1027,33 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   assert.equal(combined.body.date, '2026-10-29');
   assert.equal(combined.body.mode, 'semantic');
   state.embedding = false;
-  await page.locator('#search-mode').selectOption('hybrid');
+  await searchMode(page, 'hybrid').click();
   await page.locator('#capability', { hasText: '语义检索暂不可用' }).waitFor();
-  await page.locator('#search-mode').selectOption('semantic');
+  await searchMode(page, 'semantic').click();
   await page.locator('#list-error', { hasText: 'Embedding' }).waitFor();
-  await page.locator('#search-mode').selectOption('keyword');
+  await searchMode(page, 'keyword').click();
   await page.locator('#q').fill('笔记 4');
   await page.locator('#q').press('Enter');
   await page.locator('[data-name="memos/n40"]').waitFor();
   assert.equal(await page.locator('#capability').isHidden(), true);
   await page.setViewportSize({ width: 390, height: 844 });
   if (await page.locator('#q').isHidden()) await page.locator('#search-toggle').click();
-  await page.locator('#search-mode').selectOption('hybrid');
+  await searchMode(page, 'hybrid').click();
   await page.locator('#capability', { hasText: '语义检索暂不可用' }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  const modes = page.getByRole('group', { name: '搜索方式' });
+  assert.equal(await modes.getByRole('radio', { name: '混合' }).isChecked(), true);
+  await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+  await setUILanguage(page, 'en');
+  assert.equal(await page.getByRole('group', { name: 'Search mode' }).getByRole('radio', { name: 'Hybrid' }).isChecked(), true);
+  const segments = await page.locator('#search-mode label').evaluateAll(nodes => nodes.map(node => {
+    const style = getComputedStyle(node);
+    return [node.offsetWidth, node.offsetHeight, style.backgroundColor, style.transitionDuration];
+  }));
+  assert.ok(segments.every(([width, height, , transition]) => width >= 44 && height >= 40 && transition === '0s'));
+  assert.notEqual(segments[0][2], segments[2][2]);
+  await setUILanguage(page, 'zh-CN');
+  await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
   await screenshot(page, 'search-mobile.png');
   state.embedding = true;
   await page.goto(`${url}/archived?query=归档&mode=semantic`);
@@ -1158,6 +1182,9 @@ test('timeline colophons align with full touch targets below both tagged and unt
   state.notes.get('n00').tags = ['想法'];
   state.notes.get('n01').content = '正文';
   state.notes.get('n01').tags = [];
+  state.notes.get('n02').content = Array.from({ length: 24 }, (_, index) => `长笔记 ${index}`).join('\n\n') + '\n\n#末尾';
+  state.notes.get('n02').tags = ['末尾'];
+  state.notes.get('n02').attachments = [];
   await page.goto(url); await login(page);
   for (const [id, tagged] of [['n00', true], ['n01', false]]) {
     const layout = await page.locator(`article[data-name="memos/${id}"]`).evaluate(node => {
@@ -1167,18 +1194,53 @@ test('timeline colophons align with full touch targets below both tagged and unt
       const dots = rect('.note-colophon .more svg');
       return {
         tags: tags.height ? tags.top - content.bottom : null,
+        margin: getComputedStyle(node.querySelector('.note-content').lastElementChild).marginBottom,
         dateTop: date.top - body.bottom, dateBottom: node.getBoundingClientRect().bottom - date.bottom,
         hitTop: more.top - body.bottom, width: more.width, height: more.height,
         icon: (dots.top + dots.bottom - date.top - date.bottom) / 2,
       };
     });
-    assert.equal(layout.tags, tagged ? 8 : null);
+    assert.equal(layout.tags, tagged ? 6 : null);
+    assert.equal(layout.margin, '0px');
     assert.ok(layout.dateTop >= 8 && layout.dateTop <= 10, JSON.stringify(layout));
     assert.ok(layout.dateBottom >= 14 && layout.dateBottom <= 16, JSON.stringify(layout));
     assert.ok(layout.hitTop >= 0, JSON.stringify(layout));
     assert.equal(layout.width, 44);
     assert.equal(layout.height, 44);
     assert.ok(Math.abs(layout.icon) <= 1, JSON.stringify(layout));
+  }
+  const folded = page.locator('article[data-name="memos/n02"]');
+  const checkFold = async caption => {
+    const toggle = folded.getByRole('button', { name: caption, exact: true });
+    await toggle.waitFor();
+    const layout = await toggle.evaluate(button => {
+      const card = button.closest('article');
+      const date = card.querySelector('.note-colophon time');
+      const printed = node => {
+        const range = document.createRange(); range.selectNodeContents(node);
+        return range.getBoundingClientRect();
+      };
+      const more = card.querySelector('.note-colophon .more').getBoundingClientRect();
+      const hit = button.getBoundingClientRect();
+      return { gap: printed(date).top - printed(button).bottom, height: hit.height, width: hit.width,
+        separate: hit.bottom <= more.top && hit.right <= more.left };
+    });
+    assert.ok(layout.gap >= 8 && layout.gap <= 14, JSON.stringify(layout));
+    assert.ok(layout.separate && layout.height >= 36 && layout.width >= 44, JSON.stringify(layout));
+    return toggle;
+  };
+  for (const largeDarkNarrow of [false, true]) {
+    if (largeDarkNarrow) {
+      await page.setViewportSize({ width: 360, height: 880 });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.evaluate(() => { document.documentElement.style.fontSize = '24px'; });
+    }
+    await (await checkFold('展开')).click();
+    const collapse = await checkFold('收起');
+    const tagGap = await folded.evaluate(node =>
+      node.querySelector('.note-tags').getBoundingClientRect().top - node.querySelector('.note-content').getBoundingClientRect().bottom);
+    assert.equal(tagGap, 6);
+    await collapse.click();
   }
 });
 
@@ -1305,14 +1367,14 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   assert.equal(await search.evaluate(node => node === document.activeElement), true);
   await search.fill('笔记 4'); await search.press('Enter');
   await page.locator('[data-name="memos/n40"]').waitFor();
-  await page.locator('#search-mode').selectOption('hybrid');
+  await searchMode(page, 'hybrid').click();
   await page.locator('[data-name="memos/n46"]').waitFor();
   await screenshot(page, 'search-touch.png');
   await page.getByRole('button', { name: '收起搜索', exact: true }).tap();
   assert.equal(await search.isVisible(), false);
   await page.locator('#search-toggle').tap();
   assert.equal(await search.inputValue(), '笔记 4');
-  assert.equal(await page.locator('#search-mode').inputValue(), 'hybrid');
+  assert.equal(await selectedMode(page), 'hybrid');
   await page.keyboard.press('Escape');
   assert.equal(await search.isVisible(), false);
   assert.equal(await page.locator('#search-toggle').evaluate(node => node === document.activeElement), true);
@@ -1549,20 +1611,41 @@ test('a rejected create keeps recovery edits through session expiry and confirms
 
 test('refreshing a conflicted edit preserves its baseline and comparison across browser reload', async t => {
   const { page, state, url } = await fixture(t);
+  await page.clock.install();
   await page.goto(url); await login(page);
-  await menu(page, 'n00', '编辑');
-  const dialog = page.getByRole('dialog', { name: '编辑笔记' });
-  const text = dialog.getByRole('textbox', { name: '编辑笔记内容' });
-  await text.fill('浏览器保留的编辑');
+  await page.locator('#notes [data-name="memos/n00"]').waitFor();
+  const unrelated = state.notes.get('n01');
+  unrelated.content = '与冲突无关的在途更新';
+  unrelated.source_hash = 'in-flight-neighbor';
+  const capturedSync = Promise.withResolvers(), releaseSync = Promise.withResolvers();
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    const response = await route.fetch();
+    capturedSync.resolve();
+    await releaseSync.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.clock.fastForward(30_100);
+  await capturedSync.promise;
   const source = state.notes.get('n00');
   const baseline = source.source_hash;
   source.content = '另一端写入的内容';
   source.source_hash = 'external-hash';
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
-  await dialog.getByText('笔记已在其他入口修改，请刷新后再编辑。').waitFor();
-  assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, baseline);
-  await dialog.getByRole('button', { name: '刷新笔记' }).click();
-  await dialog.getByText('另一端写入的内容', { exact: true }).waitFor();
+  const dialog = page.getByRole('dialog', { name: '编辑笔记' });
+  const text = dialog.getByRole('textbox', { name: '编辑笔记内容' });
+  try {
+    await menu(page, 'n00', '编辑');
+    await text.fill('浏览器保留的编辑');
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await dialog.getByText('笔记已在其他入口修改，请刷新后再编辑。').waitFor();
+    assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, baseline);
+    const received = page.waitForResponse('**/api/app/v1/sync/notes?*');
+    releaseSync.resolve();
+    await (await received).finished();
+    assert.equal(await page.locator('#notes [data-name="memos/n01"]').getAttribute('data-source-hash'), 'v-n01');
+    await dialog.getByRole('button', { name: '刷新笔记' }).click();
+    await dialog.getByText('另一端写入的内容', { exact: true }).waitFor();
+    assert.equal(await editorValue(text), '浏览器保留的编辑');
+  } finally { releaseSync.resolve(); }
   const savedDraft = () => page.evaluate(() => {
     const key = Object.keys(localStorage).find(key => key.endsWith('memos%2Fn00'));
     return JSON.parse(localStorage.getItem(key));
@@ -1904,7 +1987,7 @@ test('late list and file reads cannot restore private data or overwrite a newer 
       mode: 'semantic', semantic: { used: true, reason: '' } } }).catch(() => {});
   });
   await page.locator('#q').fill('slow');
-  await page.locator('#search-mode').selectOption('semantic');
+  await searchMode(page, 'semantic').click();
   await hasRequest;
   await page.locator('a[href="/archived"]').click();
   await page.locator('[data-name="memos/old"]').waitFor();
@@ -2292,6 +2375,210 @@ test('a failed foreground delta preserves cards, tags and calendar until a retry
   assert.deepEqual(errors, []);
 });
 
+test('idle replica checks wait thirty seconds and stop for writing, visibility and session changes', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.syncReceipts = 0;
+    window.addEventListener('moerisesync', () => { window.syncReceipts++; });
+  });
+  await page.goto(url); await login(page);
+  await page.waitForFunction(() => window.syncReceipts > 0);
+  const reads = () => state.requests.filter(request => request.path === '/sync/notes');
+  const tick = () => page.clock.fastForward(30_100);
+  const withoutSync = async () => {
+    const before = reads().length;
+    await tick();
+    assert.equal(reads().length, before);
+  };
+  const setHidden = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  const composer = page.locator('#content');
+  await composer.fill('在写');
+  await withoutSync();
+  assert.equal(await editorValue(composer), '在写');
+  assert.equal(await composer.evaluate(node => node === document.activeElement), true);
+  await composer.blur();
+  await withoutSync();
+  await composer.focus();
+  await replaceEditorText(composer, '');
+  await withoutSync();
+  const query = page.locator('#q');
+  await query.focus();
+  await withoutSync();
+  assert.equal(await query.evaluate(node => node === document.activeElement), true);
+
+  const card = page.locator('[data-name="memos/n00"]');
+  await card.getByRole('button', { name: '更多操作' }).click();
+  await card.getByRole('menuitem', { name: '编辑', exact: true }).click();
+  await withoutSync();
+  await page.getByRole('dialog', { name: '编辑笔记' }).getByRole('button', { name: '取消', exact: true }).click();
+
+  const posted = Promise.withResolvers(), finishSave = Promise.withResolvers();
+  await page.route('**/api/app/v1/notes', async route => {
+    posted.resolve();
+    await finishSave.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await composer.fill('等待保存回执');
+    await composer.press('Control+Enter');
+    await posted.promise;
+    await composer.blur();
+    await withoutSync();
+  } finally { finishSave.resolve(); }
+  await page.locator('#notes').getByText('等待保存回执', { exact: true }).waitFor();
+
+  await page.clock.fastForward(15_000);
+  await setHidden(true);
+  await withoutSync();
+  const foreground = page.waitForResponse('**/api/app/v1/sync/notes?*');
+  await setHidden(false);
+  await page.clock.fastForward(150);
+  await foreground;
+  const resumed = reads().length;
+  await page.clock.fastForward(20_000);
+  assert.equal(reads().length, resumed);
+  state.notes.set('idle', { ...state.notes.get('n00'), name: 'memos/idle', content: '来自另一端' });
+  await page.mouse.click(5, 5);
+  const scroll = await page.evaluate(() => scrollY);
+  await page.clock.fastForward(10_000);
+  await page.getByText('来自另一端', { exact: true }).waitFor();
+  assert.equal(reads().length, resumed + 1);
+  assert.ok(reads().at(-1).query.get('cursor'));
+  assert.equal(await page.evaluate(() => scrollY), scroll);
+
+  state.syncError = 503;
+  const failed = page.waitForResponse(response => response.url().includes('/sync/notes?') && response.status() === 503);
+  await tick();
+  await failed;
+  assert.equal(await page.locator('#sync-status').isHidden(), true);
+  assert.equal(await page.locator('#list-error').isHidden(), true);
+  assert.equal(await page.getByText('来自另一端', { exact: true }).isVisible(), true);
+  state.syncError = null;
+
+  await page.locator('#account-settings').click();
+  await page.locator('#logout').click();
+  await page.locator('#login-form').waitFor();
+  await withoutSync();
+  await login(page);
+  await page.waitForFunction(() => window.syncReceipts >= 4);
+  state.session = false;
+  await tick();
+  await page.locator('#login-form').waitFor();
+  await withoutSync();
+  await login(page);
+  await page.waitForFunction(() => window.syncReceipts >= 5);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  await withoutSync();
+});
+
+test('a silent response leaves an in-use card and its menu focused until the interaction ends', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.clock.install();
+  await page.goto(url); await login(page);
+  const card = page.locator('#notes [data-name="memos/n00"]');
+  const trigger = card.getByRole('button', { name: '更多操作' });
+  await trigger.waitFor();
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    const response = await route.fetch();
+    started.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const original = state.notes.get('n00');
+  state.notes.set('n00', { ...original, content: '菜单关闭后更新', source_hash: 'menu-update' });
+  const refreshed = page.waitForResponse('**/api/app/v1/sync/notes?*');
+  try {
+    await page.clock.fastForward(30_100);
+    await started.promise;
+    await trigger.press('Enter');
+    const action = card.getByRole('menuitem', { name: '编辑', exact: true });
+    await action.and(page.locator(':focus')).waitFor();
+    release.resolve();
+    await (await refreshed).finished();
+    await action.waitFor();
+    assert.equal(await action.evaluate(node => node === document.activeElement), true);
+    assert.equal(await card.getAttribute('data-source-hash'), original.source_hash);
+    await action.press('Escape');
+    await page.locator('#q').focus();
+    await page.locator('#q').blur();
+    await card.getByText('菜单关闭后更新', { exact: true }).waitFor();
+  } finally { release.resolve(); }
+});
+
+test('quiet success clears the read warning and a manual join reports the shared request failure', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.clock.install();
+  await page.goto(url); await login(page);
+  await page.locator('#notes [data-name="memos/n00"]').waitFor();
+  const trigger = page.locator('#sync-trigger'), status = page.locator('#sync-status');
+  state.syncError = 503;
+  await trigger.click();
+  await status.waitFor();
+  assert.equal(await status.getAttribute('data-sync'), 'failure');
+  await page.locator('#list-error').waitFor();
+
+  state.syncError = null;
+  await page.clock.fastForward(30_100);
+  await status.waitFor({ state: 'hidden' });
+  await page.locator('#list-error').waitFor({ state: 'hidden' });
+
+  const captured = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    const result = await route.fetch();
+    captured.resolve();
+    await release.promise;
+    await route.fulfill({ response: result });
+  }, { times: 1 });
+  const reads = () => state.requests.filter(request => request.path === '/sync/notes').length;
+  state.syncError = 503;
+  const before = reads();
+  try {
+    await page.clock.fastForward(30_100);
+    await captured.promise;
+    await trigger.click();
+    assert.equal(await trigger.isDisabled(), true);
+    assert.equal(reads(), before + 1);
+    release.resolve();
+    await status.waitFor();
+    assert.equal(await status.getAttribute('data-sync'), 'failure');
+    await page.locator('#list-error').waitFor();
+    assert.equal(reads(), before + 1);
+  } finally { release.resolve(); }
+});
+
+test('a silent generation reset reruns ranked search without counting another search', async t => {
+  const { page, state, url } = await fixture(t);
+  state.telemetry = true;
+  await page.clock.install();
+  await page.addInitScript(() => {
+    localStorage.setItem('moerise.privacy.v1', 'on');
+    localStorage.setItem('moerise.sent.v1', String(Date.now()));
+  });
+  await page.goto(url); await login(page);
+  await page.locator('#notes [data-name="memos/n00"]').waitFor();
+  await page.waitForFunction(() => !!JSON.parse(localStorage.getItem('moerise.aggregate.v1'))?.owner);
+  const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('moerise.aggregate.v1')).rows
+    .filter(row => row.operation === 'search_hybrid').reduce((total, row) => total + row.count, 0));
+  await page.locator('#q').fill('跨代检索');
+  await searchMode(page, 'hybrid').click();
+  await page.locator('#notes[aria-busy="false"] [data-name="memos/n46"]').waitFor();
+  assert.equal(await count(), 1);
+  await page.mouse.click(5, 5);
+  const expected = { ...state.notes.get('n46'), content: '跨代后的结果', source_hash: 'reset' };
+  state.notes.set('n46', expected);
+  state.syncGeneration = 'silent-backup';
+  const search = page.waitForRequest(request => request.url().endsWith('/search') && request.postDataJSON().mode === 'hybrid');
+  await page.clock.fastForward(30_100);
+  await search;
+  await page.locator('#notes[aria-busy="false"]').getByText(expected.content, { exact: true }).waitFor();
+  assert.equal(await count(), 1);
+});
+
 test('referenced attachment rejection keeps the draft editable so its body can be corrected and saved', { timeout: 60_000 }, async t => {
   const { page, state, errors, url } = await fixture(t);
   await page.goto(`${url}/notes/n02`); await login(page);
@@ -2558,7 +2845,7 @@ test('English fallback, live language switching and stored preference preserve o
   await page.route('**/api/app/v1/search', route => route.fulfill({ status: 503, json: {
     error: { code: 'EMBEDDING_DISABLED', message: '敏感诊断 must not appear' },
   } }));
-  await page.locator('#q').fill('test'); await page.locator('#search-mode').selectOption('semantic');
+  await page.locator('#q').fill('test'); await searchMode(page, 'semantic').click();
   await page.locator('#list-error').filter({ hasText: 'Enable embeddings in Settings' }).waitFor();
   assert.doesNotMatch(await page.locator('#list-error').textContent(), /敏感诊断/);
   await setUILanguage(page, 'zh-CN');
