@@ -345,7 +345,7 @@ func buildOpenAPISpec() []byte {
 	})
 	appWrite := []openAPIParam{headerParam("Origin", true), headerParam("X-CSRF-Token", true)}
 	trashWrite := append([]openAPIParam{pathParam("memo_id")}, appWrite...)
-	exportResponse := stdResponses("200", "", "401", "403", "404", "422", "500", "503")
+	exportResponse := stdResponses("200", "", "204", "401", "403", "404", "422", "500", "503")
 	exportResponse["200"] = schemaResp("ZIP archive", "application/zip", map[string]any{"type": "string", "format": "binary"})
 
 	ops := []openAPIOp{
@@ -389,7 +389,7 @@ func buildOpenAPISpec() []byte {
 		{"POST", "/api/app/v1/session", "client_login", publicSec, []openAPIParam{headerParam("Origin", true)}, "#/components/schemas/ClientLogin", stdResponses("200", "#/components/schemas/ClientSession", "401", "403", "404", "409", "415", "422", "429", "500", "501", "503")},
 		{"POST", "/api/app/v1/setup", "client_setup", publicSec, appWrite[:1], "#/components/schemas/ClientSetup", stdResponses("204", "", "403", "404", "415", "422", "500")},
 		{"POST", "/api/app/v1/account/password", "client_change_password", appSec, appWrite, "#/components/schemas/ClientPasswordUpdate", stdResponses("204", "", "401", "403", "404", "415", "422", "429", "500", "503")},
-		{"GET", "/api/app/v1/export", "client_export_notes", appSec, nil, "", exportResponse},
+		{"GET", "/api/app/v1/export", "client_export_notes", appSec, []openAPIParam{queryParam("check", "string", "")}, "", exportResponse},
 		{"POST", "/api/app/v1/import/preview", "client_import_preview", appSec, append([]openAPIParam{queryParam("format", "string", "auto")}, appWrite...), "archive", stdResponses("200", "#/components/schemas/ClientImportSummary", "401", "403", "404", "413", "422", "500", "503")},
 		{"POST", "/api/app/v1/import/commit", "client_import_commit", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("200", "#/components/schemas/ClientImportSummary", "401", "403", "404", "413", "415", "422", "500", "503")},
 		{"POST", "/api/app/v1/import/cancel", "client_import_cancel", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("204", "", "401", "403", "404", "415", "422", "500", "503")},

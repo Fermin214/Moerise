@@ -21,6 +21,8 @@ const (
 	maxFlomoHTMLToken    = 1 << 20
 )
 
+var errFlomoStructure = errors.New("flomo HTML exceeds the 200000-token or attribute limit")
+
 type memosZipManifest struct {
 	Format        string `json:"format"`
 	FormatVersion string `json:"formatVersion"`
@@ -167,19 +169,19 @@ func decodeMemosNoteItems(raw json.RawMessage, target any) error {
 }
 
 func checkFlomoHTML(ctx context.Context, content []byte) error {
-	tooMany := errors.New("flomo HTML exceeds the 200000-token or attribute limit")
 	if bytes.Count(content, []byte("<")) > maxFlomoHTMLTokens {
-		return tooMany
+		return errFlomoStructure
+	}
+	if err := checkFlomoAttributes(ctx, content); err != nil {
+		return err
 	}
 	tokenizer := html.NewTokenizer(bytes.NewReader(content))
 	tokenizer.SetMaxBuf(maxFlomoHTMLToken + 1)
-	attributes := 0
 	for count := 0; ; count++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		switch tokenizer.Next() {
-		case html.ErrorToken:
+		if tokenizer.Next() == html.ErrorToken {
 			switch err := tokenizer.Err(); {
 			case errors.Is(err, io.EOF):
 				return nil
@@ -188,20 +190,55 @@ func checkFlomoHTML(ctx context.Context, content []byte) error {
 			default:
 				return err
 			}
-		case html.StartTagToken, html.SelfClosingTagToken:
-			_, more := tokenizer.TagName()
-			for more {
-				_, _, more = tokenizer.TagAttr()
-				attributes++
-				if attributes > maxFlomoHTMLTokens {
-					return tooMany
-				}
-			}
 		}
 		if count >= maxFlomoHTMLTokens {
-			return tooMany
+			return errFlomoStructure
 		}
 	}
+}
+
+func checkFlomoAttributes(ctx context.Context, content []byte) error {
+	attributes := 0
+	scanBudget := 2 * len(content)
+	for remaining := content; len(remaining) > 1; remaining = remaining[1:] {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		offset := bytes.IndexByte(remaining, '<')
+		if offset < 0 || offset+1 == len(remaining) {
+			return nil
+		}
+		remaining = remaining[offset:]
+		first := remaining[1] | 0x20
+		if first < 'a' || first > 'z' {
+			continue
+		}
+		limit := min(len(remaining), maxFlomoHTMLToken+1, scanBudget+1)
+		candidate := remaining[:limit]
+		end := bytes.IndexAny(candidate[1:], "\t\n\f\r />")
+		if end >= 0 && candidate[end+1] == '>' {
+			scanBudget -= end + 2
+		} else {
+			tag := html.NewTokenizer(bytes.NewReader(candidate))
+			if token := tag.Next(); token == html.StartTagToken || token == html.SelfClosingTagToken {
+				_, more := tag.TagName()
+				for more {
+					_, _, more = tag.TagAttr()
+					attributes++
+					if attributes > maxFlomoHTMLTokens {
+						return errFlomoStructure
+					}
+				}
+			} else if limit < len(remaining) {
+				return errFlomoStructure
+			}
+			scanBudget -= len(tag.Raw())
+		}
+		if scanBudget < 0 {
+			return errFlomoStructure
+		}
+	}
+	return nil
 }
 
 func (p *importPackage) eachFlomoNote(ctx context.Context, consume func(string, importNote) error) error {
@@ -279,6 +316,9 @@ func (p *importPackage) eachFlomoNote(ctx context.Context, consume func(string, 
 			}
 			if seen[ID] {
 				continue
+			}
+			if len(seen) >= maxTransferEntries {
+				return errors.New("flomo export contains more than 20000 unique notes")
 			}
 			seen[ID] = true
 			created := transferTime(stamp, nativeNoteTime())

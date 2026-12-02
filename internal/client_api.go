@@ -452,6 +452,10 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 			return nil, 0, notFound
 		}
 		streamDeadlines(w)
+		if r.URL.Query().Get("check") == "1" {
+			err := a.app.Store.exportZip(r.Context(), nil)
+			return nil, http.StatusNoContent, err
+		}
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", `attachment; filename="moerise-notes.zip"`)
 		if err := a.app.Store.exportZip(r.Context(), sessionWriter{w, r.Context()}); err != nil {

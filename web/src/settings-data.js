@@ -92,8 +92,20 @@ export function openDataDialog(options) {
       method: 'POST', body: { preview_id: previewID },
     }).catch(() => {});
   });
-  const exportLink = el('a', 'ghost settings-text-action', l("导出 ZIP"));
-  exportLink.href = '/api/app/v1/export'; exportLink.download = 'moerise-notes.zip';
+  const exportButton = button(l("导出 ZIP"), ghost, async () => {
+    exportButton.disabled = true; error.hidden = true;
+    try {
+      await request('/export?check=1', { timeout: 0 });
+      controller.signal.throwIfAborted();
+      const link = el('a');
+      link.href = '/api/app/v1/export'; link.download = 'moerise-notes.zip';
+      link.click();
+    } catch (err) {
+      fail(err);
+    } finally {
+      exportButton.disabled = false;
+    }
+  });
   const form = el('form', 'paper-form-stack');
   const field = el('div', 'paper-field');
   const label = el('label', '', l("导入文件")); label.htmlFor = 'notes-import-file';
@@ -145,7 +157,7 @@ export function openDataDialog(options) {
     } catch (err) { fail(err); }
     finally { preview.disabled = false; }
   });
-  body.append(exportLink, form);
+  body.append(exportButton, form);
   modal.show();
   return modal;
 }

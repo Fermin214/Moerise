@@ -51,6 +51,9 @@ const messages = {
 };
 
 export function errorText(err) {
+  if (err.code === 'EXPORT_LIMIT_EXCEEDED' && err.message) {
+    return t('无法导出 ZIP。') + ' ' + err.message;
+  }
   return t(messages[err.code] || '请求未能完成，请稍后重试。');
 }
 

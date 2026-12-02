@@ -93,6 +93,12 @@ func TestNativeRevocationInterruptsDownloads(t *testing.T) {
 			if _, err := io.ReadFull(response.Body, first); response.StatusCode != 200 || err != nil {
 				t.Fatalf("failed to read the first chunk: %d %v", response.StatusCode, err)
 			}
+			if requestType == "zip" {
+				staged, err := filepath.Glob(filepath.Join(app.Store.transferDirectory(), "export-*", "*.zip"))
+				if err != nil || len(staged) != 0 {
+					t.Fatalf("streaming export staged a ZIP: %v %v", staged, err)
+				}
+			}
 			payload := changePasswordRequest{Current: setup.Password, Next: "changed-secret"}
 			data, err := json.Marshal(payload)
 			if err != nil {

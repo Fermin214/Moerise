@@ -203,7 +203,7 @@ try {
       await page.goto(origin + '/settings');
       await page.getByRole('button', { name: '导入与导出' }).click();
       const download = page.waitForEvent('download');
-      await page.getByRole('link', { name: '导出 ZIP' }).click();
+      await page.getByRole('button', { name: '导出 ZIP' }).click();
       const zip = await download;
       await zip.saveAs(resolve(directory, 'export.zip'));
       assert.ok((await stat(resolve(directory, 'export.zip'))).size > 16 << 20);

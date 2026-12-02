@@ -40,10 +40,10 @@ async function fixture(t, { language = 'zh-CN', mobile = false, returning = true
     mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
     hold: null, holdCheck: null, holdNotes: null, notesFail: null, nextSettingsRead: null, csrf: false,
     notes: [], notesReads: [], trash: [], revisions: [], tokens: [], importGate: null,
-    mapData: null, modelVersion: null, holdLogout: null };
+    mapData: null, modelVersion: null, holdLogout: null, exportError: null, exportDownloads: 0 };
   const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
-    const path = new URL(req.url, 'http://localhost').pathname;
+    const { pathname: path, searchParams } = new URL(req.url, 'http://localhost');
     const raw = await readRequestText(req);
     const json = (data, status = 200) => {
       if (res.destroyed) return;
@@ -138,6 +138,17 @@ async function fixture(t, { language = 'zh-CN', mobile = false, returning = true
     }
     if (path === '/api/app/v1/import/preview') {
       json({ preview_id: 'browser-import', notes: 1, attachments: 0, conflicts: [], warnings: [] }); return;
+    }
+    if (path === '/api/app/v1/export') {
+      if (searchParams.get('check') === '1') {
+        if (state.exportError) json({ error: { code: 'EXPORT_LIMIT_EXCEEDED', message: state.exportError } }, 422);
+        else { res.writeHead(204); res.end(); }
+        return;
+      }
+      state.exportDownloads++;
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="moerise-notes.zip"' });
+      res.end(Buffer.from('504b0506000000000000000000000000000000000000', 'hex'));
+      return;
     }
     if (path === '/api/app/v1/import/commit') {
       await state.importGate;
@@ -1330,6 +1341,27 @@ test('import keeps committing after the dialog closes and updates the replica', 
   await page.locator('nav a[href="/"]').click();
   gate.resolve();
   await page.locator('#notes').getByText('关闭弹窗时完成导入').waitFor();
+});
+
+test('export shows the ZIP limit in the dialog and retries with a native download', async t => {
+  const { page, state, url, errors } = await fixture(t);
+  state.exportError = 'Note memos/legacy exceeds the 4 MiB Markdown entry limit. Use backup and restore for a complete migration.';
+  await login(page, url);
+  await page.getByRole('button', { name: '导入与导出' }).click();
+  const modal = page.getByRole('dialog', { name: '导入与导出' });
+  const exportButton = modal.getByRole('button', { name: '导出 ZIP' });
+  await exportButton.click();
+  await modal.getByRole('alert').getByText(state.exportError, { exact: false }).waitFor();
+  assert.equal(state.exportDownloads, 0);
+  state.exportError = null;
+  const downloaded = page.waitForEvent('download');
+  await exportButton.click();
+  const download = await downloaded;
+  assert.equal(download.suggestedFilename(), 'moerise-notes.zip');
+  assert.equal(await download.failure(), null);
+  assert.equal(state.exportDownloads, 1);
+  assert.equal(await modal.getByRole('alert').isVisible(), false);
+  assert.deepEqual(errors, []);
 });
 
 test('saving a queued stargazing disable immediately removes the already open map', async t => {

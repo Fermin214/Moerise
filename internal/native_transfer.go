@@ -27,13 +27,14 @@ import (
 )
 
 const (
-	maxTransferEntry     = 64 << 20
-	maxTransferDirectory = 16 << 20
-	maxTransferEntries   = 20_000
-	maxTransferManifest  = 8 << 20
-	maxTransferHTML      = 32 << 20
-	maxTransferMarkdown  = 4 << 20
-	maxTransferMetadata  = 8 << 20
+	maxTransferEntry          = 64 << 20
+	maxTransferDirectory      = 16 << 20
+	maxTransferEntries        = 20_000
+	maxTransferManifest       = 8 << 20
+	maxTransferHTML           = 32 << 20
+	maxTransferMarkdown       = 4 << 20
+	maxTransferMetadata       = 8 << 20
+	maxTransferRelationTokens = 20_000
 )
 const importPreviewLifetime = time.Hour
 
@@ -194,26 +195,6 @@ func (s *Store) exportZip(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
-	file, err := os.Create(filepath.Join(temp, "notes.zip"))
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if err := s.prepareExportZip(ctx, temp, file); err != nil {
-		return err
-	}
-	size, err := file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return err
-	}
-	if err := checkTransferDirectory(file, size); err != nil {
-		return transferExportLimit(err.Error())
-	}
-	_, err = io.Copy(output, sessionReader{io.NewSectionReader(file, 0, size), ctx})
-	return err
-}
-
-func (s *Store) prepareExportZip(ctx context.Context, temp string, output io.Writer) error {
 	s.attachmentMu.RLock()
 	defer s.attachmentMu.RUnlock()
 	snapshot := filepath.Join(temp, "state.sqlite3")
@@ -230,8 +211,31 @@ func (s *Store) prepareExportZip(ctx context.Context, temp string, output io.Wri
 	if err != nil {
 		return err
 	}
+	origins, err := readTransferOrigins(ctx, db, instance, s.Settings.Web.PublicOrigin)
+	if err != nil {
+		return err
+	}
+	files, err := exportFilePaths(ctx, db, instance, author, paths)
+	if err != nil {
+		return err
+	}
+	export := transferExport{paths: paths, files: files, origins: origins}
+	metadata, err := s.checkExportZip(ctx, db, names, export)
+	if err != nil || output == nil {
+		return err
+	}
 	archive := zip.NewWriter(output)
-	if err := s.exportNotes(ctx, db, archive, names, paths); err != nil {
+	if err := writeZipJSON(archive, "manifest.json", transferManifest{2, "moerise-zip", instance, author, nowText()}); err != nil {
+		return err
+	}
+	if err := s.exportNotes(ctx, db, archive, names, export); err != nil {
+		return err
+	}
+	entry, err := archive.Create("metadata/notes.json")
+	if err != nil {
+		return err
+	}
+	if _, err := metadata.WriteTo(entry); err != nil {
 		return err
 	}
 	return archive.Close()
@@ -263,18 +267,29 @@ func exportNotePaths(ctx context.Context, db *sql.DB, instance, author string) (
 	return names, paths, rows.Err()
 }
 
-func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer, names []string, paths map[string]string) error {
-	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
-	origins, err := readTransferOrigins(ctx, db, instance, s.Settings.Web.PublicOrigin)
-	if err != nil {
-		return err
-	}
-	files, err := exportFilePaths(ctx, db, instance, author, paths)
-	if err != nil {
-		return err
-	}
-	if err := writeZipJSON(archive, "manifest.json", transferManifest{2, "moerise-zip", instance, author, nowText()}); err != nil {
-		return err
+type transferExport struct {
+	paths   map[string]string
+	files   map[string]transferFilePath
+	origins transferOrigins
+}
+
+func (s *Store) checkExportZip(ctx context.Context, db *sql.DB, names []string, export transferExport) (*bytes.Buffer, error) {
+	members := map[string]bool{"manifest.json": true, "metadata/notes.json": true}
+	const maxDirectoryHeader = 46 + 28
+	directorySize := 2*maxDirectoryHeader + len("manifest.json") + len("metadata/notes.json")
+	checkMember := func(name string) error {
+		if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:\x00") || members[name] {
+			return transferExportLimit(fmt.Sprintf("ZIP contains an invalid or duplicate entry %s", name))
+		}
+		if len(members) >= maxTransferEntries {
+			return transferExportLimit("The notes and attachments exceed the ZIP limit of 20000 entries")
+		}
+		members[name] = true
+		directorySize += maxDirectoryHeader + len(name)
+		if directorySize > maxTransferDirectory {
+			return transferExportLimit("ZIP central directory exceeds 16 MiB")
+		}
+		return nil
 	}
 	var metadata bytes.Buffer
 	metadata.WriteByte('[')
@@ -282,37 +297,62 @@ func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer
 	for index, name := range names {
 		note, err := snapshot.readNativeNote(ctx, name)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		header := transferHeader{ID: note.Name, Created: note.CreateTime, Updated: note.UpdateTime, State: note.State,
-			Visibility: note.Visibility, Pinned: note.Pinned, Tags: note.Tags}
+		raw, body, err := export.markdown(note)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw)+len(body)+len("---\n---\n") > maxTransferMarkdown {
+			return nil, transferExportLimit(fmt.Sprintf("Note %s exceeds the 4 MiB Markdown entry limit", name))
+		}
+		if err := checkMember(export.paths[name]); err != nil {
+			return nil, err
+		}
 		for _, file := range note.Files {
-			member := uploadArchiveName(file)
-			header.Attachments = append(header.Attachments, transferFile{file.Name, "../../" + member,
-				file.Filename, file.MediaType, file.Size, file.SHA256, file.CreatedAt})
+			if err := checkMember(uploadArchiveName(file)); err != nil {
+				return nil, err
+			}
 		}
-		raw, err := yaml.Marshal(header)
+		item := transferMetadata{Name: note.Name, Relations: canonicalJSON(note.Relations),
+			Extras: json.RawMessage(note.Extras), SourceKind: note.SourceKind}
+		if err := checkTransferRelations(item.Relations); err != nil {
+			return nil, transferExportLimit(fmt.Sprintf("Note %s: %s", name, err))
+		}
+		if note.SourceMeta.Valid {
+			item.SourceMeta = json.RawMessage(note.SourceMeta.String)
+		}
+		if len(item.Relations)+len(item.Extras)+len(item.SourceMeta) > maxTransferMetadata-metadata.Len() {
+			return nil, transferExportLimit(fmt.Sprintf("ZIP note metadata exceeds 8 MiB at note %s", name))
+		}
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		if index > 0 {
+			metadata.WriteByte(',')
+		}
+		if metadata.Len()+len(encoded)+1 > maxTransferMetadata {
+			return nil, transferExportLimit(fmt.Sprintf("ZIP note metadata exceeds 8 MiB at note %s", name))
+		}
+		metadata.Write(encoded)
+	}
+	metadata.WriteByte(']')
+	return &metadata, nil
+}
+
+func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer, names []string, export transferExport) error {
+	snapshot := Store{state: db, Settings: s.Settings}
+	for _, name := range names {
+		note, err := snapshot.readNativeNote(ctx, name)
 		if err != nil {
 			return err
 		}
-		body := rewriteTransferLinks(note.Content, func(raw string, _ bool) string {
-			target, file := origins.target(raw)
-			member := paths[target]
-			if file != "" {
-				member = ""
-				if entry := files[file]; target == "" || target == entry.note {
-					member = entry.path
-				}
-			}
-			if member == "" {
-				return ""
-			}
-			return transferRelativeLink(paths[name], member)
-		})
-		if len(raw)+len(body)+len("---\n---\n") > maxTransferMarkdown {
-			return transferExportLimit(fmt.Sprintf("Note %s exceeds the 4 MiB Markdown entry limit", name))
+		raw, body, err := export.markdown(note)
+		if err != nil {
+			return err
 		}
-		output, err := archive.Create(paths[name])
+		output, err := archive.Create(export.paths[name])
 		if err != nil {
 			return err
 		}
@@ -324,33 +364,36 @@ func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer
 				return err
 			}
 		}
-		item := transferMetadata{Name: note.Name, Relations: canonicalJSON(note.Relations),
-			Extras: json.RawMessage(note.Extras), SourceKind: note.SourceKind}
-		if note.SourceMeta.Valid {
-			item.SourceMeta = json.RawMessage(note.SourceMeta.String)
-		}
-		if len(item.Relations)+len(item.Extras)+len(item.SourceMeta) > maxTransferMetadata-metadata.Len() {
-			return transferExportLimit(fmt.Sprintf("ZIP note metadata exceeds 8 MiB at note %s", name))
-		}
-		encoded, err := json.Marshal(item)
-		if err != nil {
-			return err
-		}
-		if index > 0 {
-			metadata.WriteByte(',')
-		}
-		if metadata.Len()+len(encoded)+1 > maxTransferMetadata {
-			return transferExportLimit(fmt.Sprintf("ZIP note metadata exceeds 8 MiB at note %s", name))
-		}
-		metadata.Write(encoded)
 	}
-	metadata.WriteByte(']')
-	output, err := archive.Create("metadata/notes.json")
+	return nil
+}
+
+func (export transferExport) markdown(note *storedNote) ([]byte, string, error) {
+	header := transferHeader{ID: note.Name, Created: note.CreateTime, Updated: note.UpdateTime, State: note.State,
+		Visibility: note.Visibility, Pinned: note.Pinned, Tags: note.Tags}
+	for _, file := range note.Files {
+		header.Attachments = append(header.Attachments, transferFile{file.Name, "../../" + uploadArchiveName(file),
+			file.Filename, file.MediaType, file.Size, file.SHA256, file.CreatedAt})
+	}
+	raw, err := yaml.Marshal(header)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	_, err = metadata.WriteTo(output)
-	return err
+	body := rewriteTransferLinks(note.Content, func(raw string, _ bool) string {
+		target, file := export.origins.target(raw)
+		member := export.paths[target]
+		if file != "" {
+			member = ""
+			if entry := export.files[file]; target == "" || target == entry.note {
+				member = entry.path
+			}
+		}
+		if member == "" {
+			return ""
+		}
+		return transferRelativeLink(export.paths[note.Name], member)
+	})
+	return raw, body, nil
 }
 
 type transferFilePath struct {
@@ -627,6 +670,9 @@ func (p *importPackage) readTransferMetadata(member *zip.File) error {
 			!json.Valid(item.Relations) || !json.Valid(item.Extras) || p.meta[item.Name].Name != "" {
 			return invalid
 		}
+		if err := checkTransferRelations(item.Relations); err != nil {
+			return fmt.Errorf("%s: %w", item.Name, err)
+		}
 		p.meta[item.Name] = item
 	}
 	if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
@@ -636,6 +682,22 @@ func (p *importPackage) readTransferMetadata(member *zip.File) error {
 		return invalid
 	}
 	return nil
+}
+
+func checkTransferRelations(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	for count := 0; ; count++ {
+		if _, err := decoder.Token(); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if count >= maxTransferRelationTokens {
+			return errors.New("note relations exceed the 20000-token limit")
+		}
+	}
 }
 
 func openLimitedZipEntry(member *zip.File, limit int64) (io.ReadCloser, error) {

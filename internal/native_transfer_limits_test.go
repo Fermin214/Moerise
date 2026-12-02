@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -132,6 +133,13 @@ func TestNativeImportPreviewEnforcesStructureAndMetadataLimits(t *testing.T) {
 		fmt.Fprintf(&manyNotes, `{"name":"memos/n%d","relations":[],"extras":{}}`, index)
 	}
 	manyNotes.WriteByte(']')
+	var svgTag strings.Builder
+	svgTag.WriteString("<g")
+	for index := range maxFlomoHTMLTokens/10 + 1 {
+		svgTag.WriteString(" x")
+		svgTag.WriteString(strconv.FormatInt(int64(index), 36))
+	}
+	svgTag.WriteString("></g>")
 	for _, test := range []struct {
 		name, format, manifest, member, content, message string
 	}{
@@ -139,10 +147,17 @@ func TestNativeImportPreviewEnforcesStructureAndMetadataLimits(t *testing.T) {
 			message: "flomo HTML exceeds the 200000-token or attribute limit"},
 		{name: "ZIP flomo tokens", format: "flomo", member: "notes.html", content: strings.Repeat("<br>x", maxFlomoHTMLTokens/2+1),
 			message: "flomo HTML exceeds the 200000-token or attribute limit"},
+		{name: "SVG title attributes", format: "flomo", member: "notes.html",
+			content: "<svg><title>" + strings.Repeat(svgTag.String(), 10) + "</title></svg>",
+			message: "flomo HTML exceeds the 200000-token or attribute limit"},
 		{name: "Moerise metadata bytes", manifest: moeriseManifest, member: "metadata/notes.json",
 			content: "[" + strings.Repeat(" ", maxTransferMetadata) + "]", message: "metadata/notes.json exceeds the 8 MiB text limit"},
 		{name: "Moerise metadata entries", manifest: moeriseManifest, member: "metadata/notes.json",
 			content: manyNotes.String(), message: "Moerise note metadata contains more than 20000 records"},
+		{name: "Moerise relation nodes", manifest: moeriseManifest, member: "metadata/notes.json",
+			content: `[{"name":"memos/relation","relations":[{"nested":[` +
+				strings.Repeat("{},", maxTransferRelationTokens/2) + `{}]}],"extras":{}}]`,
+			message: "memos/relation: note relations exceed the 20000-token limit"},
 		{name: "Memos metadata bytes", manifest: memosManifest, member: "memos/note.json",
 			content: "{" + strings.Repeat(" ", maxMemosNoteMetadata) + "}", message: "memos/note.json exceeds the 1 MiB text limit"},
 		{name: "Memos attachments", manifest: memosManifest, member: "memos/note.json",
@@ -185,6 +200,34 @@ func TestNativeImportPreviewEnforcesStructureAndMetadataLimits(t *testing.T) {
 	}
 }
 
+func TestNativeImportPreviewLimitsUniqueFlomoNotesAcrossArchive(t *testing.T) {
+	app := openTestApp(t, nativeTestSettings(t))
+	var payload bytes.Buffer
+	archive := zip.NewWriter(&payload)
+	for member := range 2 {
+		entry, err := archive.Create(fmt.Sprintf("notes-%d.html", member))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index := range maxTransferEntries/2 + 1 {
+			if _, err := fmt.Fprintf(entry, `<div class="memo" data-id="n%d-%d"><p class="content">note</p></div>`, member, index); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	api := NewClientAPI(app)
+	request := httptest.NewRequest("POST", "/api/app/v1/import/preview?format=flomo", &payload)
+	_, _, err := api.previewImport(httptest.NewRecorder(), request, &SessionIdentity{})
+	var serviceErr *ServiceError
+	if !errors.As(err, &serviceErr) || serviceErr.Code != "IMPORT_INVALID" || serviceErr.Status != 422 ||
+		serviceErr.Message != "flomo export contains more than 20000 unique notes" {
+		t.Fatalf("preview error = %v", err)
+	}
+}
+
 func TestNativeExportReportsLegacyMarkdownBeyondImportLimit(t *testing.T) {
 	app := openTestApp(t, nativeTestSettings(t))
 	setup := accountSetup{Username: "owner", Password: "local-test-credential"}
@@ -207,18 +250,17 @@ func TestNativeExportReportsLegacyMarkdownBeyondImportLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := NewClientAPI(app)
-	request := httptest.NewRequest(http.MethodGet, "/api/app/v1/export", nil)
-	request.AddCookie(&http.Cookie{Name: api.cookieName(), Value: session})
-	response := httptest.NewRecorder()
-	api.ServeHTTP(response, request)
-	var result struct {
-		Error ServiceError `json:"error"`
-	}
-	if response.Code != 422 || response.Header().Get("Content-Disposition") != "" ||
-		!strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") ||
-		json.NewDecoder(response.Body).Decode(&result) != nil ||
-		result.Error.Code != "EXPORT_LIMIT_EXCEEDED" || !strings.Contains(result.Error.Message, note.Name) ||
-		!strings.Contains(result.Error.Message, "backup and restore") {
-		t.Fatalf("export failure = %d, %s, %+v", response.Code, response.Header(), result)
+	for _, endpoint := range []string{"/api/app/v1/export", "/api/app/v1/export?check=1"} {
+		response := clientCall(api, http.MethodGet, endpoint, "", &http.Cookie{Name: api.cookieName(), Value: session}, "", "")
+		var result struct {
+			Error ServiceError `json:"error"`
+		}
+		if response.Code != 422 || response.Header().Get("Content-Disposition") != "" ||
+			!strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") ||
+			json.NewDecoder(response.Body).Decode(&result) != nil ||
+			result.Error.Code != "EXPORT_LIMIT_EXCEEDED" || !strings.Contains(result.Error.Message, note.Name) ||
+			!strings.Contains(result.Error.Message, "backup and restore") {
+			t.Fatalf("export failure = %d, %s, %+v", response.Code, response.Header(), result)
+		}
 	}
 }

@@ -53,6 +53,7 @@ export const english = {
   "当前密码": "Current password",
   "新密码": "New password",
   "导出 ZIP": "Export ZIP",
+  "无法导出 ZIP。": "Could not export ZIP.",
   "导入文件": "Import file",
   "预览导入": "Preview import",
   "确认导入": "Import notes",
