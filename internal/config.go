@@ -236,10 +236,14 @@ func LoadSettings(path string) (Settings, error) {
 	if err != nil {
 		return settings, err
 	}
+	return loadStateSettings(settings)
+}
+
+func loadStateSettings(settings Settings) (Settings, error) {
 	if err := settings.loadBinding(); err != nil {
 		return settings, err
 	}
-	settings, err = loadPersistedProduct(settings)
+	settings, err := loadPersistedProduct(settings)
 	if err != nil {
 		return settings, err
 	}

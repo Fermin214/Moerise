@@ -1,18 +1,133 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	moerise "moerise/internal"
 )
+
+func TestServeRecoversInterruptedRestoreBeforeReadingBinding(t *testing.T) {
+	const runCLI = "MOERISE_TEST_RESTORE_SERVE"
+	if os.Getenv(runCLI) == "1" {
+		os.Args = append(os.Args[:1], os.Args[slices.Index(os.Args, "--")+1:]...)
+		main()
+		return
+	}
+	root := t.TempDir()
+	settings := moerise.DefaultSettings()
+	settings.StateDir = filepath.Join(root, "state")
+	settings.IndexDir = filepath.Join(root, "index")
+	settings.InstanceID = "restore-cli"
+	settings.CursorSecret = strings.Repeat("c", 32)
+	config := filepath.Join(root, "config.json")
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	body, err := json.Marshal(map[string]string{
+		"state_dir": settings.StateDir, "index_dir": settings.IndexDir,
+		"instance_id": settings.InstanceID, "cursor_secret": settings.CursorSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(config, body)
+	app, err := moerise.OpenApp(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Close()
+	state := filepath.Join(settings.StateDir, "state.sqlite3")
+	staging := filepath.Join(settings.StateDir, ".restore-wal")
+	if err := os.Mkdir(staging, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(staging, "state.sqlite3"), read(state))
+	walSource := filepath.Join(root, "wal-source.sqlite3")
+	write(walSource, read(state))
+	db, err := sql.Open("sqlite", walSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+	for _, query := range []string{
+		"PRAGMA journal_mode=DELETE",
+		"UPDATE bindings SET instance_id='checkpoint-only'",
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA wal_autocheckpoint=0",
+		"UPDATE bindings SET instance_id='restore-cli'",
+	} {
+		if _, err := db.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(state, read(walSource))
+	wal := read(walSource + "-wal")
+	if len(wal) <= 32 {
+		t.Fatal("fixture has no committed WAL frames")
+	}
+	write(filepath.Join(staging, "replaced-wal"), wal)
+	attachments := filepath.Join(settings.StateDir, "attachments")
+	if err := os.MkdirAll(attachments, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(attachments, filepath.Join(staging, "replaced-attachments")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(attachments, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(settings.StateDir, ".restore-pending.json")
+	write(marker, []byte(`{"staging":".restore-wal","had_old_attachments":true}`))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestServeRecoversInterruptedRestoreBeforeReadingBinding$",
+		"--", "serve", "--config", config, "--host", "127.0.0.1", "--port", port)
+	cmd.Env = append(os.Environ(), runCLI+"=1")
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), "listen tcp "+listener.Addr().String()) {
+		t.Fatalf("serve did not reach the HTTP listener: %s (%v)", output, err)
+	}
+	for _, path := range []string{marker, staging} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("restore left %s: %v", path, err)
+		}
+	}
+	loaded, err := moerise.LoadSettings(config)
+	if err != nil || loaded.Memos.InstanceID != settings.InstanceID {
+		t.Fatalf("binding after recovery = %q, %v", loaded.Memos.InstanceID, err)
+	}
+}
 
 func TestCheckEmbeddingCommand(t *testing.T) {
 	var requests atomic.Int32

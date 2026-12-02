@@ -455,6 +455,10 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", `attachment; filename="moerise-notes.zip"`)
 		if err := a.app.Store.exportZip(r.Context(), sessionWriter{w, r.Context()}); err != nil {
+			if errorCode(err) == "EXPORT_LIMIT_EXCEEDED" {
+				w.Header().Del("Content-Disposition")
+				return nil, 0, err
+			}
 			panic(http.ErrAbortHandler)
 		}
 		return nil, -1, nil

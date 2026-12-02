@@ -86,12 +86,8 @@ func run(args []string) error {
 		*config = ".local/config.json"
 	}
 	loadSettings := moerise.LoadSettings
-	if args[0] == "restore" {
+	if args[0] == "serve" || args[0] == "restore" || args[0] == "rollback" {
 		loadSettings = moerise.LoadDeploymentSettings
-	} else if args[0] == "rollback" && *backup != "" {
-		if info, err := os.Stat(*backup); err == nil && info.IsDir() {
-			loadSettings = moerise.LoadDeploymentSettings
-		}
 	}
 	settings, err := loadSettings(*config)
 	if err != nil {

@@ -345,7 +345,7 @@ func buildOpenAPISpec() []byte {
 	})
 	appWrite := []openAPIParam{headerParam("Origin", true), headerParam("X-CSRF-Token", true)}
 	trashWrite := append([]openAPIParam{pathParam("memo_id")}, appWrite...)
-	exportResponse := stdResponses("200", "", "401", "403", "404", "500", "503")
+	exportResponse := stdResponses("200", "", "401", "403", "404", "422", "500", "503")
 	exportResponse["200"] = schemaResp("ZIP archive", "application/zip", map[string]any{"type": "string", "format": "binary"})
 
 	ops := []openAPIOp{

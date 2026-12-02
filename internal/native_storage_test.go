@@ -498,7 +498,7 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 	}
 	defer closeArchive()
 	member := zipNotePath(*first)
-	raw, err := readZipEntry(pkg.entries[member])
+	raw, err := readLimitedZipEntry(pkg.entries[member], maxTransferMarkdown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +510,7 @@ func TestNativeZipRewritesAttachmentAndNoteIDs(t *testing.T) {
 	rewriteTransferLinks(body, func(raw string, _ bool) string {
 		target := zipRelativeTarget(member, raw)
 		if strings.HasPrefix(target, "attachments/") {
-			data, err := readZipEntry(pkg.entries[target])
+			data, err := readLimitedZipEntry(pkg.entries[target], maxTransferEntry)
 			if err != nil || !(bytes.Equal(data, files[0].Content) || bytes.Equal(data, files[1].Content)) {
 				t.Errorf("broken offline attachment %q: %v", raw, err)
 			}

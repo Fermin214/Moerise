@@ -33,6 +33,7 @@ const (
 	maxTransferManifest  = 8 << 20
 	maxTransferHTML      = 32 << 20
 	maxTransferMarkdown  = 4 << 20
+	maxTransferMetadata  = 8 << 20
 )
 const importPreviewLifetime = time.Hour
 
@@ -188,13 +189,33 @@ func zipNotePath(note storedNote) string {
 }
 
 func (s *Store) exportZip(ctx context.Context, output io.Writer) error {
-	s.attachmentMu.RLock()
-	defer s.attachmentMu.RUnlock()
 	temp, err := os.MkdirTemp(s.transferDirectory(), "export-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(temp)
+	file, err := os.Create(filepath.Join(temp, "notes.zip"))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := s.prepareExportZip(ctx, temp, file); err != nil {
+		return err
+	}
+	size, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	if err := checkTransferDirectory(file, size); err != nil {
+		return transferExportLimit(err.Error())
+	}
+	_, err = io.Copy(output, sessionReader{io.NewSectionReader(file, 0, size), ctx})
+	return err
+}
+
+func (s *Store) prepareExportZip(ctx context.Context, temp string, output io.Writer) error {
+	s.attachmentMu.RLock()
+	defer s.attachmentMu.RUnlock()
 	snapshot := filepath.Join(temp, "state.sqlite3")
 	if _, err := s.state.ExecContext(ctx, "VACUUM INTO ?", snapshot); err != nil {
 		return err
@@ -210,8 +231,14 @@ func (s *Store) exportZip(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	archive := zip.NewWriter(output)
-	writeErr := s.exportNotes(ctx, db, archive, names, paths)
-	return errors.Join(writeErr, archive.Close())
+	if err := s.exportNotes(ctx, db, archive, names, paths); err != nil {
+		return err
+	}
+	return archive.Close()
+}
+
+func transferExportLimit(message string) error {
+	return failure("EXPORT_LIMIT_EXCEEDED", message+". Use backup and restore for a complete migration.", 422, false)
 }
 
 func exportNotePaths(ctx context.Context, db *sql.DB, instance, author string) ([]string, map[string]string, error) {
@@ -229,6 +256,9 @@ func exportNotePaths(ctx context.Context, db *sql.DB, instance, author string) (
 		}
 		names = append(names, note.Name)
 		paths[note.Name] = zipNotePath(note)
+		if len(names)+2 > maxTransferEntries {
+			return nil, nil, transferExportLimit("The notes exceed the ZIP limit of 20000 entries")
+		}
 	}
 	return names, paths, rows.Err()
 }
@@ -246,9 +276,10 @@ func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer
 	if err := writeZipJSON(archive, "manifest.json", transferManifest{2, "moerise-zip", instance, author, nowText()}); err != nil {
 		return err
 	}
-	metadata := make([]transferMetadata, 0, len(names))
+	var metadata bytes.Buffer
+	metadata.WriteByte('[')
 	snapshot := Store{state: db, Settings: s.Settings}
-	for _, name := range names {
+	for index, name := range names {
 		note, err := snapshot.readNativeNote(ctx, name)
 		if err != nil {
 			return err
@@ -259,15 +290,8 @@ func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer
 			member := uploadArchiveName(file)
 			header.Attachments = append(header.Attachments, transferFile{file.Name, "../../" + member,
 				file.Filename, file.MediaType, file.Size, file.SHA256, file.CreatedAt})
-			if err := s.exportAttachment(ctx, archive, member, file); err != nil {
-				return err
-			}
 		}
 		raw, err := yaml.Marshal(header)
-		if err != nil {
-			return err
-		}
-		output, err := archive.Create(paths[name])
 		if err != nil {
 			return err
 		}
@@ -285,17 +309,48 @@ func (s *Store) exportNotes(ctx context.Context, db *sql.DB, archive *zip.Writer
 			}
 			return transferRelativeLink(paths[name], member)
 		})
+		if len(raw)+len(body)+len("---\n---\n") > maxTransferMarkdown {
+			return transferExportLimit(fmt.Sprintf("Note %s exceeds the 4 MiB Markdown entry limit", name))
+		}
+		output, err := archive.Create(paths[name])
+		if err != nil {
+			return err
+		}
 		if _, err := fmt.Fprintf(output, "---\n%s---\n%s", raw, body); err != nil {
 			return err
+		}
+		for _, file := range note.Files {
+			if err := s.exportAttachment(ctx, archive, uploadArchiveName(file), file); err != nil {
+				return err
+			}
 		}
 		item := transferMetadata{Name: note.Name, Relations: canonicalJSON(note.Relations),
 			Extras: json.RawMessage(note.Extras), SourceKind: note.SourceKind}
 		if note.SourceMeta.Valid {
 			item.SourceMeta = json.RawMessage(note.SourceMeta.String)
 		}
-		metadata = append(metadata, item)
+		if len(item.Relations)+len(item.Extras)+len(item.SourceMeta) > maxTransferMetadata-metadata.Len() {
+			return transferExportLimit(fmt.Sprintf("ZIP note metadata exceeds 8 MiB at note %s", name))
+		}
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		if index > 0 {
+			metadata.WriteByte(',')
+		}
+		if metadata.Len()+len(encoded)+1 > maxTransferMetadata {
+			return transferExportLimit(fmt.Sprintf("ZIP note metadata exceeds 8 MiB at note %s", name))
+		}
+		metadata.Write(encoded)
 	}
-	return writeZipJSON(archive, "metadata/notes.json", metadata)
+	metadata.WriteByte(']')
+	output, err := archive.Create("metadata/notes.json")
+	if err != nil {
+		return err
+	}
+	_, err = metadata.WriteTo(output)
+	return err
 }
 
 type transferFilePath struct {
@@ -317,6 +372,9 @@ func exportFilePaths(ctx context.Context, db *sql.DB, instance, author string, n
 		}
 		if notes[note] != "" {
 			files[file.Name] = transferFilePath{note, uploadArchiveName(file)}
+			if len(notes)+len(files)+2 > maxTransferEntries {
+				return nil, transferExportLimit("The notes and attachments exceed the ZIP limit of 20000 entries")
+			}
 		}
 	}
 	return files, rows.Err()
@@ -529,20 +587,8 @@ func (p *importPackage) indexArchive(files []*zip.File, maxBytes int64) error {
 			!instancePattern.MatchString(p.manifest.InstanceID) || !userPattern.MatchString(p.manifest.AuthorID) {
 			return errors.New("invalid Moerise ZIP manifest")
 		}
-		data, err := readZipEntry(p.entries["metadata/notes.json"])
-		if err != nil {
+		if err := p.readTransferMetadata(p.entries["metadata/notes.json"]); err != nil {
 			return err
-		}
-		var items []transferMetadata
-		if err := json.Unmarshal(data, &items); err != nil {
-			return errors.New("invalid Moerise note metadata")
-		}
-		p.meta = make(map[string]transferMetadata, len(items))
-		for _, item := range items {
-			if !memoPattern.MatchString(item.Name) || !json.Valid(item.Relations) || !json.Valid(item.Extras) || p.meta[item.Name].Name != "" {
-				return errors.New("invalid or duplicate Moerise note metadata")
-			}
-			p.meta[item.Name] = item
 		}
 	case "memos-zip":
 		if (p.memos.Format != "memos-export" && p.memos.Format != "memos-archive") ||
@@ -560,18 +606,50 @@ func (p *importPackage) indexArchive(files []*zip.File, maxBytes int64) error {
 	return nil
 }
 
-func readZipEntry(member *zip.File) ([]byte, error) {
-	return readLimitedZipEntry(member, maxTransferEntry)
+func (p *importPackage) readTransferMetadata(member *zip.File) error {
+	input, err := openLimitedZipEntry(member, maxTransferMetadata)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	decoder := json.NewDecoder(io.LimitReader(input, maxTransferMetadata+1))
+	invalid := errors.New("invalid or duplicate Moerise note metadata")
+	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
+		return invalid
+	}
+	p.meta = make(map[string]transferMetadata)
+	for decoder.More() {
+		if len(p.meta) >= maxTransferEntries {
+			return errors.New("Moerise note metadata contains more than 20000 records")
+		}
+		var item transferMetadata
+		if err := decoder.Decode(&item); err != nil || !memoPattern.MatchString(item.Name) ||
+			!json.Valid(item.Relations) || !json.Valid(item.Extras) || p.meta[item.Name].Name != "" {
+			return invalid
+		}
+		p.meta[item.Name] = item
+	}
+	if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
+		return invalid
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return invalid
+	}
+	return nil
 }
 
-func readLimitedZipEntry(member *zip.File, limit int64) ([]byte, error) {
+func openLimitedZipEntry(member *zip.File, limit int64) (io.ReadCloser, error) {
 	if member == nil {
 		return nil, errors.New("required ZIP entry is missing")
 	}
 	if member.UncompressedSize64 > uint64(limit) {
 		return nil, transferTextLimit(member.Name, limit)
 	}
-	input, err := member.Open()
+	return member.Open()
+}
+
+func readLimitedZipEntry(member *zip.File, limit int64) ([]byte, error) {
+	input, err := openLimitedZipEntry(member, limit)
 	if err != nil {
 		return nil, err
 	}

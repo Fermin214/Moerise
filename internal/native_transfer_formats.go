@@ -5,12 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
 	"strings"
 
 	"golang.org/x/net/html"
+)
+
+const (
+	maxMemosNoteMetadata = 1 << 20
+	maxMemosNoteItems    = 2000
+	maxFlomoHTMLTokens   = 200_000
+	maxFlomoHTMLToken    = 1 << 20
 )
 
 type memosZipManifest struct {
@@ -60,13 +68,30 @@ func (p *importPackage) eachMemosNote(ctx context.Context, consume func(string, 
 		if !strings.HasPrefix(member, "memos/") || !strings.HasSuffix(member, ".json") {
 			continue
 		}
-		raw, err := readZipEntry(p.entries[member])
+		raw, err := readLimitedZipEntry(p.entries[member], maxMemosNoteMetadata)
 		if err != nil {
 			return err
 		}
 		var record memosZipNote
-		if err := json.Unmarshal(raw, &record); err != nil {
+		envelope := struct {
+			*memosZipNote
+			Attachments json.RawMessage `json:"attachments"`
+			Relations   json.RawMessage `json:"relations"`
+		}{memosZipNote: &record}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
 			return err
+		}
+		for _, field := range []struct {
+			name   string
+			raw    json.RawMessage
+			target any
+		}{
+			{"attachments", envelope.Attachments, &record.Attachments},
+			{"relations", envelope.Relations, &record.Relations},
+		} {
+			if err := decodeMemosNoteItems(field.raw, field.target); err != nil {
+				return fmt.Errorf("%s: %s: %w", member, field.name, err)
+			}
 		}
 		name := "memos/" + record.UID
 		if !memoPattern.MatchString(name) || seen[name] || !strings.HasPrefix(record.ContentPath, "memos/") {
@@ -121,6 +146,64 @@ func (p *importPackage) eachMemosNote(ctx context.Context, consume func(string, 
 	return nil
 }
 
+func decodeMemosNoteItems(raw json.RawMessage, target any) error {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
+		return errors.New("expected a JSON array")
+	}
+	var item json.RawMessage
+	for count := 0; decoder.More(); count++ {
+		if count >= maxMemosNoteItems {
+			return errors.New("Memos note metadata contains more than 2000 items")
+		}
+		if err := decoder.Decode(&item); err != nil {
+			return err
+		}
+	}
+	return json.Unmarshal(raw, target)
+}
+
+func checkFlomoHTML(ctx context.Context, content []byte) error {
+	tooMany := errors.New("flomo HTML exceeds the 200000-token or attribute limit")
+	if bytes.Count(content, []byte("<")) > maxFlomoHTMLTokens {
+		return tooMany
+	}
+	tokenizer := html.NewTokenizer(bytes.NewReader(content))
+	tokenizer.SetMaxBuf(maxFlomoHTMLToken + 1)
+	attributes := 0
+	for count := 0; ; count++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			switch err := tokenizer.Err(); {
+			case errors.Is(err, io.EOF):
+				return nil
+			case errors.Is(err, html.ErrBufferExceeded):
+				return errors.New("flomo HTML contains a token larger than 1 MiB")
+			default:
+				return err
+			}
+		case html.StartTagToken, html.SelfClosingTagToken:
+			_, more := tokenizer.TagName()
+			for more {
+				_, _, more = tokenizer.TagAttr()
+				attributes++
+				if attributes > maxFlomoHTMLTokens {
+					return tooMany
+				}
+			}
+		}
+		if count >= maxFlomoHTMLTokens {
+			return tooMany
+		}
+	}
+}
+
 func (p *importPackage) eachFlomoNote(ctx context.Context, consume func(string, importNote) error) error {
 	documents := []string{}
 	for _, member := range p.paths {
@@ -146,6 +229,9 @@ func (p *importPackage) eachFlomoNote(ctx context.Context, consume func(string, 
 			content, err = readLimitedZipEntry(p.entries[member], maxTransferHTML)
 		}
 		if err != nil {
+			return err
+		}
+		if err := checkFlomoHTML(ctx, content); err != nil {
 			return err
 		}
 		root, err := html.Parse(bytes.NewReader(content))

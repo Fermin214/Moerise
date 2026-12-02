@@ -550,6 +550,10 @@ func Rollback(settings Settings, backup, safety string, options ...RestoreOption
 	if err := recoverPendingRestore(settings); err != nil {
 		return result, err
 	}
+	settings, err = loadStateSettings(settings)
+	if err != nil {
+		return result, err
+	}
 	snapshot, err := resolveRollbackBackup(settings, backup)
 	if err != nil {
 		return result, err

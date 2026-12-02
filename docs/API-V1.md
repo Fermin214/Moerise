@@ -39,7 +39,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/sync/notes` | 按固定同步游标与日志序增量同步本地笔记变更与删除墓碑（支持 `full` / `delta` / `reset` 模式）。 |
 | `POST` | `/api/app/v1/setup` | 同源认领，提交 `username`、`password` 和 `setup_token`。认领后返回 404。 |
 | `POST` | `/api/app/v1/account/password` | 提交 `current_password` 和 `new_password`，成功后会话失效。 |
-| `GET` | `/api/app/v1/export` | 流式下载 Markdown 和附件 ZIP。 |
+| `GET` | `/api/app/v1/export` | 校验归档后下载 Markdown 和附件 ZIP。 |
 | `POST` | `/api/app/v1/import/preview` | 请求体为 ZIP 或 flomo HTML。使用 `format=auto` 探测 ZIP，或显式指定 `moerise-zip`、`memos-zip`、`flomo`、`markdown-zip`。返回 `preview_id`、条数、提示和冲突。 |
 | `POST` | `/api/app/v1/import/commit` | 用 `preview_id` 确认导入。可传 `keep_both=true` 将同源不同内容保存为新笔记。 |
 | `POST` | `/api/app/v1/import/cancel` | 用 `preview_id` 取消，清除暂存文件。 |
@@ -53,7 +53,9 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/calendar` | 获取指定月份每天的笔记数量分布。 |
 | `GET`, `HEAD` | `/api/app/v1/notes/{memo_id}/attachments/{attachment_id}/content` | 受保护的媒体附件内容流，支持分段 Range 请求。 |
 
-导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是相对路径。ZIP 最多包含 20,000 个条目，中央目录上限为 16 MiB，单条目最多 64 MiB，默认总上限 512 MiB。`manifest.json` 上限为 8 MiB，单份 flomo HTML 上限为 32 MiB（含裸 HTML），单篇 Markdown 正文上限为 4 MiB。超限预览返回 `422 IMPORT_INVALID`。导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
+导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是相对路径。ZIP 最多包含 20,000 个条目，中央目录上限为 16 MiB，单条目最多 64 MiB，默认总上限 512 MiB。`manifest.json` 和 Moerise 的 `metadata/notes.json` 各限 8 MiB。Memos 单篇 JSON 元数据限 1 MiB，附件和关系各限 2,000 条。flomo 的 ZIP 内或裸 HTML 单份限 32 MiB，HTML token 和属性各限 200,000，单个 token 限 1 MiB。单篇 Markdown 文件（含 Frontmatter）上限为 4 MiB。超限预览返回 `422 IMPORT_INVALID`。
+
+导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。若 Markdown、笔记元数据、条目数或中央目录超限，导出返回 `422 EXPORT_LIMIT_EXCEEDED`，指出超限的数据。完整迁移请使用[备份与恢复](OPERATIONS.md#四备份恢复和索引重建)。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
 
 ### 3. 检索、漫步与折枝
 
