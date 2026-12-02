@@ -249,6 +249,13 @@ class AndroidUiRegressionTest {
             }
         }
         val field = compose.onNodeWithTag("bough_canvas").assertIsDisplayed()
+        fun changeView(change: () -> Unit) {
+            compose.runOnUiThread {
+                change()
+                Snapshot.sendApplyNotifications()
+            }
+            compose.waitForIdle()
+        }
         fun publish(count: Int) {
             waitForMainCondition("raster $count is queued") { pending.isNotEmpty() }
             while (true) (pending.poll() ?: break).run()
@@ -264,14 +271,14 @@ class AndroidUiRegressionTest {
         try {
             publish(1)
             compose.onNodeWithTag("map_point_${previous.name}").assertIsDisplayed()
-            compose.runOnIdle { year.value = next.year }
+            changeView { year.value = next.year }
             assertBlank(next.name)
             publish(2)
             compose.onNodeWithTag("map_point_${next.name}").assertIsDisplayed()
-            compose.runOnIdle { year.value = null }
+            changeView { year.value = null }
             publish(3)
             compose.onNodeWithTag("map_point_${next.name}").assertDoesNotExist()
-            compose.runOnIdle { zoom.value = 1.7 }
+            changeView { zoom.value = 1.7 }
             assertBlank(next.name)
             publish(4)
             field.performTouchInput { click(center) }
