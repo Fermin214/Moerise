@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -192,7 +193,7 @@ func TestBoughSnapshotTracksDayAndVectorRevision(t *testing.T) {
 func TestBoughVectorsUseOnlyCurrentNormalNotes(t *testing.T) {
 	store, index, _, _ := indexFixture(t)
 	finishIndex(t, index)
-	load := func() map[string]bool {
+	load := func() map[string][]float32 {
 		t.Helper()
 		tx, err := store.indexReader().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 		if err != nil {
@@ -207,21 +208,41 @@ func TestBoughVectorsUseOnlyCurrentNormalNotes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		vectors := make(map[string]bool, len(documents))
+		vectors := make(map[string][]float32, len(documents))
 		for _, note := range documents {
-			vectors[note.name] = len(note.vector) > 0
+			vectors[note.name] = note.vector
 		}
 		return vectors
 	}
 	before := load()
-	if !before["memos/a"] || !before["memos/b"] {
+	if len(before["memos/a"]) == 0 || len(before["memos/b"]) == 0 {
 		t.Fatalf("missing current vectors: %v", before)
+	}
+	dimensions := store.Settings.Embedding.Dimensions
+	extra := make([]float32, dimensions)
+	extra[1] = 2
+	encoded, err := encodeVector(extra, dimensions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.index.Exec(`INSERT INTO vector_chunks
+		(generation_id,name,ordinal,byte_start,byte_end,line_start,line_end,content_hash,content,vector)
+		SELECT generation_id,name,ordinal+1,byte_start,byte_end,line_start,line_end,content_hash,content,vector
+		FROM vector_chunks WHERE name = 'memos/b' AND ordinal = 0
+		UNION ALL
+		SELECT generation_id,name,ordinal+2,byte_start,byte_end,line_start,line_end,'other-content','other content',?
+		FROM vector_chunks WHERE name = 'memos/b' AND ordinal = 0`, encoded); err != nil {
+		t.Fatal(err)
+	}
+	merged := load()["memos/b"]
+	if len(merged) != dimensions || math.Abs(float64(merged[0])-math.Sqrt(.5)) > 1e-6 || merged[0] != merged[1] {
+		t.Fatalf("duplicate chunk changed the normalized mean: %v", merged)
 	}
 	if _, err := store.index.Exec(`UPDATE vector_notes SET source_hash = 'stale' WHERE name = 'memos/a'`); err != nil {
 		t.Fatal(err)
 	}
 	after := load()
-	if stale, present := after["memos/a"]; !present || stale || !after["memos/b"] {
+	if stale, present := after["memos/a"]; !present || len(stale) != 0 || !slices.Equal(after["memos/b"], merged) {
 		t.Fatalf("stale vector entered the snapshot or removed its note: %v", after)
 	}
 	if _, archived := after["memos/e"]; archived {

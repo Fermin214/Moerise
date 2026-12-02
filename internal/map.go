@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/segmentio/encoding/json"
 )
 
 const mapRequestTimeout = 55 * time.Second

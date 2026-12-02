@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -214,6 +215,32 @@ type boughEcho struct {
 	distant  bool
 }
 
+type boughPair struct {
+	from, to   int
+	similarity float32
+}
+
+func boughSimilarities(notes []boughDocument, pairs []boughPair) {
+	workers := max(1, min(4, processCPUs(), len(pairs)/4096))
+	score := func(batch []boughPair) {
+		for index := range batch {
+			pair := &batch[index]
+			pair.similarity = boughDot(notes[pair.from].vector, notes[pair.to].vector)
+		}
+	}
+	if workers == 1 {
+		score(pairs)
+		return
+	}
+	var group sync.WaitGroup
+	for worker := 1; worker < workers; worker++ {
+		batch := pairs[len(pairs)*worker/workers : len(pairs)*(worker+1)/workers]
+		group.Go(func() { score(batch) })
+	}
+	score(pairs[:len(pairs)/workers])
+	group.Wait()
+}
+
 func boughEchoes(notes []boughDocument, groups []boughGroup) ([]int, []MapLink) {
 	motifs := make([]int, len(notes))
 	links := []MapLink{}
@@ -302,8 +329,9 @@ func boughEchoes(notes []boughDocument, groups []boughGroup) ([]int, []MapLink) 
 			bucket(words[word])
 		}
 	}
+	const dotBudget = 40000
+	var pairs []boughPair
 	echoes := make([]boughEcho, 0, len(notes))
-	dotBudget := 40000
 	for index := range notes {
 		note, entry := &notes[index], &candidates[index]
 		for rank, candidate := range entry.items[:entry.count] {
@@ -312,29 +340,38 @@ func boughEchoes(notes []boughDocument, groups []boughGroup) ([]int, []MapLink) 
 				continue
 			}
 			other := &notes[candidate]
-			days := max(timestamps[index]-timestamps[candidate], timestamps[candidate]-timestamps[index]) / 86400
-			weight := 0.0
 			if len(note.vector) > 0 && len(note.vector) == len(other.vector) {
-				if dotBudget != 0 {
-					dotBudget--
-					cosine := boughDot(note.vector, other.vector)
-					if cosine >= .72 {
-						weight = min(1, float64(cosine))
-						if days >= 30 {
-							motifs[index]++
-							motifs[candidate]++
-						}
+				if len(pairs) < dotBudget {
+					if pairs == nil {
+						pairs = make([]boughPair, 0, min(dotBudget, len(notes)*16))
 					}
+					pairs = append(pairs, boughPair{from: index, to: candidate})
 				}
-			} else if rank < entry.explicit || slices.Contains(reverse.items[:reverse.explicit], index) {
+				continue
+			}
+			weight := 0.0
+			if rank < entry.explicit || slices.Contains(reverse.items[:reverse.explicit], index) {
 				weight = .85
 			} else if similarity := boughJaccard(keywords[index], keywords[candidate]); similarity >= .28 {
 				weight = .60 + .30*(similarity-.28)/.72
 			}
 			if weight > 0 {
+				days := max(timestamps[index]-timestamps[candidate], timestamps[candidate]-timestamps[index]) / 86400
 				echoes = append(echoes, boughEcho{min(index, candidate), max(index, candidate), weight, days >= 90})
 			}
 		}
+	}
+	boughSimilarities(notes, pairs)
+	for _, pair := range pairs {
+		if !(pair.similarity >= .72) {
+			continue
+		}
+		days := max(timestamps[pair.from]-timestamps[pair.to], timestamps[pair.to]-timestamps[pair.from]) / 86400
+		if days >= 30 {
+			motifs[pair.from]++
+			motifs[pair.to]++
+		}
+		echoes = append(echoes, boughEcho{min(pair.from, pair.to), max(pair.from, pair.to), min(1, float64(pair.similarity)), days >= 90})
 	}
 	slices.SortFunc(echoes, func(first, second boughEcho) int {
 		if first.distant != second.distant {

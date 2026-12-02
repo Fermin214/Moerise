@@ -4,11 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
-	json "encoding/json/v2"
 	"math"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/segmentio/encoding/json"
 )
 
 func readBoughRevision(ctx context.Context, tx *sql.Tx, key *boughCacheKey, embedding EmbeddingConfig) error {
@@ -117,13 +118,20 @@ func readBoughVectors(ctx context.Context, tx *sql.Tx, key boughCacheKey, docume
 	rows, err := tx.QueryContext(ctx, `SELECT c.name, c.content_hash, c.vector FROM vector_chunks c
 		JOIN vector_notes n USING (generation_id, name)
 		JOIN memos m ON m.instance_id = ? AND m.user_name = ? AND m.name = n.name AND m.source_hash = n.source_hash
-		WHERE c.generation_id = ? AND (c.vector IS NULL) = 0 AND m.state = 'NORMAL'`, key.instance, key.user, key.generation)
+		WHERE c.generation_id = ? AND (c.vector IS NULL) = 0 AND m.state = 'NORMAL'
+		ORDER BY c.name, c.ordinal`, key.instance, key.user, key.generation)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	seen := make(map[[2]string]bool, len(documents))
-	multiple := make(map[*boughDocument]bool)
+	seen := make(map[string]bool)
+	var current *boughDocument
+	multiple := false
+	finish := func() {
+		if multiple && !normalizeBoughVector(current.vector) {
+			current.vector = nil
+		}
+	}
 	scratch := make([]float32, dimensions)
 	var slab []float32
 	for rows.Next() {
@@ -136,11 +144,15 @@ func readBoughVectors(ctx context.Context, tx *sql.Tx, key boughCacheKey, docume
 		if note == nil || len(raw) != dimensions*4 {
 			continue
 		}
-		chunk := [2]string{name, content}
-		if seen[chunk] {
+		if current != note {
+			finish()
+			current, multiple = note, false
+			clear(seen)
+		}
+		if seen[content] {
 			continue
 		}
-		seen[chunk] = true
+		seen[content] = true
 		if note.vector == nil {
 			if len(slab) < dimensions {
 				slab = make([]float32, 128*dimensions)
@@ -152,27 +164,25 @@ func readBoughVectors(ctx context.Context, tx *sql.Tx, key boughCacheKey, docume
 			continue
 		}
 		if decodeBoughVector(scratch, raw) {
-			multiple[note] = true
+			multiple = true
 			vector := note.vector[:dimensions]
 			for index, value := range scratch {
 				vector[index] += value
 			}
 		}
 	}
-	for note := range multiple {
-		if !normalizeBoughVector(note.vector) {
-			note.vector = nil
-		}
-	}
+	finish()
 	return rows.Err()
 }
 
 func decodeBoughVector(vector []float32, raw []byte) bool {
 	var norm float64
-	for index := range vector {
-		value := math.Float32frombits(binary.LittleEndian.Uint32(raw[index*4:]))
+	for index := 0; len(raw) >= 4; index++ {
+		value := math.Float32frombits(binary.LittleEndian.Uint32(raw))
+		raw = raw[4:]
 		vector[index] = value
-		norm += float64(value) * float64(value)
+		component := float64(value)
+		norm += component * component
 	}
 	if norm == 0 || math.IsNaN(norm) || math.IsInf(norm, 0) {
 		return false

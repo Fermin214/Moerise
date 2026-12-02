@@ -401,9 +401,10 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
 
   function apply(next) {
     const previousFrame = data?.layout_frame;
+    const sameFrame = previousFrame === next.layout_frame;
     data = next;
     overview = fit();
-    if (!view || previousFrame !== next.layout_frame) {
+    if (!view || !sameFrame) {
       const saved = initialView?.frame === next.layout_frame ? initialView : null;
       view = saved && [saved.x, saved.y, saved.scale].every(Number.isFinite) && saved.scale > 0 ?
         { x: saved.x, y: saved.y, scale: saved.scale, squeeze: overview.squeeze } : overview;
@@ -413,7 +414,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     }
     if (!next.years.includes(focusYear)) focusYear = 'all';
     if (!next.labels.some(label => label.id === activeGroup)) activeGroup = '';
-    const echo = framedEcho;
+    const echo = sameFrame ? framedEcho : undefined;
     finishMotion();
     points.clear();
     for (const point of next.points) points.set(point.name, point);

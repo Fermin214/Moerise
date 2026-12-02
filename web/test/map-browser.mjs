@@ -179,6 +179,22 @@ test('refresh replaces an open card’s tags, echo list and jump coordinates', a
   assert.ok(spot.x + 12 < card.x && spot.x - 12 > canvas.x, JSON.stringify({ spot, card, canvas }));
 });
 
+test('rebuilding after an echo jump fits the new frame and keeps the reader open', async t => {
+  const { page } = await fixture(t);
+  await ready(page);
+  const overview = await page.evaluate(() => history.state.mapView);
+  await field(page).focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await reader(page).getByRole('button', { name: '跨年回响的正文' }).click();
+  await page.waitForFunction(() => history.state.mapView.selected === 'memos/n1' && document.querySelector('#map-field').dataset.lod === '2');
+  await page.getByRole('button', { name: '刷新折枝' }).press('Enter');
+  await page.waitForFunction(() => history.state.mapView.frame === 'c'.repeat(64) && document.querySelector('#map-field').dataset.lod === '0');
+  assert.equal(await reader(page).isVisible(), true);
+  assert.deepEqual(await page.evaluate(() => history.state.mapView),
+    { ...overview, frame: 'c'.repeat(64), selected: 'memos/n1' });
+});
+
 test('zooming out over a focused bud returns focus to the canvas for keyboard navigation', async t => {
   const { page } = await fixture(t);
   await ready(page);
