@@ -2321,7 +2321,8 @@ test('attachment quota rejection keeps the edit and attachments available for co
   const editor = page.getByRole('dialog', { name: '编辑笔记' });
   const text = editor.getByRole('textbox');
   const content = '附件配额不足时保留的正文';
-  await text.fill(content);
+  await replaceEditorText(text, content);
+  assert.equal(await editorValue(text), content);
   await editor.locator('input[type="file"]').setInputFiles({
     name: 'quota.txt', mimeType: 'text/plain', buffer: Buffer.from('quota'),
   });
@@ -2343,6 +2344,7 @@ test('attachment quota rejection keeps the edit and attachments available for co
   await remove.click();
   await save.click();
   await editor.waitFor({ state: 'detached' });
+  assert.equal(rejected[0].postDataJSON().content, content);
   assert.equal(rejected[0].postDataJSON().attachments[0].filename, 'quota.txt');
   const patch = state.requests.findLast(item => item.path === '/notes/n00' && item.method === 'PATCH');
   assert.notEqual(patch.headers['idempotency-key'], rejected[0].headers()['idempotency-key']);

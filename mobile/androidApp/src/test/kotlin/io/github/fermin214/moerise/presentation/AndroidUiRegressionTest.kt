@@ -962,8 +962,11 @@ class AndroidUiRegressionTest {
             waitForMainCondition("the account is connected") { session.state.value.connected && session.state.value.captureAccount == account }
             compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
             fun move(label: String, sibling: Note, release: CountDownLatch) {
-                val card = compose.onNodeWithTag("note_card_${original.name}").assertIsDisplayed()
-                val peek = compose.onNodeWithTag("note_card_${sibling.name}").assertIsDisplayed()
+                val card = compose.onNodeWithTag("note_card_${original.name}")
+                val peek = compose.onNodeWithTag("note_card_${sibling.name}")
+                compose.waitUntil(conditionDescription = "$label shows both cards", timeoutMillis = 10_000) {
+                    card.isDisplayed() && peek.isDisplayed()
+                }
                 val before = peek.getUnclippedBoundsInRoot()
                 val ink = compose.onNodeWithText(original.content).fetchSemanticsNode().boundsInWindow
                 val samples = mutableListOf<Pair<Int, Int>>()
