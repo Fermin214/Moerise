@@ -59,10 +59,12 @@ class SessionController(
     val theme = mutableTheme.asStateFlow()
     private val languageLock = Mutex()
     private val invalidationLock = Mutex()
+    private val connectionLock = Mutex()
     private val invalidationCleanups = mutableMapOf<String, Deferred<Result<Unit>>>()
     private var languageRevision = 0L
     @Volatile private var generation = 0L
     private var settingsRevision = 0L
+    private var connectionRevision = 0L
     private var operation: Job? = null
     private var startupFrameRequired = false
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
@@ -178,7 +180,6 @@ class SessionController(
 
     private suspend fun restore(waitForFrame: Boolean = false) {
         val stamp = ++generation
-        val timeStamp = settingsRevision
         val previousCore = core
         core = null
         try {
@@ -197,8 +198,7 @@ class SessionController(
             }
             if (profile == null) return
             if (stamp != generation) return
-            val active = core ?: client(profile.origin, stamp).also { it.bindAccount(profile.accountKey); core = it }
-            refreshConnection(active, profile, stamp, timeStamp)
+            checkConnection()
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
             onConnectionFailure(error)
@@ -298,17 +298,18 @@ class SessionController(
         }
     }
 
-    suspend fun checkConnection(): Boolean {
-        if (state.value.busy || state.value.needsLogin || startupFrameRequired) return false
+    suspend fun checkConnection(): Boolean = connectionLock.withLock {
+        if (state.value.busy || state.value.needsLogin || startupFrameRequired) return@withLock false
         val stamp = generation
         val timeStamp = settingsRevision
-        val profile = state.value.profile ?: return false
+        val connectionStamp = connectionRevision
+        val profile = state.value.profile ?: return@withLock false
         val active = core ?: client(profile.origin, stamp).also {
             it.bindAccount(profile.accountKey)
             core = it
         }
-        return try {
-            refreshConnection(active, profile, stamp, timeStamp)
+        try {
+            refreshConnection(active, profile, stamp, timeStamp, connectionStamp)
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
             onConnectionFailure(error)
@@ -322,7 +323,8 @@ class SessionController(
         }
     }
 
-    private suspend fun refreshConnection(active: CoreClient, profile: ConnectionProfile, stamp: Long, timeStamp: Long): Boolean {
+    private suspend fun refreshConnection(active: CoreClient, profile: ConnectionProfile, stamp: Long, timeStamp: Long,
+        connectionStamp: Long): Boolean {
         val sessionGeneration = active.sessionGeneration
         val identity = withTimeout(CORE_REQUEST_TIMEOUT_MILLIS) { active.session() }
         if (stamp != generation || !active.isSessionCurrent(sessionGeneration)) return false
@@ -334,7 +336,8 @@ class SessionController(
                 stargazingEnabled = state.value.profile?.stargazingEnabled ?: selected.stargazingEnabled)
         }
         return invalidationLock.withLock {
-            if (stamp != generation || !active.isSessionCurrent(sessionGeneration) || state.value.needsLogin)
+            if (stamp != generation || connectionStamp != connectionRevision ||
+                !active.isSessionCurrent(sessionGeneration) || state.value.needsLogin)
                 return@withLock false
             mutableState.update { it.copy(profile = if (timeStamp == settingsRevision) refreshed
                 else refreshed.copy(timezone = it.profile?.timezone ?: refreshed.timezone,
@@ -364,7 +367,9 @@ class SessionController(
     }
 
     fun connectionFailed(account: String) {
-        if (account == state.value.profile?.accountKey) mutableState.update { it.copy(connected = false) }
+        if (account != state.value.profile?.accountKey) return
+        ++connectionRevision
+        mutableState.update { it.copy(connected = false) }
     }
 
     suspend fun stopForRemoval() {

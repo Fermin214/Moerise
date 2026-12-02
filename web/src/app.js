@@ -218,6 +218,7 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   $('search-mode').value = 'keyword';
   viewports.clear();
   discovery?.clear();
+  discovery = null;
   mapView = mapSnapshot = null;
   clearTimeout(serviceDayTimer);
   month = serviceDay = ''; identity = null; routeReturnKey = null;
@@ -383,8 +384,16 @@ async function enter(value, restored = false) {
   composerEditor.setValue(draft.content);
   updateComposer(); renderCreateFailures(); sendCreates();
   connectPrivacy(identity, sessionRequest, restored && location.pathname === '/' ? performance.now() : null, readCapabilities);
+  const generation = epoch;
   const opened = showRoute();
-  syncReplica();
+  const initialSync = syncReplica();
+  opened.then(async () => {
+    const module = await import('./discovery.js');
+    if (!identity || generation !== epoch) return;
+    getDiscovery(module).preheat({
+      review: location.pathname !== '/review', walk: location.pathname !== '/walk',
+    }, initialSync);
+  }).catch(() => {});
   await opened;
   if (identity) for (const editor of editors.values()) editor.show();
 }
@@ -875,7 +884,8 @@ function startEdit(note) {
     refresh.disabled = busy;
     save.disabled = busy || reading || (!model.locked && !model.content.trim() && !model.attachments.length && !(note.attachments || []).some(item => !removed.has(item.name)));
     form.setAttribute('aria-busy', String(busy || reading));
-    updateSaveCaption(save, model.locked ? l("重试原提交") : comparisonHash ? l("合并并保存") : l("保存"));
+    updateSaveCaption(save, model.locked && failures.has(note.name) ? l("重试原提交") :
+      comparisonHash ? l("合并并保存") : l("保存"));
     leaveGuard.update();
     selectedFiles(added, model, () => model.locked || reading, changed);
     retained.replaceChildren();
@@ -985,6 +995,16 @@ async function routeModule(load, generation, sequence) {
     return null;
   }
 }
+function getDiscovery(module) {
+  return discovery ||= module.createDiscovery({ request, sessionRequest, getIdentity: () => identity,
+    localToday, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated,
+    async syncNotes(needsSync) {
+      const current = store;
+      if (backgroundSync && !await backgroundSync) return false;
+      return current === store && (!needsSync() || syncReplica());
+    },
+    discoveryCard, startFromNote, expire });
+}
 async function showRoute({ focus = false } = {}) {
   if (!identity) return;
   shell.closeNavigation();
@@ -1039,15 +1059,7 @@ async function showRoute({ focus = false } = {}) {
     window.scrollTo(0, 0);
     const module = await routeModule(() => import('./discovery.js'), generation, sequence);
     if (!module) return;
-    discovery ||= module.createDiscovery({ request, sessionRequest, getIdentity: () => identity,
-      localToday, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated,
-      async syncNotes(needsSync) {
-        const current = store;
-        if (backgroundSync && !await backgroundSync) return false;
-        return current === store && (!needsSync() || syncReplica());
-      },
-      discoveryCard, startFromNote, expire });
-    discoveryPage = discovery.createPage(location.pathname === '/review' ? 'review' : 'walk', {
+    discoveryPage = getDiscovery(module).createPage(location.pathname === '/review' ? 'review' : 'walk', {
       key: router.key, seedName: new URLSearchParams(location.search).get('name'),
     });
     await discoveryPage.mount($('workspace'));
@@ -1111,7 +1123,7 @@ async function showRoute({ focus = false } = {}) {
         updateStargazing(data.settings.stargazing.enabled);
         if (body?.secrets.embedding_api_key || JSON.stringify(before.embedding) !== JSON.stringify(data.settings.embedding) ||
             JSON.stringify(previous.secrets.embedding_api_key) !== JSON.stringify(data.secrets.embedding_api_key)) {
-          discovery?.invalidate({ settings: true });
+          discovery?.settingsChanged();
         }
         if (before.timezone !== data.settings.timezone) {
           refreshServiceDay(true);

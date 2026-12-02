@@ -36,6 +36,8 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
       '/api/app/v1/session': { user: { name: 'users/owner', display_name: 'Owner' }, csrf_token: 'csrf', timezone: 'UTC' },
       '/api/app/v1/capabilities': { version: '0.5.0', telemetry: { schema: 1, allowed: false } },
       '/api/app/v1/sync/notes': url.pathname.endsWith('/sync/notes') ? sync(url.searchParams, []) : null,
+      '/api/app/v1/models': { embedding: { enabled: false } },
+      '/api/app/v1/reviews/daily': { id: 'upgrade-review', date: '2026-10-30', timezone: 'UTC', items: [] },
       '/api/app/v1/map': { status: 'disabled', algorithm: 'umap-balanced-v1', projection_revision: 0,
         layout_version: '', layout_frame: '', vector_generation: '', points: [] },
     }[url.pathname];

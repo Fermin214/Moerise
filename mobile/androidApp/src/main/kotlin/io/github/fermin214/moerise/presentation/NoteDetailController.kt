@@ -10,12 +10,13 @@ import kotlinx.coroutines.flow.*
 data class NoteDetailState(
     val name: String? = null, val note: Note? = null, val loading: Boolean = false,
     val busy: Boolean = false, val error: String? = null, val deleteUnknown: Boolean = false, val pendingAction: Boolean = false,
-    val cached: Boolean = false, val snapshotAt: Long = 0,
+    val cached: Boolean = false, val snapshotAt: Long = 0, val deleting: Boolean = false,
 )
 
 class NoteDetailController(
     private val repository: suspend () -> NoteRepository, private val account: () -> String?,
     private val core: () -> CoreClient?, private val scope: CoroutineScope,
+    private val awaitDeletionProjection: suspend (String, String) -> Unit = { _, _ -> },
     private val onChanged: (String, Note?, Note?) -> Unit = { _, _, _ -> },
 ) {
     private val mutable = MutableStateFlow(NoteDetailState())
@@ -98,21 +99,22 @@ class NoteDetailController(
         if (state.value.busy || state.value.deleteUnknown || pending != null) return
         val key = account() ?: return
         val stamp = generation
-        mutable.update { it.copy(busy = true, error = null) }
+        mutable.update { it.copy(busy = true, deleting = true, error = null) }
         operation = scope.launch {
             var write: PendingWriteEntity? = null
             try {
-                write = repository().prepareDeletion(key, note)
+                val repo = repository()
+                write = repo.prepareDeletion(key, note)
                 if (stamp != generation) throw CancellationException("Page changed")
                 pending = write
-                if (stamp == generation) mutable.update { it.copy(pendingAction = true) }
-                repository().status(write, "sending")
+                mutable.update { it.copy(pendingAction = true) }
+                repo.status(write, "sending")
                 active.api(HttpMethod.Delete, write.path, write.body)
-                val repo = repository()
                 val previous = repo.localNote(key, note.name) ?: note
                 repo.finishAction(write, null, note.name)
                 if (key == account()) {
                     onChanged(note.name, previous, null)
+                    awaitDeletionProjection(key, note.name)
                 }
                 if (stamp == generation) {
                     pending = null
@@ -127,7 +129,7 @@ class NoteDetailController(
                 if (stamp == generation) {
                     val code = errorCode(error)
                     if (conflict) pending = null
-                    mutable.update { it.copy(busy = false, deleteUnknown = write != null && !conflict,
+                    mutable.update { it.copy(busy = false, deleting = false, deleteUnknown = write != null && !conflict,
                         pendingAction = write != null && !conflict, error = code) }
                 }
             }

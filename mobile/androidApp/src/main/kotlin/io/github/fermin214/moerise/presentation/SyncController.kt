@@ -166,11 +166,12 @@ class SyncController internal constructor(
             try {
                 val repo = repository()
                 suspend fun pendingWrites() = repo.automaticWritesPending(key) || repo.hasUnsettledActions(key)
+                val connected = session.state.value.connected
                 when (trigger) {
                     SyncTrigger.BACKGROUND_JOB -> if (!pendingWrites()) return@cycle true
-                    SyncTrigger.ENQUEUED -> if (!pendingWrites() &&
+                    SyncTrigger.ENQUEUED -> if (connected && !pendingWrites() &&
                         (!foregroundResume || !resumeDue())) return@cycle true
-                    SyncTrigger.FOREGROUND_RESUME -> if (!resumeDue() && !pendingWrites()) return@cycle true
+                    SyncTrigger.FOREGROUND_RESUME -> if (connected && !resumeDue() && !pendingWrites()) return@cycle true
                     else -> Unit
                 }
                 if (!shouldRun() || !currentAccount(key)) return@cycle true

@@ -126,11 +126,12 @@ class MobileController(
         scope.launch { if (settingsLists()?.let { it === lists } == true) lists.refreshNotes() }
     }
     val homeNote = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope)
-    val noteActions = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope)
+    val noteActions = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
+        awaitDeletionProjection = ::awaitStateActionProjection)
     internal val stateActions = NoteStateActions(repository,
         { session.state.value.profile?.accountKey?.takeIf(::accountVisible) },
         { session.core?.takeIf { session.state.value.connected } }, scope, onNotice = ::notice,
-        onRefresh = { sync.request(SyncTrigger.ENQUEUED) }, awaitReplica = ::awaitStateActionProjection)
+        onRefresh = { sync.request(SyncTrigger.ENQUEUED) }, awaitReplica = { awaitStateActionProjection(it) })
     private fun settingsChanged(before: JsonObject, after: JsonObject, changedSecrets: Set<String>) {
         val key = session.state.value.profile?.accountKey ?: return
         val previous = before.getValue("settings").jsonObject
@@ -171,6 +172,13 @@ class MobileController(
         if (inForeground && !clearing.value && !state.needsLogin && state.connected) walk.prefetchInitial()
     }
 
+    fun recoverConnection() {
+        val connection = session.state.value
+        if (connection.captureAccount != null && !connection.connected && !clearing.value) {
+            sync.request(SyncTrigger.NETWORK_RECOVERED)
+        }
+    }
+
     private fun writeCommitted(key: String, remaining: DraftEntity?, write: PendingWriteEntity, remote: Note?) {
         if (!accountVisible(key)) return
         if (write.method == "POST" && remote != null && remaining?.conflictJson == null) {
@@ -196,9 +204,15 @@ class MobileController(
     private val filterSource = MutableStateFlow("NORMAL")
     private var refreshJob: Job? = null
 
-    private suspend fun awaitStateActionProjection(key: String) {
+    private suspend fun awaitStateActionProjection(key: String, deletedName: String? = null) {
         if (!accountVisible(key)) return
         try {
+            if (deletedName != null && homeNote.state.value.name == deletedName) {
+                val remains = repository().localNote(key, deletedName) != null
+                if (accountVisible(key) && homeNote.state.value.name == deletedName) {
+                    if (remains) homeNote.projectionChanged(key) else homeNote.clear()
+                }
+            }
             if (visiblePage == "archive") archive.refreshProjection() else timeline.refreshProjection()
             search.projectionChanged(key, refreshRanked = false, awaitLocal = true)
         } catch (error: Exception) {

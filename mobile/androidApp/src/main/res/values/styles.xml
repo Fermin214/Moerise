@@ -10,6 +10,7 @@
         <item name="android:colorAccent">#2F5D62</item>
     </style>
     <style name="Moerise.ComposerWindowAnimation" parent="android:style/Animation">
+        <item name="android:windowEnterAnimation">@null</item>
         <item name="android:windowExitAnimation">@anim/composer_exit</item>
     </style>
     <style name="Theme.Moerise.Splash" parent="Theme.SplashScreen">

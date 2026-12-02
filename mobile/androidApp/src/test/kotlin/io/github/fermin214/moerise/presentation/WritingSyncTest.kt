@@ -188,21 +188,21 @@ class WritingSyncTest {
     }
 
     @Test
-    fun validatedNetworkEdgesCoalesceAndLossNeverRequestsSync() {
-        val edges = mutableListOf<Pair<Boolean, Boolean>>()
-        val network = NetworkAvailability<String> { ready, recovered -> edges += ready to recovered }
+    fun availableAndValidatedNetworksWakeSyncWhileOnlyCurrentNetworkCanReportLoss() {
+        val edges = mutableListOf<Boolean>()
+        val network = NetworkAvailability<String> { edges += it }
         network.available("wifi")
-        network.validation("wifi", true)
+        network.validation("wifi", false)
         network.available("wifi")
         network.validation("wifi", true)
         network.available("mobile")
         network.lost("wifi")
         network.validation("mobile", true)
+        network.validation("mobile", false)
         network.lost("mobile")
         network.validation("mobile", true)
         network.available("wifi")
-        network.validation("wifi", true)
-        assertEquals(listOf(true to true, false to false, true to true), edges)
+        assertEquals(listOf(true, true, true, true, false, true), edges)
     }
 
     @Test
@@ -703,10 +703,20 @@ class WritingSyncTest {
         val scheduler = TestCoroutineScheduler()
         val dispatcher = StandardTestDispatcher(scheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
-        val session = SessionController(selectedSecrets(), true, scope)
+        val server = MockWebServer().apply {
+            this.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.requestUrl?.encodedPath == "/api/app/v1/session") MockResponse().setBody(identity)
+                    else MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        val serverOrigin = server.url("/").toString().removeSuffix("/")
+        val owner = "$serverOrigin\u0000instance\u0000users/owner"
+        val session = SessionController(selectedSecrets(serverOrigin), true, scope)
         val checks = AtomicInteger()
         val remoteWrites = AtomicInteger()
-        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+        val core = CoreClient(serverOrigin, SessionCookies(serverOrigin, MemorySecrets()), MockEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/session") -> respond(identity)
                 request.method == HttpMethod.Post -> {
@@ -717,7 +727,7 @@ class WritingSyncTest {
             }
         })
         val lock = Mutex()
-        val writes = NoteWriteQueue({ repo }, lock, { emptyList() }, { account })
+        val writes = NoteWriteQueue({ repo }, lock, { emptyList() }, { owner })
         val cycles = MutableStateFlow(0)
         var blockedCheck: CompletableDeferred<Unit>? = null
         suspend fun pumpUntil(ready: () -> Boolean) {
@@ -730,10 +740,10 @@ class WritingSyncTest {
         }
         val sync = SyncController(session, { repo }, writes, scope, { cycles.value++ },
             initialForeground = false, clockMillis = { scheduler.currentTime }, draftLock = lock,
-            checkConnection = { checks.incrementAndGet(); blockedCheck?.await(); true }, core = { core })
+            checkConnection = { checks.incrementAndGet(); blockedCheck?.await(); session.checkConnection() }, core = { core })
         try {
-            db.dao().putSyncState(SyncStateEntity(account, "initial", "generation", true, 9_000_000L))
-            pumpUntil { session.state.value.profile?.accountKey == account }
+            db.dao().putSyncState(SyncStateEntity(owner, "initial", "generation", true, 9_000_000L))
+            pumpUntil { session.state.value.connected }
             sync.foreground(true)
             pumpUntil { cycles.value == 1 }
             sync.foreground(false)
@@ -763,7 +773,7 @@ class WritingSyncTest {
             sync.foreground(false)
             scheduler.runCurrent()
             for (backgroundFirst in listOf(true, false)) {
-                val draft = repo.restore(account).draft.copy(content = "pending", revision = 1)
+                val draft = repo.restore(owner).draft.copy(content = "pending", revision = 1)
                 repo.persist(draft)
                 repo.submit(draft)
                 val before = checks.get()
@@ -799,12 +809,37 @@ class WritingSyncTest {
             scheduler.advanceTimeBy(1)
             pumpUntil { cycles.value == 6 }
             assertEquals(6, checks.get())
+
+            sync.foreground(false)
+            scheduler.runCurrent()
+            sync.networkUnavailable()
+            assertFalse(session.state.value.connected)
+            sync.foreground(true)
+            pumpUntil { cycles.value == 7 }
+            assertTrue(session.state.value.connected)
+            assertEquals(7, checks.get())
+
+            val network = NetworkAvailability<String> { available ->
+                if (available) sync.request(SyncTrigger.NETWORK_RECOVERED) else sync.networkUnavailable()
+            }
+            network.available("wifi")
+            pumpUntil { cycles.value == 8 }
+            network.lost("wifi")
+            val draft = repo.restore(owner).draft.copy(content = "queued offline", revision = 1)
+            repo.persist(draft)
+            repo.submit(draft)
+            network.available("lan")
+            pumpUntil { cycles.value == 9 }
+            assertTrue(session.state.value.connected)
+            assertEquals(9, checks.get())
+            assertEquals(3, remoteWrites.get())
         } finally {
             session.close()
             val job = scope.coroutineContext[Job]!!
             job.cancel()
             pumpUntil { job.isCompleted }
             core.close()
+            server.shutdown()
             db.close()
             folder.deleteRecursively()
         }

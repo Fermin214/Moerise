@@ -8,7 +8,9 @@ import io.github.fermin214.moerise.presentation.NoteDetailController
 import io.github.fermin214.moerise.presentation.NoteStateActions
 import io.github.fermin214.moerise.presentation.SearchHit
 import io.github.fermin214.moerise.presentation.SearchQuery
+import io.github.fermin214.moerise.presentation.TimelineEntry
 import io.github.fermin214.moerise.presentation.applyStateActions
+import io.github.fermin214.moerise.presentation.withoutDeleting
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.domain.SyncNotesResponse
 import io.ktor.client.engine.mock.*
@@ -69,8 +71,11 @@ class NoteActionRecoveryTest {
             repo.recordLocalNote(key, note)
             db.dao().putSyncState(SyncStateEntity(key, "before-delete", "generation", true, 1))
             val detail = NoteDetailController({ repo }, { key }, { core }, scope)
+            val entries = listOf(TimelineEntry.Remote(note))
             detail.delete(note)
+            assertTrue(entries.withoutDeleting(detail.state.value).isEmpty())
             withTimeout(10_000) { deleting.await() }
+            assertTrue(entries.withoutDeleting(detail.state.value).isEmpty())
             assertEquals(note.revision, repo.action(key, note.name)?.draftRevision)
             assertEquals(SyncNotesOutcome.UPDATED, withTimeout(10_000) { repo.syncNotes(key, core) })
             assertEquals("restored", db.dao().syncState(key)?.cursor)
@@ -145,6 +150,8 @@ class NoteActionRecoveryTest {
             withContext(dispatcher) { reopened.delete() }
             withTimeout(10_000) { reopened.state.first { !it.busy } }
             assertTrue(reopened.state.value.deleteUnknown)
+            val restoredCard = listOf(TimelineEntry.Remote(note))
+            assertEquals(restoredCard, restoredCard.withoutDeleting(reopened.state.value))
             db.close(); db = testDatabase(path); repo = NoteRepository(db)
             val afterDelete = controller()
             withContext(dispatcher) { afterDelete.open("memos/one") }

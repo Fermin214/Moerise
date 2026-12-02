@@ -53,6 +53,24 @@ async function fixture(t, options = {}) {
     if (!state.signedIn) return error('SESSION_UNAUTHORIZED', 401);
     if (path === '/session') return reply(identity);
     if (path === '/sync/notes') return reply(sync(url.searchParams, notes));
+    if (path === '/notes' && req.method === 'POST') {
+      const created = { ...notes[0], name: 'memos/created', content: body.content, source_hash: 'created',
+        create_time: '2026-10-29T18:00:00Z', revision: 1, attachments: [] };
+      notes.push(created);
+      return reply(created, 201);
+    }
+    const index = notes.findIndex(note => path === `/notes/${note.name.slice(6)}`);
+    if (index >= 0 && req.method === 'PATCH') {
+      const prior = notes[index];
+      const revision = (prior.revision || 0) + 1;
+      notes[index] = { ...prior, content: body.content ?? prior.content, state: body.state ?? prior.state,
+        source_hash: `${prior.source_hash}-${revision}`, revision };
+      return reply(notes[index]);
+    }
+    if (index >= 0 && req.method === 'DELETE') {
+      notes.splice(index, 1);
+      res.writeHead(204); res.end(); return;
+    }
     if (path === '/models') return state.modelError ? error(state.modelError) : reply({ embedding: { enabled: state.embedding } });
     if (path === '/reviews/daily') {
       return state.reviewError ? error(state.reviewError) : reply({ id: state.reviewId, date: state.reviewDate || '2026-10-30',
@@ -66,10 +84,12 @@ async function fixture(t, options = {}) {
       assert.equal(req.method, 'POST'); assert.equal(req.headers['x-csrf-token'], 'token'); assert.ok(req.headers.origin);
       const start = path.endsWith('/start'), visited = body.path || [];
       if (start && body.name && state.seedError) return error(state.seedError, state.seedError === 'WALK_ARCHIVED' ? 422 : 404);
+      if (start && state.walkStartError) return error(state.walkStartError);
       if (!start && state.walkError) return error(state.walkError);
       if (state.technical) return reply({ mode: 'continue', path: visited, exhausted: false, warnings: ['RESOURCE_LIMIT'] });
-      const note = start ? (body.name ? notes.find(item => item.name === body.name) : notes[state.random++]) :
-        !state.exhausted && notes.find(item => !visited.includes(item.name));
+      const normal = notes.filter(item => item.state === 'NORMAL');
+      const note = start ? (body.name ? normal.find(item => item.name === body.name) : normal[state.random++]) :
+        !state.exhausted && normal.find(item => !visited.includes(item.name));
       return reply({ mode: start ? 'random' : 'continue', path: note ? [...visited, note.name] : visited,
         item: note ? { note } : null, exhausted: !note, warnings: [] });
     }
@@ -148,7 +168,7 @@ test('review keeps complete localized dates, long content, position controls and
   await page.getByRole('button', { name: '第 6 / 6 条' }).click();
   await page.getByRole('button', { name: '从这条漫步' }).click();
   await note.filter({ hasText: '末尾文字 5' }).waitFor();
-  assert.deepEqual(requests('/walks/start').map(request => request.body), [{ name: 'memos/n5' }]);
+  assert.deepEqual(requests('/walks/start').filter(request => request.body.name).map(request => request.body), [{ name: 'memos/n5' }]);
   await note.getByRole('button', { name: '#原始标签' }).click();
   await page.waitForURL(value => value.pathname === '/' && value.searchParams.get('tag') === '原始标签');
 });
@@ -210,12 +230,16 @@ test('walk configuration, technical errors, interruption and exhaustion stay on 
 });
 
 test('review and walk refresh missing or older replica entries before reading', async t => {
-  const { page, login, state } = await fixture(t);
+  const { page, login, state, requests } = await fixture(t);
+  state.reviewError = state.walkStartError = 'INDEX_NOT_READY';
   await page.addInitScript(() => window.addEventListener('moerisesync', () => {
     document.body.dataset.synced = 'true';
   }, { once: true }));
   await login('/');
   await page.locator('body[data-synced="true"]').waitFor();
+  await until(() => requests('/reviews/daily').length === 1 && requests('/walks/start').length === 1);
+  assert.equal(await page.locator('#workspace [role="alert"]:visible').count(), 0);
+  state.reviewError = state.walkStartError = null;
   const added = { ...state.notes[1], name: 'memos/external-review', revision: 1, source_hash: 'external-review',
     content: '另一端新增的回顾正文' };
   state.notes.unshift(added);
@@ -237,6 +261,68 @@ test('review and walk refresh missing or older replica entries before reading', 
   updated.revision = 2;
   state.random = 2;
   await check('/walk', updated.content);
+});
+
+test('discovery warms after sign-in and preserves reading position through note writes', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  state.notes[0].create_time = '2026-10-28T18:00:00Z';
+  state.notes[1].create_time = '2026-10-27T18:00:00Z';
+  const warmed = ['reviews/daily', 'walks/start'].map(endpoint =>
+    page.waitForResponse(response => response.url().endsWith(`/${endpoint}`) && response.ok()));
+  await login('/');
+  await Promise.all(warmed);
+  const reading = card(page);
+  const step = page.locator('.walk-step');
+  const open = path => route(page, path).first().click();
+  await open('/review');
+  await page.getByRole('button', { name: '第 2 / 6 条' }).click();
+  await reading.getByText('末尾文字 1', { exact: true }).waitFor();
+  assert.equal(requests('/reviews/daily').length, 1);
+  await open('/walk');
+  await page.getByRole('button', { name: '继续漫步' }).click();
+  await step.filter({ hasText: /^第 2 步$/ }).waitFor();
+  await open('/');
+
+  await page.locator('#content').fill('预热后新建');
+  await page.locator('#save').click();
+  await page.locator('#notes').getByText('预热后新建', { exact: true }).waitFor();
+  const note = page.locator('[data-name="memos/n1"]');
+  const action = async (target, name) => {
+    await target.getByRole('button', { name: '更多操作' }).click();
+    await target.getByRole('menuitem', { name, exact: true }).click();
+  };
+  await action(note, '编辑');
+  await page.getByRole('textbox', { name: '编辑笔记内容' }).fill('已修改的漫步正文');
+  await page.locator('form.editor').getByRole('button', { name: '保存', exact: true }).click();
+  await note.getByText('已修改的漫步正文', { exact: true }).waitFor();
+  await open('/review');
+  await reading.getByText('已修改的漫步正文', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '第 2 / 6 条' }).getAttribute('aria-pressed'), 'true');
+  await page.evaluate(() => new MutationObserver(records => {
+    if (records.some(record => [...record.addedNodes].some(node => node.textContent.includes('翻找中…')))) {
+      document.body.dataset.walkLoading = 'true';
+    }
+  }).observe(document.querySelector('#workspace'), { childList: true, subtree: true }));
+  await open('/walk');
+  await reading.getByText('已修改的漫步正文', { exact: true }).waitFor();
+  await step.filter({ hasText: /^第 2 步$/ }).waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-walk-loading'), null);
+
+  await open('/');
+  await action(note, '归档');
+  await note.waitFor({ state: 'detached' });
+  await open('/walk');
+  await reading.getByText('末尾文字 0', { exact: true }).waitFor();
+  assert.equal(requests('/walks/start').length, 1);
+  await open('/');
+  const first = page.locator('[data-name="memos/n0"]');
+  await action(first, '删除');
+  await first.getByRole('button', { name: '删除', exact: true }).click();
+  await first.waitFor({ state: 'detached' });
+  await open('/walk');
+  await step.filter({ hasText: /^第 1 步$/ }).waitFor();
+  assert.equal(requests('/walks/start').length, 2);
+  assert.equal(requests('/models').length, 1);
 });
 
 test('review keeps cached position on same-day return and distinguishes an empty batch from an error', async t => {

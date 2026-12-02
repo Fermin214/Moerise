@@ -13,6 +13,16 @@ sealed interface TimelineEntry {
     data class Local(val draft: DraftEntity, override val key: String = draft.targetName ?: "queued:${draft.id}") : TimelineEntry
 }
 
+internal fun List<TimelineEntry>.withoutDeleting(action: NoteDetailState): List<TimelineEntry> {
+    if (!action.deleting) return this
+    return filterNot {
+        when (it) {
+            is TimelineEntry.Remote -> it.note.name == action.name
+            is TimelineEntry.Local -> it.draft.targetName == action.name
+        }
+    }
+}
+
 internal fun applyStateActions(
     notes: List<Note>, actions: Map<String, NoteStateProgress>, listState: String, query: SearchQuery, timezone: String,
 ): List<Note> {
