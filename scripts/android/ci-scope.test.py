@@ -10,7 +10,13 @@ import yaml
 
 ANDROID = Path(__file__).resolve().parent
 ROOT = ANDROID.parents[1]
-WORKFLOW = yaml.load((ROOT / ".github/workflows/checks.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def workflow(path):
+    return yaml.load((ROOT / ".github" / path).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+WORKFLOW = workflow("workflows/checks.yml")
 JOBS = WORKFLOW["jobs"]
 SCOPE_FLAGS = ("go", "web", "android", "linux_release", "release_guards")
 
@@ -50,6 +56,9 @@ class ScopeTest(unittest.TestCase):
     def test_path_table(self):
         cases = {
             "README.md": [],
+            "README.en.md": [],
+            "CONTRIBUTING.md": [],
+            "skills/moerise/SKILL.md": [],
             "docs/Android guide\n说明.md": [],
             "docs/OPERATIONS.md": [],
             "docs/STARGAZING.md": [],
@@ -86,6 +95,8 @@ class ScopeTest(unittest.TestCase):
             "scripts/release/publish.py": ["release_guards"],
             ".github/workflows/checks.yml": SCOPE_FLAGS,
             ".github/workflows/android-checks.yml": ["android"],
+            ".github/actions/android-setup/action.yml": ["android"],
+            ".github/actions/android-robolectric/action.yml": ["android"],
             ".github/workflows/release.yml": ["linux_release"],
             ".github/workflows/main-smoke.yml": ["linux_release", "release_guards"],
             ".github/workflows/publish.yml": ["linux_release", "release_guards"],
@@ -164,6 +175,50 @@ class ScopeTest(unittest.TestCase):
         })
         for job in (JOBS["go"], gate):
             self.assertEqual(job["if"], "${{ always() && github.event_name == 'pull_request' }}")
+
+    def test_android_jobs_and_cache_wiring(self):
+        checks = workflow("workflows/android-checks.yml")
+        release = workflow("workflows/android-release.yml")
+        android_jobs = checks["jobs"]
+        self.assertEqual(set(android_jobs), {"core", "debug", "variants", "api"})
+        self.assertEqual(android_jobs["api"]["needs"], "core")
+        for name in ("core", "debug", "variants"):
+            self.assertNotIn("needs", android_jobs[name])
+        for name in ("debug", "api"):
+            self.assertNotIn("if", android_jobs[name])
+        self.assertEqual(android_jobs["variants"]["if"], "inputs.refresh_dependencies != true")
+        step, = (step for step in android_jobs["debug"]["steps"] if "check-variants.sh" in step.get("run", ""))
+        self.assertEqual(step["if"], "${{ !cancelled() && steps.inventory.outcome == 'success' }}")
+        setup = "./.github/actions/android-setup"
+        robolectric = "./.github/actions/android-robolectric"
+        for name, writer in (("debug", "${{ !inputs.refresh_dependencies }}"), ("variants", ""), ("api", "")):
+            step, = (step for step in android_jobs[name]["steps"] if step.get("uses") == setup)
+            self.assertEqual(step.get("with", {}).get("save-gradle", ""), writer)
+        release_steps = release["jobs"]["apk"]["steps"]
+        step, = (step for step in release_steps if step.get("uses") == setup)
+        self.assertEqual(step["with"]["save-gradle"], "${{ inputs.sign }}")
+        rehearsal, = (step for step in release_steps if step.get("uses") == "./.local/android-workflow/.github/actions/android-setup")
+        checkout, = (step for step in release_steps if step.get("with", {}).get("path") == ".local/android-workflow")
+        self.assertEqual(rehearsal["if"], "github.event_name == 'workflow_dispatch' && inputs.source_ref != ''")
+        self.assertEqual(checkout["if"], rehearsal["if"])
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        step, = (step for step in release_steps if step.get("uses") == robolectric)
+        self.assertEqual(step["if"], "inputs.sign")
+        self.assertEqual(step["with"], {"save": "true", "lookup-only": "true"})
+        for name, writer in (("debug", "true"), ("api", "")):
+            step, = (step for step in android_jobs[name]["steps"] if step.get("uses") == robolectric)
+            self.assertEqual(step.get("with", {}).get("save", ""), writer)
+        steps = workflow("actions/android-setup/action.yml")["runs"]["steps"]
+        save, restore = (step["with"] for step in steps if step.get("uses", "").startswith("actions/cache"))
+        self.assertEqual(save, restore)
+        self.assertNotIn("/src/", save["key"])
+        self.assertTrue(save["key"].startswith(save["restore-keys"]))
+        self.assertEqual(save["path"].splitlines(), ["~/.gradle/caches/modules-2", "~/.gradle/wrapper/dists"])
+        for config in (WORKFLOW, checks):
+            self.assertEqual(config["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        for name in ("main-smoke", "release", "android-release", "publish"):
+            config = workflow(f"workflows/{name}.yml")
+            self.assertEqual(config.get("concurrency", {}).get("cancel-in-progress", "false"), "false")
 
     def test_gate_truth_table(self):
         script = JOBS["pr-gate"]["steps"][-1]["run"].split()[-1]

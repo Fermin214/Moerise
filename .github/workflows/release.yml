@@ -23,14 +23,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
         with:
-          go-version: "1.27.x"
+          go-version-file: go.mod
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm --prefix web ci --omit=dev
-      - run: npm --prefix web run build
+      - name: Install browser test dependencies
+        if: matrix.arch == 'amd64'
+        run: npm --prefix web ci
+      - name: Build Web for ARM64 integration
+        if: matrix.arch == 'arm64'
+        run: |
+          npm --prefix web ci --omit=dev
+          npm --prefix web run build
       - name: Run ARM64 native and migration acceptance
         if: matrix.arch == 'arm64'
         env:
@@ -42,7 +48,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/v040/moerise_0.4.0_linux_arm64.tar.gz" -C "$RUNNER_TEMP/v040"
           MOERISE_V040_BINARY="$RUNNER_TEMP/v040/moerise_0.4.0_linux_arm64/moerise" \
             go test -tags=integration ./tests -run '^Test(NativeStorage|UpgradeV040Rollback)Acceptance$' -v -count=1
-      - name: Build and package Core with Web
+      - name: Build and smoke test container images
+        run: bash scripts/release/build-images.sh "$(node -p 'require("./web/package.json").version')"
+      - name: Package Core with Web and test telemetry
         env:
           RELEASE_ARCH: ${{ matrix.arch }}
           CGO_ENABLED: "0"
@@ -50,14 +58,16 @@ jobs:
           mkdir -p build
           go build -trimpath -o build/moerise-telemetry ./cmd/moerise-telemetry
           node scripts/acceptance/check-telemetry.mjs build/moerise-telemetry
-          go build -trimpath -ldflags="-s -w -X moerise/internal.telemetryReceiverURL=${PROJECT_TELEMETRY_RECEIVER}" -o build/moerise .
-          version=$(build/moerise version)
+          version=$(node -p 'require("./web/package.json").version')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$version" = "$(node -p 'require("./web/package.json").version')"
           name="moerise_${version}_linux_${RELEASE_ARCH}"
           package="build/$name"
           mkdir -p "$package" "$package/services/layout" "$package/docs"
-          mv build/moerise "$package/"
+          (
+            container=$(docker create moerise-ci-core)
+            trap 'docker rm "$container" >/dev/null' EXIT
+            docker cp "$container:/usr/local/bin/moerise" "$package/moerise"
+          )
           cp config.example.json .env.example LICENSE "$package/"
           cp web/MEMOS-LICENSE "$package/MEMOS-LICENSE"
           cp services/layout/server.py services/layout/semantic.py services/layout/requirements.txt "$package/services/layout/"
@@ -65,10 +75,6 @@ jobs:
           bash scripts/release/smoke-core.sh "$package/moerise"
           tar -czf "build/$name.tar.gz" -C build "$name"
           printf '%s\n' "$version" > "build/version-${RELEASE_ARCH}.txt"
-      - name: Build and smoke test container images
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: bash scripts/release/build-images.sh "$(cat "build/version-$ARCH.txt")"
       - name: Check native Compose deployment
         if: matrix.arch == 'amd64'
         env:
@@ -76,7 +82,6 @@ jobs:
           MOERISE_PLAYWRIGHT_CHANNEL: chrome
           MOERISE_IMAGE_TAG: ci-compose
         run: |
-          npm --prefix web ci
           docker tag moerise-ci-core ghcr.io/fermin214/moerise:ci-compose
           docker tag moerise-ci-layout ghcr.io/fermin214/moerise-layout:ci-compose
           node scripts/acceptance/check-compose.mjs --skip-build --browser

@@ -1,0 +1,49 @@
+name: Set up locked Robolectric SDK
+description: Restore or fetch the checksum-locked SDKs
+inputs:
+  save:
+    description: Save the SDKs on a cache miss
+    default: 'false'
+  lookup-only:
+    description: Skip download and verification when the cache already exists
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@v4
+      id: sdk
+      with:
+        path: ${{ runner.temp }}/moerise-robolectric
+        key: robolectric-v1-${{ hashFiles('scripts/android/robolectric-sdk.sha256') }}
+        lookup-only: ${{ inputs.lookup-only }}
+    - name: Verify or fetch the locked SDKs
+      if: inputs.lookup-only != 'true' || steps.sdk.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        SDK_DIR: ${{ runner.temp }}/moerise-robolectric
+        SDK_REPO: https://maven-central.storage-download.googleapis.com/maven2
+      run: |
+        lock="$GITHUB_WORKSPACE/scripts/android/robolectric-sdk.sha256"
+        mkdir -p "$SDK_DIR"
+        cd "$SDK_DIR"
+        if ! sha256sum --check --status "$lock"; then
+          while read -r checksum jar; do
+            if printf '%s  %s\n' "$checksum" "$jar" | sha256sum --check --status; then
+              continue
+            fi
+            version="${jar#android-all-instrumented-}"
+            curl --fail --show-error --silent --location --retry 3 --max-time 180 \
+              "$SDK_REPO/org/robolectric/android-all-instrumented/${version%.jar}/$jar" -o "$jar"
+          done < "$lock"
+          sha256sum --check "$lock"
+        fi
+        {
+          printf 'MOERISE_ROBOLECTRIC_DIR=%s\n' "$SDK_DIR"
+          printf 'MOERISE_ROBOLECTRIC_REPO_URL=%s\n' "$SDK_REPO"
+          printf 'MOERISE_ROBOLECTRIC_OFFLINE=true\n'
+        } >> "$GITHUB_ENV"
+    - uses: actions/cache/save@v4
+      if: inputs.save == 'true' && steps.sdk.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/moerise-robolectric
+        key: robolectric-v1-${{ hashFiles('scripts/android/robolectric-sdk.sha256') }}

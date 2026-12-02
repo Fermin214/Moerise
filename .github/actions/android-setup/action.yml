@@ -1,0 +1,42 @@
+name: Set up Android build
+description: Configure Java, the runner SDK and the shared Gradle dependency cache
+inputs:
+  save-gradle:
+    description: Save resolved Gradle dependencies on a cache miss
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Restore and save Gradle dependencies
+      if: inputs.save-gradle == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper/dists
+        key: android-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/**/*.gradle.kts', 'mobile/gradle.properties', 'mobile/gradle/libs.versions.toml', 'mobile/gradle/verification-metadata.xml', 'mobile/gradle/wrapper/gradle-wrapper.properties') }}
+        restore-keys: android-deps-v1-${{ runner.os }}-${{ runner.arch }}-
+    - name: Restore Gradle dependencies
+      if: inputs.save-gradle != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper/dists
+        key: android-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/**/*.gradle.kts', 'mobile/gradle.properties', 'mobile/gradle/libs.versions.toml', 'mobile/gradle/verification-metadata.xml', 'mobile/gradle/wrapper/gradle-wrapper.properties') }}
+        restore-keys: android-deps-v1-${{ runner.os }}-${{ runner.arch }}-
+    - name: Check Android SDK packages
+      shell: bash
+      run: |
+        packages=()
+        [[ -f "$ANDROID_HOME/platforms/android-36/android.jar" ]] || packages+=('platforms;android-36')
+        [[ -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" && -x "$ANDROID_HOME/build-tools/36.0.0/zipalign" &&
+           -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]] || packages+=('build-tools;36.0.0')
+        [[ -x "$ANDROID_HOME/platform-tools/adb" ]] || packages+=('platform-tools')
+        if (( ${#packages[@]} )); then
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "${packages[@]}"
+        fi

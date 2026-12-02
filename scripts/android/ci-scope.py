@@ -9,7 +9,7 @@ ANDROID_FILES = {
 }
 ANDROID_DIRS = (
     b"mobile/", b"scripts/android/", b"internal/", b"scripts/testweb/",
-    b"docs/android/licenses/",
+    b"docs/android/licenses/", b".github/actions/android-setup/", b".github/actions/android-robolectric/",
 )
 
 
