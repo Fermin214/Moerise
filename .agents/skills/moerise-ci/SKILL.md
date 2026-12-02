@@ -11,7 +11,7 @@ description: 核对 Moerise 验收分支与 PR 的范围、修改 CI 任务名�
 - 拆分、矩阵化或重命名任务时，推送前运行 `bash .agents/skills/moerise-ci/inspect.sh workflow main`（需要 Python 3 和 PyYAML）。它读取目标分支生效的 ruleset，检查每个绑定 GitHub Actions 的必需名称在 `checks.yml` 中是否恰好有一个固定名称的普通任务。矩阵任务可并行执行，由固定名称的任务汇总结果。任一适用任务失败时，汇总也须失败。
 - 调整分组或矩阵成员后也运行 `bash .agents/skills/moerise-ci/inspect.sh workflow main`。CI 交接记录 `head SHA`、`run ID`、`attempt` 和 `PR gate` 状态。
 - 查询 PR 用 `bash .agents/skills/moerise-ci/inspect.sh pr <编号>`。对照目标分支的必需名称、提交上实际出现的检查和 GitHub 的合并状态。尚在排队的任务可能稍后才出现。查看历史提交时，远端规则反映查询时的配置。
-- 查询一次运行用 `bash .agents/skills/moerise-ci/inspect.sh run <ID>`。并列判断步骤总时长和最后进展距今的时长。单步满 15 分钟先取证，日志仍推进就继续等待。取证只记 run ID、attempt、SHA、最后任务时间、首错和产物 ID。按对应 attempt 查看完整日志，按 ID 下载所需产物到 `.local/ci/`。持续无进展时依据日志判断是否取消，复测只重跑异常项。
+- 查询一次运行用 `bash .agents/skills/moerise-ci/inspect.sh run <ID>`。Gradle 步骤满 15 分钟时，在 GitHub Actions 网页打开对应 attempt 的 `Build, JVM and lint`，展开 `Run Gradle checks` 查看实时日志，并列判断步骤总时长和距最后一条 Gradle 任务输出的时长。日志仍推进就继续等待，持续无进展时依据日志判断是否取消。实时日志不可用时，等待步骤的 35 分钟超时。取证只记 run ID、attempt、SHA、最后任务时间、首错和产物 ID。运行结束后按对应 attempt 查看完整日志，按 ID 下载所需产物到 `.local/ci/`，复测只重跑异常项。
 
 - 预取、刷新或重连可能与用户操作并发。Web 和设备流程都通过用户入口触发操作，等待目标正文、月份、卡片位置或已保存的结果。模拟请求失败时按方法和目标资源注入一次故障。页签按名称或稳定 ID 选择。测试滚动位置时，记录可见卡片的键和偏移，操作后直接比较，别让测试自己滚回原位。
 - 草稿恢复用最少的笔记。跨页编辑用隔离服务预置超过一页的数据，再从界面滚动触发分页。等待超时时记录卡在哪一步、已加载多少条、还有没有下一页、同步是否在跑，再判断要改测试还是产品。

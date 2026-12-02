@@ -89,17 +89,20 @@ jobs:
         run: |
           echo 'Logging in to GHCR'
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          push_log=$(mktemp "$RUNNER_TEMP/image-push.XXXXXX")
+          trap 'rm -f "$push_log"' EXIT
           for component in core layout; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}"
             if [[ "$component" != core ]]; then image="$image-$component"; fi
             candidate="$image:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
             docker tag "moerise-ci-$component" "$candidate"
             printf 'Pushing %s\n' "$candidate"
-            push_status=0
-            push_output=$(docker push "$candidate" 2>&1) || push_status=$?
-            printf '%s\n' "$push_output"
-            if (( push_status != 0 )); then
-              if ! grep -Eiq '\bEOF\b|connection reset by peer|broken pipe|i/o timeout|TLS handshake timeout' <<< "$push_output"; then
+            if ! docker push "$candidate" 2>&1 | tee "$push_log"; then
+              push_status=${PIPESTATUS[0]} log_status=${PIPESTATUS[1]}
+              if (( log_status != 0 )); then
+                exit "$log_status"
+              fi
+              if ! grep -Eiq '\bEOF\b|connection reset by peer|broken pipe|i/o timeout|TLS handshake timeout' "$push_log"; then
                 exit "$push_status"
               fi
               printf 'Retrying push after a transport error for %s\n' "$candidate"

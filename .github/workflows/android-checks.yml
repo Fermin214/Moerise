@@ -147,6 +147,8 @@ jobs:
           path: |
             mobile/androidApp/build/reports/tests/
             mobile/core/*/build/reports/tests/
+            mobile/androidApp/build/test-results/**/TEST-*.xml
+            mobile/core/*/build/test-results/**/TEST-*.xml
             mobile/androidApp/build/reports/lint-results-*.html
             mobile/androidApp/build/outputs/mapping/release/
   api:
