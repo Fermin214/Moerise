@@ -187,6 +187,15 @@ class ScopeTest(unittest.TestCase):
         for name in ("debug", "api"):
             self.assertNotIn("if", android_jobs[name])
         self.assertEqual(android_jobs["variants"]["if"], "inputs.refresh_dependencies != true")
+        self.assertEqual(android_jobs["variants"]["strategy"], {
+            "fail-fast": "false",
+            "matrix": {"include": [
+                {"suite": "release", "name": "Release APK and lint"},
+                {"suite": "performance", "name": "Performance APKs"},
+            ]},
+        })
+        step, = (step for step in android_jobs["variants"]["steps"] if "check-variants.sh" in step.get("run", ""))
+        self.assertEqual(step["env"], {"MOERISE_ANDROID_VARIANT_SUITE": "${{ matrix.suite }}"})
         step, = (step for step in android_jobs["debug"]["steps"] if "check-variants.sh" in step.get("run", ""))
         self.assertEqual(step["if"], "${{ !cancelled() && steps.inventory.outcome == 'success' }}")
         setup = "./.github/actions/android-setup"

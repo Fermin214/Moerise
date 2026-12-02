@@ -89,20 +89,30 @@ jobs:
             mobile/androidApp/build/reports/lint-results-*.html
             mobile/androidApp/build/outputs/mapping/release/
   variants:
-    name: Release, performance variants and lint
+    name: ${{ matrix.name }}
     if: inputs.refresh_dependencies != true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: release
+            name: Release APK and lint
+          - suite: performance
+            name: Performance APKs
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: ./.github/actions/android-setup
-      - name: Build, lint and verify release and performance variants
+      - name: Build and verify Android variants
         timeout-minutes: 35
+        env:
+          MOERISE_ANDROID_VARIANT_SUITE: ${{ matrix.suite }}
         run: >-
           bash scripts/android/check-variants.sh --console=plain
           ${{ github.event_name == 'workflow_dispatch' && '--continue' || '' }}
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.suite == 'release'
         with:
           name: android-variant-reports
           path: |
