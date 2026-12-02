@@ -268,6 +268,26 @@ test('review and walk refresh missing or older replica entries before reading', 
   await check('/walk', updated.content);
 });
 
+test('a fresh review response syncs deleted notes out of the replica', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  await login('/review');
+  const oldBody = card(page).getByText('末尾文字 0', { exact: true });
+  await oldBody.waitFor();
+  await route(page, '/').first().click();
+  await syncFromFocus(page);
+  const reads = requests('/sync/notes').length;
+  state.reviewUnavailable.add('memos/n0');
+  state.hold = '/sync/notes';
+  await route(page, '/review').click();
+  await until(() => state.pending.length === 1);
+  assert.equal(requests('/reviews/daily').length, 2);
+  assert.equal(requests('/sync/notes').length, reads + 1);
+  state.hold = null;
+  state.pending.shift()();
+  await card(page).getByText('这条笔记已不存在或无法访问。', { exact: true }).waitFor();
+  assert.equal(await oldBody.count(), 0);
+});
+
 test('discovery warms after sign-in and preserves reading position through note writes', async t => {
   const { page, login, state, requests } = await fixture(t);
   state.notes[0].create_time = '2026-10-28T18:00:00Z';
@@ -391,6 +411,33 @@ test('exhausted walk can continue after its archived tail disappears from histor
   await next.click();
   await reading.getByText('末尾文字 2', { exact: true }).waitFor();
   assert.deepEqual(requests('/walks/next')[readsBeforeArchive].body.path, ['memos/n0']);
+});
+
+test('continuing a walk replaces an archived prefetched candidate within the same turn', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  const prefetch = page.waitForResponse(response => response.url().endsWith('/walks/next') && response.ok());
+  await login('/walk');
+  const reading = card(page);
+  const current = reading.getByText('末尾文字 0', { exact: true });
+  await current.waitFor();
+  const response = await prefetch;
+  assert.equal((await response.json()).item.note.name, 'memos/n1');
+  const archived = state.notes[1];
+  state.notes[1] = { ...archived, state: 'ARCHIVED', source_hash: 'archived', revision: 2 };
+  await syncFromFocus(page);
+
+  state.hold = '/walks/next';
+  const next = page.getByRole('button', { name: '继续漫步' });
+  await next.click();
+  await until(() => state.pending.length === 1);
+  assert.equal(await next.isDisabled(), true);
+  assert.equal(await current.isVisible(), true);
+  assert.equal(await page.locator('.walk-page [role="alert"]').count(), 0);
+  state.hold = null;
+  state.pending.shift()();
+  await reading.getByText('末尾文字 2', { exact: true }).waitFor();
+  assert.deepEqual(requests('/walks/next').filter(request => request.body.name === 'memos/n0').map(request => request.body.path),
+    [['memos/n0'], ['memos/n0']]);
 });
 
 test('the first visit to a warmed review reads a restored note from the hydrated replica', async t => {

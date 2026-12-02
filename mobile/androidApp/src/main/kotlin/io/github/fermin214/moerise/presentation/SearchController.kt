@@ -115,6 +115,7 @@ class SearchController(
         val query = current.query
         if (!query.filtered || key != account()) return
         val local = query.text.isBlank() || query.mode == "keyword"
+        var restartRanked = false
         if (!local) {
             val stamp = generation
             var replica: Map<String, Note>
@@ -129,7 +130,8 @@ class SearchController(
                 else current.notes
             val rows = withReplica(query, candidates, replica, indexedHits)
             indexedHits = rows.mapNotNullTo(mutableSetOf()) { it.name.takeIf(replica::containsKey) }
-            if (rows == current.notes && (deletedName == null || request?.isActive != true)) return
+            restartRanked = deletedName != null && state.value.loading && request?.isActive == true
+            if (rows == current.notes && !restartRanked) return
             val prior = current.notes.associateBy { it.name }
             editedAnchor = rows.firstOrNull {
                 it != prior[it.name] && (visibleCards.isEmpty() || it.name in visibleCards)
@@ -141,7 +143,7 @@ class SearchController(
         request = null
         mutable.update { it.copy(loading = false) }
         refreshPending = true
-        if (local || refreshRanked) search()
+        if (local || refreshRanked || restartRanked) search()
         if (local && awaitLocal) while (request?.isActive == true) request?.join()
     }
 

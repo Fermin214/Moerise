@@ -79,13 +79,13 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     return true;
   }
 
-  const needsNotes = versions => versions.some(expected => {
+  const needsNotes = (versions, unavailable = []) => unavailable.some(name => getNote(name)) || versions.some(expected => {
     const current = getNote(expected.name), revision = current?.revision || 0;
     return !current || revision < expected.revision ||
       (revision === expected.revision && current.source_hash !== expected.source_hash);
   });
-  async function refreshNotes(versions) {
-    const needsSync = () => needsNotes(versions);
+  async function refreshNotes(versions, unavailable = []) {
+    const needsSync = () => needsNotes(versions, unavailable);
     if (needsSync() && !await syncNotes(needsSync)) throw Object.assign(new Error('Could not sync reading notes'), { code: 'NETWORK_ERROR' });
   }
   async function fetchReview(controller, priority) {
@@ -96,7 +96,8 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       throw Object.assign(new Error('Invalid daily review'), { code: 'REVIEW_RESPONSE_INVALID' });
     }
     const versions = batch.items.filter(item => !item.unavailable).map(item => noteVersion(item.note));
-    return { batch: { ...batch, items: batch.items.map(({ name, unavailable }) => ({ name, unavailable })) }, versions };
+    const unavailable = batch.items.filter(item => item.unavailable).map(item => item.name);
+    return { batch: { ...batch, items: batch.items.map(({ name, unavailable }) => ({ name, unavailable })) }, versions, unavailable };
   }
   function loadModels(priority, refresh = false) {
     if (!refresh && embeddingEnabled !== undefined) return Promise.resolve(embeddingEnabled);
@@ -138,9 +139,9 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
   function preheat({ review, walk }, replicaReady) {
     if (review && !reviewView && !warmReview) {
       const pending = warmReview = { key: reviewKey(), controller: new AbortController() };
-      pending.promise = fetchReview(pending.controller, 'low').then(async ({ batch, versions }) => {
-        if (needsNotes(versions)) await replicaReady;
-        if (warmReview === pending && pending.key === reviewKey() && !reviewView && !needsNotes(versions)) {
+      pending.promise = fetchReview(pending.controller, 'low').then(async ({ batch, versions, unavailable }) => {
+        if (needsNotes(versions, unavailable)) await replicaReady;
+        if (warmReview === pending && pending.key === reviewKey() && !reviewView && !needsNotes(versions, unavailable)) {
           reviewView = { batch, position: 0, warmed: true };
         }
       }).catch(() => {}).finally(() => {
@@ -292,9 +293,9 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
           changed = true;
           return;
         }
-        const { batch, versions } = await fetchReview(controller);
+        const { batch, versions, unavailable } = await fetchReview(controller);
         if (!active(ticket)) return;
-        await refreshNotes(versions);
+        await refreshNotes(versions, unavailable);
         if (!active(ticket)) return;
         changed = JSON.stringify(batch) !== JSON.stringify(reviewView?.batch);
         usage('review', 'success', performance.now() - started);
@@ -400,9 +401,17 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         const outcome = pending ? pending.outcome || await pending.promise : { result: await fetchWalk(path, body, controller) };
         if (!active(ticket)) return;
         if (outcome.error) throw outcome.error;
-        const result = outcome.result;
+        let result = outcome.result;
         if (result.item) await refreshNotes([result.item]);
         if (!active(ticket)) return;
+        if (pending && result.item && !walkable(result)) {
+          pending = null;
+          render(true);
+          result = await fetchWalk(path, body, controller);
+          if (!active(ticket)) return;
+          if (result.item) await refreshNotes([result.item]);
+          if (!active(ticket)) return;
+        }
         if (result.item && !walkable(result)) {
           throw Object.assign(new Error('Walk note unavailable'), { code: 'SOURCE_NOT_FOUND' });
         }
