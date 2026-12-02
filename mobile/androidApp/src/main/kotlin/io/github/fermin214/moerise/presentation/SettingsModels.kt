@@ -24,7 +24,6 @@ data class SettingsUiState(
     val checkErrors: Map<String, String> = emptyMap(),
     val deliveries: List<JsonObject>? = null,
     val resending: Set<String> = emptySet(),
-    val rebuildingMap: Boolean = false,
     val atomicValues: Map<String, String> = emptyMap(),
 )
 

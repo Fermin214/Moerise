@@ -488,29 +488,6 @@ class SettingsController(
         job.start()
     }
 
-    fun rebuildMap() {
-        if (!editable() || state.value.rebuildingMap) return
-        val active = client ?: return
-        val key = owner ?: return
-        val stamp = generation
-        mutable.update { it.copy(rebuildingMap = true, error = null, status = null) }
-        scope.launch {
-            try {
-                active.api(HttpMethod.Post, "/map/rebuild", "{}")
-                if (owns(stamp, active, key)) {
-                    mutable.update { it.copy(status = "SETTINGS_MAP_REBUILT", models = null, checkErrors = it.checkErrors - "models") }
-                    if (settingsTab == 1 && state.value.ready && submissions.isEmpty() && operation == null) poll(stamp, active, key)
-                    onFeedback("SETTINGS_MAP_REBUILT")
-                }
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                if (owns(stamp, active, key)) mutable.update { it.copy(error = errorCode(error)) }
-            } finally {
-                if (owns(stamp, active, key)) mutable.update { it.copy(rebuildingMap = false) }
-            }
-        }
-    }
-
     private fun poll(stamp: Long, active: CoreClient, key: String) {
         polling?.cancel()
         polling = null

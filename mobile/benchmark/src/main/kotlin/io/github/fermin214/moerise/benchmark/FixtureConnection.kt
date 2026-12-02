@@ -62,9 +62,9 @@ fun MacrobenchmarkScope.configure() {
     home()
 }
 
-fun MacrobenchmarkScope.scene(points: Int, photo: Boolean) {
+fun MacrobenchmarkScope.scene(points: Int, dark: Boolean) {
     startActivityAndWait(Intent().setComponent(ComponentName(targetPackage, "io.github.fermin214.moerise.StarBenchmarkActivity"))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        .putExtra("points", points).putExtra("photo", photo))
-    check(device.wait(Until.hasObject(By.desc("scene_ready_1")), 20_000)) { "固定星图没有完成绘制" }
+        .putExtra("points", points).putExtra("dark", dark))
+    check(device.wait(Until.hasObject(By.desc("scene_ready_1")), 20_000)) { "折枝夹具没有完成绘制" }
 }

@@ -895,7 +895,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     accountGroup.append(account);
     general.append(accountGroup);
 
-    const search = section('search', l("检索与观星"));
+    const search = section('search', l("检索与折枝"));
     const embeddingStatus = summary(search, l("向量模型"), () => snapshot.settings.embedding.enabled ?
       snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
     embeddingStatus.id = 'settings-embedding-status';
@@ -905,23 +905,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const stargazing = switchInput('settings-stargazing-enabled', snapshot.settings.stargazing.enabled);
     stargazing.name = 'stargazing.enabled';
     stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
-    row(search, l("启用观星"), stargazing);
-    const rebuild = button(l("重新生成星图"), 'ghost settings-text-action', async () => {
-      const page = lifecycle;
-      rebuild.disabled = true;
-      try {
-        await requestWhile(page, '/map/rebuild', { method: 'POST', body: {} });
-        if (!page.signal.aborted) {
-          resetIndexStatus();
-          if (currentTab !== 'review') { stopPoll(); refresh(); }
-          snackbar(l("已请求重新生成星图。"));
-        }
-      } catch (err) {
-        if (!page.signal.aborted) failure(pageError, err);
-      } finally { rebuild.disabled = false; }
-    });
-    rebuild.id = 'settings-rebuild-map';
-    const rebuildRow = statusAction(search, l("星图更新"), l("每日 03:00 更新"), rebuild);
+    row(search, l("显示折枝"), stargazing);
 
     const review = section('review', l("回顾与推送"));
     summary(review, l("每日回顾"), () => l("{0} 条", { 0: snapshot.settings.review.count }), editReview);
@@ -955,7 +939,6 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       embeddingStatus.closest('button').disabled = readOnly;
       review.querySelectorAll('.settings-entry').forEach(entry => { entry.disabled = readOnly; });
       stargazing.checked = value.stargazing.enabled;
-      rebuildRow.hidden = !(value.stargazing.enabled && value.embedding.enabled);
       enabled.checked = value.notifications.enabled; enabled.disabled = readOnly || kind === 'none';
       destination.value = kind;
       const peer = (kind === 'telegram' ? value.channel.destination : kind === 'feishu-app' ? value.channel.user_open_id : '') ||

@@ -280,13 +280,6 @@ func storedProduct(db *sql.DB, settings Settings) (Settings, int64, error) {
 }
 
 func deploymentProduct(db *sql.DB, settings Settings) (Settings, error) {
-	if !settings.stargazingExplicit && !settings.Stargazing.Enabled {
-		legacy, err := legacyDeployment(db, "legacy_stargazing_deployments", settings.Memos.InstanceID)
-		if err != nil {
-			return settings, err
-		}
-		settings.Stargazing.Enabled = legacy
-	}
 	if settings.Channel.FeishuMode != "" {
 		return settings, nil
 	}

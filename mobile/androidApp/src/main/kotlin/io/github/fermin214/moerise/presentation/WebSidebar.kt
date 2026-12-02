@@ -50,10 +50,10 @@ fun WebSidebar(
                 SidebarCalendar(month, filters.calendar, strings, onMonth, onDate, selectedDate, today)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     listOf(
-                        Triple("home", strings.text("主页", "Home"), WebIcon.Home),
+                        Triple("home", strings.text("随笔", "Notes"), WebIcon.Home),
                         Triple("review", strings.text("回顾", "Review"), WebIcon.Review),
                         Triple("walk", strings.text("漫步", "Walk"), WebIcon.Walk),
-                        Triple("map", strings.text("观星", "Stargazing"), WebIcon.Map),
+                        Triple("map", strings.text("折枝", "Bough"), WebIcon.Map),
                         Triple("archive", strings.text("归档", "Archive"), WebIcon.Archive),
                     ).filter { it.first != "map" || stargazingEnabled }.forEach { (target, label, icon) ->
                         SidebarEntry(label, icon, page == target, Modifier.testTag("nav_$target")) { onNavigate(target) }

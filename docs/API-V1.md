@@ -26,7 +26,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/session` | 校验登录状态，返回用户身份、时区与会话过期时间。 |
 | `DELETE` | `/api/app/v1/session` | 登出并销毁会话，清除浏览器 Cookie。 |
 
-登录与会话读取均返回 `stargazing_enabled` 布尔值，供客户端控制观星入口；该字段与 Embedding 开关独立。
+登录与会话读取均返回 `stargazing_enabled` 布尔值，供客户端控制折枝入口；该字段与 Embedding 开关独立。
 
 统计请求采用 `application/json`，上限 48 KiB、1–256 行，每行计数 1–65,535。Core 按平台每 24 小时最多尝试转发一次。返回 `204` 后客户端丢弃该批次。实例禁止时返回 `403 TELEMETRY_DISABLED`，超限或字段不符时返回 `422 INVALID_ARGUMENT`。字段表与计数口径见[统计说明](PRIVACY.md)和[版本 1 协议](../internal/telemetry/schema-v1.json)。
 
@@ -55,19 +55,19 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是相对路径，单条目最多 64 MiB，默认总上限 512 MiB。导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
 
-### 3. 检索、漫步与观星
+### 3. 检索、漫步与折枝
 
 | 方法 | 路径 | 功能说明 |
 | --- | --- | --- |
 | `POST` | `/api/app/v1/search` | 查询 Core 本地索引：`keyword` 使用 FTS5 与标签条件，`semantic` 按向量相似度排序，`hybrid` 融合关键词、标签与语义排名，结果支持分页。 |
 | `POST` | `/api/app/v1/walks/start` | 启动一次随机漫步，可指定起始笔记或由系统随机挑选起点。 |
 | `POST` | `/api/app/v1/walks/next` | 提交走过的路径，基于语义关联抽取未访问过的下一篇漫步笔记。 |
-| `GET` | `/api/app/v1/map` | 读取观星快照，包含完整点集 `points`（含 `excerpt` 摘要与 `create_time`）、语义主题 `topics` 和笔记关联 `links`；主题可包含语义子主题 `districts`。 |
-| `POST` | `/api/app/v1/map/rebuild` | 排队重新生成星图与主题，返回 `202 {"status":"queued"}`；要求本人会话、同源与 CSRF 校验。 |
+| `GET` | `/api/app/v1/map` | 读取 `bough-v1` 快照，包含 `years`、`bounds`、`branches`、`moss`、`labels`、`points` 和 `links`。点位对应所有正常笔记，含花形、可见档位、摘要及创建时间。 |
+| `POST` | `/api/app/v1/map/rebuild` | 清除快照并增加内存重建代次，返回 `202 {"status":"queued"}`；要求本人会话、同源与 CSRF 校验。 |
 
-观星使用均衡 UMAP，每日在服务时区 03:00 按需检查并调度更新（普通变化不再高频率自动重算），未变笔记复用坐标；星系和星团沿用关键词命名。`stellar` 定义可复现的星体属性；`layout_frame` 标识坐标框架，主动重建或更换向量空间时变化；`update_state` 为 `building` 或 `unavailable` 时表示生成正在进行或失败，已发布快照继续可读。`unavailable_reason` 为 `layout` 表示布局服务不可用，为 `layout_incompatible` 表示布局服务版本不兼容。后台健康告警可单独出现，不表示一次重建失败。字段定义由 [OpenAPI 生成器](../internal/openapi_gen.go) 产出并经 `/openapi.json` 提供，布局说明见[观星](STARGAZING.md)。
+`status` 为 `ready`、`empty` 或 `disabled`。快照按已提交的 `projection_revision`、向量代及其投影修订、服务时区自然日和重建代次失效。`layout_frame` 随主枝集合、分组方式或手动重建变化，`layout_version` 标识完整快照。字段定义见 `/openapi.json`，布局见[折枝](STARGAZING.md)。
 
-`stargazing.enabled=false` 时，读取返回 `status: disabled`、`disabled_reason: stargazing` 和空点集；重建返回 `409 STARGAZING_DISABLED`。Embedding 关闭时对应 `disabled_reason: embedding` 与 `409 EMBEDDING_DISABLED`。关闭不删除已发布快照或向量。
+关闭 `stargazing.enabled` 时，返回 `disabled_reason: stargazing` 与空点集，刷新返回 `409 STARGAZING_DISABLED`。关闭 Embedding 后，折枝继续提供正常笔记及关联和关键词回响。
 
 ### 4. 每日回顾
 

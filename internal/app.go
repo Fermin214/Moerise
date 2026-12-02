@@ -132,7 +132,7 @@ func (a *App) Run(ctx context.Context, server *http.Server) error {
 		name string
 		err  error
 	}
-	done := make(chan outcome, 7)
+	done := make(chan outcome, 4)
 	var workers sync.WaitGroup
 	start := func(name string, run func(context.Context) error) {
 		workers.Go(func() { done <- outcome{name, run(workerCtx)} })
@@ -146,14 +146,10 @@ func (a *App) Run(ctx context.Context, server *http.Server) error {
 			start("trash cleanup", a.Store.runTrashCleanup)
 			start("channels", a.RunChannels)
 			start("vector index", a.runVector)
-			start("stars", a.runMap)
-			start("layout health", a.Map.monitorLayout)
 		}
 	} else {
 		start("channels", a.RunChannels)
 		start("vector index", a.runVector)
-		start("stars", a.runMap)
-		start("layout health", a.Map.monitorLayout)
 	}
 	go func() { done <- outcome{"HTTP", server.ListenAndServe()} }()
 	var result error

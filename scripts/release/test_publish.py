@@ -42,8 +42,7 @@ def write_linux_artifacts(root, version='0.2.0'):
         artifact.mkdir(exist_ok=True)
         (artifact / f'version-{arch}.txt').write_text(version)
         (artifact / f'moerise_{version}_linux_{arch}.tar.gz').write_bytes(arch.encode())
-        for component, suffix in [('core', ''), ('layout', '-layout')]:
-            (artifact / f'{component}-{arch}.txt').write_text(f'ghcr.io/{REPO}{suffix}@sha256:' + 'a' * 64)
+        (artifact / f'core-{arch}.txt').write_text(f'ghcr.io/{REPO}@sha256:' + 'a' * 64)
 
 
 def verify_release(root, sha, component):

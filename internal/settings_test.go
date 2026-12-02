@@ -256,22 +256,23 @@ func TestProductSettingsToleratesAndPreservesUnknownFields(t *testing.T) {
 
 func TestDeploymentSettingsIgnoreOnlyRetiredFields(t *testing.T) {
 	for _, item := range []struct {
-		input             string
-		explicit, enabled bool
+		input   string
+		enabled bool
 	}{
-		{`{"llm":{"retired":null},"insights":null,"stargazing":{"llm_naming":true}}`, false, false},
-		{`{"stargazing":{"enabled":false,"llm_naming":true}}`, true, false},
-		{`{"stargazing":{"enabled":true}}`, true, true},
-		{`{"LLM":{},"Insights":{},"STARGAZING":{"LLM_NAMING":true,"Enabled":true},"stargazing":{}}`, true, true},
-		{`{"stargazing":{"enabled":true,"Enabled":false}}`, true, false},
-		{`{"stargazing":{"Enabled":null}}`, false, false},
-		{`{"stargazing":{"Enabled": false},"Stargazing":{"Enabled":null}}`, true, false},
+		{`{}`, true},
+		{`{"llm":{"retired":null},"insights":null,"stargazing":{"llm_naming":true}}`, true},
+		{`{"stargazing":{"enabled":false,"llm_naming":true}}`, false},
+		{`{"stargazing":{"enabled":true}}`, true},
+		{`{"LLM":{},"Insights":{},"STARGAZING":{"LLM_NAMING":true,"Enabled":true},"stargazing":{}}`, true},
+		{`{"stargazing":{"enabled":true,"Enabled":false}}`, false},
+		{`{"stargazing":{"Enabled":null}}`, true},
+		{`{"stargazing":{"Enabled": false},"Stargazing":{"Enabled":null}}`, false},
 	} {
 		settings := DefaultSettings()
 		if err := decodeDeploymentSettings([]byte(item.input), &settings); err != nil ||
-			settings.stargazingExplicit != item.explicit || settings.Stargazing.Enabled != item.enabled {
-			t.Fatalf("deployment settings %s: explicit=%v enabled=%v error=%v",
-				item.input, settings.stargazingExplicit, settings.Stargazing.Enabled, err)
+			settings.Stargazing.Enabled != item.enabled {
+			t.Fatalf("deployment settings %s: enabled=%v error=%v",
+				item.input, settings.Stargazing.Enabled, err)
 		}
 	}
 	for _, input := range []string{`{"llms":{}}`, `{"stargazing":{"enable":true}}`,

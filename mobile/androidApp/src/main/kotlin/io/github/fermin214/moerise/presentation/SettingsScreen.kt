@@ -86,7 +86,7 @@ fun SettingsScreen(
                 WebTabs(
                     listOf(
                         strings.text("通用", "General"),
-                        strings.text("检索与观星", "Search & stargazing"),
+                        strings.text("检索与折枝", "Search & Bough"),
                         strings.text("回顾与推送", "Review & delivery"),
                         strings.text("隐私", "Privacy"),
                     ),
@@ -158,18 +158,8 @@ fun SettingsScreen(
                         when (tab) {
                             1 -> {
                                 SettingsModels(state, strings) { edit("embedding") }
-                                SettingsSection(strings.text("观星", "Stargazing")) {
-                                    SettingsCheckbox(controller, state, "stargazing.enabled",
-                                        strings.text("启用观星", "Enable stargazing"), atomic = true)
-                                    if (state.values["stargazing.enabled"] == "true" && state.values["embedding.enabled"] == "true") {
-                                        SettingsStatusAction(strings.text("星图更新", "Star map updates"),
-                                            strings.text("每日 03:00 更新", "Updates daily at 03:00")) {
-                                            SettingsGhost(strings.text("重新生成星图", "Rebuild star map"), controller::rebuildMap,
-                                                enabled = state.ready && !state.rebuildingMap && !state.conflict,
-                                                modifier = Modifier.testTag("settings_rebuild_map"))
-                                        }
-                                    }
-                                }
+                                SettingsCheckbox(controller, state, "stargazing.enabled",
+                                    strings.text("显示折枝", "Show Bough"), atomic = true)
                             }
                             2 -> {
                                 SettingsReview(controller, state, strings, ::edit)
@@ -826,8 +816,6 @@ internal fun settingsMessage(code: String, strings: Strings): String = when (cod
         "Replace or clear the key when the API server’s host, scheme or port changes.")
     "SETTINGS_UNCHANGED" ->
         strings.text("没有需要保存的修改。", "No changes to save.")
-    "SETTINGS_MAP_REBUILT" ->
-        strings.text("已请求重新生成星图。", "Star map rebuild requested.")
     "EMBEDDING_DISABLED" ->
         strings.text("请先启用并保存 Embedding。", "Enable embeddings and save your settings first.")
     "EMBEDDING_AUTH" -> strings.text("Embedding 密钥被拒绝，请检查密钥和模型权限。", "The embedding API key was rejected. Check the key and model permissions.")

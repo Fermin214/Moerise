@@ -265,12 +265,11 @@ class SettingsControllerTest {
     }
 
     @Test
-    fun fourTabPollingTargetsRelevantEndpointsAndRebuildQueuesMap() = runBlocking<Unit> {
+    fun fourTabPollingTargetsRelevantEndpoints() = runBlocking<Unit> {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val modelsCalls = AtomicInteger()
         val historyCalls = AtomicInteger()
-        val rebuildCalls = AtomicInteger()
         val engine = MockEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/session") -> respond(identity)
@@ -282,10 +281,6 @@ class SettingsControllerTest {
                 request.url.encodedPath.endsWith("/admin/notifications") -> {
                     historyCalls.incrementAndGet()
                     respond("""{"notifications":[]}""")
-                }
-                request.url.encodedPath.endsWith("/map/rebuild") && request.method == HttpMethod.Post -> {
-                    rebuildCalls.incrementAndGet()
-                    respond("""{"rebuild":{"state":"queued"}}""")
                 }
                 else -> respond("""{}""", HttpStatusCode.NotFound)
             }
@@ -310,9 +305,6 @@ class SettingsControllerTest {
             assertEquals(modelsBeforePrivacy, modelsCalls.get())
             assertEquals(historyBeforePrivacy, historyCalls.get())
 
-            withContext(dispatcher) { controller.rebuildMap() }
-            withTimeout(10_000) { controller.state.first { it.status == "SETTINGS_MAP_REBUILT" } }
-            assertEquals(1, rebuildCalls.get())
         } finally {
             scope.cancel()
             core.close()
@@ -421,7 +413,7 @@ class SettingsControllerTest {
             assertEquals(7, modelReads)
 
             indexStatus = "disabled"
-            controller.rebuildMap()
+            controller.load()
             awaitStatus("disabled")
             controller.selectTab(0)
             controller.selectTab(1)

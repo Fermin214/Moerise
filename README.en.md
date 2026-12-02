@@ -10,12 +10,12 @@ Moerise 0.5.1 · A single-user, self-hosted note system built on local SQLite, w
 - **Full-text and semantic search**: Core runs keyword search on SQLite FTS5 with pre-tokenized Chinese text. Configuring an OpenAI-compatible or Alibaba Cloud Bailian embedding provider adds semantic search and hybrid ranking with Reciprocal Rank Fusion (RRF).
 - **Daily Review**: Randomly samples older notes using a configurable minimum age and recent-repeat filter, generating a fixed daily plan distributed across scheduled time slots. No unread badges or streaks. Supports scheduled delivery to private QQ chats, Telegram, Feishu app chats, and Feishu group webhooks.
 - **Walk**: Starts from a chosen or random note and steps through older notes via vector similarity and controlled random sampling, skipping notes already visited on the same path. Offline, Android samples randomly from local unarchived notes.
-- **Optional Stargazing**: Projects note embeddings into 2D clusters with balanced UMAP, topic naming, pan/zoom, fullscreen, and click-to-read. Incremental updates keep unchanged notes in place. A separate Python service computes layouts in the background while clients read published snapshots; see the [Stargazing guide](docs/STARGAZING.md).
+- **Bough** displays every active note on an ink-painted plum tree. Focus by year or branch, pan and zoom, and open notes from blossoms. Core builds the layout and uses existing embeddings to enrich Echoes when available. See the [Bough guide](docs/STARGAZING.md).
 - **Private chat bot capture**: Send notes directly to a QQ, Telegram, or Feishu app bot, and query the day's review in private chat.
 - **Read-only REST and scoped MCP**: `/api/ext/v1` offers read-only queries, while `/mcp` provides search and topic exploration plus separately scoped tools to create, organize, and edit notes. Create or revoke tokens, inspect AI changes, and roll them back in either client; see the [Moerise Skill](skills/moerise/SKILL.md).
 - **Dual local SQLite storage**: `state.sqlite3` holds note bodies, attachment metadata, account state, settings, and review plans, with attachment files stored alongside it. After each commit, Core refreshes the rebuildable index in `index.sqlite3`.
 
-Writing, reading, keyword search, and daily reviews work without external models. Semantic search, online semantic Walk, and Stargazing require an embedding provider; when enabled, Core sends the relevant note text to the service you configure.
+Writing, reading, keyword search, daily reviews, and Bough work without external models. Semantic search and online semantic Walk require an embedding provider; when enabled, Core sends the relevant note text to the service you configure.
 
 ## Architecture
 
@@ -29,7 +29,6 @@ flowchart LR
     Core --> State["state.sqlite3 (authoritative notes and app state)"]
     Core --> Attachments["Attachment directory"]
     Core --> Index["index.sqlite3 (rebuildable index)"]
-    Core -.-> Layout["Private Python layout service (optional)"]
     Core -.-> Embedding["Embedding service (optional)"]
 ```
 
@@ -57,8 +56,8 @@ Full index: [Documentation Index](docs/README.md) (detailed guides are written i
 | **Setup & Operations** | [Getting Started](docs/GETTING-STARTED.md) | Installation, instance setup, and first sign-in |
 | | [Operations](docs/OPERATIONS.md) | Configuration, resource profiles, backup, restore, and rollback |
 | | [Android Install](docs/android/INSTALL.md) | APK verification, installation, and in-place updates |
-| **Features** | [Web Interface](docs/WEB.md) | Interface behavior, language selection, Stargazing, and local builds |
-| | [Stargazing](docs/STARGAZING.md) | Balanced UMAP, topic naming, incremental snapshots, and layout service |
+| **Features** | [Web Interface](docs/WEB.md) | Interface behavior, language selection, Bough, and local builds |
+| | [Bough](docs/STARGAZING.md) | Ink-painted plum tree, year focus, and Echoes |
 | | [Daily Review](docs/DAILY-REVIEW.md) | Sampling rules, daily plans, and time slots |
 | | [Notifications](docs/NOTIFICATIONS.md) | Scheduling, delivery records, retries, and bot channels |
 | | [Feishu](docs/FEISHU.md) | Private app chats and group webhooks |

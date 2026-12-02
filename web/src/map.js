@@ -1,532 +1,642 @@
-import { l, setText, setAttr } from './i18n.js';
-import { createMapScene } from './map-stars-scene.js';
+import { l, setAttr, setText } from './i18n.js';
+import { createBoughScene, fitBounds, lodBucket, transformMapView, visiblePoints } from './bough-scene.js';
 import { usage, resultOf } from './privacy.js';
-const statuses = new Set(['disabled', 'waiting', 'building', 'unavailable', 'ready', 'empty']);
+
 const resource = /^memos\/[A-Za-z0-9_-]+$/;
 const digest = /^[a-f0-9]{64}$/;
+const finite = (object, keys) => object && keys.every(key => Number.isFinite(object[key]));
+const unit = value => Number.isFinite(value) && value >= 0 && value <= 1;
 
-export function validMap(value) {
-  if (!value || !statuses.has(value.status) || value.algorithm !== 'umap-balanced-v1' ||
-      !Number.isSafeInteger(value.projection_revision) || value.projection_revision < 0 || !Array.isArray(value.points)) return false;
-  if (value.disabled_reason !== undefined && (value.status !== 'disabled' ||
-      !['stargazing', 'embedding'].includes(value.disabled_reason))) return false;
-  const ready = value.status === 'ready' || value.status === 'empty';
-  if (ready ? !digest.test(value.layout_version) || !digest.test(value.layout_frame) || typeof value.vector_generation !== 'string' || !value.vector_generation :
-      value.layout_version !== '' || value.layout_frame !== '' || value.vector_generation !== '' || value.points.length) return false;
-  if ((value.status === 'ready' && !value.points.length) || (value.status === 'empty' && value.points.length)) return false;
-  const names = new Set();
-  for (const point of value.points) {
-    if (!point || !resource.test(point.name) || names.has(point.name) || typeof point.source_hash !== 'string' || !point.source_hash ||
-        !Number.isFinite(point.x) || !Number.isFinite(point.y) || typeof point.semantic !== 'boolean' ||
+export function validMap(data) {
+  if (!data || data.algorithm !== 'bough-v1' || !['ready', 'empty', 'disabled'].includes(data.status) ||
+      !Number.isSafeInteger(data.projection_revision) || data.projection_revision < 0 ||
+      !['years', 'branches', 'moss', 'labels', 'points', 'links'].every(key => Array.isArray(data[key]))) return false;
+  const { status, years, branches, moss, labels, points, links, bounds } = data;
+  if (status === 'disabled') {
+    return data.disabled_reason === 'stargazing' && data.layout_version === '' && data.layout_frame === '' &&
+      !bounds && ![years, branches, moss, labels, points, links].some(items => items.length);
+  }
+  if (!digest.test(data.layout_version) || !digest.test(data.layout_frame) ||
+      !['tags', 'seasons'].includes(data.grouping) || data.disabled_reason !== undefined) return false;
+  if (status === 'empty') return !bounds && ![years, branches, moss, labels, points, links].some(items => items.length);
+  if (!points.length || !branches.length || !labels.length || !years.length ||
+      !finite(bounds, ['min_x', 'max_x', 'min_y', 'max_y']) || bounds.min_x >= bounds.max_x || bounds.min_y >= bounds.max_y ||
+      years.some((year, index) => !Number.isInteger(year) || (index > 0 && year <= years[index - 1]))) return false;
+  const groups = new Set(labels.map(label => label?.id));
+  if (groups.size !== labels.length || labels.some(label => !finite(label, ['x', 'y']) ||
+      typeof label.id !== 'string' || typeof label.label !== 'string' || !Number.isInteger(label.count) || label.count < 1 || !unit(label.birth))) return false;
+  if (branches.some(branch => !finite(branch, ['w0', 'w1', 'seed']) || ![0, 1, 2, 3].includes(branch.depth) ||
+      typeof branch.id !== 'string' || !(groups.has(branch.group_id) || branch.group_id === 'trunk') || !years.includes(branch.year) ||
+      branch.w0 <= 0 || branch.w1 <= 0 || !unit(branch.birth_start) || !unit(branch.birth_end) || branch.birth_end <= branch.birth_start ||
+      !Array.isArray(branch.points) || branch.points.length < 2 ||
+      branch.points.some(point => !finite(point, ['x', 'y', 'angle']) || !unit(point.t)))) return false;
+  if (moss.some(item => !finite(item, ['x', 'y', 'rx', 'ry', 'rot']) || item.rx <= 0 || item.ry <= 0 || !unit(item.birth))) return false;
+  const names = new Map();
+  for (const point of points) {
+    if (!finite(point, ['x', 'y', 'out_angle', 'rotation', 'size']) || !resource.test(point.name) || names.has(point.name) ||
+        !['bud', 'red_bud', 'blossom'].includes(point.kind) || ![0, 1, 2].includes(point.lod) || point.size <= 0 ||
+        !groups.has(point.group_id) || !years.includes(point.year) || !Number.isInteger(point.sprite) || point.sprite < 0 ||
+        !Number.isInteger(point.month) || point.month < 1 || point.month > 12 || !unit(point.birth) ||
+        !Number.isInteger(point.word_count) || point.word_count < 0 || typeof point.source_hash !== 'string' || !point.source_hash ||
         !Array.isArray(point.tags) || point.tags.some(tag => typeof tag !== 'string') ||
         (point.excerpt !== undefined && typeof point.excerpt !== 'string') ||
         (point.create_time !== undefined && typeof point.create_time !== 'string')) return false;
-    names.add(point.name);
-    if (point.stellar !== undefined) {
-      const a = point.stellar;
-      if (!a || !Number.isFinite(a.seed) || a.seed < 0 || a.seed > 1 ||
-          !['ordinary', 'core', 'isolated'].includes(a.role) || !Number.isFinite(a.radius) || a.radius <= 0 || a.radius > 4 ||
-          !Number.isFinite(a.luminosity) || a.luminosity < 0 || a.luminosity > 1) return false;
-    }
-    if (point.semantic && !point.stellar) return false;
+    names.set(point.name, point.group_id);
   }
-  if (value.topics !== undefined || value.links !== undefined) {
-    if (!Array.isArray(value.topics) || !Array.isArray(value.links) || value.topics.length > value.points.length ||
-        value.links.length > value.points.length * 3 || !ready && (value.topics.length || value.links.length)) return false;
-    const semantic = new Set(value.points.filter(point => point.semantic).map(point => point.name));
-    const ids = new Set(), assigned = new Set(), districtIds = new Set(), pairs = new Map();
-    for (const topic of value.topics) {
-      if (!topic || typeof topic.id !== 'string' || !/^topic-[a-f0-9]{16}$/.test(topic.id) || ids.has(topic.id) ||
-          typeof topic.label !== 'string' || topic.label.length > 200 || !Number.isFinite(topic.x) || !Number.isFinite(topic.y) ||
-          !Array.isArray(topic.members) || !topic.members.length) return false;
-      ids.add(topic.id);
-      for (const name of topic.members) {
-        if (!semantic.has(name) || assigned.has(name)) return false;
-        assigned.add(name);
-      }
-      if (topic.districts !== undefined) {
-        if (!Array.isArray(topic.districts) || topic.districts.length > 6) return false;
-        const members = new Set(topic.members), local = new Set();
-        for (const district of topic.districts) {
-          if (!district || typeof district.id !== 'string' || !/^district-[a-f0-9]{16}$/.test(district.id) || districtIds.has(district.id) ||
-              typeof district.label !== 'string' || district.label.length > 200 || !Number.isFinite(district.x) || !Number.isFinite(district.y) ||
-              !Array.isArray(district.members) || !district.members.length) return false;
-          districtIds.add(district.id);
-          for (const name of district.members) {
-            if (!members.has(name) || local.has(name)) return false;
-            local.add(name);
-          }
-        }
-      }
-    }
-    for (const link of value.links) {
-      if (!link || !semantic.has(link.source) || !semantic.has(link.target) || link.source === link.target ||
-          !Number.isFinite(link.weight) || link.weight < 0.55 || link.weight > 1) return false;
-      const [a, b] = [link.source, link.target].sort();
-      if (!pairs.has(a)) pairs.set(a, new Set());
-      if (pairs.get(a).has(b)) return false;
-      pairs.get(a).add(b);
+  const degrees = new Map(), edges = new Set();
+  for (const link of links) {
+    if (!link || !names.has(link.source) || !names.has(link.target) || names.get(link.source) === names.get(link.target) ||
+        !(link.weight >= .60 && link.weight <= 1)) return false;
+    const pair = [link.source, link.target].sort().join('|');
+    if (edges.has(pair)) return false;
+    edges.add(pair);
+    for (const name of [link.source, link.target]) {
+      const degree = (degrees.get(name) || 0) + 1;
+      if (degree > 2) return false;
+      degrees.set(name, degree);
     }
   }
   return true;
 }
 
-export function fitMapView(points, width, height) {
-  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
-  for (const point of points) {
-    left = Math.min(left, point.x); right = Math.max(right, point.x);
-    top = Math.min(top, point.y); bottom = Math.max(bottom, point.y);
-  }
-  if (!points.length) return { x: 0, y: 0, scale: 100 };
-  return { x: left / 2 + right / 2, y: top / 2 + bottom / 2,
-    scale: Math.max(0.01, Math.min(points.length === 1 ? 100 : 1000, Math.max(1, width - 80) / Math.max(0.01, right - left),
-      Math.max(1, height - 96) / Math.max(0.01, bottom - top))) };
-}
-
-export function fitStarView(points, width, height, all = false, topics = []) {
-  const source = points.filter(point => point.semantic);
-  const full = fitMapView(source, width, height);
-  if (all || source.length < 100) return full;
-  const xs = source.map(p => p.x).sort((a, b) => a - b), ys = source.map(p => p.y).sort((a, b) => a - b);
-  const quantile = (values, p) => values[Math.round((values.length - 1) * p)];
-  const subject = fitMapView([{ x: quantile(xs, .015), y: quantile(ys, .015) },
-    { x: quantile(xs, .985), y: quantile(ys, .985) }], width, height);
-  subject.scale = Math.min(subject.scale, full.scale * 1.12);
-  const inside = point => Math.abs(point.x - subject.x) * subject.scale < width / 2 - 20 &&
-    Math.abs(point.y - subject.y) * subject.scale < height / 2 - 45;
-  const visible = new Set(source.filter(inside).map(point => point.name));
-  return visible.size / source.length >= .97 &&
-    topics.every(topic => topic.members.filter(name => visible.has(name)).length / topic.members.length >= .8) ? subject : full;
-}
-
-export function transformMapView(view, factor, before, after = before) {
-  const scale = Math.max(0.01, Math.min(10000, view.scale * factor));
-  return { x: view.x + before.x / view.scale - after.x / scale,
-    y: view.y + before.y / view.scale - after.y / scale, scale };
-}
-
-function validView(value) {
-  return value && Number.isFinite(value.x) && Math.abs(value.x) < 1e6 && Number.isFinite(value.y) && Math.abs(value.y) < 1e6 &&
-    Number.isFinite(value.scale) && value.scale >= 0.01 && value.scale <= 10000;
-}
+const groupNames = {
+  misc: l("散记"), 'season:spring': l("春"), 'season:summer': l("夏"),
+  'season:autumn': l("秋"), 'season:winter': l("冬"),
+};
 
 function node(tag, className = '', text = '') {
   const element = document.createElement(tag);
-  element.className = className; setText(element, text);
+  element.className = className;
+  setText(element, text);
   return element;
 }
 
-export function createMapPage({ request, handleFailure, getNote, hydrated, renderNote, initialView, onViewChange, pushLayer, initialData, onData = () => {} }) {
-  const lifecycle = new AbortController();
-  let alive = true, mapSequence = 0, mapController = null, timer = null, animation = null;
-  let result = null, view = null, overviewScale = 100, selected = initialView?.selected || '', reading = false, loading = false, rebuilding = false;
-  let readerContent, displayedNote, displayingMissing, updating = false;
-  let candidate = '', dragged = false, origin = null;
-  let scene = null, hovered = '', hoverTimer = null;
-  const points = new Map(), pointers = new Map();
-  const root = node('div', 'map-page');
-  const pageKey = history.state?.webKey;
-  const field = node('div', 'card map-field'), message = node('p', 'sub'), reader = node('aside', 'map-reader');
-  const preview = node('div', 'map-preview'), tools = node('div', 'map-tools');
-  const unplaced = node('button', 'btn map-unplaced');
-  unplaced.type = 'button'; unplaced.hidden = true;
-  function openUnplaced() {
-    openReader('unplaced');
-    saveView();
-    const heading = node('h2', '', l("未定位笔记"));
-    const close = node('button', 'btn', l("关闭"));
-    close.type = 'button'; close.addEventListener('click', dismissReader);
-    const items = node('div', 'map-unplaced-list');
-    for (const point of result.points.filter(point => !point.semantic)) {
-      const item = node('button', 'btn', l("笔记 {0}", { 0: point.name.slice(6) }));
-      item.type = 'button'; item.addEventListener('click', () => readPoint(point.name)); items.append(item);
-    }
-    reader.replaceChildren(close, heading, items); reader.hidden = false; root.classList.add('reading');
-  }
-  unplaced.addEventListener('click', openUnplaced);
-  preview.hidden = true; preview.setAttribute('role', 'tooltip');
-  field.id = 'map-field'; field.tabIndex = 0; field.setAttribute('role', 'group'); setAttr(field, 'aria-label', l("观星"));
-  setAttr(field, 'aria-description', l("拖动平移，滚轮或双指缩放。方向键平移，加减键缩放，Home 归位，R 刷新。Tab 选星，Enter 阅读。"));
-  setAttr(reader, 'aria-label', l("笔记详情"));
-  message.hidden = true; reader.hidden = true; root.append(field, message, reader);
-  const activeMap = ticket => alive && mapSequence === ticket;
-  let openedAt;
+function button(className, label, action) {
+  const element = node('button', className, label);
+  element.type = 'button';
+  element.addEventListener('click', action);
+  return element;
+}
 
-  function saveView() {
-    if (alive && result && view) onViewChange({ frame: result.layout_frame, ...view, selected });
-  }
-  function say(text = '', error = false) {
-    setText(message, text); message.hidden = !text;
-    message.className = error ? 'error' : 'sub'; message.setAttribute('role', error ? 'alert' : 'status');
-  }
-  function busy() { root.setAttribute('aria-busy', String(loading)); field.setAttribute('aria-busy', String(loading)); }
-  function clearReader() {
-    reading = false; displayedNote = displayingMissing = undefined;
-    reader.replaceChildren(); reader.hidden = true; root.classList.remove('reading');
-  }
-  function openReader(kind) {
-    if (!history.state?.mapReader) {
-      selected = ''; saveView(); pushLayer({ mapReader: kind });
-    } else if (history.state.mapReader !== kind) {
-      history.replaceState({ ...history.state, mapReader: kind }, '');
-    }
-    clearReader(); selected = '';
-    reader.hidden = false; root.classList.add('reading');
-  }
-  function dismissReader() {
-    if (history.state?.mapReader) history.back();
-  }
-  let reopenAfterFullscreen = null, nativeFullscreenActive = false;
-  window.addEventListener('popstate', () => {
-    if (location.pathname !== '/map' || history.state?.webKey !== pageKey) return;
-    applyFullscreen();
-    const saved = history.state.mapView;
-    if (history.state.mapReader === 'unplaced') openUnplaced();
-    else if (history.state.mapReader && points.has(saved?.selected)) {
-      if (saved.frame === result.layout_frame && validView(saved)) view = { x: saved.x, y: saved.y, scale: saved.scale };
-      if (selected !== saved.selected || reader.hidden) readPoint(saved.selected);
-      else positionMarkers();
-    } else {
-      clearReader(); selected = ''; positionMarkers(); field.focus({ preventScroll: true });
-    }
-    if (reopenAfterFullscreen) {
-      const target = reopenAfterFullscreen; reopenAfterFullscreen = null;
-      if (target === 'unplaced') openUnplaced(); else readPoint(target);
-    }
-  }, { signal: lifecycle.signal });
-  root.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && (history.state?.mapReader || history.state?.mapFullscreen)) {
-      event.preventDefault(); history.back();
-    }
-  });
-  function positionMarkers() {
-    animation = null;
-    if (!alive || !view || !result) return;
-    scene?.draw(view, selected, overviewScale);
-    saveView();
-  }
-  function move(next) {
-    if (!validView(next)) return;
-    view = next; saveView();
-    if (animation === null) animation = requestAnimationFrame(positionMarkers);
-  }
-  function local(clientX, clientY) {
-    const rect = field.getBoundingClientRect();
-    return { x: clientX - rect.left - rect.width / 2, y: clientY - rect.top - rect.height / 2 };
-  }
-  const fitResult = () => fitStarView(result?.points || [], field.clientWidth, field.clientHeight, true, result?.topics || []);
-  function fit() { if (result) { setHover(''); move(fitResult()); } }
-  function tool(label, path, action, parent = tools) {
-    const button = node('button', 'btn'); button.type = 'button';
-    setAttr(button, 'aria-label', label); setAttr(button, 'title', label);
-    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    icon.setAttribute('class', 'i'); icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('aria-hidden', 'true');
-    const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path'); shape.setAttribute('d', path); icon.append(shape); button.append(icon);
-    button.addEventListener('click', action); parent.append(button);
-    return button;
-  }
-  async function rebuildMap() {
-    if (rebuilding) return;
-    rebuilding = true;
-    rebuild.disabled = true;
-    say(l("正在重新生成星图…"));
-    try {
-      await request('/map/rebuild', { method: 'POST', body: {} });
-      if (!alive) return;
-      await load(false);
-    } catch (error) {
-      if (alive && error.name !== 'AbortError') fail(error);
-    } finally {
-      if (alive) {
-        rebuilding = false;
-        rebuild.disabled = !result || result.disabled_reason === 'stargazing' || result.disabled_reason === 'embedding';
+function iconButton(parent, label, path, action) {
+  const control = button('btn', '', action);
+  setAttr(control, 'aria-label', label);
+  setAttr(control, 'title', label);
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg');
+  icon.setAttribute('class', 'i');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const shape = document.createElementNS(ns, 'path');
+  shape.setAttribute('d', path);
+  icon.append(shape);
+  control.append(icon);
+  parent.append(control);
+  return control;
+}
+
+export function createMapPage({ request, handleFailure, getNote, hydrated, renderNote, initialView, onViewChange, pushLayer, initialData, onData }) {
+  const lifecycle = new AbortController(), signal = lifecycle.signal;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const root = node('div', 'map-page');
+  const field = node('div', 'map-field');
+  const canvas = node('canvas', 'map-canvas');
+  const years = node('div', 'bough-years');
+  const labels = node('div', 'bough-labels');
+  const semantics = node('div', 'sr');
+  const tools = node('div', 'map-tools');
+  const message = node('p', 'sub'), preview = node('div', 'map-preview');
+  const reader = node('aside', 'map-reader');
+  const retry = button('btn map-retry', l("重试"), () => load());
+  field.id = 'map-field';
+  field.tabIndex = 0;
+  field.setAttribute('role', 'group');
+  setAttr(field, 'aria-label', l("折枝"));
+  setAttr(field, 'aria-description', l("拖动平移，滚轮或双指缩放。方向键平移，加减键缩放，Home 归位，R 刷新。Tab 选花，Enter 阅读。"));
+  canvas.setAttribute('aria-hidden', 'true');
+  years.setAttribute('role', 'group');
+  setAttr(years, 'aria-label', l("年份"));
+  setAttr(reader, 'aria-label', l("笔记详情"));
+  for (const element of [reader, preview, years, retry, message, tools]) element.hidden = true;
+  preview.setAttribute('role', 'tooltip');
+  field.append(canvas, semantics, labels, tools, years, preview);
+  root.append(field, reader, message, retry);
+
+  const scene = createBoughScene(canvas);
+  const pageKey = history.state?.webKey;
+  const points = new Map(), semanticButtons = new Map(), labelButtons = new Map(), pointers = new Map();
+  let data, view, overview, activeGroup = '', focusYear = 'all', selected = '', hovered = '', growth = 1;
+  let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerTags, readerEchoes, readerClose;
+  let displayedNote, displayedMissing, framedEcho;
+  let refreshPending = false, readerName = '', openedAt, candidate, origin, dragged, viewSaveTimer;
+  let currentVisible = [];
+  const excerpt = point => point?.excerpt || point?.tags.map(tag => `#${tag}`).join(' ') || l("附件笔记");
+  const fit = () => fitBounds(data?.bounds, field.clientWidth, field.clientHeight);
+  const camera = () => view && { ...view, fitScale: overview.scale };
+  const setMessage = (text = '', error = false) => {
+    setText(message, text);
+    message.hidden = !text;
+    message.className = error ? 'error' : 'sub';
+    message.setAttribute('role', error ? 'alert' : 'status');
+  };
+  const saveView = () => {
+    clearTimeout(viewSaveTimer);
+    viewSaveTimer = null;
+    if (data && view) onViewChange({ frame: data.layout_frame, ...view, selected: readerName, focusYear, activeGroup });
+  };
+  const visible = () => data && view ? visiblePoints(data, camera(), focusYear, activeGroup, growth) : [];
+
+  function draw() {
+    displayFrame = null;
+    if (signal.aborted) return;
+    currentVisible = visible();
+    scene.draw(data, camera(), focusYear, activeGroup, growth, selected, hovered, currentVisible);
+    if (!data || !view) return;
+    const nextKey = `${data.layout_version}:${focusYear}:${activeGroup}:${lodBucket(view.scale, overview.scale)}:${growth}`;
+    if (nextKey !== semanticKey) {
+      semanticKey = nextKey;
+      const next = new Set(currentVisible.map(point => point.name));
+      for (const [name, control] of semanticButtons) {
+        if (!next.has(name)) {
+          if (document.activeElement === control) field.focus({ preventScroll: true });
+          control.remove();
+          semanticButtons.delete(name);
+        }
+      }
+      for (const point of currentVisible) {
+        if (semanticButtons.has(point.name)) {
+          setText(semanticButtons.get(point.name), excerpt(point));
+          continue;
+        }
+        const control = button('bough-point', excerpt(point), () => readPoint(point.name));
+        control.dataset.note = point.name;
+        control.tabIndex = -1;
+        semantics.append(control);
+        semanticButtons.set(point.name, control);
       }
     }
-  }
-  tool(l("放大"), 'M5 12h14M12 5v14', () => { if (view) move(transformMapView(view, 1.35, { x: 0, y: 0 })); }).classList.add('focus-tool');
-  tool(l("缩小"), 'M5 12h14', () => { if (view) move(transformMapView(view, 1 / 1.35, { x: 0, y: 0 })); }).classList.add('focus-tool');
-  tool(l("显示全图"), 'M3 12h4m10 0h4M12 3v4m0 10v4M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0', fit);
-  const rebuild = tool(l("重新生成星图"), 'M3 12a9 9 0 0 1 15.3-6.4L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.3 6.4L3 16M3 21v-5h5', rebuildMap);
-  const fullscreen = tool(l("全屏预览"), 'M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5', () => {
-    const kind = history.state?.mapReader;
-    if (history.state?.mapFullscreen) {
-      reopenAfterFullscreen = kind === 'unplaced' ? kind : selected || null;
-      history.go(kind ? -2 : -1);
-      return;
+    const scale = Math.max(.78, Math.min(1.2, view.scale / overview.scale)) * (field.clientWidth < 600 ? .82 : 1);
+    for (const label of data.labels) {
+      const control = labelButtons.get(label.id);
+      const position = scene.position(label, view);
+      control.hidden = growth < label.birth || position.x < 0 || position.x > field.clientWidth ||
+        position.y < 0 || position.y > field.clientHeight;
+      control.style.left = `${position.x}px`;
+      control.style.top = `${position.y}px`;
+      control.style.setProperty('--label-scale', scale);
+      control.setAttribute('aria-pressed', String(activeGroup === label.id));
     }
-    if (kind) {
-      const saved = history.state.mapView;
-      history.replaceState({ ...history.state, mapReader: false, mapFullscreen: true, mapView: { ...saved, selected: '' } }, '');
-      pushLayer({ mapReader: kind, mapView: saved });
-    } else pushLayer({ mapFullscreen: true });
-    applyFullscreen();
-    root.requestFullscreen?.().catch(() => {});
+    field.dataset.rendered = String(data.status === 'ready');
+    field.dataset.lod = String(lodBucket(view.scale, overview.scale));
+  }
+
+  function scheduleDraw() {
+    if (displayFrame == null) displayFrame = requestAnimationFrame(draw);
+  }
+
+  function move(next, deferSave = false) {
+    view = next;
+    scheduleDraw();
+    if (deferSave) viewSaveTimer ??= setTimeout(saveView, 120);
+    else saveView();
+  }
+
+  function animate(duration, update, done) {
+    cancelAnimationFrame(motionFrame);
+    if (reducedMotion.matches) { update(1); done?.(); return; }
+    const start = performance.now();
+    const tick = time => {
+      const progress = Math.min(1, (time - start) / duration);
+      update(progress);
+      if (progress < 1) motionFrame = requestAnimationFrame(tick);
+      else { motionFrame = null; done?.(); }
+    };
+    motionFrame = requestAnimationFrame(tick);
+  }
+
+  function focusCamera(target, done) {
+    const before = view;
+    animate(340, progress => {
+      const t = 1 - (1 - progress) ** 3;
+      move({ ...target, x: before.x + (target.x - before.x) * t,
+        y: before.y + (target.y - before.y) * t, scale: before.scale + (target.scale - before.scale) * t }, progress < 1);
+    }, done);
+  }
+
+  function finishMotion() {
+    cancelAnimationFrame(motionFrame);
+    motionFrame = null;
+    growth = 1;
+    framedEcho = undefined;
+  }
+
+  function setYear(year) {
+    finishMotion();
+    focusYear = year;
+    for (const control of years.children) control.setAttribute('aria-pressed', String(control.dataset.year === String(year)));
+    if (selected && !visible().some(point => point.name === selected)) selected = '';
+    hover('');
+    saveView();
+    scheduleDraw();
+  }
+
+  const reset = iconButton(tools, l("全图复位"), 'M3 12h4m10 0h4M12 3v4m0 10v4M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0', () => {
+    finishMotion(); hover(''); if (view) move(fit());
   });
-  function applyFullscreen() {
-    const active = !!history.state?.mapFullscreen;
+  const replay = iconButton(tools, l("生长重演"), 'M3 12a9 9 0 1 0 4-7.5L3 8m0-5v5h5m3 1 5 3-5 3Z', () => {
+    if (!data?.bounds || reducedMotion.matches) return;
+    animate(2200, value => { growth = value; scheduleDraw(); });
+  });
+  const refresh = iconButton(tools, l("刷新折枝"), 'M3 12a9 9 0 0 1 15.3-6.4L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.3 6.4L3 16M3 21v-5h5', async () => {
+    if (refreshPending) return;
+    refreshPending = refresh.disabled = true;
+    try {
+      await request('/map/rebuild', { method: 'POST', body: {}, controller: lifecycle });
+      await load();
+    } catch (error) {
+      if (!signal.aborted) fail(error);
+    } finally { refreshPending = refresh.disabled = false; }
+  });
+  const fullscreen = iconButton(tools, l("全屏预览"), 'M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5', () => {
+    const active = !root.classList.contains('map-fullscreen');
+    setFullscreen(active);
+    if (active) root.requestFullscreen?.().catch(() => {});
+    else if (document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
+  });
+  function setFullscreen(active) {
     root.classList.toggle('map-fullscreen', active);
     fullscreen.setAttribute('aria-pressed', String(active));
-    if (!active && document.fullscreenElement === root) {
-      nativeFullscreenActive = false;
-      document.exitFullscreen().catch(() => { nativeFullscreenActive = !!document.fullscreenElement; });
-    }
   }
   document.addEventListener('fullscreenchange', () => {
-    const wasFullscreen = nativeFullscreenActive;
-    nativeFullscreenActive = !!document.fullscreenElement;
-    if (alive && wasFullscreen && !nativeFullscreenActive && history.state?.mapFullscreen) history.back();
-  }, { signal: lifecycle.signal });
-  const retry = node('button', 'btn map-retry', l("重试"));
-  retry.hidden = true; retry.addEventListener('click', () => load(false)); root.append(retry);
-  const pointExcerpt = point => point?.excerpt || (point?.tags?.length ? point.tags.map(tag => `#${tag}`).join(' ') : '') || '';
-  function setHover(name) {
-    if (hovered === name) return;
-    hovered = name; clearTimeout(hoverTimer);
-    preview.hidden = true; scene?.hover(name);
-    if (!name || name === selected) return;
-    const text = pointExcerpt(points.get(name)) || l("附件笔记");
-    hoverTimer = setTimeout(() => {
-      if (!alive || hovered !== name) return;
-      preview.textContent = text;
-      const position = scene?.position(name);
-      if (!position) return;
-      preview.hidden = false;
-      preview.style.left = `${Math.max(12, Math.min(field.clientWidth - preview.offsetWidth - 12, position.x + 18))}px`;
-      preview.style.top = `${Math.max(12, Math.min(field.clientHeight - preview.offsetHeight - 12, position.y + 12))}px`;
-    }, 120);
+    if (!document.fullscreenElement) setFullscreen(false);
+  }, { signal });
+
+  function clearReader(restoreFocus) {
+    const previous = readerName;
+    if (framedEcho) finishMotion();
+    readerName = selected = '';
+    framedEcho = undefined;
+    reader.hidden = true;
+    reader.replaceChildren();
+    readerBody = displayedNote = displayedMissing = undefined;
+    if (restoreFocus) {
+      (semanticButtons.get(previous) || field).focus({ preventScroll: true });
+      selected = previous;
+    }
+    saveView();
+    scheduleDraw();
   }
-  function showExcerpts(names) {
-    if (!alive || !scene) return;
-    for (const name of names) scene.excerpt(name, pointExcerpt(points.get(name)));
+
+  function dismissReader() {
+    if (history.state?.mapReader) history.back();
+    else clearReader(true);
   }
-  function refreshLater(delay) {
-    clearTimeout(timer);
-    if (alive && !document.hidden) timer = setTimeout(() => load(false), delay);
-  }
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { clearTimeout(timer); timer = null; }
-    else if (alive && updating && !loading) load(false);
-  }, { signal: lifecycle.signal });
-  const errorMessages = {
-    MAP_RESPONSE_INVALID: l("服务返回的地图格式无效，请刷新页面。"),
-    MAP_RESOURCE_LIMIT: l("地图读取超过技术资源预算，请稍后刷新。"),
-    MAP_LAYOUT_INVALID: l("地图布局无效，请重建索引。"),
-    MAP_REQUEST_CANCELED: l("地图读取已取消。"),
-    REQUEST_TIMEOUT: l("地图读取超时，请稍后刷新。"),
-  };
-  function fail(error) {
-    const text = errorMessages[error.code];
-    if (text && error.status !== 401) say(text, true);
-    else { say('', true); handleFailure(message, error); }
-  }
+
+  window.addEventListener('popstate', () => {
+    if (location.pathname !== '/map' || history.state?.webKey !== pageKey) return;
+    const target = history.state?.mapView?.selected;
+    if (history.state?.mapReader && points.has(target)) readPoint(target);
+    else if (readerName) clearReader(true);
+  }, { signal });
+
   function updateNote() {
-    if (!reading) return;
-    const note = getNote(selected), missing = !note && hydrated();
-    if (displayedNote === note && displayingMissing === missing) return;
-    displayedNote = note; displayingMissing = missing;
+    if (!readerName) return;
+    const note = getNote(readerName), missing = !note && hydrated();
+    if (displayedNote === note && displayedMissing === missing) return;
+    displayedNote = note;
+    displayedMissing = missing;
     const content = note ? renderNote(note) : node('p', 'sub', missing ?
       l("这条笔记已不存在或无法访问。") : l("正在读取笔记…"));
     if (!note) content.setAttribute('role', 'status');
-    readerContent.replaceWith(content);
-    readerContent = content;
-  }
-  function readPoint(name) {
-    if (!alive || !points.has(name) || (selected === name && reading)) return;
-    setHover('');
-    openReader(true); reading = true;
-    selected = name; saveView(); positionMarkers();
-    const header = node('div', 'map-reader-tools');
-    tool(l("关闭笔记详情"), 'M6 6l12 12M18 6L6 18', dismissReader, header);
-    readerContent = node('p');
-    reader.replaceChildren(header, readerContent);
-    updateNote();
-  }
-  function resetPointers() {
-    for (const id of pointers.keys()) if (field.hasPointerCapture(id)) field.releasePointerCapture(id);
-    pointers.clear(); candidate = ''; dragged = false; origin = null; field.classList.remove('dragging');
-  }
-  function unavailableMessage(next) {
-    if (next.unavailable_reason === 'layout_incompatible') return l("观星布局服务版本不兼容，请与 Core 一起升级并重启。");
-    if (next.unavailable_reason === 'layout') return l("观星布局服务不可用，请检查 layout 服务是否已启动。");
-    return l("观星暂时不可用，稍后重试。");
-  }
-  function unavailable(next) {
-    return next.status === 'unavailable' || next.update_state === 'unavailable' || Boolean(next.unavailable_reason);
-  }
-  function mapUpdating(data) {
-    return ['waiting', 'building'].includes(data?.status) || ['waiting', 'building'].includes(data?.update_state);
-  }
-  function display(next) {
-    if (openedAt != null && ['ready', 'empty'].includes(next.status)) {
-      usage('stars', 'success', performance.now() - openedAt); openedAt = null;
-    }
-    setHover(''); resetPointers(); scene?.destroy(); scene = null;
-    result = next; field.replaceChildren(); points.clear(); field.dataset.rendered = 'false';
-    tools.hidden = next.disabled_reason === 'stargazing';
-    rebuild.disabled = rebuilding || next.disabled_reason === 'stargazing' || next.disabled_reason === 'embedding';
-    root.classList.add('stargazing');
-    for (const point of next.points) points.set(point.name, point);
-    field.append(tools, preview, unplaced);
-    const missing = next.points.filter(point => !point.semantic).length;
-    unplaced.hidden = missing === 0;
-    setText(unplaced, l("未定位笔记（{0}）", { 0: missing }));
-    if (!['ready', 'empty'].includes(next.status)) {
-      clearReader();
-      say(unavailable(next) ? unavailableMessage(next) :
-        { disabled: next.disabled_reason === 'stargazing' ? l("观星已关闭。") : l("请在设置中启用 Embedding。"), waiting: l("语义索引正在等待同步或构建。"),
-          building: l("正在生成观星布局…") }[next.status], unavailable(next));
-      return;
-    }
-    if (!view || initialView?.frame !== next.layout_frame) {
-      view = fitResult();
-      if (initialView?.frame === next.layout_frame && validView(initialView)) view = { x: initialView.x, y: initialView.y, scale: initialView.scale };
-    }
-    initialView = { frame: next.layout_frame, ...view };
-    scene = createMapScene(field, { algorithm: next.algorithm, onPick: readPoint, onHover: setHover, onExcerpts: showExcerpts,
-      onTopic: value => {
-        setHover('');
-        if (value.topic) {
-          const fit = fitMapView(value.members, field.clientWidth * 0.8, field.clientHeight * 0.8);
-          move({ ...fit, scale: Math.max(view.scale * 1.4, fit.scale) });
-        } else move({ ...view, ...value });
-      } });
-    overviewScale = fitResult().scale;
-    scene.setData(next, overviewScale); positionMarkers();
-    scene.mode?.('photo');
-    say(unavailable(next) ? unavailableMessage(next) :
-      next.status === 'empty' ? l("还没有可显示的笔记。") : '', unavailable(next));
-    if (selected && points.has(selected)) {
-      if (!reading) readPoint(selected);
-    } else if (history.state?.mapReader === 'unplaced' && !unplaced.hidden) openUnplaced();
-    else { selected = ''; clearReader(); saveView(); }
-  }
-  async function load(initial = true) {
-    clearTimeout(timer); timer = null; mapSequence++; const ticket = mapSequence;
-    mapController?.abort(); mapController = new AbortController(); loading = true; busy();
-    if (initial && !result) say(l("正在加载观星…"));
-    try {
-      const next = await request('/map', { controller: mapController });
-      if (!activeMap(ticket)) return;
-      if (!validMap(next)) throw Object.assign(new Error('Invalid map response'), { code: 'MAP_RESPONSE_INVALID' });
-      retry.hidden = !unavailable(next);
-      updating = mapUpdating(next);
-      if (updating) refreshLater(3000);
-      if (['ready', 'empty'].includes(result?.status) && ['building', 'waiting', 'unavailable'].includes(next.status)) {
-        say(!retry.hidden ? unavailableMessage(next) : '', !retry.hidden);
-        return;
-      }
-      onData(next);
-      if (!activeMap(ticket)) return;
-      const samePoints = (a, b) => a.length === b.length && a.every((p, i) => {
-        const q = b[i];
-        return p.name === q.name && p.source_hash === q.source_hash && p.excerpt === q.excerpt &&
-          p.create_time === q.create_time && p.semantic === q.semantic;
-      });
-      if (result && ['ready', 'empty'].includes(next.status) && result.status === next.status &&
-          result.layout_version === next.layout_version && result.layout_frame === next.layout_frame &&
-          result.vector_generation === next.vector_generation && result.projection_revision === next.projection_revision &&
-          samePoints(result.points, next.points)) {
-        result = next;
-        say(!retry.hidden ? unavailableMessage(next) : next.status === 'empty' ? l("还没有可显示的笔记。") : '', !retry.hidden);
-        return;
-      }
-      display(next);
-    } catch (error) {
-      if (!activeMap(ticket) || error.name === 'AbortError') return;
-      if (!result) {
-        setHover(''); resetPointers(); scene?.destroy(); scene = null;
-        field.replaceChildren(tools, preview); points.clear(); clearReader();
-      }
-      fail(error);
-      if (openedAt != null) { usage('stars', resultOf(error), performance.now() - openedAt); openedAt = null; }
-      retry.hidden = false;
-      if (updating && error.retryable) refreshLater(3000);
-    } finally { if (activeMap(ticket)) { mapController = null; loading = false; busy(); } }
+    readerBody.replaceChildren(content);
   }
 
-  function gesture() {
-    const positions = [...pointers.values()].slice(0, 2);
-    const center = positions.reduce((total, position) => ({ x: total.x + position.x / positions.length, y: total.y + position.y / positions.length }), { x: 0, y: 0 });
-    return { center, distance: positions.length === 2 ? Math.hypot(positions[0].x - positions[1].x, positions[0].y - positions[1].y) : 0 };
+  function echoCamera(point) {
+    const fieldRect = field.getBoundingClientRect(), card = reader.getBoundingClientRect();
+    const width = fieldRect.width, height = fieldRect.height;
+    const left = Math.max(0, card.left - fieldRect.left), top = Math.max(0, card.top - fieldRect.top);
+    const right = Math.max(0, fieldRect.right - card.right), bottom = Math.max(0, fieldRect.bottom - card.bottom);
+    const spaces = [[0, 0, left, height], [0, 0, width, top],
+      [width - right, 0, right, height], [0, height - bottom, width, bottom]];
+    const [x, y, w, h] = spaces.reduce((best, area) => area[2] * area[3] > best[2] * best[3] ? area : best);
+    const scale = Math.max(overview.scale * 1.7, Math.min(view.scale, Math.min(w, h) / (point.size * 2 + 16)));
+    return { ...view, x: point.x + (width / 2 - x - w / 2) / (scale * view.squeeze),
+      y: point.y + (height / 2 - y - h / 2) / scale, scale };
   }
-  const pointerPick = event => scene?.pick(event.clientX, event.clientY) || '';
+
+  function jumpTo(name) {
+    const point = points.get(name);
+    if (!point || !view) return;
+    activeGroup = '';
+    setYear('all');
+    readPoint(name);
+    framedEcho = name;
+    focusCamera(echoCamera(point), () => move(echoCamera(points.get(name))));
+  }
+
+  function updateReaderSnapshot() {
+    const point = points.get(readerName);
+    readerTags.hidden = point.tags.length === 0;
+    setText(readerTags, point.tags.map(tag => `#${tag}`).join(' '));
+    const focused = document.activeElement;
+    const focusedEcho = readerEchoes.contains(focused) ? focused.dataset.note : null;
+    const echoes = data.links.flatMap(link => link.source === readerName ? [link.target] : link.target === readerName ? [link.source] : []);
+    const items = echoes.map(name => {
+      const item = node('li');
+      const control = button('ghost', excerpt(points.get(name)), () => jumpTo(name));
+      control.dataset.note = name;
+      item.append(control);
+      return item;
+    });
+    readerEchoes.hidden = items.length === 0;
+    readerEchoes.firstElementChild.nextElementSibling.replaceChildren(...items);
+    if (focusedEcho) {
+      const replacement = items.find(item => item.firstElementChild.dataset.note === focusedEcho)?.firstElementChild;
+      (replacement || readerClose).focus({ preventScroll: true });
+    }
+  }
+
+  function readPoint(name) {
+    const point = points.get(name);
+    if (!point || signal.aborted || readerName === name) return;
+    if (framedEcho) finishMotion();
+    hover('');
+    if (!history.state?.mapReader) pushLayer({ mapReader: true });
+    selected = readerName = name;
+    const header = node('div', 'map-reader-tools');
+    readerClose = iconButton(header, l("关闭笔记详情"), 'M6 6l12 12M18 6L6 18', dismissReader);
+    readerBody = node('div');
+    readerTags = node('p', 'bough-reader-tags');
+    header.prepend(readerTags);
+    readerEchoes = node('div', 'bough-reader-echoes');
+    readerEchoes.append(node('h2', '', l("岁月回响")), node('ul', 'bough-echo-list'));
+    displayedNote = displayedMissing = undefined;
+    reader.replaceChildren(header, readerBody, readerEchoes);
+    updateReaderSnapshot();
+    reader.hidden = false;
+    reader.scrollTop = 0;
+    updateNote();
+    readerClose.focus({ preventScroll: true });
+    saveView();
+    scheduleDraw();
+  }
+
+  function hover(name) {
+    if (hovered === name) return;
+    hovered = name;
+    clearTimeout(hoverTimer);
+    preview.hidden = true;
+    scheduleDraw();
+    if (!name) return;
+    hoverTimer = setTimeout(() => {
+      const point = points.get(name);
+      if (!point || !view || signal.aborted) return;
+      const spot = scene.position(point, view);
+      setText(preview, excerpt(point));
+      preview.hidden = false;
+      preview.style.left = `${Math.max(10, Math.min(field.clientWidth - preview.offsetWidth - 10, spot.x + 14))}px`;
+      preview.style.top = `${Math.max(10, Math.min(field.clientHeight - preview.offsetHeight - 10, spot.y + 12))}px`;
+    }, 120);
+  }
+
+  function apply(next) {
+    const previousFrame = data?.layout_frame;
+    data = next;
+    overview = fit();
+    if (!view || previousFrame !== next.layout_frame) {
+      const saved = initialView?.frame === next.layout_frame ? initialView : null;
+      view = saved && [saved.x, saved.y, saved.scale].every(Number.isFinite) && saved.scale > 0 ?
+        { x: saved.x, y: saved.y, scale: saved.scale, squeeze: overview.squeeze } : overview;
+      activeGroup = next.labels.some(label => label.id === saved?.activeGroup) ? saved.activeGroup : '';
+      focusYear = next.years.includes(saved?.focusYear) ? saved.focusYear : 'all';
+      initialView = null;
+    }
+    if (!next.years.includes(focusYear)) focusYear = 'all';
+    if (!next.labels.some(label => label.id === activeGroup)) activeGroup = '';
+    const echo = framedEcho;
+    finishMotion();
+    points.clear();
+    for (const point of next.points) points.set(point.name, point);
+    labelButtons.clear();
+    labels.replaceChildren();
+    for (const label of next.labels) {
+      const control = button('bough-label', groupNames[label.id] || label.label, () => {
+        activeGroup = activeGroup === label.id ? '' : label.id;
+        hover('');
+        const anchor = next.branches.find(branch => branch.id === label.id)?.points;
+        const target = anchor?.[Math.floor(anchor.length * .55)] || label;
+        if (activeGroup) focusCamera({ ...view, x: target.x, y: target.y, scale: Math.max(view.scale, overview.scale * 1.3) });
+        else move(fit());
+        scheduleDraw();
+      });
+      labelButtons.set(label.id, control);
+      labels.append(control);
+    }
+    years.replaceChildren();
+    years.hidden = next.years.length < 2;
+    if (!years.hidden) {
+      for (const year of ['all', ...next.years]) {
+        const control = button('ghost', year === 'all' ? l("全岁") : String(year), () => setYear(year));
+        control.dataset.year = String(year);
+        control.setAttribute('aria-pressed', String(year === focusYear));
+        years.append(control);
+      }
+    }
+    reset.disabled = replay.disabled = next.status !== 'ready';
+    tools.hidden = next.status === 'disabled';
+    setMessage(next.status === 'empty' ? l("还没有可显示的笔记。") : next.status === 'disabled' ? l("折枝已关闭。") : '');
+    if (readerName && !points.has(readerName)) clearReader(reader.contains(document.activeElement));
+    else if (readerName) {
+      updateReaderSnapshot();
+      if (readerName === echo) {
+        framedEcho = echo;
+        view = echoCamera(points.get(echo));
+      }
+    }
+    const restored = history.state?.mapView?.selected;
+    if (!readerName && history.state?.mapReader && points.has(restored)) readPoint(restored);
+    saveView();
+    scheduleDraw();
+  }
+
+  function fail(error) {
+    if (error.code === 'MAP_INCOMPATIBLE') setMessage(l("折枝版本不匹配，请将 Core 与客户端升级到相互兼容的版本。"), true);
+    else if (error.code === 'MAP_RESPONSE_INVALID') setMessage(l("服务返回的折枝格式无效，请刷新页面。"), true);
+    else { setMessage('', true); handleFailure(message, error); }
+    retry.hidden = false;
+  }
+
+  async function load() {
+    if (signal.aborted) return;
+    requestController?.abort();
+    const controller = requestController = new AbortController();
+    field.setAttribute('aria-busy', 'true');
+    if (!data) setMessage(l("正在加载折枝…"));
+    try {
+      const next = await request('/map', { controller });
+      if (signal.aborted || controller !== requestController) return;
+      if (next?.algorithm !== 'bough-v1') throw Object.assign(new Error('Incompatible Bough layout'), { code: 'MAP_INCOMPATIBLE' });
+      if (!validMap(next)) throw Object.assign(new Error('Invalid Bough layout'), { code: 'MAP_RESPONSE_INVALID' });
+      retry.hidden = true;
+      onData(next);
+      if (signal.aborted) return;
+      if (!data || data.layout_version !== next.layout_version || data.status !== next.status) apply(next);
+      else setMessage(next.status === 'empty' ? l("还没有可显示的笔记。") : '');
+      if (openedAt != null) { usage('stars', 'success', performance.now() - openedAt); openedAt = null; }
+    } catch (error) {
+      if (controller === requestController && !signal.aborted && error.name !== 'AbortError') {
+        fail(error);
+        if (openedAt != null) { usage('stars', resultOf(error), performance.now() - openedAt); openedAt = null; }
+      }
+    } finally {
+      if (controller === requestController) {
+        requestController = null;
+        field.setAttribute('aria-busy', 'false');
+      }
+    }
+  }
+
+  function local(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: clientX - rect.left - rect.width / 2, y: clientY - rect.top - rect.height / 2 };
+  }
+  function pick(event) {
+    if (!view) return;
+    const rect = canvas.getBoundingClientRect();
+    return scene.pick(event.clientX - rect.left, event.clientY - rect.top, view, visible());
+  }
+  function gesture() {
+    const [first, second] = pointers.values();
+    if (!second) return { center: local(first.x, first.y), distance: 0 };
+    return { center: local((first.x + second.x) / 2, (first.y + second.y) / 2),
+      distance: Math.hypot(first.x - second.x, first.y - second.y) };
+  }
   field.addEventListener('pointerdown', event => {
-    if (!view || event.target.closest('.map-tools,.map-topic,.map-unplaced') || (event.pointerType === 'mouse' && event.button !== 0)) return;
-    setHover('');
-    event.preventDefault(); field.focus({ preventScroll: true });
-    field.classList.add('pointer-focus');
+    if (!view || event.target !== canvas || event.button !== 0 || pointers.size >= 2) return;
+    finishMotion();
     if (!pointers.size) {
       origin = { x: event.clientX, y: event.clientY };
-      candidate = pointerPick(event);
+      candidate = pick(event)?.name;
       dragged = false;
-    }
+    } else dragged = true;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (pointers.size > 1) dragged = true;
-    field.setPointerCapture(event.pointerId); field.classList.add('dragging');
+    field.setPointerCapture(event.pointerId);
+    field.classList.add('dragging', 'pointer-focus');
+    field.focus({ preventScroll: true });
+    hover('');
   });
   field.addEventListener('pointermove', event => {
-    if (!view) return;
     if (!pointers.has(event.pointerId)) {
-      if (event.pointerType === 'mouse' && !event.target.closest('.map-tools,.map-topic')) {
-        setHover(pointerPick(event));
-      }
+      if (event.pointerType === 'mouse') hover(event.target === canvas ? pick(event)?.name || '' : '');
       return;
     }
-    const before = gesture(); pointers.set(event.pointerId, { x: event.clientX, y: event.clientY }); const after = gesture();
-    if (origin && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) dragged = true;
-    const factor = before.distance > 0 && after.distance > 0 ? after.distance / before.distance : 1;
-    move(transformMapView(view, factor, local(before.center.x, before.center.y), local(after.center.x, after.center.y)));
+    const before = gesture();
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const after = gesture();
+    if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) dragged = true;
+    if (!dragged) return;
+    const factor = before.distance && after.distance ? after.distance / before.distance : 1;
+    move(transformMapView(view, factor, before.center, after.center, overview.scale), true);
   });
-  function endPointer(event) {
-    if (!pointers.has(event.pointerId)) return;
-    const pick = event.type === 'pointerup' && pointers.size === 1 && !dragged ? candidate : '';
-    const activate = event.type === 'pointerup' && pointers.size === 1 && !dragged && !candidate;
-    pointers.delete(event.pointerId);
-    if (field.hasPointerCapture(event.pointerId)) field.releasePointerCapture(event.pointerId);
-    if (!pointers.size) resetPointers();
-    if (pick) readPoint(pick);
-    else if (activate && !scene?.activate(event.clientX, event.clientY) && !reader.hidden) dismissReader();
-  }
-  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) field.addEventListener(event, endPointer);
-  field.addEventListener('pointerleave', () => { if (!pointers.size) setHover(''); });
-  field.addEventListener('blur', () => field.classList.remove('pointer-focus'));
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) field.addEventListener(type, event => {
+    if (!pointers.delete(event.pointerId) || pointers.size) return;
+    field.classList.remove('dragging');
+    if (dragged) saveView();
+    if (type === 'pointerup' && !dragged) {
+      if (candidate) readPoint(candidate);
+      else if (readerName) dismissReader();
+    }
+  });
+  field.addEventListener('pointerleave', () => hover(''));
   field.addEventListener('wheel', event => {
-    if (!view || !result?.points.length) return;
-    event.preventDefault(); setHover('');
+    if (!view || !data?.bounds || event.target !== canvas) return;
+    event.preventDefault();
+    finishMotion();
+    hover('');
     const amount = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? field.clientHeight : 1);
-    move(transformMapView(view, Math.exp(Math.max(-1, Math.min(1, -amount * 0.002))), local(event.clientX, event.clientY)));
+    move(transformMapView(view, Math.exp(Math.max(-1, Math.min(1, -amount * .002))), local(event.clientX, event.clientY),
+      undefined, overview.scale), true);
   }, { passive: false });
-  field.addEventListener('keydown', event => {
+
+  root.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && readerName) {
+      event.preventDefault(); dismissReader(); return;
+    }
+    if (event.key === 'Escape' && root.classList.contains('map-fullscreen')) {
+      event.preventDefault(); fullscreen.click(); return;
+    }
+    if (event.altKey || event.metaKey || event.ctrlKey ||
+        (event.target !== field && !event.target.classList.contains('bough-point'))) return;
     field.classList.remove('pointer-focus');
-    if (event.altKey || event.ctrlKey || event.metaKey || event.target !== field) return;
     const key = event.key;
-    if (key.toLowerCase() === 'r') { event.preventDefault(); load(false); return; }
+    if (key.toLowerCase() === 'r') { event.preventDefault(); load(); return; }
     if (!view) return;
-    if (key === 'Home') { event.preventDefault(); fit(); }
-    else if (['+', '=', '-', '_'].includes(key)) { event.preventDefault(); move(transformMapView(view, ['+', '='].includes(key) ? 1.25 : 0.8, { x: 0, y: 0 })); }
-    else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) {
-      event.preventDefault(); const delta = (event.shiftKey ? 100 : 40) / view.scale;
-      move({ ...view, x: view.x + (key === 'ArrowLeft' ? -delta : key === 'ArrowRight' ? delta : 0),
-        y: view.y + (key === 'ArrowUp' ? -delta : key === 'ArrowDown' ? delta : 0) });
+    if (key === 'Escape') { event.preventDefault(); reset.focus(); }
+    else if (key === 'Tab') {
+      const entries = visible();
+      if (!entries.length) return;
+      event.preventDefault();
+      const index = entries.findIndex(point => point.name === event.target.dataset.note);
+      const offset = index < 0 && event.shiftKey ? entries.length - 1 : (index + (event.shiftKey ? -1 : 1) + entries.length) % entries.length;
+      const target = entries[offset];
+      selected = target.name;
+      semanticButtons.get(target.name)?.focus({ preventScroll: true });
+      const spot = scene.position(target, view);
+      if (spot.x < 10 || spot.x > field.clientWidth - 10 || spot.y < 10 || spot.y > field.clientHeight - 10) {
+        move({ ...view, x: target.x, y: target.y });
+      } else scheduleDraw();
+    } else if (key === 'Enter' && event.target === field && selected && visible().some(point => point.name === selected)) {
+      event.preventDefault(); readPoint(selected);
+    } else if (key === 'Home') { event.preventDefault(); reset.click(); }
+    else if (['+', '=', '-', '_'].includes(key)) {
+      event.preventDefault(); finishMotion();
+      move(transformMapView(view, ['+', '='].includes(key) ? 1.25 : .8, { x: 0, y: 0 }, undefined, overview.scale));
+    } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) {
+      event.preventDefault(); finishMotion();
+      const step = (event.shiftKey ? 100 : 40) / view.scale;
+      move({ ...view, x: view.x + (key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0) / view.squeeze,
+        y: view.y + (key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0) });
     }
   });
   const resize = new ResizeObserver(() => {
-    if (!view || !result) return;
-    overviewScale = fitResult().scale;
-    if (!initialView) fit(); else positionMarkers();
+    const before = overview, next = fit();
+    overview = next;
+    if (view && before) {
+      view = view === before || (view.x === before.x && view.y === before.y && view.scale === before.scale) ? next :
+        { ...view, scale: next.scale * view.scale / before.scale, squeeze: next.squeeze };
+      if (framedEcho && motionFrame == null) view = echoCamera(points.get(framedEcho));
+      saveView();
+    }
+    scheduleDraw();
   });
+  const readerResize = new ResizeObserver(() => {
+    if (framedEcho && motionFrame == null) move(echoCamera(points.get(framedEcho)));
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleDraw, { signal });
+  const theme = new MutationObserver(scheduleDraw);
   return {
     async mount(parent) {
       openedAt = performance.now();
-      parent.append(root); resize.observe(field);
-      applyFullscreen(); busy();
-      if (validMap(initialData)) display(initialData);
-      await load(!result);
+      parent.append(root);
+      resize.observe(field);
+      readerResize.observe(reader);
+      theme.observe(document.documentElement, { attributes: true });
+      if (validMap(initialData)) apply(initialData);
+      await load();
     },
     updateNote,
     destroy() {
-      alive = false; lifecycle.abort(); mapSequence++; clearTimeout(timer); mapController?.abort(); setHover(''); clearReader(); resetPointers(); resize.disconnect(); scene?.destroy();
-      if (animation !== null) cancelAnimationFrame(animation);
+      lifecycle.abort();
+      requestController?.abort();
+      clearTimeout(hoverTimer);
+      clearTimeout(viewSaveTimer);
+      cancelAnimationFrame(displayFrame);
+      finishMotion();
+      resize.disconnect();
+      readerResize.disconnect();
+      theme.disconnect();
+      if (document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
+      scene.destroy();
       root.remove();
     },
   };

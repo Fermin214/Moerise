@@ -1,301 +1,293 @@
 package io.github.fermin214.moerise.presentation
 
-import io.github.fermin214.moerise.data.*
+import io.github.fermin214.moerise.data.CoreClient
+import io.github.fermin214.moerise.data.CoreJson
+import io.github.fermin214.moerise.data.NoteRepository
+import io.github.fermin214.moerise.data.epochMillis
 import io.github.fermin214.moerise.domain.*
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.serialization.json.*
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+internal const val boughCacheKind = "map-bough-v1"
 
 data class StarMapState(
-    val snapshot: StarMap? = null, val status: String = "", val view: StarView? = null, val fitScale: Double = 100.0,
+    val snapshot: StarMap? = null, val status: String = "", val view: BoughView? = null, val fitScale: Double = 1.0,
     val selected: String? = null, val reader: Note? = null, val reading: Boolean = false, val readerError: String? = null,
-    val loading: Boolean = false, val posting: Boolean = false, val error: String? = null, val rebuild: MapRebuild? = null,
-    val excerpts: Map<String, String> = emptyMap(), val photo: Boolean = true, val fullScreen: Boolean = false,
-    val allFraming: Boolean = false, val tab: Int = 0, val compatible: Boolean = true, val unplacedOnly: Boolean = false,
-    val disabledReason: String = "",
-    val unavailableReason: String = "",
+    val loading: Boolean = false, val posting: Boolean = false, val error: String? = null, val fullScreen: Boolean = false,
+    val focusYear: Int? = null, val activeGroup: String? = null, val disabledReason: String = "",
 )
+
 data class MapMetric(val kind: String, val value: Long, val version: String)
+
+internal fun decodeBough(body: String): StarMap {
+    val json = try { CoreJson.parseToJsonElement(body).jsonObject } catch (_: IllegalArgumentException) {
+        throw IllegalArgumentException("MAP_PROTOCOL")
+    }
+    val algorithm = try { json["algorithm"]?.jsonPrimitive?.content } catch (_: IllegalArgumentException) { null }
+    require(algorithm == BoughAlgorithm) { "MAP_INCOMPATIBLE" }
+    return try { CoreJson.decodeFromJsonElement(StarMap.serializer(), json).validate() } catch (_: IllegalArgumentException) {
+        throw IllegalArgumentException("MAP_PROTOCOL")
+    }
+}
 
 class StarMapController(
     private val repository: suspend () -> NoteRepository, private val core: () -> CoreClient?,
     private val account: () -> String?, private val scope: CoroutineScope,
-    private val privacy: PrivacyController? = null,
-    private val online: () -> Boolean = { true },
+    private val privacy: PrivacyController? = null, private val online: () -> Boolean = { true },
 ) {
     private val mutable = MutableStateFlow(StarMapState())
     val state = mutable.asStateFlow()
     private val mutableMetrics = MutableSharedFlow<MapMetric>(extraBufferCapacity = 128, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val metrics = mutableMetrics.asSharedFlow()
-    private var key: String? = null
+    private var owner: String? = null
     private var visible = false
     private var epoch = 0L
     private var readJob: Job? = null
     private var postJob: Job? = null
-    private var polling: Job? = null
     private var readerJob: Job? = null
     private var readerGeneration = 0L
-    private var desired = emptyList<String>()
     private var width = 0.0
     private var height = 0.0
+    private var density = 1.0
     private var firstDrawVersion = ""
     private var receivedAt = 0L
     private var openedAt: Long? = null
     private var wasOnline = online()
+    private var refreshAfterLoad = false
+
+    private suspend fun cached(account: String): StarMap? {
+        val repo = repository()
+        repo.deleteCachedSnapshot(account, "map")
+        val body = repo.readCachedSnapshot(account, boughCacheKind)?.body ?: return null
+        return try { withContext(Dispatchers.Default) { decodeBough(body).takeIf { it.readable } } }
+        catch (_: IllegalArgumentException) {
+            repo.deleteCachedSnapshot(account, boughCacheKind)
+            null
+        }
+    }
 
     suspend fun prefetch() {
-        val owner = account() ?: return
+        val account = account() ?: return
         val active = core() ?: return
-        if (visible || state.value.snapshot != null) return
+        if (visible || owner == account && state.value.snapshot != null) return
+        val stamp = epoch
         val started = epochMillis()
-        val cached = repository().readCachedSnapshot(owner, "map")
-        val body = cached?.body ?: active.boundedMap() ?: return
-        val snapshot = withContext(Dispatchers.Default) { CoreJson.decodeFromString<StarMap>(body).validate() }
-        if (!visible && snapshot.readable && owner == account() && active === core()) {
-            mutable.update { it.copy(snapshot = snapshot, status = snapshot.status) }
-            if (cached == null) repository().putCachedSnapshot(owner, "map", body, epochMillis())
+        val cached = cached(account)
+        val body = if (cached == null) active.boundedMap() else null
+        val snapshot = cached ?: body?.let {
+            try { withContext(Dispatchers.Default) { decodeBough(body) } } catch (_: IllegalArgumentException) { null }
+        } ?: return
+        if (stamp == epoch && !visible && snapshot.readable && account == this.account() && active === core()) {
+            owner = account
+            apply(snapshot)
+            if (body != null) repository().putCachedSnapshot(account, boughCacheKind, body, epochMillis())
             privacy?.record("stars", started = started, source = "prefetch")
         }
     }
 
     fun connectivityChanged() {
-        val changed = wasOnline != online()
-        wasOnline = online()
-        if (!wasOnline) polling?.cancel()
-        else if (changed && visible) refresh()
+        val connected = online()
+        if (connected && !wasOnline && visible) refresh()
+        wasOnline = connected
     }
 
     fun visible(value: Boolean) {
         if (value == visible) return
         visible = value
+        ++epoch
         if (value) {
             openedAt = epochMillis()
             refresh()
-            if (key == account()) state.value.selected?.let(::select)
         } else {
-            openedAt?.let { privacy?.record("stars", "canceled", it) }; openedAt = null
-            ++epoch; readJob?.cancel(); postJob?.cancel(); polling?.cancel()
-            ++readerGeneration; readerJob?.cancel(); cancelExcerpts()
-            width = 0.0; height = 0.0
-            mutable.update { it.copy(loading = false, posting = false, reading = false) }
+            openedAt?.let { privacy?.record("stars", "canceled", it) }
+            openedAt = null
+            readJob?.cancel()
+            postJob?.cancel()
+            refreshAfterLoad = false
+            closeReader()
+            mutable.update { it.copy(loading = false, posting = false, fullScreen = false) }
         }
     }
-    fun clear() { visible(false); key = null; mutable.value = StarMapState(); firstDrawVersion = "" }
-    suspend fun stopForRemoval() {
+
+    fun clear() {
         visible(false)
-        listOfNotNull(readJob, postJob, polling, readerJob).forEach { it.join() }
-        key = null; mutable.value = StarMapState(); firstDrawVersion = ""
+        ++epoch
+        owner = null
+        firstDrawVersion = ""
+        mutable.value = StarMapState()
     }
-    fun tab(value: Int) { if (value != 0) cancelExcerpts(); mutable.update { it.copy(tab = value) } }
-    fun unplaced() { mutable.update { it.copy(unplacedOnly = !it.unplacedOnly) } }
-    fun atmosphere() { mutable.update { it.copy(photo = !it.photo) } }
-    fun fullScreen() { mutable.update { it.copy(fullScreen = !it.fullScreen) } }
-    fun dismissReader() {
-        closeReader()
-        mutable.update { it.copy(unplacedOnly = false) }
+
+    suspend fun stopForRemoval() {
+        clear()
+        listOfNotNull(readJob, postJob, readerJob).forEach { it.join() }
     }
+
     fun back(): Boolean = when {
         state.value.selected != null -> { closeReader(); true }
-        state.value.unplacedOnly -> { unplaced(); true }
         state.value.fullScreen -> { fullScreen(); true }
         else -> false
     }
-    fun size(width: Double, height: Double) {
-        this.width = width; this.height = height
-        if (state.value.view == null) fit()
+
+    fun fullScreen() { mutable.update { it.copy(fullScreen = !it.fullScreen) } }
+
+    fun size(width: Double, height: Double, density: Double) {
+        if (width <= 0 || height <= 0 || (this.width == width && this.height == height && this.density == density)) return
+        val bounds = state.value.snapshot?.bounds
+        val previous = fitBough(bounds, this.width, this.height, this.density)
+        this.width = width
+        this.height = height
+        this.density = density
+        val next = fitBough(bounds, width, height, density)
+        mutable.update { state ->
+            val view = state.view?.takeUnless { it == previous }?.let {
+                it.copy(scale = it.scale * next.scale / state.fitScale, squeeze = next.squeeze)
+            } ?: next
+            state.copy(view = view, fitScale = next.scale)
+        }
     }
-    fun fit(all: Boolean = state.value.allFraming) {
-        val map = state.value.snapshot ?: return
-        if (width <= 0 || height <= 0) return
-        cancelExcerpts()
-        val view = fitStars(map.points, width, height, all, map.topics)
-        mutable.update { it.copy(view = view, fitScale = view.scale, allFraming = all) }
+
+    fun fit() {
+        val view = fitBough(state.value.snapshot?.bounds, width, height, density)
+        mutable.update { it.copy(view = view, fitScale = view.scale) }
     }
-    fun focus(names: List<String>) {
-        val members = names.toSet()
-        val points = state.value.snapshot?.points?.filter { it.name in members } ?: return
-        if (points.isEmpty()) return
-        cancelExcerpts()
-        mutable.update { it.copy(view = fitStars(points, width, height), tab = 0) }
+
+    fun year(value: Int?) { mutable.update { it.copy(focusYear = value) } }
+
+    fun group(id: String): BoughView? {
+        val next = if (state.value.activeGroup == id) null else id
+        mutable.update { it.copy(activeGroup = next) }
+        val state = state.value
+        val view = state.view ?: return null
+        if (next == null) return fitBough(state.snapshot?.bounds, width, height, density)
+        val chain = state.snapshot?.branches?.firstOrNull { it.id == id }?.points ?: return null
+        val anchor = chain[chain.size / 2]
+        return view.copy(x = anchor.x, y = anchor.y, scale = maxOf(view.scale, state.fitScale * 1.3))
     }
+
+    fun showEcho(point: BoughPoint): BoughView? {
+        mutable.update { it.copy(focusYear = null, activeGroup = null) }
+        val state = state.value
+        val view = state.view ?: return null
+        val scale = maxOf(view.scale, state.fitScale * 1.7)
+        val room = if (width / density <= 900) height * .2 else 0.0
+        return view.copy(x = point.x, y = point.y + room / scale, scale = scale)
+    }
+
+    fun camera(view: BoughView) { mutable.update { it.copy(view = view) } }
+
     fun transform(factor: Double, beforeX: Double = 0.0, beforeY: Double = 0.0, panX: Double = 0.0, panY: Double = 0.0) {
-        val view = state.value.view ?: return
-        cancelExcerpts()
-        mutable.update { it.copy(view = view.transform(factor, beforeX, beforeY, panX, panY)) }
-    }
-    fun pick(x: Double, y: Double, radius: Double) {
-        val map = state.value.snapshot ?: return
-        val view = state.value.view ?: return
-        hitStar(map.points, view, width, height, x, y, radius)?.let(::select)
+        if (!factor.isFinite() || factor <= 0) return
+        mutable.update { it.copy(view = it.view?.transform(factor, beforeX, beforeY, panX, panY, it.fitScale)) }
     }
 
     private fun current(stamp: Long, account: String, active: CoreClient?) =
         stamp == epoch && visible && account == this.account() && active === core()
 
-    fun refresh() {
-        if (!visible || state.value.loading || state.value.posting) return
-        val active = core()
-        val account = account() ?: return
-        val stamp = epoch
-        val previous = readJob
-        polling?.cancel()
-        mutable.update { it.copy(loading = true, error = null) }
-        readJob = scope.launch {
-            try {
-                previous?.join(); postJob?.join()
-                if (key != account) {
-                    if (state.value.snapshot == null) {
-                        val cachedBody = repository().readCachedSnapshot(account, "map")?.body
-                        cachedBody?.let { body ->
-                            val snapshot = withContext(Dispatchers.Default) { CoreJson.decodeFromString<StarMap>(body).validate() }
-                            if (current(stamp, account, active) && snapshot.readable) {
-                                mutable.update { it.copy(snapshot = snapshot, status = snapshot.status) }
-                                fit()
-                            }
-                        }
-                    }
-                    val rebuild = repository().feature(account, "map-rebuild")?.let { CoreJson.decodeFromString<MapRebuild>(it) }
-                    if (!current(stamp, account, active)) return@launch
-                    key = account
-                    mutable.update { it.copy(rebuild = rebuild) }
-                }
-                if (!online() || active == null) {
-                    if (current(stamp, account, active)) mutable.update { it.copy(loading = false) }
-                    return@launch
-                }
-                val response = active.api(HttpMethod.Get, "/map")
-                receivedAt = epochMillis()
-                metric("response_bytes", response.encodeToByteArray().size.toLong())
-                val map = withContext(Dispatchers.Default) {
-                    try { CoreJson.decodeFromString<StarMap>(response).validate() }
-                    catch (_: kotlinx.serialization.SerializationException) { throw IllegalArgumentException("MAP_PROTOCOL") }
-                }
-                if (!current(stamp, account, active)) return@launch
-                metric("parse_ms", (epochMillis() - receivedAt).coerceAtLeast(0))
-                if (map.readable && response.length <= 8 * 1024 * 1024)
-                    repository().putCachedSnapshot(account, "map", response, receivedAt)
-                if (!current(stamp, account, active)) return@launch
-                val previousMap = state.value.snapshot
-                val frameChanged = previousMap?.layoutFrame != map.layoutFrame
-                val selected = state.value.selected
-                val point = map.points.firstOrNull { it.name == selected }
-                val oldPoint = previousMap?.points?.firstOrNull { it.name == selected }
-                val excerptCleared = oldPoint != null && oldPoint.excerpt.isNotBlank() && (point == null || point.excerpt.isBlank())
-                val previousPoints = previousMap?.points?.associateBy { it.name }.orEmpty()
-                val pointChanges = previousMap == null || map.points.size != previousMap.points.size ||
-                    map.points.any { item ->
-                        val prior = previousPoints[item.name]
-                        prior == null || prior.sourceHash != item.sourceHash || prior.excerpt != item.excerpt || prior.createTime != item.createTime
-                    }
-                val snapshot = when {
-                    map.readable && map.layoutVersion == previousMap?.layoutVersion -> previousMap.copy(
-                        status = map.status,
-                        updateState = map.updateState,
-                        generatedAt = map.generatedAt,
-                        projectionRevision = map.projectionRevision,
-                        points = if (pointChanges) map.points else previousMap.points,
-                    )
-                    map.readable -> map
-                    map.status == "disabled" -> null
-                    else -> previousMap
-                }
-                if (snapshot?.layoutVersion != previousMap?.layoutVersion || pointChanges) cancelExcerpts()
-                mutable.update { it.copy(snapshot = snapshot, status = map.status, disabledReason = map.disabledReason,
-                    unavailableReason = map.unavailableReason, loading = false, compatible = true,
-                    view = if (map.readable && frameChanged) null else it.view,
-                    selected = if (map.readable && (point == null || excerptCleared) || map.status == "disabled") null else it.selected,
-                    reader = if (map.readable && (point == null || excerptCleared) || map.status == "disabled") null else it.reader,
-                    excerpts = if (snapshot?.layoutVersion != previousMap?.layoutVersion) {
-                        emptyMap()
-                    } else if (pointChanges) {
-                        it.excerpts.filterKeys { name ->
-                            val prev = previousPoints[name]
-                            val nextPoint = map.points.firstOrNull { p -> p.name == name }
-                            prev != null && nextPoint != null && prev.sourceHash == nextPoint.sourceHash && prev.excerpt == nextPoint.excerpt
-                        }
-                    } else it.excerpts) }
-                if (state.value.selected == null) closeReader()
-                else if (map.readable && point?.sourceHash != oldPoint?.sourceHash) select(state.value.selected!!)
-                if (state.value.view == null) fit()
-                val rebuild = state.value.rebuild
-                if (rebuild != null && rebuild.state in setOf("unknown", "observing")) {
-                    val next = when {
-                        map.readable && map.layoutFrame != rebuild.frame -> rebuild.copy(state = "complete")
-                        map.status == "disabled" || map.unavailableReason.isEmpty() &&
-                            (map.updateState == "unavailable" || map.status == "unavailable") ->
-                            rebuild.copy(state = "failed", retryAfter = epochMillis() + 10_000)
-                        else -> rebuild
-                    }
-                    if (next != rebuild) recordRebuild(account, next)
-                }
-                if (state.value.selected != null && state.value.reader == null && !state.value.reading) select(state.value.selected!!)
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                if (current(stamp, account, active)) openedAt?.let {
-                    privacy?.record("stars", usageResult(error), it, error = error)
-                    openedAt = null
-                }
-                if (current(stamp, account, active)) mutable.update { it.copy(loading = false, error = errorCode(error),
-                    compatible = errorCode(error) !in setOf("MAP_INCOMPATIBLE", "MAP_PROTOCOL")) }
-            } finally { if (current(stamp, account, active)) schedulePoll() }
+    private fun apply(map: StarMap) {
+        val old = state.value
+        val changed = map.layoutFrame != old.snapshot?.layoutFrame
+        val selected = map.points.firstOrNull { it.name == old.selected }
+        val lost = old.selected != null && selected == null
+        if (lost) closeReader()
+        mutable.update {
+            it.copy(snapshot = map.takeIf { map.readable }, status = map.status, disabledReason = map.disabledReason, error = null,
+                focusYear = it.focusYear?.takeIf { year -> !changed && year in map.years },
+                activeGroup = it.activeGroup?.takeIf { id -> !changed && map.labels.any { label -> label.id == id } })
+        }
+        if ((changed || old.view == null) && width > 0 && height > 0) fit()
+        if (selected != null && old.snapshot?.points?.firstOrNull { it.name == selected.name }?.sourceHash != selected.sourceHash) {
+            select(selected.name)
         }
     }
 
-    private fun schedulePoll() {
-        polling?.cancel()
-        if (!visible || !online() || !state.value.compatible) return
-        val state = state.value
-        val waiting = state.status in setOf("waiting", "building") || state.snapshot?.updateState == "building" ||
-            state.rebuild?.state in setOf("unknown", "observing")
-        val failed = state.error != null || state.status == "unavailable" || state.unavailableReason.isNotEmpty() || state.snapshot?.updateState == "unavailable" ||
-            state.rebuild?.state == "failed"
-        val delayMs = if (failed) 10_000L else if (waiting) 3000L else 60_000L
-        polling = scope.launch { delay(delayMs); refresh() }
-    }
-    private suspend fun recordRebuild(account: String, record: MapRebuild) {
-        repository().putFeature(account, "map-rebuild", CoreJson.encodeToString(record))
-        if (account == this.account() && account == key) mutable.update { it.copy(rebuild = record) }
-    }
-    fun rebuild(explicitAgain: Boolean = false) {
-        if (!visible || state.value.posting || state.value.loading || !state.value.compatible) return
-        val old = state.value.rebuild
-        if (!explicitAgain && old != null && old.state in setOf("unknown", "observing")) return
-        if (old?.state == "failed" && epochMillis() < old.retryAfter) return
-        val active = core() ?: return
+    fun refresh() {
+        if (!visible || state.value.loading || state.value.posting) return
         val account = account() ?: return
-        if (key != account || state.value.status.isEmpty() || state.value.status == "disabled") return
+        val active = core()
         val stamp = epoch
-        val record = MapRebuild(state.value.snapshot?.layoutFrame ?: "", epochMillis())
-        val previous = postJob
-        mutable.update { it.copy(posting = true, error = null) }
-        polling?.cancel()
-        postJob = scope.launch {
+        val previous = readJob
+        mutable.update { it.copy(loading = true, error = null) }
+        readJob = scope.launch {
             try {
-                previous?.join(); readJob?.join()
+                previous?.join()
+                if (owner != account) {
+                    mutable.update { StarMapState(loading = true, fullScreen = it.fullScreen) }
+                    val cache = cached(account)
+                    if (!current(stamp, account, active)) return@launch
+                    owner = account
+                    cache?.let(::apply)
+                }
+                if (!online() || active == null) return@launch
+                val body = active.api(HttpMethod.Get, "/map")
+                receivedAt = epochMillis()
+                metric("response_bytes", body.encodeToByteArray().size.toLong())
+                val map = withContext(Dispatchers.Default) { decodeBough(body) }
                 if (!current(stamp, account, active)) return@launch
-                recordRebuild(account, record)
-                if (!current(stamp, account, active)) return@launch
-                val result = CoreJson.parseToJsonElement(active.api(HttpMethod.Post, "/map/rebuild", "{}")).jsonObject
-                require(result["status"]?.jsonPrimitive?.content == "queued") { "MAP_PROTOCOL" }
-                if (current(stamp, account, active)) recordRebuild(account, record.copy(state = "observing"))
+                metric("parse_ms", (epochMillis() - receivedAt).coerceAtLeast(0))
+                val repo = repository()
+                if (map.readable && body.length <= 8 * 1024 * 1024 && map.layoutVersion != state.value.snapshot?.layoutVersion) {
+                    repo.putCachedSnapshot(account, boughCacheKind, body, receivedAt)
+                } else if (!map.readable) repo.deleteCachedSnapshot(account, boughCacheKind)
+                if (current(stamp, account, active)) apply(map)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (current(stamp, account, active)) {
-                    if (error is CoreException && error.status in 400..599)
-                        recordRebuild(account, record.copy(state = "failed", retryAfter = epochMillis() + 10_000))
-                    mutable.update { it.copy(error = errorCode(error)) }
+                    val code = errorCode(error)
+                    if (code == "MAP_INCOMPATIBLE") {
+                        repository().deleteCachedSnapshot(account, boughCacheKind)
+                        closeReader()
+                    }
+                    mutable.update { it.copy(error = code, snapshot = it.snapshot.takeUnless { code == "MAP_INCOMPATIBLE" }) }
+                    openedAt?.let { privacy?.record("stars", usageResult(error), it, error = error) }
+                    openedAt = null
                 }
             } finally {
-                if (current(stamp, account, active)) { mutable.update { it.copy(posting = false) }; schedulePoll() }
+                if (current(stamp, account, active)) {
+                    mutable.update { it.copy(loading = false) }
+                    if (refreshAfterLoad) {
+                        refreshAfterLoad = false
+                        readJob = null
+                        refresh()
+                    }
+                }
             }
         }
     }
+
+    fun rebuild() {
+        if (!visible || state.value.posting || state.value.loading || state.value.status == "disabled" ||
+            state.value.error == "MAP_INCOMPATIBLE") return
+        val active = core() ?: return
+        val account = account() ?: return
+        val stamp = epoch
+        mutable.update { it.copy(posting = true, error = null) }
+        postJob = scope.launch {
+            try {
+                val json = CoreJson.parseToJsonElement(active.api(HttpMethod.Post, "/map/rebuild", "{}")).jsonObject
+                require(json["status"]?.jsonPrimitive?.content == "queued") { "MAP_PROTOCOL" }
+                if (current(stamp, account, active)) {
+                    mutable.update { it.copy(posting = false) }
+                    refresh()
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (current(stamp, account, active)) mutable.update { it.copy(error = errorCode(error)) }
+            } finally {
+                if (current(stamp, account, active)) mutable.update { it.copy(posting = false) }
+            }
+        }
+    }
+
     fun closeReader() {
-        ++readerGeneration; readerJob?.cancel()
+        ++readerGeneration
+        readerJob?.cancel()
         mutable.update { it.copy(selected = null, reader = null, reading = false, readerError = null) }
     }
+
     fun select(name: String) {
         val point = state.value.snapshot?.points?.firstOrNull { it.name == name } ?: return
         val active = core()
@@ -304,72 +296,55 @@ class StarMapController(
         val stamp = epoch
         val ticket = ++readerGeneration
         readerJob?.cancel()
+        mutable.update { it.copy(selected = name, reader = null, reading = true, readerError = null) }
         readerJob = scope.launch {
             try {
                 val local = repository().localNote(account, name)
                 if (ticket != readerGeneration || !current(stamp, account, active)) return@launch
-                if (local != null) {
-                    mutable.update { it.copy(selected = name, reader = local.takeIf { it.state == "NORMAL" },
-                        reading = false, readerError = if (local.state == "NORMAL") null else "NOTE_NOT_FOUND") }
-                    return@launch
-                }
-                mutable.update { it.copy(selected = name, reader = null, reading = true, readerError = null) }
-                if (!online() || active == null) {
-                    if (ticket == readerGeneration && current(stamp, account, active))
-                        mutable.update { it.copy(reading = false, readerError = if (it.reader == null) "NOTE_NOT_FOUND" else null) }
-                    return@launch
-                }
-                val note = CoreJson.decodeFromString<Note>(active.api(HttpMethod.Get, "/notes/${name.removePrefix("memos/")}"))
-                require(note.instanceId == account.split('\u0000')[1] && note.name == name) { "ACCOUNT_CHANGED" }
+                val note = local ?: if (online() && active != null) {
+                    val server = CoreJson.decodeFromString<Note>(active.api(HttpMethod.Get, "/notes/${name.removePrefix("memos/")}"))
+                    require(server.instanceId == account.split('\u0000')[1] && server.name == name) { "ACCOUNT_CHANGED" }
+                    server
+                } else null
                 if (ticket == readerGeneration && current(stamp, account, active) &&
-                    state.value.snapshot?.points?.firstOrNull { it.name == name }?.sourceHash == point.sourceHash)
-                    mutable.update { it.copy(reader = note, reading = false) }
+                    state.value.snapshot?.points?.firstOrNull { it.name == name }?.sourceHash == point.sourceHash) {
+                    val normal = note?.takeIf { it.state == "NORMAL" }
+                    mutable.update { it.copy(reader = normal, reading = false, readerError = if (normal == null) "NOTE_NOT_FOUND" else null) }
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (ticket == readerGeneration && current(stamp, account, active))
-                    mutable.update { it.copy(selected = name, reader = null, reading = false, readerError = errorCode(error)) }
+                    mutable.update { it.copy(reader = null, reading = false, readerError = errorCode(error)) }
             }
         }
     }
+
     internal suspend fun projectionChanged(key: String) {
+        if (key != account() || !visible) return
+        if (state.value.loading || state.value.posting) refreshAfterLoad = true else refresh()
         val name = state.value.selected ?: return
         val ticket = readerGeneration
         val repo = repository()
         val local = repo.localNote(key, name)
-        if (ticket != readerGeneration || key != account() || !visible || local == null && !repo.isNotesSynced(key)) return
+        if (local == null && !repo.isNotesSynced(key)) return
         if (ticket == readerGeneration && key == account() && visible) {
             val note = local?.takeIf { it.state == "NORMAL" }
             readerJob?.cancel()
             mutable.update { it.copy(reader = note, reading = false, readerError = if (note == null) "NOTE_NOT_FOUND" else null) }
         }
     }
-    fun cancelExcerpts() { desired = emptyList() }
-    fun excerpts(names: List<String>) {
-        val requested = names.distinct().take(10)
-        if (!visible || requested == desired) return
-        cancelExcerpts(); desired = requested
-        val points = state.value.snapshot?.points ?: return
-        val wanted = requested.toHashSet()
-        val matched = HashMap<String, StarPoint>(wanted.size)
-        for (point in points) {
-            if (point.name in wanted) matched[point.name] = point
-        }
-        val result = buildMap {
-            for (name in requested) {
-                val text = matched[name]?.excerpt.orEmpty()
-                if (text.isNotBlank()) put(name, text)
-            }
-        }
-        mutable.update { it.copy(excerpts = result) }
-    }
+
     fun drawn(duration: Long) {
-        metric("draw_ms", duration)
         val version = state.value.snapshot?.layoutVersion ?: return
-        openedAt?.let { privacy?.record("stars", started = it); openedAt = null }
-        if (firstDrawVersion != version) {
-            firstDrawVersion = version
-            metric("first_draw_ms", (epochMillis() - receivedAt).coerceAtLeast(0))
-        }
+        if (firstDrawVersion == version) return
+        firstDrawVersion = version
+        metric("draw_ms", duration)
+        metric("first_draw_ms", (epochMillis() - receivedAt).coerceAtLeast(0))
+        openedAt?.let { privacy?.record("stars", started = it) }
+        openedAt = null
     }
-    private fun metric(kind: String, value: Long) { mutableMetrics.tryEmit(MapMetric(kind, value, state.value.snapshot?.layoutVersion.orEmpty())) }
+
+    private fun metric(kind: String, value: Long) {
+        mutableMetrics.tryEmit(MapMetric(kind, value, state.value.snapshot?.layoutVersion.orEmpty()))
+    }
 }

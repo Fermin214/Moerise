@@ -114,41 +114,75 @@ type SyncNotesResponse struct {
 	SyncGeneration string   `json:"sync_generation"`
 }
 
+type BoughBounds struct {
+	MinX float64 `json:"min_x"`
+	MaxX float64 `json:"max_x"`
+	MinY float64 `json:"min_y"`
+	MaxY float64 `json:"max_y"`
+}
+
+type BoughChainPoint struct {
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	Angle float64 `json:"angle"`
+	T     float64 `json:"t"`
+	Joint bool    `json:"joint,omitempty"`
+}
+
+type BoughBranch struct {
+	ID         string            `json:"id"`
+	Depth      int               `json:"depth"`
+	GroupID    string            `json:"group_id"`
+	Year       int               `json:"year"`
+	W0         float64           `json:"w0"`
+	W1         float64           `json:"w1"`
+	BirthStart float64           `json:"birth_start"`
+	BirthEnd   float64           `json:"birth_end"`
+	Skeleton   bool              `json:"skeleton,omitempty"`
+	FadeRoot   bool              `json:"fade_root,omitempty"`
+	Seed       uint32            `json:"seed"`
+	Points     []BoughChainPoint `json:"points"`
+}
+
+type BoughMoss struct {
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	RX    float64 `json:"rx"`
+	RY    float64 `json:"ry"`
+	Rot   float64 `json:"rot"`
+	Year  int     `json:"year"`
+	Birth float64 `json:"birth"`
+}
+
+type BoughLabel struct {
+	ID    string  `json:"id"`
+	Label string  `json:"label"`
+	Count int     `json:"count"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	Birth float64 `json:"birth"`
+}
+
 type MapPoint struct {
-	Name       string      `json:"name"`
-	SourceHash string      `json:"source_hash"`
-	X          float64     `json:"x"`
-	Y          float64     `json:"y"`
-	Semantic   bool        `json:"semantic"`
-	Tags       []string    `json:"tags"`
-	Excerpt    string      `json:"excerpt,omitempty"`
-	CreateTime string      `json:"create_time,omitempty"`
-	Stellar    *MapStellar `json:"stellar,omitempty"`
-	vectorHash string
-}
-
-type MapStellar struct {
-	Seed       float64 `json:"seed"`
-	Role       string  `json:"role"`
-	Radius     float64 `json:"radius"`
-	Luminosity float64 `json:"luminosity"`
-}
-
-type MapTopic struct {
-	ID        string        `json:"id"`
-	Label     string        `json:"label"`
-	X         float64       `json:"x"`
-	Y         float64       `json:"y"`
-	Members   []string      `json:"members"`
-	Districts []MapDistrict `json:"districts,omitempty"`
-}
-
-type MapDistrict struct {
-	ID      string   `json:"id"`
-	Label   string   `json:"label"`
-	X       float64  `json:"x"`
-	Y       float64  `json:"y"`
-	Members []string `json:"members"`
+	Name       string   `json:"name"`
+	SourceHash string   `json:"source_hash"`
+	X          float64  `json:"x"`
+	Y          float64  `json:"y"`
+	OutAngle   float64  `json:"out_angle"`
+	Rotation   float64  `json:"rotation"`
+	Size       float64  `json:"size"`
+	Kind       string   `json:"kind"`
+	Reason     string   `json:"reason,omitempty"`
+	GroupID    string   `json:"group_id"`
+	Year       int      `json:"year"`
+	Month      int      `json:"month"`
+	LOD        int      `json:"lod"`
+	Sprite     int      `json:"sprite"`
+	Birth      float64  `json:"birth"`
+	WordCount  int      `json:"word_count"`
+	Tags       []string `json:"tags"`
+	Excerpt    string   `json:"excerpt,omitempty"`
+	CreateTime string   `json:"create_time,omitempty"`
 }
 
 type MapLink struct {
@@ -158,19 +192,21 @@ type MapLink struct {
 }
 
 type MapResponse struct {
-	Status             string     `json:"status"`
-	LayoutVersion      string     `json:"layout_version"`
-	LayoutFrame        string     `json:"layout_frame"`
-	Algorithm          string     `json:"algorithm"`
-	VectorGeneration   string     `json:"vector_generation"`
-	ProjectionRevision int64      `json:"projection_revision"`
-	GeneratedAt        string     `json:"generated_at,omitempty"`
-	Points             []MapPoint `json:"points"`
-	Topics             []MapTopic `json:"topics"`
-	Links              []MapLink  `json:"links"`
-	UpdateState        string     `json:"update_state,omitempty"`
-	DisabledReason     string     `json:"disabled_reason,omitempty"`
-	UnavailableReason  string     `json:"unavailable_reason,omitempty"`
+	Status             string        `json:"status"`
+	LayoutVersion      string        `json:"layout_version"`
+	LayoutFrame        string        `json:"layout_frame"`
+	Algorithm          string        `json:"algorithm"`
+	ProjectionRevision int64         `json:"projection_revision"`
+	GeneratedAt        string        `json:"generated_at,omitempty"`
+	Grouping           string        `json:"grouping,omitempty"`
+	Years              []int         `json:"years"`
+	Bounds             *BoughBounds  `json:"bounds,omitempty"`
+	Branches           []BoughBranch `json:"branches"`
+	Moss               []BoughMoss   `json:"moss"`
+	Labels             []BoughLabel  `json:"labels"`
+	Points             []MapPoint    `json:"points"`
+	Links              []MapLink     `json:"links"`
+	DisabledReason     string        `json:"disabled_reason,omitempty"`
 }
 
 type CreateNote struct {

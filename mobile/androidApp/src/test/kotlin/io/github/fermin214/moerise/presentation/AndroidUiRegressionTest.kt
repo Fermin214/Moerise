@@ -78,9 +78,8 @@ import io.github.fermin214.moerise.data.epochMillis
 import io.github.fermin214.moerise.data.testDatabase
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.domain.SyncNotesResponse
-import io.github.fermin214.moerise.domain.StarMap
-import io.github.fermin214.moerise.domain.StarPoint
-import io.github.fermin214.moerise.domain.StarView
+import io.github.fermin214.moerise.domain.BoughView
+import io.github.fermin214.moerise.domain.fitBough
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import java.io.ByteArrayOutputStream
@@ -174,45 +173,111 @@ class AndroidUiRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun tappingDuringStarInertiaCommitsTheCameraSoFitCanRestoreTheOverview() {
+    fun boughCanvasExposesOnlyVisibleFlowersAsReadingActions() {
         createHost()
-        val overview = StarView()
-        val view = mutableStateOf(overview)
-        val point = StarPoint("memos/center", "center-hash", 0.0, 0.0, true, emptyList())
-        val map = StarMap("ready", "umap-balanced-v1", "layout", "frame", "vectors", 1,
-            points = listOf(point), topics = emptyList(), links = emptyList())
+        val snapshot = decodeBough(io.github.fermin214.moerise.data.boughContract("ready"))
+        val ordinary = snapshot.points.single()
+        val nearOnly = ordinary.copy(name = "memos/near-only", x = ordinary.x - 70, y = ordinary.y + 38, lod = 2)
+        val layout = snapshot.copy(points = listOf(ordinary, nearOnly))
+        val view = mutableStateOf<BoughView?>(null)
+        var overview = BoughView()
         var selected: String? = null
+        val baked = java.util.concurrent.atomic.AtomicBoolean()
         compose.runOnUiThread {
             host.get().setContent {
+                val focus = remember { androidx.compose.ui.focus.FocusRequester() }
                 Column {
-                    Button(onClick = { view.value = overview }) { Text("Fit") }
                     Box(Modifier.size(280.dp)) {
-                        StarCanvas(StarMapState(snapshot = map, view = view.value, photo = false, allFraming = true),
-                            strings, onSize = { _, _ -> }, onTransform = { factor, x, y, panX, panY ->
-                                view.value = view.value.transform(factor, x, y, panX, panY)
-                            }, onFocus = {}, onPick = { _, _, _ -> }, onExcerpts = {}, onDrawn = {},
-                            onSelect = { selected = it })
+                        BoughCanvas(StarMapState(snapshot = layout, view = view.value, fitScale = overview.scale),
+                            strings, false, 1.0, focus,
+                            onSize = { width, height, density ->
+                                overview = fitBough(layout.bounds, width, height, density)
+                                if (view.value == null) view.value = overview
+                            },
+                            onTransform = { factor, x, y, panX, panY ->
+                                view.value = view.value?.transform(factor, x, y, panX, panY, overview.scale)
+                            }, onGroup = {}, onPick = { selected = it }, onFit = { view.value = overview },
+                            onRefresh = {}, onDrawn = { baked.set(true) })
                     }
                 }
             }
         }
-        val field = compose.onNodeWithTag("star_canvas").assertIsDisplayed()
-        compose.mainClock.autoAdvance = false
-        try {
-            field.performTouchInput { swipe(centerLeft + Offset(24f, 0f), centerRight - Offset(24f, 0f), durationMillis = 64) }
-            compose.mainClock.advanceTimeBy(64)
-            compose.runOnIdle { assertEquals(overview, view.value) }
-            field.performTouchInput { click(topLeft + Offset(20f, 20f)) }
-            compose.runOnIdle { assertNotEquals(overview, view.value) }
-            compose.onNodeWithText("Fit").performClick()
-            compose.mainClock.advanceTimeBy(500)
-            field.performTouchInput { click(center) }
-            compose.runOnIdle {
-                assertEquals(overview, view.value)
-                assertEquals(point.name, selected)
+        val field = compose.onNodeWithTag("bough_canvas").assertIsDisplayed()
+        compose.waitUntil(10_000) { baked.get() }
+        field.performTouchInput {
+            swipe(Offset(width * .25f, height * .75f), Offset(width * .67f, height * .75f), durationMillis = 240)
+        }
+        compose.runOnIdle {
+            assertNotEquals(overview, view.value)
+            view.value = overview
+        }
+        compose.onNodeWithTag("map_point_memos/near-only").assertDoesNotExist()
+        compose.onNodeWithTag("map_point_memos/fixture").performClick()
+        compose.runOnIdle {
+            assertEquals("memos/fixture", selected)
+            view.value = overview.copy(x = nearOnly.x, y = nearOnly.y, scale = overview.scale * 1.7)
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("map_point_memos/near-only").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("map_point_memos/near-only").performClick()
+        compose.runOnIdle { assertEquals(nearOnly.name, selected) }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun boughWaitsForTheYearAndLodBitmapBeforeEnablingPicks() {
+        createHost()
+        val snapshot = decodeBough(io.github.fermin214.moerise.data.boughContract("ready"))
+        val previous = snapshot.points.single()
+        val next = previous.copy(name = "memos/next-year", x = previous.x - 50, year = previous.year + 1, lod = 2)
+        val layout = snapshot.copy(points = listOf(previous, next), years = listOf(previous.year, next.year))
+        val year = mutableStateOf<Int?>(previous.year)
+        val zoom = mutableStateOf(1.0)
+        val pending = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+        val dispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { pending.add(block) }
+        }
+        val baked = java.util.concurrent.atomic.AtomicInteger()
+        val picks = mutableListOf<String>()
+        compose.runOnUiThread {
+            host.get().setContent {
+                Box(Modifier.size(280.dp)) {
+                    BoughCanvas(StarMapState(snapshot = layout, view = BoughView(x = next.x, y = next.y, scale = zoom.value),
+                        fitScale = 1.0, focusYear = year.value), strings, false, 1.0, remember { androidx.compose.ui.focus.FocusRequester() },
+                        onSize = { _, _, _ -> }, onTransform = { _, _, _, _, _ -> }, onGroup = {}, onPick = { picks += it },
+                        onFit = {}, onRefresh = {}, onDrawn = { baked.incrementAndGet() }, bakeDispatcher = dispatcher)
+                }
             }
+        }
+        val field = compose.onNodeWithTag("bough_canvas").assertIsDisplayed()
+        fun publish(count: Int) {
+            waitForMainCondition("raster $count is queued") { pending.isNotEmpty() }
+            while (true) (pending.poll() ?: break).run()
+            waitForMainCondition("raster $count is published") { baked.get() == count }
+        }
+        fun assertBlank(nextName: String) {
+            waitForMainCondition("replacement raster is queued") { pending.isNotEmpty() }
+            compose.onNodeWithTag("map_point_${previous.name}").assertDoesNotExist()
+            compose.onNodeWithTag("map_point_$nextName").assertDoesNotExist()
+            field.performTouchInput { click(center) }
+            compose.runOnIdle { assertTrue(picks.isEmpty()) }
+        }
+        try {
+            publish(1)
+            compose.onNodeWithTag("map_point_${previous.name}").assertIsDisplayed()
+            compose.runOnIdle { year.value = next.year }
+            assertBlank(next.name)
+            publish(2)
+            compose.onNodeWithTag("map_point_${next.name}").assertIsDisplayed()
+            compose.runOnIdle { year.value = null }
+            publish(3)
+            compose.onNodeWithTag("map_point_${next.name}").assertDoesNotExist()
+            compose.runOnIdle { zoom.value = 1.7 }
+            assertBlank(next.name)
+            publish(4)
+            field.performTouchInput { click(center) }
+            compose.runOnIdle { assertEquals(listOf(next.name), picks) }
         } finally {
-            compose.mainClock.autoAdvance = true
+            while (true) (pending.poll() ?: break).run()
         }
     }
 
@@ -1586,9 +1651,8 @@ class AndroidUiRegressionTest {
             val chevron = compose.onNodeWithTag("settings_book_chevron", useUnmergedTree = true)
             assertEquals(8.dp, chevron.getUnclippedBoundsInRoot().left - model.getUnclippedBoundsInRoot().right)
             assertEquals(rule.getUnclippedBoundsInRoot().right, chevron.getUnclippedBoundsInRoot().right)
-            val rebuild = compose.onNodeWithTag("settings_rebuild_map").getUnclippedBoundsInRoot()
-            assertEquals(rule.getUnclippedBoundsInRoot().right, rebuild.right)
-            assertEquals(rebuild.right, logoutBounds.right)
+            compose.onNodeWithText("Show Bough").assertIsDisplayed()
+            assertEquals(rule.getUnclippedBoundsInRoot().right, logoutBounds.right)
         } finally {
             releaseAbandonedTurn.countDown()
             releaseFreshTurn.countDown()

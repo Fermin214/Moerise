@@ -87,10 +87,6 @@ fun WebIcon(
                     drawCircle(tint, radius = 2f, center = Offset(6.5f, 17.5f), style = stroke)
                     drawCircle(tint, radius = 2f, center = Offset(17.5f, 6.5f), style = stroke)
                 }
-                WebIcon.Map -> {
-                    drawCircle(tint, radius = 1.4f, center = Offset(17.8f, 17f))
-                    drawCircle(tint, radius = 1.0f, center = Offset(17.8f, 5.5f))
-                }
                 WebIcon.Archive -> drawRoundRect(tint, topLeft = Offset(4f, 4.5f), size = Size(16f, 4f), cornerRadius = CornerRadius(1.5f, 1.5f), style = stroke)
                 WebIcon.Settings -> {
                     drawCircle(tint, radius = 2f, center = Offset(11.5f, 8f), style = stroke)
@@ -117,7 +113,7 @@ private fun WebIcon.svgPath(): String = when (this) {
     WebIcon.Home -> "M5 7h14M5 12h14M5 17h8.5"
     WebIcon.Review -> "M4.5 6.5C7 5.5 10 5.8 12 7.2C14 5.8 17 5.5 19.5 6.5V18C17 17 14 17.3 12 18.7C10 17.3 7 17 4.5 18ZM12 7.2V18.5"
     WebIcon.Walk -> "M8.5 17.5H13.5C15.8 17.5 15.8 12 12 12C8.2 12 8.2 6.5 10.5 6.5H15.5"
-    WebIcon.Map -> "M11 4.5Q11 10.5 17 10.5Q11 10.5 11 16.5Q11 10.5 5 10.5Q11 10.5 11 4.5Z"
+    WebIcon.Map -> "M6 21c4-3 3-6 7-9s3-6 6-8M10 16c-2-2-2-5-5-7m8 3c3 0 5-1 7-3m-4-1c-1-2-1-4-2-5M6 10c-2 0-3-1-3-2m16 2c1 0 2 1 2 2"
     WebIcon.Settings -> "M4.5 8h5M13.5 8h6M4.5 16h9M17.5 16h2"
     WebIcon.User -> "M5 20c1-4 4-5.5 7-5.5s6 1.5 7 5.5"
     WebIcon.More -> "M5 12h.01M12 12h.01M19 12h.01"

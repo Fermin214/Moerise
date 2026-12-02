@@ -4,184 +4,197 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
-	"encoding/json"
-	"errors"
+	json "encoding/json/v2"
 	"math"
 	"slices"
+	"strings"
+	"time"
 )
 
-func mapIndexChanged() error {
-	return failure("MAP_INDEX_CHANGED", "Map index changed; retry after indexing completes", 409, true)
+func readBoughRevision(ctx context.Context, tx *sql.Tx, key *boughCacheKey, embedding EmbeddingConfig) error {
+	if !embedding.Enabled {
+		return tx.QueryRowContext(ctx, `SELECT revision FROM projection_meta WHERE instance_id = ?`, key.instance).
+			Scan(&key.revision)
+	}
+	return tx.QueryRowContext(ctx, `SELECT p.revision, COALESCE(g.id, ''), COALESCE(g.projection_revision, 0)
+		FROM projection_meta p LEFT JOIN vector_generations g ON g.instance_id = p.instance_id
+			AND g.user_name = ? AND g.status = 'active' AND g.space_hash = ? WHERE p.instance_id = ?`,
+		key.user, embeddingSpace(embedding), key.instance).Scan(&key.revision, &key.generation, &key.vectorRevision)
 }
 
-func decodeAttachmentsJSON(raw string) []map[string]any {
-	if raw == "" || raw == "null" || raw == "[]" {
-		return nil
-	}
-	var attachments []map[string]any
-	if json.Unmarshal([]byte(raw), &attachments) != nil {
-		return nil
-	}
-	return attachments
-}
-
-func (s *Store) mapSnapshot(ctx context.Context) (mapSnapshot, error) {
-	snapshot := mapSnapshot{dimensions: s.Settings.Embedding.Dimensions, documents: []mapDocument{}}
-	err := transactionContext(ctx, s.index, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT g.id, g.space_hash, g.projection_revision
-			FROM vector_generations g JOIN projection_meta p USING (instance_id)
-			WHERE g.instance_id = ? AND g.user_name = ? AND g.status = 'active'
-			AND g.space_hash = ? AND g.projection_revision = p.revision`,
-			s.Settings.Memos.InstanceID, s.Settings.Memos.User, embeddingSpace(s.Settings.Embedding)).
-			Scan(&snapshot.generation, &snapshot.space, &snapshot.revision); err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT n.name, n.source_hash, m.state, json_extract(m.payload_json, '$.tags'),
-			COALESCE(json_extract(m.payload_json, '$.create_time'), ''),
-			substr(COALESCE(json_extract(m.payload_json, '$.content'), ''), 1, 2048),
-			COALESCE(json_extract(m.payload_json, '$.attachments'), '[]'),
-			c.content_hash, c.vector
-			FROM vector_notes n JOIN vector_generations g ON g.id = n.generation_id
-			JOIN memos m ON m.instance_id = g.instance_id AND m.user_name = g.user_name AND m.name = n.name
-			LEFT JOIN vector_chunks c USING (generation_id, name)
-			WHERE n.generation_id = ? AND json_extract(m.payload_json, '$.creator') = ?
-			ORDER BY n.name, c.ordinal`, snapshot.generation, s.Settings.Memos.User)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		var current *mapDocument
-		seen := map[string]bool{}
-		for rows.Next() {
-			var name, sourceHash, state, createTime, content, attachmentsJSON string
-			var chunkHash sql.NullString
-			var tags sql.NullString
-			var data []byte
-			if err := rows.Scan(&name, &sourceHash, &state, &tags, &createTime, &content, &attachmentsJSON, &chunkHash, &data); err != nil {
-				return err
-			}
-			if current == nil || current.name != name {
-				excerpt := ""
-				if state == "NORMAL" {
-					excerpt = mapPointExcerpt(content, decodeAttachmentsJSON(attachmentsJSON))
-				}
-				snapshot.documents = append(snapshot.documents, mapDocument{
-					name: name, sourceHash: sourceHash, excerpt: excerpt, createTime: createTime,
-				})
-				current = &snapshot.documents[len(snapshot.documents)-1]
-				current.keywords = mapKeywords(content)
-				if tags.Valid && tags.String != "null" {
-					if err := json.Unmarshal([]byte(tags.String), &current.tags); err != nil {
-						return err
-					}
-				}
-				seen = map[string]bool{}
-			}
-			if !chunkHash.Valid || seen[chunkHash.String] {
-				continue
-			}
-			seen[chunkHash.String] = true
-			if len(data) != 4*snapshot.dimensions {
-				return failure("EMBEDDING_PROTOCOL", "Invalid stored map vector", 503, false)
-			}
-			vector := make([]float64, snapshot.dimensions)
-			for j := range vector {
-				vector[j] = float64(math.Float32frombits(binary.LittleEndian.Uint32(data[j*4:])))
-			}
-			if !mapNormalize(vector) {
-				return failure("EMBEDDING_PROTOCOL", "Invalid stored map vector", 503, false)
-			}
-			if current.vector == nil {
-				current.vector = make([]float64, snapshot.dimensions)
-			}
-			for j, value := range vector {
-				current.vector[j] += value
-			}
-		}
-		return rows.Err()
-	})
+func readBoughDocuments(ctx context.Context, tx *sql.Tx, key boughCacheKey, location *time.Location, dimensions int) ([]boughDocument, error) {
+	documents, err := readBoughNotes(ctx, tx, key, location)
 	if err != nil {
-		return mapSnapshot{}, err
+		return nil, err
 	}
-	for i := range snapshot.documents {
-		document := &snapshot.documents[i]
-		if !mapNormalize(document.vector) {
-			document.vector = nil
+	if key.generation != "" {
+		if err := readBoughVectors(ctx, tx, key, documents, dimensions); err != nil {
+			return nil, err
 		}
-		data, err := json.Marshal(document.vector)
-		if err != nil {
-			return mapSnapshot{}, err
-		}
-		document.vectorHash = hashBytes(data)
 	}
-	return snapshot, ctx.Err()
+	return documents, ctx.Err()
 }
 
-func (s *Store) reconcileMapPoints(ctx context.Context, points []MapPoint, sinceRevision int64) ([]MapPoint, int64, bool, error) {
-	if len(points) == 0 {
-		return points, sinceRevision, false, nil
+func readBoughNotes(ctx context.Context, tx *sql.Tx, key boughCacheKey, location *time.Location) ([]boughDocument, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name, source_hash, CAST(payload_json AS BLOB) FROM memos
+		WHERE instance_id = ? AND user_name = ? AND state = 'NORMAL'`,
+		key.instance, key.user)
+	if err != nil {
+		return nil, err
 	}
-	updated := points
-	currentRevision := sinceRevision
-	changed := false
-	err := transactionContext(ctx, s.index, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `SELECT revision FROM projection_meta WHERE instance_id = ?`,
-			s.Settings.Memos.InstanceID).Scan(&currentRevision)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+	defer rows.Close()
+	var documents []boughDocument
+	for rows.Next() {
+		var note boughDocument
+		var raw sql.RawBytes
+		var memo struct {
+			Creator     string           `json:"creator"`
+			Content     string           `json:"content"`
+			CreateTime  string           `json:"create_time"`
+			UpdateTime  string           `json:"update_time"`
+			Tags        []string         `json:"tags"`
+			Attachments []map[string]any `json:"attachments"`
+			Relations   []map[string]any `json:"relations"`
+			Pinned      bool             `json:"pinned"`
 		}
-		if err != nil || currentRevision == sinceRevision {
-			return err
+		if err := rows.Scan(&note.name, &note.sourceHash, &raw); err != nil {
+			return nil, err
 		}
-		type liveMemo struct {
-			state, sourceHash, createTime, content, attachments string
+		if err := json.Unmarshal(raw, &memo); err != nil {
+			return nil, err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT name, state, source_hash,
-			COALESCE(json_extract(payload_json, '$.create_time'), ''),
-			substr(COALESCE(json_extract(payload_json, '$.content'), ''), 1, 2048),
-			COALESCE(json_extract(payload_json, '$.attachments'), '[]')
-			FROM memos WHERE instance_id = ? AND user_name = ?`,
-			s.Settings.Memos.InstanceID, s.Settings.Memos.User)
+		if memo.Creator != key.user {
+			continue
+		}
+		note.created, err = time.Parse(time.RFC3339Nano, memo.CreateTime)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer rows.Close()
-		live := make(map[string]liveMemo, len(points))
-		for rows.Next() {
-			var name string
-			var item liveMemo
-			if err := rows.Scan(&name, &item.state, &item.sourceHash, &item.createTime, &item.content, &item.attachments); err != nil {
-				return err
+		note.created = note.created.In(location)
+		note.updated, _ = time.Parse(time.RFC3339Nano, memo.UpdateTime)
+		note.createTime, note.pinned = memo.CreateTime, memo.Pinned
+		note.tags = memo.Tags
+		slices.Sort(note.tags)
+		note.tags = slices.Compact(note.tags)
+		if note.tags == nil {
+			note.tags = []string{}
+		}
+		original := boughOriginal(memo.Content)
+		note.wordCount = boughWordCount(original)
+		note.excerpt = mapPointExcerpt(boughPrefix(memo.Content, 320), memo.Attachments)
+		note.keywords = mapKeywords(boughPrefix(original, 2048))
+		for _, attachment := range memo.Attachments {
+			mime, _ := attachment["type"].(string)
+			if strings.HasPrefix(strings.ToLower(mime), "image/") {
+				note.image = true
+				break
 			}
-			live[name] = item
 		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		cloned := slices.Clone(points)
-		for i, point := range cloned {
-			item, exists := live[point.Name]
-			if !exists || item.state != "NORMAL" {
-				if point.Excerpt != "" {
-					cloned[i].Excerpt = ""
-					changed = true
-				}
-				continue
-			}
-			if point.SourceHash != item.sourceHash || point.Excerpt == "" {
-				nextExcerpt := mapPointExcerpt(item.content, decodeAttachmentsJSON(item.attachments))
-				if cloned[i].Excerpt != nextExcerpt || cloned[i].CreateTime != item.createTime || cloned[i].SourceHash != item.sourceHash {
-					cloned[i].Excerpt = nextExcerpt
-					cloned[i].CreateTime = item.createTime
-					cloned[i].SourceHash = item.sourceHash
-					changed = true
+		for _, relation := range memo.Relations {
+			for _, field := range []string{"relatedMemo", "related_memo", "memo"} {
+				target, _ := relation[field].(map[string]any)
+				if name, _ := target["name"].(string); name != "" && name != note.name {
+					note.relations = append(note.relations, name)
 				}
 			}
 		}
-		if changed {
-			updated = cloned
+		if len(memo.Relations) > 0 && len(note.relations) == 0 {
+			note.relations = []string{""}
 		}
-		return nil
-	})
-	return updated, currentRevision, changed, err
+		documents = append(documents, note)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return documents, ctx.Err()
+}
+
+func readBoughVectors(ctx context.Context, tx *sql.Tx, key boughCacheKey, documents []boughDocument, dimensions int) error {
+	eligible := make(map[string]*boughDocument, len(documents))
+	for index := range documents {
+		eligible[documents[index].name] = &documents[index]
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT c.name, c.content_hash, c.vector FROM vector_chunks c
+		JOIN vector_notes n USING (generation_id, name)
+		JOIN memos m ON m.instance_id = ? AND m.user_name = ? AND m.name = n.name AND m.source_hash = n.source_hash
+		WHERE c.generation_id = ? AND (c.vector IS NULL) = 0 AND m.state = 'NORMAL'`, key.instance, key.user, key.generation)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	seen := make(map[[2]string]bool, len(documents))
+	multiple := make(map[*boughDocument]bool)
+	scratch := make([]float32, dimensions)
+	var slab []float32
+	for rows.Next() {
+		var name, content string
+		var raw sql.RawBytes
+		if err := rows.Scan(&name, &content, &raw); err != nil {
+			return err
+		}
+		note := eligible[name]
+		if note == nil || len(raw) != dimensions*4 {
+			continue
+		}
+		chunk := [2]string{name, content}
+		if seen[chunk] {
+			continue
+		}
+		seen[chunk] = true
+		if note.vector == nil {
+			if len(slab) < dimensions {
+				slab = make([]float32, 128*dimensions)
+			}
+			vector := slab[:dimensions:dimensions]
+			if decodeBoughVector(vector, raw) {
+				note.vector, slab = vector, slab[dimensions:]
+			}
+			continue
+		}
+		if decodeBoughVector(scratch, raw) {
+			multiple[note] = true
+			vector := note.vector[:dimensions]
+			for index, value := range scratch {
+				vector[index] += value
+			}
+		}
+	}
+	for note := range multiple {
+		if !normalizeBoughVector(note.vector) {
+			note.vector = nil
+		}
+	}
+	return rows.Err()
+}
+
+func decodeBoughVector(vector []float32, raw []byte) bool {
+	var norm float64
+	for index := range vector {
+		value := math.Float32frombits(binary.LittleEndian.Uint32(raw[index*4:]))
+		vector[index] = value
+		norm += float64(value) * float64(value)
+	}
+	if norm == 0 || math.IsNaN(norm) || math.IsInf(norm, 0) {
+		return false
+	}
+	scale := float32(1 / math.Sqrt(norm))
+	for index := range vector {
+		vector[index] *= scale
+	}
+	return true
+}
+
+func normalizeBoughVector(vector []float32) bool {
+	var norm float64
+	for _, value := range vector {
+		norm += float64(value) * float64(value)
+	}
+	if norm == 0 || math.IsNaN(norm) || math.IsInf(norm, 0) {
+		return false
+	}
+	norm = 1 / math.Sqrt(norm)
+	for index, value := range vector {
+		vector[index] = float32(float64(value) * norm)
+	}
+	return true
 }

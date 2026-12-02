@@ -45,7 +45,7 @@ jobs:
             fi
           }
           core=(internal main.go go.mod go.sum ':(top,glob)web/*.go' scripts/testweb cmd/moerise-telemetry)
-          select_check go "${core[@]}" ':(top,glob)*.go' tests services/layout .github/workflows/checks.yml
+          select_check go "${core[@]}" ':(top,glob)*.go' tests .github/workflows/checks.yml
           select_check web web scripts/lib ':(top,glob)scripts/acceptance/*.mjs' .github/workflows/checks.yml \
             mobile/core/markdown/src/test/resources
           android_scope=$(git diff --no-renames --name-only -z HEAD^1 HEAD | python3 scripts/android/ci-scope.py)
@@ -54,7 +54,7 @@ jobs:
           else
             echo "android=false" >> "$GITHUB_OUTPUT"
           fi
-          select_check linux_release "${core[@]}" tests web services/layout \
+          select_check linux_release "${core[@]}" tests web \
             Dockerfile .dockerignore .env.example config.example.json LICENSE \
             compose.yaml scripts/lib/process.mjs scripts/acceptance/{check-compose,check-telemetry}.mjs \
             scripts/release/{build-images,smoke-core}.sh .github/workflows/{checks,main-smoke,publish,release}.yml
@@ -105,14 +105,6 @@ jobs:
       - name: Check vulnerabilities
         if: matrix.suite == 'build'
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
-      - name: Start private layout service
-        if: matrix.suite == 'integration'
-        run: |
-          docker build -t moerise-layout:checks services/layout
-          docker run --rm --entrypoint python -v "$PWD/services/layout/test_semantic.py:/app/test_semantic.py:ro" \
-            moerise-layout:checks -B -m unittest test_semantic
-          docker run -d --name moerise-layout --cpus=1 --memory=1g \
-            -p 127.0.0.1:8766:8766 moerise-layout:checks
       - name: Run native and migration acceptance scenarios
         if: matrix.suite == 'integration'
         env:

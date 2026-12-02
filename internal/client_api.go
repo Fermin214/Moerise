@@ -148,6 +148,10 @@ func (a *ClientAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if status == http.StatusNoContent {
 		w.WriteHeader(status)
+	} else if snapshot, ok := result.(boughJSON); ok {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(snapshot)
 	} else {
 		writeJSON(w, status, result)
 	}

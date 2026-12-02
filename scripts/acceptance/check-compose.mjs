@@ -118,6 +118,11 @@ try {
   csrf = (await api('POST', '/api/app/v1/session', { username, password })).csrf_token;
   const note = await api('POST', '/api/app/v1/notes', { content: 'Compose 本地真源 #验收',
     attachments: [{ filename: 'readme.txt', type: 'text/plain', content: 'VGVzdA==' }] }, 201);
+  const bough = await api('GET', '/api/app/v1/map');
+  assert.equal(bough.algorithm, 'bough-v1');
+  assert.equal(bough.status, 'ready');
+  assert.deepEqual(bough.points.map(point => point.name), [note.name]);
+  assert.equal((await runCompose(['ps', '--services', '--status', 'running'])).trim(), 'moerise');
   const notePath = '/api/app/v1/notes/' + note.name.split('/').at(-1);
   const attachment = await fetch(origin + note.attachments[0].content_url, { headers: { Cookie: cookie } });
   assert.equal(attachment.status, 200);
@@ -158,6 +163,11 @@ try {
       assert.equal(await privacySwitch.isChecked(), false);
       assert.ok(await privacySwitch.evaluate(node => node.offsetWidth / node.offsetHeight > 1.4));
       await welcome.getByRole('button', { name: '进入 Moerise' }).click();
+      await page.getByText('Compose 本地真源', { exact: false }).first().waitFor();
+      await page.locator('nav a[href="/map"]').click();
+      await page.locator('#map-field[data-rendered="true"]').waitFor();
+      assert.equal(await page.title(), 'Moerise');
+      await page.locator('nav a[href="/"]').click();
       await page.getByText('Compose 本地真源', { exact: false }).first().waitFor();
       const modes = page.getByRole('group', { name: '搜索方式' });
       assert.equal(await modes.getByRole('radio', { name: '关键词' }).isChecked(), true);

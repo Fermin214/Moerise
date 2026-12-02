@@ -1,3 +1,4 @@
+import { boughFixture } from './bough-fixture.mjs';
 import { observeBrowserErrors, setUILanguage, returningBrowser, syncFixture } from './browser-helpers.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -88,8 +89,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
       json(snapshot); return;
     }
     if (path === '/map') {
-      json({ status: 'disabled', algorithm: 'umap-balanced-v1', projection_revision: 0,
-        layout_version: '', layout_frame: '', vector_generation: '', points: [] }); return;
+      json(boughFixture('disabled')); return;
     }
     if (['POST', 'PATCH', 'DELETE'].includes(req.method)) {
       assert.equal(req.headers['x-csrf-token'], 'csrf');

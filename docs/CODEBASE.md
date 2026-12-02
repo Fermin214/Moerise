@@ -83,7 +83,7 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | 客户端适配 | `client_notes.go`、`client_attachments.go`、`client_search.go`、`client_discovery.go`、`client_map.go` 将共享服务接到本人会话接口 |
 | 同步与存储 | `native_index.go` 重建本地投影；`store_local.go` 提供查询与增量变更；`native_backup.go` 处理状态快照和附件恢复。 |
 | 检索与漫步 | `chunks.go` 分块并保留原文偏移；`search_index.go` 维护 FTS5；`search.go` 混合排序；`related.go` 查找相关笔记；`discovery.go` 选择漫步候选；`discovery_api.go` 适配只读接口 |
-| 向量与观星 | `embedding.go` 适配向量协议；`vector_index.go` 发布向量代次；`map_stars.go` 调用 `services/layout/` 计算星图与关键词主题；`map_stars_store.go` 保存快照；`map.go` 每日 03:00 调度与手动重建；`map_layout.go`、`map_store.go` 提供共享快照类型与索引增量对账 |
+| 向量与折枝 | `embedding.go` 适配向量协议，`vector_index.go` 发布向量代次，`map.go` 与 `map_store.go` 读取已提交快照，`bough_layout.go` 与 `bough_scoring.go` 计算古梅。 |
 | 每日回顾 | `reviews.go` 选择笔记并读取计划；`review_plans.go` 冻结规则与时段分配；`reviews_api.go` 提供只读查询 |
 | 通知与渠道 | `notifications.go` 管理调度、发送记录和失败重试；`notification_channels.go` 绑定任务接收方；`review_delivery.go` 生成有序回顾分片；`feishu_delivery.go`、`feishu_review_parts.go`、`telegram_delivery.go` 适配平台 |
 | 飞书记录 | `feishu.go` 接收私聊并原样记录；`feishu_crypto.go` 验证回调和加密队列；`feishu_client.go` 处理平台凭据、资源与消息 |
@@ -104,8 +104,8 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | `discovery.js` | 每日回顾、随机漫步、会话缓存与预取生命周期 |
 | `markdown.js` | 安全 Markdown 渲染 |
 | `settings.js`、`forms.js` | 按需加载的设置页、字段签名、修改状态与保存 |
-| `map.js`、`map-stars-scene.js` | 按需加载的观星页、视口、点位摘要预览与点击命中网格 |
-| `map-star-renderer.js`、`map-render-worker.js`、`map-star-paint.js` | 星图后台绘制、摘要增量更新、ImageBitmap 合成与分批回退 |
+| `map.js`、`bough-scene.js` | 折枝视口、年份和主枝筛选、阅读卡与可见点语义。 |
+| `bough-ink.js` | 宣纸纹理、水墨印章、花蕾和枝梢绘制。 |
 | `map-star-cloud.js`、`map-density-worker.js`、`map-star-density.js` | 密度任务生命周期、Worker 与共享密度算法 |
 | `i18n.js`、`en.js` | 语言选择、消息绑定与英语翻译 |
 | `styles.css`、`tokens.css`、`interaction.css`、`shell.css`、`memos.css` | CSS 分层入口、视觉变量、共享交互、主界面与登录样式 |

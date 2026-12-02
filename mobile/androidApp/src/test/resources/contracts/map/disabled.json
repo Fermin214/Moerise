@@ -1,11 +1,14 @@
 {
   "status": "disabled",
-  "algorithm": "umap-balanced-v1",
+  "algorithm": "bough-v1",
   "layout_version": "",
   "layout_frame": "",
-  "vector_generation": "",
   "projection_revision": 0,
+  "years": [],
+  "branches": [],
+  "moss": [],
+  "labels": [],
   "points": [],
-  "topics": [],
-  "links": []
+  "links": [],
+  "disabled_reason": "stargazing"
 }

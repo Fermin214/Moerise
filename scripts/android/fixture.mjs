@@ -58,16 +58,11 @@ if (corpusPath) {
   };
   if (prior?.corpus) assert.deepEqual(corpusMetadata, prior.corpus, 'resume 必须复用相同语料和向量');
 }
-let core, web, model, control, layoutStarted = false, layoutOrigin;
+let core, web, model, control;
 let dispose = process.env.MOERISE_ANDROID_FIXTURE_DISPOSE_ON_EXIT === '1', lifecycle, ownsInstance = false;
-const layoutName = `${name}-layout`;
 const stop = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
 
-async function docker(args) {
-  try { return await runProcess('docker', args, { cwd: repo, timeout: 120_000 }); }
-  catch { throw new Error(`Docker ${args[0]} 失败`); }
-}
 async function port() {
   const server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -117,7 +112,7 @@ try {
     ['127.0.0.1', 'localhost', '[::1]'].includes(publicUrl.hostname)), 'fixture 来源需要 HTTPS 或回环 HTTP');
   const modelKey = priorConfig?.embedding.api_key || randomBytes(32).toString('hex');
   const modelPort = priorConfig?.embedding.base_url ? new URL(priorConfig.embedding.base_url).port : 0;
-  if (stars) {
+  if (corpus) {
     const modelGate = createModelGate();
     model = createServer(async (req, res) => {
       let release;
@@ -148,20 +143,6 @@ try {
     });
     model.listen(Number(modelPort), '127.0.0.1'); await once(model, 'listening');
   }
-  if (stars) {
-    const layoutPort = prior ? new URL(prior.layoutOrigin).port : await port();
-    const image = process.env.MOERISE_ANDROID_LAYOUT_IMAGE || 'moerise-android-layout:fixture';
-    const cpu = process.env.MOERISE_ANDROID_CPU || (process.platform === 'win32' ? '0' :
-      (await runProcess('python3', ['-c', 'import os; print(min(os.sched_getaffinity(0)))'], { cwd: repo })).trim());
-    assert.match(cpu, /^[0-9]+$/);
-    if (!resume) await docker(['run', '-d', '--name', layoutName, '--cpus', '0.5', '--cpuset-cpus', cpu, '--memory', '1g',
-      '--security-opt', 'no-new-privileges:true', '--cap-drop', 'ALL', '--read-only', '--tmpfs', '/tmp:size=32m',
-      '--mount', 'type=volume,target=/data', '-p', `127.0.0.1:${layoutPort}:8766`, image]);
-    layoutStarted = true;
-    if (resume) await docker(['start', layoutName]);
-    layoutOrigin = `http://127.0.0.1:${layoutPort}`;
-    await waitReady(layoutOrigin, '/health');
-  }
   const config = priorConfig || JSON.parse(await readFile(resolve(repo, 'config.example.json'), 'utf8'));
   config.instance_id = name;
   config.web = { enabled: true, public_origin: origin,
@@ -171,7 +152,7 @@ try {
   if (!resume) config.access_tokens = [{ name: 'fixture-read', token: randomBytes(32).toString('hex'), scopes: ['notes:read'] }];
   config.stargazing.enabled = stars;
   config.embedding.enabled = false;
-  if (stars) {
+  if (corpus) {
     config.embedding = { ...config.embedding, enabled: true, provider: 'openai-compatible', protocol: 'openai-compatible',
       base_url: `http://127.0.0.1:${model.address().port}/v1`, api_key: modelKey, model: 'android-map-fixture',
       dimensions, batch_size: 20 };
@@ -191,7 +172,7 @@ try {
     const log = await open(coreLog, 'w', 0o600);
     const starting = new AbortController();
     core = spawn(resolve(root, coreExecutable), ['serve', '--config', resolve(root, 'config.json'), '--host', '127.0.0.1', '--port', String(corePort), '--web-dir', resolve(repo, process.env.MOERISE_ANDROID_WEB_DIST || 'web/src')], {
-      cwd: repo, env: { ...coreEnv, GOMAXPROCS: '1', ...(stars ? { MOERISE_LAYOUT_URL: layoutOrigin, MOERISE_LAYOUT_CHECK_SECONDS: '2' } : {}) }, stdio: ['ignore', log.fd, log.fd],
+      cwd: repo, env: { ...coreEnv, GOMAXPROCS: '1' }, stdio: ['ignore', log.fd, log.fd],
     });
     core.once('exit', () => starting.abort());
     const spawned = once(core, 'spawn');
@@ -218,7 +199,7 @@ try {
     const cookie = login.headers.get('set-cookie').split(';')[0];
     const identity = await login.json();
     const notes = corpus || Array.from({ length: 32 }, (_, index) => ({
-      content: `Android star group ${index % 4} item ${index} #stars`,
+      content: `Android Bough group ${index % 4} item ${index} #bough-${index % 4}`,
     }));
     for (const [index, note] of notes.entries()) {
       const response = await fetch(coreOrigin + '/api/app/v1/notes', {
@@ -236,9 +217,7 @@ try {
   web.listen(webPort, '127.0.0.1'); await once(web, 'listening');
   const fixture = { origin, webPort, username, password,
     ...(corpusMetadata ? { corpus: corpusMetadata } : {}),
-    ...(stars ? { stars, layoutContainer: layoutName, layoutOrigin,
-      layoutImage: (await docker(['image', 'inspect', '--format', '{{.Id}}',
-        process.env.MOERISE_ANDROID_LAYOUT_IMAGE || 'moerise-android-layout:fixture'])).trim() } : {}),
+    ...(stars ? { stars } : {}),
     coreCommit: (await runProcess('git', ['rev-parse', 'HEAD'], { cwd: repo })).trim() };
   await writeFile(resolve(root, 'connection.json'), JSON.stringify(fixture), { mode: 0o600 });
   lifecycle = { id: randomBytes(12).toString('hex'), token: randomBytes(32).toString('hex') };
@@ -271,11 +250,6 @@ try {
   if (core?.pid && core.exitCode === null) { core.kill('SIGTERM'); await Promise.race([once(core, 'exit'), delay(5_000)]); if (core.exitCode === null) core.kill('SIGKILL'); }
   if (model) { model.closeAllConnections(); await new Promise(done => model.close(done)); }
   if (dispose) {
-    const removals = await Promise.allSettled([
-      ...(layoutStarted ? [docker(['rm', '-fv', layoutName])] : []),
-    ]);
-    const failures = removals.filter(result => result.status === 'rejected');
-    if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'fixture 容器清理失败');
     if (ownsInstance) {
       for (const entry of ['config.json', 'connection.json', 'state', 'index', coreExecutable,
         'model-stats.json', 'lifecycle.json', 'instance.json']) await rm(resolve(root, entry), { force: true, recursive: true });

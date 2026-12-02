@@ -72,7 +72,7 @@ class DiscoveryRecoveryTest {
     }
 
     @Test
-    fun restoredOfflineAccountActivatesWalkAndStarsFromMobileNavigation() = runBlocking<Unit> {
+    fun restoredOfflineAccountActivatesWalkAndBoughFromMobileNavigation() = runBlocking<Unit> {
         val folder = java.nio.file.Files.createTempDirectory("offline-discovery-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
@@ -83,7 +83,7 @@ class DiscoveryRecoveryTest {
         secrets.write("selected-profile", CoreJson.encodeToString(profile))
         val body = javaClass.getResourceAsStream("/contracts/map/ready.json")!!.bufferedReader().use { it.readText() }
         for (index in 1..6) repo.recordLocalNote(profile.accountKey, CoreJson.decodeFromString(note("note$index")))
-        repo.putCachedSnapshot(profile.accountKey, "map", body)
+        repo.putCachedSnapshot(profile.accountKey, boughCacheKind, body)
         val session = SessionController(secrets, true, scope)
         try {
             val mobile = MobileController(session, { repo }, scope)
@@ -91,7 +91,7 @@ class DiscoveryRecoveryTest {
             assertFalse(session.state.value.connected)
             withContext(dispatcher) { mobile.page("walk") }
             withTimeout(10_000) { mobile.walk.state.first { it.result?.path?.size == 1 } }
-            withContext(dispatcher) { mobile.page("map"); mobile.stars.size(800.0, 600.0) }
+            withContext(dispatcher) { mobile.page("map"); mobile.stars.size(800.0, 600.0, 1.0) }
             withTimeout(10_000) { mobile.stars.state.first { it.snapshot != null } }
             assertEquals(1, mobile.stars.state.value.snapshot!!.points.size)
             withContext(dispatcher) { mobile.page("home") }

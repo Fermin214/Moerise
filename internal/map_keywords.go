@@ -14,6 +14,7 @@ var (
 	excerptImagePattern  = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
 	excerptLinkPattern   = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
 	excerptInlinePattern = regexp.MustCompile("`([^`]*)`|\\*\\*([^*]*)\\*\\*|__([^_]*)__|~~([^~]*)~~")
+	excerptMarks         = strings.NewReplacer("*", "", "`", "", "~", "")
 )
 
 func trimRunes(value string, limit int) string {
@@ -25,13 +26,25 @@ func trimRunes(value string, limit int) string {
 }
 
 func mapPointExcerpt(content string, attachments []map[string]any) string {
-	text := excerptFencePattern.ReplaceAllString(content, " ")
-	text = excerptRulePattern.ReplaceAllString(text, " ")
-	text = excerptPrefixPattern.ReplaceAllString(text, "")
-	text = excerptImagePattern.ReplaceAllString(text, "$1")
-	text = excerptLinkPattern.ReplaceAllString(text, "$1")
-	text = excerptInlinePattern.ReplaceAllString(text, "$1$2$3$4")
-	text = strings.NewReplacer("*", "", "`", "", "~", "").Replace(text)
+	text := content
+	if strings.ContainsAny(text, "`~") {
+		text = excerptFencePattern.ReplaceAllString(text, " ")
+	}
+	if strings.ContainsAny(text, "-*_") {
+		text = excerptRulePattern.ReplaceAllString(text, " ")
+	}
+	first := strings.TrimLeft(text, " \t\r")
+	if strings.Contains(text, "\n") || (len(first) > 0 && strings.ContainsRune("#>-*+0123456789", rune(first[0]))) {
+		text = excerptPrefixPattern.ReplaceAllString(text, "")
+	}
+	if strings.Contains(text, "[") {
+		text = excerptImagePattern.ReplaceAllString(text, "$1")
+		text = excerptLinkPattern.ReplaceAllString(text, "$1")
+	}
+	if strings.ContainsAny(text, "`*~_") {
+		text = excerptInlinePattern.ReplaceAllString(text, "$1$2$3$4")
+		text = excerptMarks.Replace(text)
+	}
 	if cleaned := trimRunes(text, 90); cleaned != "" {
 		return cleaned
 	}

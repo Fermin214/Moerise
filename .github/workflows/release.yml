@@ -62,7 +62,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           name="moerise_${version}_linux_${RELEASE_ARCH}"
           package="build/$name"
-          mkdir -p "$package" "$package/services/layout" "$package/docs"
+          mkdir -p "$package" "$package/docs"
           (
             container=$(docker create moerise-ci-core)
             trap 'docker rm "$container" >/dev/null' EXIT
@@ -70,7 +70,6 @@ jobs:
           )
           cp config.example.json .env.example LICENSE "$package/"
           cp web/MEMOS-LICENSE "$package/MEMOS-LICENSE"
-          cp services/layout/server.py services/layout/semantic.py services/layout/requirements.txt "$package/services/layout/"
           cp docs/OPERATIONS.md docs/STARGAZING.md "$package/docs/"
           bash scripts/release/smoke-core.sh "$package/moerise"
           tar -czf "build/$name.tar.gz" -C build "$name"
@@ -83,7 +82,6 @@ jobs:
           MOERISE_IMAGE_TAG: ci-compose
         run: |
           docker tag moerise-ci-core ghcr.io/fermin214/moerise:ci-compose
-          docker tag moerise-ci-layout ghcr.io/fermin214/moerise-layout:ci-compose
           node scripts/acceptance/check-compose.mjs --skip-build --browser
       - name: Store the verified images and record their digests
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -96,29 +94,26 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           push_log=$(mktemp "$RUNNER_TEMP/image-push.XXXXXX")
           trap 'rm -f "$push_log"' EXIT
-          for component in core layout; do
-            image="ghcr.io/${GITHUB_REPOSITORY,,}"
-            if [[ "$component" != core ]]; then image="$image-$component"; fi
-            candidate="$image:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
-            docker tag "moerise-ci-$component" "$candidate"
-            printf 'Pushing %s\n' "$candidate"
-            if ! docker push "$candidate" 2>&1 | tee "$push_log"; then
-              push_status=${PIPESTATUS[0]} log_status=${PIPESTATUS[1]}
-              if (( log_status != 0 )); then
-                exit "$log_status"
-              fi
-              if ! grep -Eiq '\bEOF\b|connection reset by peer|broken pipe|i/o timeout|TLS handshake timeout' "$push_log"; then
-                exit "$push_status"
-              fi
-              printf 'Retrying push after a transport error for %s\n' "$candidate"
-              sleep 3
-              docker push "$candidate"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          candidate="$image:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
+          docker tag moerise-ci-core "$candidate"
+          printf 'Pushing %s\n' "$candidate"
+          if ! docker push "$candidate" 2>&1 | tee "$push_log"; then
+            push_status=${PIPESTATUS[0]} log_status=${PIPESTATUS[1]}
+            if (( log_status != 0 )); then
+              exit "$log_status"
             fi
-            printf 'Verifying the digest for %s\n' "$candidate"
-            digest=$(docker buildx imagetools inspect "$candidate" --format '{{.Manifest.Digest}}')
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            printf '%s@%s\n' "$image" "$digest" > "build/$component-$ARCH.txt"
-          done
+            if ! grep -Eiq '\bEOF\b|connection reset by peer|broken pipe|i/o timeout|TLS handshake timeout' "$push_log"; then
+              exit "$push_status"
+            fi
+            printf 'Retrying push after a transport error for %s\n' "$candidate"
+            sleep 3
+            docker push "$candidate"
+          fi
+          printf 'Verifying the digest for %s\n' "$candidate"
+          digest=$(docker buildx imagetools inspect "$candidate" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s@%s\n' "$image" "$digest" > "build/core-$ARCH.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -127,7 +122,6 @@ jobs:
             build/*.tar.gz
             build/version-${{ matrix.arch }}.txt
             build/core-${{ matrix.arch }}.txt
-            build/layout-${{ matrix.arch }}.txt
           compression-level: 0
           if-no-files-found: error
           retention-days: 90
