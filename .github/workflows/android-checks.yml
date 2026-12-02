@@ -120,8 +120,11 @@ jobs:
             mobile/gradle/verification-metadata.xml
             docs/android/THIRD_PARTY_NOTICES.md
             mobile/androidApp/build/reports/release-dependencies.tsv
-      - run: >-
-          scripts/android/check.sh --continue
+      - name: Run Gradle checks
+        timeout-minutes: 35
+        run: >-
+          scripts/android/check.sh --console=plain
+          ${{ github.event_name == 'workflow_dispatch' && '--continue' || '' }}
           :androidApp:assembleRelease :androidApp:lintRelease
           :androidApp:assembleBenchmark :androidApp:assembleProfile
           :benchmark:assembleBenchmark :benchmark:assembleProfile

@@ -87,13 +87,26 @@ jobs:
           ARCH: ${{ matrix.arch }}
           GHCR_TOKEN: ${{ github.token }}
         run: |
+          echo 'Logging in to GHCR'
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           for component in core layout; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}"
             if [[ "$component" != core ]]; then image="$image-$component"; fi
             candidate="$image:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
             docker tag "moerise-ci-$component" "$candidate"
-            docker push "$candidate"
+            printf 'Pushing %s\n' "$candidate"
+            push_status=0
+            push_output=$(docker push "$candidate" 2>&1) || push_status=$?
+            printf '%s\n' "$push_output"
+            if (( push_status != 0 )); then
+              if ! grep -Eiq '\bEOF\b|connection reset by peer|broken pipe|i/o timeout|TLS handshake timeout' <<< "$push_output"; then
+                exit "$push_status"
+              fi
+              printf 'Retrying push after a transport error for %s\n' "$candidate"
+              sleep 3
+              docker push "$candidate"
+            fi
+            printf 'Verifying the digest for %s\n' "$candidate"
             digest=$(docker buildx imagetools inspect "$candidate" --format '{{.Manifest.Digest}}')
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             printf '%s@%s\n' "$image" "$digest" > "build/$component-$ARCH.txt"
