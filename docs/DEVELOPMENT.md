@@ -29,6 +29,7 @@ go mod verify
 1. 复制配置模板到本地：
 
    ```bash
+   mkdir -p .local
    cp config.example.json .local/config.json
    ```
 
@@ -158,7 +159,7 @@ go test -tags=integration ./tests -v -count=1
 go test -tags=integration ./tests -run '^TestSearchQualityLiveAcceptance$' -v -count=1 -timeout=30m
 ```
 
-检索评测读取 `tests/testdata/search-quality.json` 的来源列表和问题标注，并记录各篇材料的 SHA-256；修改文档标题时需同步标注引用。
+检索评测读取 `tests/testdata/search-quality.json` 的来源列表和问题标注，并记录各篇材料的 SHA-256。修改文档标题时需同步标注引用，可用 `go test -tags=integration ./tests -run '^TestSearchQualityCorpus$'` 检查语料引用，无需真实模型配置。
 
 ---
 

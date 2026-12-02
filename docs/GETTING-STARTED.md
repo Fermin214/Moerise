@@ -13,7 +13,7 @@
    ```
 
 2. 运行 `docker compose up -d --build moerise`，访问 `http://localhost:3000`。远程访问需配置 HTTPS 入口，并将 `MOERISE_PUBLIC_ORIGIN` 设为实际访问的协议、主机名和端口。
-3. 使用 `MOERISE_SETUP_TOKEN`（未配置时用 `docker compose cp moerise:/data/state/.setup-token - | tar -xO` 读取）在登录页认领实例，设置本地用户名和密码；也可停服后执行 `moerise init-account`。
+3. 使用 `MOERISE_SETUP_TOKEN`（未配置时用 `docker compose cp moerise:/data/state/.setup-token - | tar -xO` 读取）在登录页认领实例，设置本地用户名和密码。也可按[部署与账号](OPERATIONS.md#1-部署与账号)停服，通过 Compose 创建账号。
 4. Android 使用同一用户名和密码登录，正式 APK 的服务地址填写 HTTPS 入口，安装步骤见[安装与升级](android/INSTALL.md)。
 
 ## 记录与整理

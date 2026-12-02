@@ -44,7 +44,7 @@ openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
 docker compose up -d --build moerise
 ```
 
-Open `http://localhost:3000`, claim the instance using `MOERISE_SETUP_TOKEN` (or the generated token in `/data/state/.setup-token`), and set your local username and password. Alternatively, stop Core and run `moerise init-account`. Android uses the same account; for remote access, put Core behind HTTPS and set `MOERISE_PUBLIC_ORIGIN` to the origin users visit.
+Open `http://localhost:3000`, claim the instance using `MOERISE_SETUP_TOKEN` (or the generated token in `/data/state/.setup-token`), and set your local username and password. You can also stop Core and [create an account with Compose](docs/OPERATIONS.md#1-部署与账号). Android uses the same account; for remote access, put Core behind HTTPS and set `MOERISE_PUBLIC_ORIGIN` to the origin users visit.
 
 Use **Settings → General → Sync and data** to export a ZIP, preview and import archives, or restore and permanently delete notes in Trash. Existing Memos instances can import historical data one-way by following the [migration guide](docs/OPERATIONS.md#五从-memos-迁移与回退).
 

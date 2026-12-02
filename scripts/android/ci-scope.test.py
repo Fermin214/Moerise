@@ -214,6 +214,10 @@ class ScopeTest(unittest.TestCase):
         self.assertNotIn("/src/", save["key"])
         self.assertTrue(save["key"].startswith(save["restore-keys"]))
         self.assertEqual(save["path"].splitlines(), ["~/.gradle/caches/modules-2", "~/.gradle/wrapper/dists"])
+        warmer, = (step for step in steps if ":warmCheckDependencies" in step.get("run", ""))
+        self.assertEqual(warmer["if"], "inputs.save-gradle == 'true' && steps.gradle-writer.outputs.cache-hit != 'true'")
+        writer, = (step for step in steps if step.get("uses") == "actions/cache@v4")
+        self.assertEqual(writer["id"], "gradle-writer")
         for config in (WORKFLOW, checks):
             self.assertEqual(config["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
         for name in ("main-smoke", "release", "android-release", "publish"):

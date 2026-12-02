@@ -27,7 +27,7 @@ npm --prefix web test
 
 ### 从源码运行
 
-1. 将 `config.example.json` 复制到 `.local/config.json`，把 `state_dir` 和 `index_dir` 分别设为 `.local/state` 与 `.local/index`。
+1. 运行 `mkdir -p .local` 和 `cp config.example.json .local/config.json`，把 `state_dir` 和 `index_dir` 分别设为 `.local/state` 与 `.local/index`。
 2. 用 `openssl rand -hex 32` 生成 `cursor_secret`。启用 `web.enabled`，将 `web.public_origin` 设为 `http://localhost:3000`，用 `openssl rand -base64 32` 生成独立的 `web.state_encryption_key`。如需调试外部接口，为 `access_tokens` 配置独立令牌及所需 Scope。
 3. 构建 Web、校验配置并启动 Core：
 
