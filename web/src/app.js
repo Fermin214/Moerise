@@ -81,6 +81,8 @@ let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null, foregroundSy
 let epoch = 0, viewSequence = 0;
 let identity = null, authBusy = false, readingFiles = false, store = null;
 let activeCreate = null, createRecovery = null, backgroundSync = null;
+const replicaIdleWaiters = new Set();
+let replicaIdleFrame = null;
 let loginAutofillTimer;
 let savedEcho;
 let draftOwner = null;
@@ -150,6 +152,9 @@ function invalidate() {
   dismissSnackbar(); lastSyncAt = null;
   capabilitiesRequest = null;
   clearTimeout(focusSyncTimer); stopForegroundSync(); backgroundSync = null; store = null;
+  cancelAnimationFrame(replicaIdleFrame); replicaIdleFrame = null;
+  for (const release of replicaIdleWaiters) release();
+  replicaIdleWaiters.clear();
   createRecovery?.destroy();
   timeline?.destroy(); timeline = null;
   sessionSettings?.dispose(); settingsPage = sessionSettings = null;
@@ -827,6 +832,7 @@ async function performWrite(note) {
       operation.busy = false;
       currentEditor()?.update();
       leaveGuard.update();
+      releaseReplicaWhenIdle();
     }
   }
 }
@@ -1048,7 +1054,7 @@ async function showRoute({ focus = false } = {}) {
     viewports.delete(router.key); viewports.set(router.key, viewport);
     if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
     timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
-      render: renderList, showError, handleFailure });
+      render: renderList, showError, handleFailure, waitForReplicaIdle });
     await timeline.open();
   } else if (detail) {
     const from = safeFrom(new URLSearchParams(location.search).get('from'));
@@ -1146,15 +1152,20 @@ function updateComposer() {
   $('composer').setAttribute('aria-busy', String(readingFiles));
   selectedFiles($('draft-attachments'), draft, () => readingFiles, updateComposer);
   leaveGuard.update();
+  releaseReplicaWhenIdle();
 }
 function syncReplica({ silent = false } = {}) {
   if (!store) return Promise.resolve(false);
-  if (backgroundSync) return backgroundSync;
+  if (backgroundSync) {
+    if (!silent) backgroundSync.reportResult = true;
+    return backgroundSync.promise;
+  }
   const current = store;
-  const transfer = silent ? null : syncStatus.start(refreshSync);
-  const pending = current.sync().then(() => {
+  const operation = { reportResult: !silent };
+  const transfer = syncStatus.start(refreshSync);
+  operation.promise = current.sync(silent ? { silent, beforePublish: waitForReplicaIdle } : undefined).then(() => {
     if (current !== store) return false;
-    transfer?.('success');
+    transfer('success');
     recordSync();
     if (!timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
       showError($('list-error'), null); $('list-retry').hidden = true;
@@ -1167,25 +1178,44 @@ function syncReplica({ silent = false } = {}) {
     return true;
   }, error => {
     if (current !== store) return false;
-    transfer?.(resultOf(error));
+    if (operation.reportResult) transfer(resultOf(error));
     if (error.status === 401) handleFailure($('list-error'), error);
-    else if (!silent && !timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
+    else if (operation.reportResult && !timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
       handleFailure($('list-error'), error);
       setText($('list-retry'), l("重试")); $('list-retry').hidden = false;
       $('notes').setAttribute('aria-busy', 'false');
     }
     return false;
-  }).finally(() => { if (backgroundSync === pending) backgroundSync = null; });
-  backgroundSync = pending;
-  return pending;
+  }).finally(() => { if (backgroundSync === operation) backgroundSync = null; });
+  backgroundSync = operation;
+  return operation.promise;
+}
+function replicaInteraction() {
+  const active = document.activeElement;
+  return document.hidden || activeCreate || readingFiles || editors.size || createRecovery ||
+    draft.content || draft.attachments.length || [...pendingWrites.values()].some(operation => operation.busy) ||
+    active?.isContentEditable || active?.matches('input, textarea, select, #notes *') ||
+    !!$('notes').querySelector('.menu:not([hidden])');
+}
+function waitForReplicaIdle() {
+  if (!replicaInteraction()) return;
+  const generation = epoch;
+  return new Promise(resolve => replicaIdleWaiters.add(resolve)).then(() => generation === epoch);
+}
+function releaseReplicaWhenIdle() {
+  if (!replicaIdleWaiters.size || replicaIdleFrame !== null) return;
+  replicaIdleFrame = requestAnimationFrame(() => {
+    replicaIdleFrame = null;
+    if (replicaInteraction()) return;
+    for (const release of replicaIdleWaiters) release();
+    replicaIdleWaiters.clear();
+  });
 }
 function startForegroundSync() {
   if (foregroundSyncTimer !== null || !identity || document.hidden) return;
   foregroundSyncTimer = setInterval(() => {
-    if (!identity || document.hidden || backgroundSync || activeCreate || readingFiles || editors.size || createRecovery ||
-        draft.content || draft.attachments.length || [...pendingWrites.values()].some(operation => operation.busy)) return;
-    const active = document.activeElement;
-    if (active?.isContentEditable || active?.matches('input, textarea, select, #notes *')) return;
+    releaseReplicaWhenIdle();
+    if (!identity || backgroundSync || replicaInteraction()) return;
     syncReplica({ silent: true });
   }, 30_000);
 }
@@ -1365,6 +1395,7 @@ async function sendCreates() {
   } finally {
     if (generation === epoch) {
       activeCreate = null; renderCreateFailures(); leaveGuard.update(); sendCreates();
+      releaseReplicaWhenIdle();
     }
   }
 }
@@ -1406,9 +1437,11 @@ for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout',
 window.addEventListener('pagehide', () => { clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
 window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
 window.addEventListener('focus', syncOnFocus);
+document.addEventListener('focusout', releaseReplicaWhenIdle);
+document.addEventListener('close', releaseReplicaWhenIdle, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopForegroundSync();
-  else startForegroundSync();
+  else { startForegroundSync(); releaseReplicaWhenIdle(); }
   syncOnFocus();
 });
 document.addEventListener('visibilitychange', monitorLoginAutofill);

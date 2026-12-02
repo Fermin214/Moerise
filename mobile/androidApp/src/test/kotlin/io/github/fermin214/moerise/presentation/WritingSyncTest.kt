@@ -6,6 +6,7 @@ import androidx.compose.material3.SnackbarHostState
 import io.github.fermin214.moerise.NetworkAvailability
 import io.github.fermin214.moerise.data.AttachmentEdits
 import io.github.fermin214.moerise.data.ACTIVE_NOTE_EDITOR
+import io.github.fermin214.moerise.data.CORE_REQUEST_TIMEOUT_MILLIS
 import io.github.fermin214.moerise.data.ConnectionProfile
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.data.CoreJson
@@ -61,6 +62,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.runner.RunWith
@@ -856,11 +858,15 @@ class WritingSyncTest {
         val firstFrame = CompletableDeferred<Unit>()
         val checking = CompletableDeferred<Unit>()
         val allowNotes = CountDownLatch(1)
+        val probes = AtomicInteger()
         val note = Note("instance", "memos/first", "First sync", "NORMAL", "hash")
         val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
-                    "/api/app/v1/session" -> MockResponse().setBody(identity)
+                    "/api/app/v1/session" -> {
+                        probes.incrementAndGet()
+                        MockResponse().setBody(identity)
+                    }
                     "/api/app/v1/capabilities" -> MockResponse().setBody(
                         """{"login_methods":[],"notes":"ready","version":"0.5.1","telemetry":{"schema":1,"allowed":true}}""")
                     "/api/app/v1/sync/notes" -> {
@@ -909,12 +915,75 @@ class WritingSyncTest {
             allowNotes.countDown()
             pumpUntil { sync.state.value.status == SyncStatus.CONNECTED }
             assertEquals(4_999L, scheduler.currentTime)
+            assertEquals(1, probes.get())
             assertFalse(SyncStatus.OFFLINE in statuses)
             val aggregate = CoreJson.decodeFromString<UsageWindow>(assertNotNull(preferences.read("aggregate")))
             assertEquals(listOf("success"), aggregate.batch.rows.filter { it.operation == "sync" }.map { it.result })
         } finally {
             firstFrame.complete(Unit)
             allowNotes.countDown()
+            session.close()
+            val job = scope.coroutineContext[Job]!!
+            job.cancel()
+            pumpUntil { job.isCompleted }
+            server.shutdown()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aSingleStartupProbeTimeoutShowsOfflineAndKeepsTheFiveSecondRetry() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-startup-timeout-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scheduler = TestCoroutineScheduler()
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        val firstFrame = CompletableDeferred<Unit>()
+        val checking = CompletableDeferred<Unit>()
+        val probes = AtomicInteger()
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/app/v1/session" -> if (probes.incrementAndGet() == 1)
+                        MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) else MockResponse().setBody(identity)
+                    "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(
+                        SyncNotesResponse("full", emptyList(), nextCursor = "cursor", syncGeneration = "generation")))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            start()
+        }
+        val origin = server.url("/").toString().removeSuffix("/")
+        val owner = "$origin\u0000instance\u0000users/owner"
+        val session = SessionController(selectedSecrets(origin), true, scope, beforeStartupConnection = { firstFrame.await() })
+        val lock = Mutex()
+        val writes = NoteWriteQueue({ repo }, lock, { emptyList() }, { owner })
+        val sync = SyncController(session, { repo }, writes, scope, {}, draftLock = lock,
+            clockMillis = { scheduler.currentTime }, checkConnection = { checking.complete(Unit); session.checkConnection() })
+        suspend fun pumpUntil(ready: () -> Boolean) = withTimeout(10_000) {
+            do {
+                scheduler.runCurrent()
+                if (!ready()) kotlinx.coroutines.delay(5)
+            } while (!ready())
+        }
+        try {
+            pumpUntil { checking.isCompleted }
+            firstFrame.complete(Unit)
+            pumpUntil { probes.get() == 1 }
+            scheduler.advanceTimeBy(CORE_REQUEST_TIMEOUT_MILLIS)
+            pumpUntil { sync.state.value.status == SyncStatus.OFFLINE }
+            assertEquals(1, probes.get())
+            scheduler.advanceTimeBy(4_999)
+            scheduler.runCurrent()
+            assertEquals(1, probes.get())
+            assertEquals(SyncStatus.OFFLINE, sync.state.value.status)
+            scheduler.advanceTimeBy(1)
+            pumpUntil { sync.state.value.status == SyncStatus.CONNECTED }
+            assertEquals(2, probes.get())
+        } finally {
+            firstFrame.complete(Unit)
             session.close()
             val job = scope.coroutineContext[Job]!!
             job.cancel()

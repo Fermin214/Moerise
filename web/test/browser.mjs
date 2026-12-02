@@ -79,7 +79,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
       json({ instance_id: state.instance, user: { name: state.user, display_name: '测试作者' }, csrf_token: 'csrf', timezone: 'Asia/Hong_Kong' }); return;
     }
     if (!state.session || !req.headers.cookie?.includes('session=webtest')) { error('SESSION_UNAUTHORIZED', 401); return; }
-    if (path === '/capabilities') { json({ version: '0.5.0', telemetry: { schema: 1, allowed: false } }); return; }
+    if (path === '/capabilities') { json({ version: '0.5.0', telemetry: { schema: 1, allowed: !!state.telemetry } }); return; }
     if (path === '/models') { json({ embedding: { enabled: false } }); return; }
     if (path === '/sync/notes') {
       const snapshot = sync(url.searchParams, notes.values(), state.syncGeneration);
@@ -2452,6 +2452,112 @@ test('idle replica checks wait thirty seconds and stop for writing, visibility a
   await page.waitForFunction(() => window.syncReceipts >= 5);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
   await withoutSync();
+});
+
+test('a silent response leaves an in-use card and its menu focused until the interaction ends', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.clock.install();
+  await page.goto(url); await login(page);
+  const card = page.locator('#notes [data-name="memos/n00"]');
+  const trigger = card.getByRole('button', { name: '更多操作' });
+  await trigger.waitFor();
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    const response = await route.fetch();
+    started.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const original = state.notes.get('n00');
+  state.notes.set('n00', { ...original, content: '菜单关闭后更新', source_hash: 'menu-update' });
+  const refreshed = page.waitForResponse('**/api/app/v1/sync/notes?*');
+  try {
+    await page.clock.fastForward(30_100);
+    await started.promise;
+    await trigger.press('Enter');
+    const action = card.getByRole('menuitem', { name: '编辑', exact: true });
+    await action.waitFor();
+    const hasFocus = () => action.evaluate(node => node === document.activeElement);
+    assert.equal(await hasFocus(), true);
+    release.resolve();
+    await (await refreshed).finished();
+    await action.waitFor();
+    assert.equal(await hasFocus(), true);
+    assert.equal(await card.getAttribute('data-source-hash'), original.source_hash);
+    await action.press('Escape');
+    await page.locator('#q').focus();
+    await page.locator('#q').blur();
+    await card.getByText('菜单关闭后更新', { exact: true }).waitFor();
+  } finally { release.resolve(); }
+});
+
+test('quiet success clears the read warning and a manual join reports the shared request failure', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.clock.install();
+  await page.goto(url); await login(page);
+  await page.locator('#notes [data-name="memos/n00"]').waitFor();
+  const trigger = page.locator('#sync-trigger'), status = page.locator('#sync-status');
+  state.syncError = 503;
+  await trigger.click();
+  await status.waitFor();
+  assert.equal(await status.getAttribute('data-sync'), 'failure');
+  await page.locator('#list-error').waitFor();
+
+  state.syncError = null;
+  await page.clock.fastForward(30_100);
+  await status.waitFor({ state: 'hidden' });
+  await page.locator('#list-error').waitFor({ state: 'hidden' });
+
+  const captured = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    const result = await route.fetch();
+    captured.resolve();
+    await release.promise;
+    await route.fulfill({ response: result });
+  }, { times: 1 });
+  const reads = () => state.requests.filter(request => request.path === '/sync/notes').length;
+  state.syncError = 503;
+  const before = reads();
+  try {
+    await page.clock.fastForward(30_100);
+    await captured.promise;
+    await trigger.click();
+    assert.equal(await trigger.isDisabled(), true);
+    assert.equal(reads(), before + 1);
+    release.resolve();
+    await status.waitFor();
+    assert.equal(await status.getAttribute('data-sync'), 'failure');
+    await page.locator('#list-error').waitFor();
+    assert.equal(reads(), before + 1);
+  } finally { release.resolve(); }
+});
+
+test('a silent generation reset reruns ranked search without counting another search', async t => {
+  const { page, state, url } = await fixture(t);
+  state.telemetry = true;
+  await page.clock.install();
+  await page.addInitScript(() => {
+    localStorage.setItem('moerise.privacy.v1', 'on');
+    localStorage.setItem('moerise.sent.v1', String(Date.now()));
+  });
+  await page.goto(url); await login(page);
+  await page.locator('#notes [data-name="memos/n00"]').waitFor();
+  await page.waitForFunction(() => !!JSON.parse(localStorage.getItem('moerise.aggregate.v1'))?.owner);
+  const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('moerise.aggregate.v1')).rows
+    .filter(row => row.operation === 'search_hybrid').reduce((total, row) => total + row.count, 0));
+  await page.locator('#q').fill('跨代检索');
+  await searchMode(page, 'hybrid').click();
+  await page.locator('#notes[aria-busy="false"] [data-name="memos/n46"]').waitFor();
+  assert.equal(await count(), 1);
+  await page.mouse.click(5, 5);
+  const expected = { ...state.notes.get('n46'), content: '跨代后的结果', source_hash: 'reset' };
+  state.notes.set('n46', expected);
+  state.syncGeneration = 'silent-backup';
+  const search = page.waitForRequest(request => request.url().endsWith('/search') && request.postDataJSON().mode === 'hybrid');
+  await page.clock.fastForward(30_100);
+  await search;
+  await page.locator('#notes[aria-busy="false"]').getByText(expected.content, { exact: true }).waitFor();
+  assert.equal(await count(), 1);
 });
 
 test('referenced attachment rejection keeps the draft editable so its body can be corrected and saved', { timeout: 60_000 }, async t => {

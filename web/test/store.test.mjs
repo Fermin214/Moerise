@@ -75,6 +75,37 @@ test('a local receipt during the last delta page discards the whole batch and re
   assert.deepEqual(calls.slice(-3), ['clean', 'old-batch', 'clean']);
 });
 
+test('a held silent publication retries from its original cursor after a local write', async () => {
+  const previous = note('same', 1), local = note('same', 3), remote = note('external', 1);
+  const waiting = Promise.withResolvers(), reached = Promise.withResolvers();
+  const changes = [];
+  let reads = 0;
+  const store = createNoteStore({
+    request(path) {
+      const cursor = cursorOf(path);
+      if (!cursor) return page('full', 'full', [previous]);
+      if (cursor === 'full') return page('delta', 'clean');
+      assert.equal(cursor, 'clean');
+      if (++reads === 1) return page('delta', 'obsolete', [remote], { deleted: [local.name] });
+      return page('delta', 'current', [remote]);
+    },
+    onChange: change => changes.push(change),
+  });
+  await store.sync();
+  const sync = store.sync({ silent: true, beforePublish() { reached.resolve(); return waiting.promise; } });
+  await reached.promise;
+  assert.equal(store.cursor, 'clean');
+  assert.equal(store.getNote(remote.name), undefined);
+  store.applyNote(local);
+  waiting.resolve();
+  await sync;
+  assert.equal(reads, 2);
+  assert.equal(store.cursor, 'current');
+  assert.equal(store.getNote(local.name), local);
+  assert.equal(store.getNote(remote.name), remote);
+  assert.equal(changes.at(-1).silent, true);
+});
+
 test('a reset atomically accepts lower versions, removes absent notes and retains pending sync on failure', async () => {
   const newer = note('restored', 10), older = note('restored', 1), missing = note('missing', 2);
   const lastPage = Promise.withResolvers(), reachedLastPage = Promise.withResolvers();
