@@ -11,18 +11,8 @@ runs:
       with:
         distribution: temurin
         java-version: '17'
-    - name: Restore and save Gradle dependencies
-      id: gradle-writer
-      if: inputs.save-gradle == 'true'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.gradle/caches/modules-2
-          ~/.gradle/wrapper/dists
-        key: android-gradle-dependencies-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/**/*.gradle.kts', 'mobile/gradle.properties', 'mobile/gradle/libs.versions.toml', 'mobile/gradle/verification-metadata.xml', 'mobile/gradle/wrapper/gradle-wrapper.properties') }}
-        restore-keys: android-gradle-dependencies-v2-${{ runner.os }}-${{ runner.arch }}-
     - name: Restore Gradle dependencies
-      if: inputs.save-gradle != 'true'
+      id: gradle-cache
       uses: actions/cache/restore@v4
       with:
         path: |
@@ -42,6 +32,15 @@ runs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "${packages[@]}"
         fi
     - name: Warm Android check dependencies on cache miss
-      if: inputs.save-gradle == 'true' && steps.gradle-writer.outputs.cache-hit != 'true'
+      id: warm-gradle
+      if: inputs.save-gradle == 'true' && steps.gradle-cache.outputs.cache-hit != 'true'
       shell: bash
       run: ./mobile/gradlew -p mobile --no-daemon --max-workers=2 --console=plain :warmCheckDependencies
+    - name: Save prewarmed Gradle dependencies
+      if: steps.warm-gradle.outcome == 'success'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper/dists
+        key: ${{ steps.gradle-cache.outputs.cache-primary-key }}

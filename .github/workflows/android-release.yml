@@ -48,8 +48,6 @@ jobs:
         uses: ./.local/android-workflow/.github/actions/android-setup
       - uses: ./.github/actions/android-setup
         if: github.event_name != 'workflow_dispatch' || inputs.source_ref == ''
-        with:
-          save-gradle: ${{ inputs.sign }}
       - name: Read official 0.5.0 upgrade baseline
         id: baseline
         env:
@@ -120,10 +118,3 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
-      - name: Seed shared Robolectric SDK cache
-        if: inputs.sign
-        continue-on-error: true
-        uses: ./.github/actions/android-robolectric
-        with:
-          save: 'true'
-          lookup-only: 'true'
