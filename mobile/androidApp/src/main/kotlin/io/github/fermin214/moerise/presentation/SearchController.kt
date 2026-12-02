@@ -109,7 +109,8 @@ class SearchController(
         if (refreshPending && request?.isActive != true) search()
     }
 
-    internal suspend fun projectionChanged(key: String, refreshRanked: Boolean, awaitLocal: Boolean = false) {
+    internal suspend fun projectionChanged(key: String, refreshRanked: Boolean, awaitLocal: Boolean = false,
+        deletedName: String? = null) {
         var current = state.value
         val query = current.query
         if (!query.filtered || key != account()) return
@@ -124,9 +125,11 @@ class SearchController(
                 if (current.notes === latest.notes) break
                 current = latest
             }
-            val rows = withReplica(query, current.notes, replica, indexedHits)
+            val candidates = if (deletedName != null && deletedName !in replica) current.notes.filterNot { it.name == deletedName }
+                else current.notes
+            val rows = withReplica(query, candidates, replica, indexedHits)
             indexedHits = rows.mapNotNullTo(mutableSetOf()) { it.name.takeIf(replica::containsKey) }
-            if (rows == current.notes) return
+            if (rows == current.notes && (deletedName == null || request?.isActive != true)) return
             val prior = current.notes.associateBy { it.name }
             editedAnchor = rows.firstOrNull {
                 it != prior[it.name] && (visibleCards.isEmpty() || it.name in visibleCards)

@@ -55,21 +55,27 @@ function discoveryText(value) {
   }[code] || (typeof value === 'string' ? l("服务提示：{0}", { 0: value }) : errorText(value));
 }
 
-export function createDiscovery({ request, sessionRequest, getIdentity, localToday, getNote, hydrated, syncNotes, discoveryCard, startFromNote, expire }) {
+export function createDiscovery({ request, sessionRequest, getIdentity, localToday, getNote, hydrated, syncNotes,
+  discoveryCard, startFromNote, expire, onModelsChanged }) {
   let reviewView = null, walkView = null;
   let warmReview = null, warmWalk = null, modelsRequest = null, embeddingEnabled;
+  let modelsNeedCheck = false;
   const reviewKey = () => `${localToday()}\0${getIdentity()?.timezone}`;
   const currentWalk = () => walkView?.history[walkView.cursor];
   const walkable = ({ item }) => !hydrated() || getNote(item.name)?.state === 'NORMAL';
   const emptyWalk = key => ({ key, history: [], cursor: -1, exhausted: false, warnings: [] });
 
   function repairWalk() {
-    if (!currentWalk() || walkable(currentWalk())) return false;
+    if (!currentWalk()) return false;
     const { history, cursor } = walkView;
-    walkView.history = history.filter(walkable);
-    walkView.cursor = Math.min(history.slice(0, cursor).filter(walkable).length, walkView.history.length - 1);
-    walkView.exhausted = false;
-    walkView.warnings = [];
+    const available = history.filter(walkable);
+    if (available.length === history.length) return false;
+    walkView.history = available;
+    walkView.cursor = Math.min(history.slice(0, cursor).filter(walkable).length, available.length - 1);
+    if (available.at(-1) !== history.at(-1)) {
+      walkView.exhausted = false;
+      walkView.warnings = [];
+    }
     return true;
   }
 
@@ -92,8 +98,8 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     const versions = batch.items.filter(item => !item.unavailable).map(item => noteVersion(item.note));
     return { batch: { ...batch, items: batch.items.map(({ name, unavailable }) => ({ name, unavailable })) }, versions };
   }
-  function loadModels(priority) {
-    if (embeddingEnabled !== undefined) return Promise.resolve(embeddingEnabled);
+  function loadModels(priority, refresh = false) {
+    if (!refresh && embeddingEnabled !== undefined) return Promise.resolve(embeddingEnabled);
     if (modelsRequest) return modelsRequest.promise;
     const pending = modelsRequest = { controller: new AbortController() };
     pending.promise = sessionRequest('/models', { controller: pending.controller, priority }).then(models => {
@@ -101,11 +107,18 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         throw Object.assign(new Error('Invalid models response'), { code: 'WALK_RESPONSE_INVALID' });
       }
       pending.controller.signal.throwIfAborted();
-      return embeddingEnabled = models.embedding.enabled;
+      const previous = embeddingEnabled;
+      embeddingEnabled = models.embedding.enabled;
+      if (refresh && previous !== embeddingEnabled) onModelsChanged();
+      return embeddingEnabled;
     }).finally(() => {
       if (modelsRequest === pending) modelsRequest = null;
     });
     return pending.promise;
+  }
+  function recheckModels(defer = false) {
+    modelsNeedCheck = defer;
+    if (!defer && embeddingEnabled !== undefined) loadModels('low', true).catch(() => {});
   }
   async function fetchWalk(path, body, controller, priority) {
     const result = await sessionRequest(path, { method: 'POST', body, controller, priority });
@@ -140,7 +153,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         if (!enabled || warmWalk !== pending || walkView) return;
         const result = await fetchWalk('/walks/start', {}, pending.controller, 'low');
         if (result.item && needsNotes([result.item])) await replicaReady;
-        if (warmWalk !== pending || walkView ||
+        if (warmWalk !== pending || walkView || !embeddingEnabled ||
             (result.item ? needsNotes([result.item]) || !walkable(result) : !result.exhausted)) return;
         walkView = { ...emptyWalk(null), history: result.item ? [result] : [], cursor: result.item ? 0 : -1,
           exhausted: result.exhausted, warnings: result.warnings };
@@ -211,7 +224,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     }
     function currentName() {
       const item = kind === 'review' ? reviewView?.batch.items[reviewView.position] : currentWalk()?.item;
-      return item?.unavailable ? null : item?.name;
+      return item?.unavailable && !hydrated() ? null : item?.name;
     }
     function readingCard() {
       if (renderedNote) return discoveryCard(renderedNote);
@@ -306,8 +319,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       return walkRequest('/walks/start', name ? { name } : {});
     }
     function moveWalk(delta) {
-      let position = walkView?.cursor + delta;
-      while (walkView?.history[position] && !walkable(walkView.history[position])) position += delta;
+      const position = walkView?.cursor + delta;
       if (position < 0 || !walkView?.history[position]) return;
       const focusNext = controls.contains(document.activeElement) && document.activeElement.matches('.save');
       cancel(); failure = retry = null;
@@ -317,8 +329,8 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     }
     function nextWalk() {
       const result = currentWalk();
-      if (!result) return;
-      if (walkView.history.slice(walkView.cursor + 1).some(walkable)) moveWalk(1);
+      if (!result || !configured || busy) return;
+      if (walkView.cursor < walkView.history.length - 1) moveWalk(1);
       else if (!walkView.exhausted) return walkRequest('/walks/next', {
         name: result.item.name, path: [...result.path],
       });
@@ -410,6 +422,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         if (!active(ticket) || err.name === 'AbortError') return;
         if (err.status === 401) { expire(err); return; }
         failure = err;
+        if (err.code === 'EMBEDDING_DISABLED') embeddingEnabled = configured = false;
         if (path === '/walks/start' && body.name && unavailableSeed.has(err.code)) {
           failedSeed = true; retry = null;
         }
@@ -439,12 +452,13 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         loadingModels = false;
       }
       if (!alive) return;
-      const repaired = repairWalk();
+      const lostCurrent = currentWalk() && !walkable(currentWalk());
+      repairWalk();
       if (configured && !failure && !currentWalk() && !walkView?.exhausted) {
         if (seedName && !noteID(seedName)) {
           failure = { code: 'SOURCE_NOT_FOUND' }; failedSeed = true; retry = null; render(); return;
         }
-        await startWalk(repaired ? undefined : seedName);
+        await startWalk(lostCurrent ? undefined : seedName);
       } else {
         render();
         prepareNext();
@@ -457,13 +471,23 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
         if (kind === 'review') await loadReview();
         else {
           if (seedName && walkView?.key !== pageKey) walkView = null;
+          const recheck = embeddingEnabled !== undefined && (modelsNeedCheck || embeddingEnabled === false);
+          modelsNeedCheck = false;
           await loadWalk();
+          if (alive && recheck) recheckModels();
         }
       },
+      updateModels() {
+        if (kind !== 'walk' || loadingModels || configured === embeddingEnabled) return;
+        cancel();
+        loadWalk();
+      },
       updateNotes() {
+        const source = kind === 'walk' && currentWalk();
         if (kind === 'walk' && repairWalk()) {
-          cancel(); failure = retry = null;
-          if (currentWalk()) { render(); prepareNext(); }
+          const sameNote = source === currentWalk();
+          if (!sameNote) { cancel(); failure = retry = null; }
+          if (currentWalk()) { render(sameNote); prepareNext(); }
           else if (configured) startWalk();
           return;
         }
@@ -475,10 +499,10 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
   function settingsChanged() {
     warmWalk?.controller.abort(); warmWalk = null;
     modelsRequest?.controller.abort(); modelsRequest = null;
-    embeddingEnabled = undefined; walkView = null;
+    embeddingEnabled = undefined; walkView = null; modelsNeedCheck = false;
   }
   return {
-    createPage, preheat, settingsChanged,
+    createPage, preheat, settingsChanged, recheckModels,
     clear() {
       warmReview?.controller.abort(); warmReview = null;
       reviewView = null;

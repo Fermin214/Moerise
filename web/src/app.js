@@ -1003,7 +1003,7 @@ function getDiscovery(module) {
       if (backgroundSync && !await backgroundSync) return false;
       return current === store && (!needsSync() || syncReplica());
     },
-    discoveryCard, startFromNote, expire });
+    discoveryCard, startFromNote, expire, onModelsChanged: () => discoveryPage?.updateModels() });
 }
 async function showRoute({ focus = false } = {}) {
   if (!identity) return;
@@ -1181,7 +1181,10 @@ function syncReplica() {
 function syncOnFocus() {
   refreshServiceDay();
   clearTimeout(focusSyncTimer);
-  if (identity && !document.hidden && !backgroundSync) focusSyncTimer = setTimeout(syncReplica, 100);
+  if (identity && !document.hidden) focusSyncTimer = setTimeout(() => {
+    syncReplica();
+    discovery?.recheckModels(location.pathname !== '/walk');
+  }, 100);
 }
 async function synchronize() {
   const trigger = $('sync-trigger');
@@ -1190,7 +1193,10 @@ async function synchronize() {
   trigger.disabled = true;
   try {
     const synced = await syncReplica();
-    if (synced && generation === epoch) snackbar(l("已从 Core 刷新笔记。"));
+    if (synced && generation === epoch) {
+      discovery?.recheckModels(location.pathname !== '/walk');
+      snackbar(l("已从 Core 刷新笔记。"));
+    }
   } finally {
     trigger.disabled = false;
   }

@@ -545,7 +545,13 @@ class AndroidUiRegressionTest {
             compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
             val deleting = compose.onNodeWithTag("note_card_${first.name}")
             val following = compose.onNodeWithTag("note_card_${second.name}")
+            val followingMenu = compose.onNodeWithTag("note_more_${second.name}")
+            val followingDelete = compose.onNodeWithTag("delete_note_${second.name}")
+            val followingConfirm = compose.onNodeWithTag("delete_confirm_${second.name}")
             val originalTop = following.getUnclippedBoundsInRoot().top
+            followingMenu.performClick()
+            followingDelete.performClick()
+            followingConfirm.assertIsEnabled()
             fun confirm(attempt: Int) {
                 deleting.assertIsDisplayed()
                 compose.onNodeWithTag("note_more_${first.name}").performClick()
@@ -554,9 +560,16 @@ class AndroidUiRegressionTest {
                 waitForMainCondition("the background DELETE is awaiting its receipt") { requests.get() == attempt + 1 }
                 deleting.assertDoesNotExist()
                 assertTrue(following.getUnclippedBoundsInRoot().top < originalTop)
+                followingConfirm.assertIsNotEnabled()
+                followingMenu.performClick()
+                followingDelete.assertIsNotEnabled()
+                compose.onNodeWithTag("copy_note_${second.name}").assertIsEnabled()
+                compose.onNodeWithTag("copy_note_${second.name}").performClick()
+                assertEquals(attempt + 1, requests.get())
                 assertNotNull(runBlocking { repository.localNote(account, first.name) })
                 releases[attempt].countDown()
                 waitForMainCondition("the deletion settles") { !mobile.noteActions.state.value.busy }
+                followingConfirm.assertIsEnabled()
             }
             confirm(0)
             deleting.assertIsDisplayed()

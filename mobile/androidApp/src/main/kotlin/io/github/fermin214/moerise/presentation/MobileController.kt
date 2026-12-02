@@ -214,7 +214,7 @@ class MobileController(
                 }
             }
             if (visiblePage == "archive") archive.refreshProjection() else timeline.refreshProjection()
-            search.projectionChanged(key, refreshRanked = false, awaitLocal = true)
+            search.projectionChanged(key, refreshRanked = false, awaitLocal = true, deletedName = deletedName)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             notice("LOCAL_READ_FAILED")

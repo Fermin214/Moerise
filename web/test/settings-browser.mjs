@@ -516,9 +516,11 @@ test('disabled embeddings skip settings polling after session preheat and tab ch
   assert.equal(state.modelReads, 1);
   assert.equal(await page.locator('#settings-index-status').isVisible(), false);
   assert.equal(await page.locator('#settings-panel-search progress').isVisible(), false);
+  const recheck = page.waitForResponse('**/api/app/v1/models');
   await page.locator('nav a[href="/walk"]').click();
   await page.getByText('请在设置中启用 Embedding，再开始漫步。').waitFor();
-  assert.equal(state.modelReads, 1);
+  await recheck;
+  assert.equal(state.modelReads, 2);
   await page.getByRole('link', { name: '打开设置' }).click();
   await tab(page, 'search'); await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();

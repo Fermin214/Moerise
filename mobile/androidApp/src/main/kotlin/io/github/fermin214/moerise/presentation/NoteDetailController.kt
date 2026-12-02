@@ -168,9 +168,13 @@ class NoteDetailController(
                             repo.finishAction(it, null, name)
                             old
                         }
+                        if (key == account()) {
+                            onChanged(name, indexed ?: previous, null)
+                            awaitDeletionProjection(key, name)
+                        }
+                        if (stamp != generation) return@launch
                         pending = null
                         mutable.value = NoteDetailState()
-                        if (key == account()) onChanged(name, indexed ?: previous, null)
                     } else mutable.update { it.copy(busy = false, error = errorCode(error)) }
                 }
             }
@@ -202,7 +206,10 @@ class NoteDetailController(
             if (key != account() || active !== core()) return
             val name = "memos/${write.path.substringAfterLast('/')}"
             val note = lookupDeletion(active, key, name)
-            if (key == account() && active === core()) repo.finishAction(write, note, name)
+            if (key == account() && active === core()) {
+                repo.finishAction(write, note, name)
+                if (note == null) awaitDeletionProjection(key, name)
+            }
         }
     }
 

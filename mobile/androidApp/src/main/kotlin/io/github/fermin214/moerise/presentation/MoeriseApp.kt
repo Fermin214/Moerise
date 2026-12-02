@@ -442,6 +442,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             onEdit = { mobile.editNote(it) },
                                             onState = { mobile.changeNoteState(it) },
                                             onDelete = { mobile.deleteNote(it) },
+                                            deleteBusy = actions.busy,
                                             onWalk = { startWalk(it) },
                                             onMenuOpen = mobile::recoverConnection,
                                             online = connection.connected,
