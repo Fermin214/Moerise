@@ -1611,20 +1611,41 @@ test('a rejected create keeps recovery edits through session expiry and confirms
 
 test('refreshing a conflicted edit preserves its baseline and comparison across browser reload', async t => {
   const { page, state, url } = await fixture(t);
+  await page.clock.install();
   await page.goto(url); await login(page);
-  await menu(page, 'n00', '编辑');
-  const dialog = page.getByRole('dialog', { name: '编辑笔记' });
-  const text = dialog.getByRole('textbox', { name: '编辑笔记内容' });
-  await text.fill('浏览器保留的编辑');
+  await page.locator('#notes [data-name="memos/n00"]').waitFor();
+  const unrelated = state.notes.get('n01');
+  unrelated.content = '与冲突无关的在途更新';
+  unrelated.source_hash = 'in-flight-neighbor';
+  const capturedSync = Promise.withResolvers(), releaseSync = Promise.withResolvers();
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    const response = await route.fetch();
+    capturedSync.resolve();
+    await releaseSync.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.clock.fastForward(30_100);
+  await capturedSync.promise;
   const source = state.notes.get('n00');
   const baseline = source.source_hash;
   source.content = '另一端写入的内容';
   source.source_hash = 'external-hash';
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
-  await dialog.getByText('笔记已在其他入口修改，请刷新后再编辑。').waitFor();
-  assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, baseline);
-  await dialog.getByRole('button', { name: '刷新笔记' }).click();
-  await dialog.getByText('另一端写入的内容', { exact: true }).waitFor();
+  const dialog = page.getByRole('dialog', { name: '编辑笔记' });
+  const text = dialog.getByRole('textbox', { name: '编辑笔记内容' });
+  try {
+    await menu(page, 'n00', '编辑');
+    await text.fill('浏览器保留的编辑');
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await dialog.getByText('笔记已在其他入口修改，请刷新后再编辑。').waitFor();
+    assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, baseline);
+    const received = page.waitForResponse('**/api/app/v1/sync/notes?*');
+    releaseSync.resolve();
+    await (await received).finished();
+    assert.equal(await page.locator('#notes [data-name="memos/n01"]').getAttribute('data-source-hash'), 'v-n01');
+    await dialog.getByRole('button', { name: '刷新笔记' }).click();
+    await dialog.getByText('另一端写入的内容', { exact: true }).waitFor();
+    assert.equal(await editorValue(text), '浏览器保留的编辑');
+  } finally { releaseSync.resolve(); }
   const savedDraft = () => page.evaluate(() => {
     const key = Object.keys(localStorage).find(key => key.endsWith('memos%2Fn00'));
     return JSON.parse(localStorage.getItem(key));

@@ -81,7 +81,7 @@ let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null, foregroundSy
 let epoch = 0, viewSequence = 0;
 let identity = null, authBusy = false, readingFiles = false, store = null;
 let activeCreate = null, createRecovery = null, backgroundSync = null;
-const replicaIdleWaiters = new Set();
+const replicaIdleWaiters = new Map();
 let replicaIdleFrame = null;
 let loginAutofillTimer;
 let savedEcho;
@@ -153,7 +153,7 @@ function invalidate() {
   capabilitiesRequest = null;
   clearTimeout(focusSyncTimer); stopForegroundSync(); backgroundSync = null; store = null;
   cancelAnimationFrame(replicaIdleFrame); replicaIdleFrame = null;
-  for (const release of replicaIdleWaiters) release();
+  for (const release of replicaIdleWaiters.keys()) release();
   replicaIdleWaiters.clear();
   createRecovery?.destroy();
   timeline?.destroy(); timeline = null;
@@ -731,8 +731,13 @@ async function refreshNote(note) {
   const current = () => generation === epoch && sequence === viewSequence && noteRefreshes.get(name) === attempt;
   const unconfirmedDelete = operation?.method === 'DELETE' && operation.unconfirmed;
   const editUnconfirmed = operation?.editAttempt && failures.get(name)?.code !== 'SOURCE_CHANGED';
+  const inFlight = backgroundSync;
+  const previous = store.getNote(name);
   try {
+    publishReplicaNow(inFlight);
     await store.sync();
+    if (!current()) return;
+    if (inFlight && store.getNote(name) === previous) await store.sync();
     if (!current()) return;
     if (editUnconfirmed) return;
     const updated = store.getNote(name);
@@ -1007,8 +1012,10 @@ function getDiscovery(module) {
     localToday, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated,
     async syncNotes(needsSync) {
       const current = store;
-      if (backgroundSync && !await backgroundSync) return false;
-      return current === store && (!needsSync() || syncReplica());
+      const inFlight = backgroundSync;
+      publishReplicaNow(inFlight);
+      if (inFlight) await inFlight.promise;
+      return current === store && (!needsSync() || syncReplica({ immediate: true }));
     },
     discoveryCard, startFromNote, expire, onModelsChanged: () => discoveryPage?.updateModels() });
 }
@@ -1154,16 +1161,17 @@ function updateComposer() {
   leaveGuard.update();
   releaseReplicaWhenIdle();
 }
-function syncReplica({ silent = false } = {}) {
+function syncReplica({ silent = false, immediate = false } = {}) {
   if (!store) return Promise.resolve(false);
   if (backgroundSync) {
     if (!silent) backgroundSync.reportResult = true;
+    if (immediate) publishReplicaNow(backgroundSync);
     return backgroundSync.promise;
   }
   const current = store;
-  const operation = { reportResult: !silent };
+  const operation = { reportResult: !silent, immediate };
   const transfer = syncStatus.start(refreshSync);
-  operation.promise = current.sync(silent ? { silent, beforePublish: waitForReplicaIdle } : undefined).then(() => {
+  operation.promise = current.sync(silent ? { silent, beforePublish: () => waitForReplicaIdle(() => operation.immediate) } : undefined).then(() => {
     if (current !== store) return false;
     transfer('success');
     recordSync();
@@ -1190,25 +1198,34 @@ function syncReplica({ silent = false } = {}) {
   backgroundSync = operation;
   return operation.promise;
 }
+function publishReplicaNow(operation) {
+  if (!operation) return;
+  operation.immediate = true;
+  releaseReplicaWhenIdle();
+}
 function replicaInteraction() {
   const active = document.activeElement;
   return document.hidden || activeCreate || readingFiles || editors.size || createRecovery ||
     draft.content || draft.attachments.length || [...pendingWrites.values()].some(operation => operation.busy) ||
-    active?.isContentEditable || active?.matches('input, textarea, select, #notes *') ||
+    active?.isContentEditable || active?.matches('input, textarea, select, #notes *, #discovery-page *, .map-reader .map-note *') ||
     !!$('notes').querySelector('.menu:not([hidden])');
 }
-function waitForReplicaIdle() {
-  if (!replicaInteraction()) return;
+function waitForReplicaIdle(immediate) {
+  if (immediate?.() || !replicaInteraction()) return;
   const generation = epoch;
-  return new Promise(resolve => replicaIdleWaiters.add(resolve)).then(() => generation === epoch);
+  return new Promise(resolve => replicaIdleWaiters.set(resolve, immediate)).then(() => generation === epoch);
 }
 function releaseReplicaWhenIdle() {
   if (!replicaIdleWaiters.size || replicaIdleFrame !== null) return;
   replicaIdleFrame = requestAnimationFrame(() => {
     replicaIdleFrame = null;
-    if (replicaInteraction()) return;
-    for (const release of replicaIdleWaiters) release();
-    replicaIdleWaiters.clear();
+    const interacting = replicaInteraction();
+    for (const [release, immediate] of replicaIdleWaiters) {
+      if (!interacting || immediate?.()) {
+        replicaIdleWaiters.delete(release);
+        release();
+      }
+    }
   });
 }
 function startForegroundSync() {
@@ -1237,7 +1254,7 @@ async function synchronize() {
   const generation = epoch;
   trigger.disabled = true;
   try {
-    const synced = await syncReplica();
+    const synced = await syncReplica({ immediate: true });
     if (synced && generation === epoch) {
       discovery?.recheckModels(location.pathname !== '/walk');
       snackbar(l("已从 Core 刷新笔记。"));

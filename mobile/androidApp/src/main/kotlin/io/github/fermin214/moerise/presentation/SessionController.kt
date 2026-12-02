@@ -67,7 +67,11 @@ class SessionController(
     private var connectionRevision = 0L
     private var operation: Job? = null
     private var startupFrame: CompletableDeferred<Unit>? = null
-    private var startupProbe: CompletableDeferred<Boolean?>? = null
+    private class StartupProbe(val generation: Long) {
+        val result = CompletableDeferred<Boolean?>()
+        var connectionRevision = 0L
+    }
+    private var startupProbe: StartupProbe? = null
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
     internal var clearSettingsSnapshot: suspend (String) -> Unit = { account ->
         removalRepository?.invoke()?.deleteCachedSnapshot(account, "settings")
@@ -191,7 +195,7 @@ class SessionController(
             val waitingForStartupFrame = waitForFrame && profile != null
             if (!waitingForStartupFrame && profile != null) core = client(profile.origin, stamp).also { it.bindAccount(profile.accountKey) }
             val frame = if (waitingForStartupFrame) CompletableDeferred<Unit>() else null
-            val probe = if (waitingForStartupFrame) CompletableDeferred<Boolean?>() else null
+            val probe = if (waitingForStartupFrame) StartupProbe(stamp) else null
             startupFrame = frame
             startupProbe = probe
             try {
@@ -203,11 +207,13 @@ class SessionController(
                     frame?.complete(Unit)
                 }
                 if (profile == null || stamp != generation) return
-                val connected = connectionLock.withLock { checkConnectionLocked(stamp) }
-                probe?.complete(connected)
+                connectionLock.withLock {
+                    probe?.connectionRevision = connectionRevision
+                    val connected = checkConnectionLocked(stamp)
+                    probe?.result?.complete(connected)
+                }
             } finally {
-                if (startupProbe === probe) startupProbe = null
-                probe?.complete(null)
+                if (probe?.result?.complete(null) == true && startupProbe === probe) startupProbe = null
             }
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
@@ -308,11 +314,14 @@ class SessionController(
         }
     }
 
-    suspend fun checkConnection(): Boolean {
+    suspend fun checkConnection(reuseStartupResult: Boolean = false): Boolean {
         val stamp = generation
-        val result = startupProbe?.await()
+        val probe = startupProbe?.takeIf { it.generation == stamp }
+        val result = if (reuseStartupResult || !state.value.connected && probe?.result?.isCompleted == false)
+            probe?.result?.await() else null
         if (stamp != generation) return false
-        if (result != null) return result && state.value.connected
+        if (probe != null && startupProbe === probe) startupProbe = null
+        if (result != null && probe?.connectionRevision == connectionRevision) return result && state.value.connected
         return connectionLock.withLock { checkConnectionLocked(stamp) }
     }
 

@@ -24,6 +24,16 @@ assert.ok(imageTag && /^[\w][\w.-]{0,127}$/.test(imageTag));
 const image = `ghcr.io/fermin214/moerise:${imageTag}`;
 const control = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => control.abort());
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COMPOSE_|MOERISE_)/.test(key)));
+const runDocker = (args, options = {}) => runProcess('docker', args, { cwd: repo, env, ...options });
+const dependencyCheck = { signal: control.signal, timeout: 10_000 };
+await runProcess('python3', ['-c', 'import sys, zipfile; assert sys.version_info.major == 3'], dependencyCheck)
+  .catch(error => { throw new Error('Compose 验收需要 Python 3（python3，含标准库 zipfile）。', { cause: error }); });
+const version = await runDocker(['compose', 'version', '--short'], dependencyCheck)
+  .catch(error => { throw new Error('Compose 验收需要 Docker Compose 2.24.4 或更高版本。', { cause: error }); });
+const [, major, minor, patch] = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version) || [];
+assert.ok(Number(major) > 2 || Number(major) === 2 && (Number(minor) > 24 || Number(minor) === 24 && Number(patch) >= 4),
+  `Compose 验收需要 Docker Compose 2.24.4 或更高版本，检测到 ${version}。`);
 const username = 'acceptance-owner';
 const password = randomBytes(24).toString('hex');
 const setupToken = randomBytes(32).toString('hex');
@@ -33,7 +43,6 @@ await once(socket, 'listening');
 const port = socket.address().port;
 await new Promise(resolveClose => socket.close(resolveClose));
 const origin = `http://127.0.0.1:${port}`;
-const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COMPOSE_|MOERISE_)/.test(key)));
 await mkdir(directory, { recursive: true, mode: 0o700 });
 await writeFile(envFile, [
   `MOERISE_IMAGE_TAG=${imageTag}`, `MOERISE_PORT=${port}`, `MOERISE_PUBLIC_ORIGIN=${origin}`,
@@ -41,7 +50,6 @@ await writeFile(envFile, [
   `MOERISE_STATE_ENCRYPTION_KEY=${randomBytes(32).toString('base64')}`, `MOERISE_ACCESS_TOKEN=${token}`,
 ].join('\n') + '\n', { mode: 0o600 });
 env.MOERISE_ENV_FILE = envFile;
-const runDocker = (args, options = {}) => runProcess('docker', args, { cwd: repo, env, ...options });
 const compose = (args, { override, ...options } = {}) => runDocker(['compose', '--file', resolve(repo, 'compose.yaml'),
   ...(override ? ['--file', override] : []), '--project-name', project, '--env-file', envFile, ...args], options);
 async function runCompose(args, override) {

@@ -35,7 +35,7 @@ class SyncController internal constructor(
     private val privacy: PrivacyController? = null,
     private val clockMillis: () -> Long = SystemClock::elapsedRealtime,
     private val draftLock: Mutex = Mutex(),
-    private val checkConnection: suspend () -> Boolean = session::checkConnection,
+    private val checkConnection: suspend () -> Boolean = { session.checkConnection(reuseStartupResult = true) },
     private val core: () -> CoreClient? = { session.core },
     private val reconcileActions: suspend (String, CoreClient) -> Unit = { _, _ -> },
 ) {

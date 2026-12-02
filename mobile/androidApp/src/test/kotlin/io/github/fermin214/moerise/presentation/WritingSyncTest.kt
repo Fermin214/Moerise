@@ -847,9 +847,14 @@ class WritingSyncTest {
         }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun initialSyncWaitsForFirstFrameWithoutOfflineStatusOrFailureTelemetry() = runBlocking<Unit> {
+    fun initialSyncWaitsForFirstFrameWithoutOfflineStatusOrFailureTelemetry() = checkStartupSync(false)
+
+    @Test
+    fun initialSyncConsumesTheStartupProbeAfterItsRoomReadFinishes() = checkStartupSync(true)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun checkStartupSync(delayRoom: Boolean) = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-sync-first-frame-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
@@ -857,6 +862,8 @@ class WritingSyncTest {
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         val firstFrame = CompletableDeferred<Unit>()
         val checking = CompletableDeferred<Unit>()
+        val readingRoom = CompletableDeferred<Unit>()
+        val releaseRoom = CompletableDeferred<Unit>()
         val allowNotes = CountDownLatch(1)
         val probes = AtomicInteger()
         val note = Note("instance", "memos/first", "First sync", "NORMAL", "hash")
@@ -890,8 +897,15 @@ class WritingSyncTest {
         val privacy = PrivacyController(preferences, session, scope)
         val lock = Mutex()
         val writes = NoteWriteQueue({ repo }, lock, { emptyList() }, { owner })
-        val sync = SyncController(session, { repo }, writes, scope, {}, privacy = privacy, draftLock = lock,
-            clockMillis = { scheduler.currentTime }, checkConnection = { checking.complete(Unit); session.checkConnection() })
+        val sync = SyncController(session, {
+            readingRoom.complete(Unit)
+            if (delayRoom) releaseRoom.await()
+            repo
+        }, writes, scope, {}, privacy = privacy, draftLock = lock,
+            clockMillis = { scheduler.currentTime }, checkConnection = {
+                checking.complete(Unit)
+                session.checkConnection(reuseStartupResult = true)
+            })
         val statuses = mutableListOf<SyncStatus>()
         scope.launch { sync.state.collect { statuses += it.status } }
         suspend fun pumpUntil(ready: () -> Boolean) = withTimeout(10_000) {
@@ -902,7 +916,7 @@ class WritingSyncTest {
         }
         try {
             privacy.editorDisplayed(null)
-            pumpUntil { checking.isCompleted }
+            pumpUntil { if (delayRoom) readingRoom.isCompleted else checking.isCompleted }
             assertEquals(SyncStatus.SYNCING, sync.state.value.status)
             scheduler.advanceTimeBy(4_999)
             scheduler.runCurrent()
@@ -912,6 +926,11 @@ class WritingSyncTest {
 
             firstFrame.complete(Unit)
             pumpUntil { privacy.state.value.allowed == true }
+            if (delayRoom) {
+                assertFalse(checking.isCompleted)
+                assertEquals(1, probes.get())
+                releaseRoom.complete(Unit)
+            }
             allowNotes.countDown()
             pumpUntil { sync.state.value.status == SyncStatus.CONNECTED }
             assertEquals(4_999L, scheduler.currentTime)
@@ -921,6 +940,7 @@ class WritingSyncTest {
             assertEquals(listOf("success"), aggregate.batch.rows.filter { it.operation == "sync" }.map { it.result })
         } finally {
             firstFrame.complete(Unit)
+            releaseRoom.complete(Unit)
             allowNotes.countDown()
             session.close()
             val job = scope.coroutineContext[Job]!!
@@ -961,7 +981,10 @@ class WritingSyncTest {
         val lock = Mutex()
         val writes = NoteWriteQueue({ repo }, lock, { emptyList() }, { owner })
         val sync = SyncController(session, { repo }, writes, scope, {}, draftLock = lock,
-            clockMillis = { scheduler.currentTime }, checkConnection = { checking.complete(Unit); session.checkConnection() })
+            clockMillis = { scheduler.currentTime }, checkConnection = {
+                checking.complete(Unit)
+                session.checkConnection(reuseStartupResult = true)
+            })
         suspend fun pumpUntil(ready: () -> Boolean) = withTimeout(10_000) {
             do {
                 scheduler.runCurrent()

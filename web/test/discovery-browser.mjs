@@ -268,6 +268,66 @@ test('review and walk refresh missing or older replica entries before reading', 
   await check('/walk', updated.content);
 });
 
+test('review and walk recheck the required note after an older in-flight replica snapshot', async t => {
+  const { page, login, state, requests } = await fixture(t);
+  state.reviewError = state.walkStartError = 'INDEX_NOT_READY';
+  await page.clock.install();
+  await page.addInitScript(() => window.addEventListener('moerisesync', () => {
+    document.body.dataset.synced = 'true';
+  }, { once: true }));
+  await login('/');
+  await page.locator('body[data-synced="true"]').waitFor();
+  await until(() => requests('/reviews/daily').length === 1 && requests('/walks/start').length === 1);
+  state.reviewError = state.walkStartError = null;
+  for (const path of ['/review', '/walk']) {
+    const reads = requests('/sync/notes').length;
+    state.hold = '/sync/notes';
+    await page.clock.fastForward(30_100);
+    await until(() => state.pending.length === 1);
+    const updated = state.notes[0];
+    updated.revision = (updated.revision || 0) + 1;
+    updated.source_hash = `new-${updated.revision}`;
+    updated.content = path === '/review' ? '回顾等待的新版本' : '漫步等待的新版本';
+    const readingRequest = page.waitForResponse(`**/api/app/v1/${path === '/review' ? 'reviews/daily' : 'walks/start'}`);
+    await route(page, path).click();
+    await (await readingRequest).finished();
+    assert.equal(requests('/sync/notes').length, reads + 1);
+    state.hold = null;
+    state.pending.shift()();
+    await card(page).getByText(updated.content, { exact: true }).waitFor();
+    assert.equal(requests('/sync/notes').length, reads + 2);
+    await route(page, '/').click();
+  }
+});
+
+for (const [path, action] of [['/review', '下一条'], ['/walk', '继续漫步']]) {
+  test(`${path} retains keyboard focus when a silent response updates the reading note`, async t => {
+    const { page, login, state } = await fixture(t);
+    await page.clock.install();
+    await login(path);
+    await card(page).getByText('末尾文字 0', { exact: true }).waitFor();
+    const next = page.getByRole('button', { name: action, exact: true });
+    const previous = await next.elementHandle();
+    const updated = state.notes[0];
+    updated.revision = 1;
+    updated.source_hash = 'reading-update';
+    updated.content = '阅读控件失焦后更新正文';
+    state.hold = '/sync/notes';
+    await page.clock.fastForward(30_100);
+    await until(() => state.pending.length === 1);
+    await next.focus();
+    const response = page.waitForResponse('**/api/app/v1/sync/notes?*');
+    state.hold = null;
+    state.pending.shift()();
+    await (await response).finished();
+    const hasFocus = () => previous.evaluate(node => node === document.activeElement);
+    assert.equal(await hasFocus(), true);
+    assert.equal(await card(page).getByText(updated.content, { exact: true }).count(), 0);
+    await next.blur();
+    await card(page).getByText(updated.content, { exact: true }).waitFor();
+  });
+}
+
 test('a fresh review response syncs deleted notes out of the replica', async t => {
   const { page, login, state, requests } = await fixture(t);
   await login('/review');
