@@ -17,6 +17,7 @@
   "web": {
     "enabled": false,
     "public_origin": "",
+    "extra_origins": [],
     "state_encryption_key": ""
   },
   "telemetry_forwarding": true,

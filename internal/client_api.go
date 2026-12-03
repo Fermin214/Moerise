@@ -131,15 +131,19 @@ func (a *ClientAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *ClientAPI) cookieName() string {
-	if strings.HasPrefix(a.app.startup.Web.PublicOrigin, "https://") {
+	return sessionCookieName(a.app.startup.Web.PublicOrigin)
+}
+
+func sessionCookieName(origin string) string {
+	if strings.HasPrefix(origin, "https://") {
 		return "__Host-moerise_session"
 	}
 	return "moerise_local_session"
 }
 
-func (a *ClientAPI) cookie(w http.ResponseWriter, rawID string, expires time.Time) {
-	cookie := &http.Cookie{Name: a.cookieName(), Value: rawID, Path: "/", HttpOnly: true,
-		Secure: strings.HasPrefix(a.app.startup.Web.PublicOrigin, "https://"), SameSite: http.SameSiteLaxMode,
+func setLocalSessionCookie(w http.ResponseWriter, origin, rawID string, expires time.Time) {
+	cookie := &http.Cookie{Name: sessionCookieName(origin), Value: rawID, Path: "/", HttpOnly: true,
+		Secure: strings.HasPrefix(origin, "https://"), SameSite: http.SameSiteLaxMode,
 		Expires: expires}
 	if rawID == "" {
 		cookie.MaxAge = -1
@@ -164,17 +168,17 @@ func (a *ClientAPI) lockTimedRequest(ctx context.Context) error {
 	}
 }
 
-func (a *ClientAPI) rawSession(r *http.Request) (string, error) {
-	cookies := r.CookiesNamed(a.cookieName())
+func rawLocalSession(r *http.Request, origin string) (string, error) {
+	cookies := r.CookiesNamed(sessionCookieName(origin))
 	if len(cookies) != 1 {
 		return "", sessionUnauthorized()
 	}
 	return cookies[0].Value, nil
 }
 
-func (a *ClientAPI) origin(r *http.Request) error {
-	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != a.app.startup.Web.PublicOrigin {
-		return failure("ORIGIN_REJECTED", "Request origin is not allowed", 403, false)
+func checkRequestOrigin(r *http.Request, origin string) error {
+	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != origin {
+		return originRejected()
 	}
 	return nil
 }
@@ -288,6 +292,11 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 	if !a.app.startup.Web.Enabled || local == nil {
 		return nil, 0, notFound
 	}
+	origin, err := a.app.startup.Web.requestOrigin(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	r = r.WithContext(context.WithValue(r.Context(), sessionOriginKey{}, origin))
 	if len(r.Header.Values("Authorization")) != 0 {
 		return nil, 0, failure("FORBIDDEN", "Client requests require a browser session", 403, false)
 	}
@@ -306,7 +315,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		if method != http.MethodPost {
 			return nil, 0, failure("METHOD_NOT_ALLOWED", "Method Not Allowed", 405, false)
 		}
-		if err := a.origin(r); err != nil {
+		if err := checkRequestOrigin(r, origin); err != nil {
 			return nil, 0, err
 		}
 		var body accountSetup
@@ -316,7 +325,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		return nil, 204, local.claim(r.Context(), body)
 	}
 	if method != http.MethodGet && method != http.MethodHead {
-		if err := a.origin(r); err != nil {
+		if err := checkRequestOrigin(r, origin); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -361,13 +370,13 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		}
 		identity.Timezone = a.app.Store.Settings.Timezone
 		identity.StargazingEnabled = a.app.Store.Settings.Stargazing.Enabled
-		a.cookie(w, rawID, identity.ExpiresAt)
+		setLocalSessionCookie(w, origin, rawID, identity.ExpiresAt)
 		return identity, 200, nil
 	}
-	rawID, cookieErr := a.rawSession(r)
+	rawID, cookieErr := rawLocalSession(r, origin)
 	if path == "/api/app/v1/session" && method == http.MethodDelete {
 		if cookieErr != nil {
-			a.cookie(w, "", time.Time{})
+			setLocalSessionCookie(w, origin, "", time.Time{})
 			return nil, 204, nil
 		}
 		identity, err := local.LocalIdentity(r.Context(), rawID)
@@ -382,7 +391,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 				return nil, 0, err
 			}
 		}
-		a.cookie(w, "", time.Time{})
+		setLocalSessionCookie(w, origin, "", time.Time{})
 		return nil, 204, nil
 	}
 	if cookieErr != nil {
@@ -447,7 +456,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		if err := local.changePassword(r.Context(), identity, body.Current, body.Next); err != nil {
 			return nil, 0, err
 		}
-		a.cookie(w, "", time.Time{})
+		setLocalSessionCookie(w, origin, "", time.Time{})
 		return nil, 204, nil
 	case "/api/app/v1/telemetry":
 		return a.forwardTelemetry(r)

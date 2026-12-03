@@ -35,6 +35,11 @@
 #composer .writing-editor { display:flex; flex-direction:column; min-block-size:0; }
 #composer .bar { flex:none; }
 #draft-attachments,#save-error { max-block-size:min(24dvh,8lh); overflow:auto; overscroll-behavior:contain; }
+.writing-tags { display:flex; flex:none; flex-wrap:wrap; gap:4px 6px; max-block-size:72px; overflow:auto; margin-block:0 10px; }
+.writing-tags[hidden] { display:none; }
+.writing-tags button { min-block-size:28px; min-inline-size:24px; border:0; border-radius:6px; padding:4px 8px; background:transparent; color:var(--muted); font:inherit; font-size:var(--t4); cursor:pointer; }
+.writing-tags button:is([aria-selected="true"],:hover) { background:var(--selected-wash); color:var(--ink); }
+#composer.is-drop-target,.note-edit-dialog .composer.is-drop-target { outline:1px solid var(--accent); outline-offset:2px; background:color-mix(in srgb,var(--accent) 5%,var(--paper)); }
 @media (min-width:961px) {
   .composer { --writing-font-size:1rem; --writing-line-height:1.68; }
 }

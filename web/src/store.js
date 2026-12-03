@@ -4,9 +4,10 @@ import { serviceDate } from './timeline-time.js';
 const revision = note => note?.revision || 0;
 const increment = (counts, key) => counts.set(key, (counts.get(key) || 0) + 1);
 const descending = (left, right) => left < right ? 1 : left > right ? -1 : 0;
+const writingTagWindow = 14 * 24 * 60 * 60 * 1000;
 
 export function createNoteStore({ request, onChange = () => {} }) {
-  let notes = new Map(), ordered = null, dates = new WeakMap(), dateZone, dateFormatter;
+  let notes = new Map(), ordered = null, writingTags = null, dates = new WeakMap(), dateZone, dateFormatter;
   let cursor = '', syncGeneration = '', hydrated = false, pendingSync = false, localMutationCount = 0;
   let active = null;
 
@@ -20,6 +21,7 @@ export function createNoteStore({ request, onChange = () => {} }) {
 
   function publish(change) {
     ordered = null;
+    writingTags = null;
     onChange(change);
   }
 
@@ -165,6 +167,27 @@ export function createNoteStore({ request, onChange = () => {} }) {
         if (note.state === state) for (const tag of new Set(note.tags)) increment(counts, tag);
       }
       return Array.from(counts, ([tag, count]) => ({ tag, count }));
+    },
+    selectWritingTags(now = Date.now()) {
+      if (writingTags && now >= writingTags.rankedAt && now < writingTags.expiresAt) return writingTags.tags;
+      const counts = new Map(), cutoff = now - writingTagWindow;
+      let expiresAt = Infinity;
+      for (const note of notes.values()) {
+        if (note.state !== 'NORMAL' || !note.tags?.length) continue;
+        const used = Math.max(Date.parse(note.create_time) || 0, Date.parse(note.update_time) || 0);
+        const recent = used >= cutoff;
+        if (recent) expiresAt = Math.min(expiresAt, used + writingTagWindow + 1);
+        for (const tag of new Set(note.tags)) {
+          if (!counts.has(tag)) counts.set(tag, { tag, weight: 0, latest: 0 });
+          const count = counts.get(tag);
+          count.weight += recent ? 4 : 1;
+          count.latest = Math.max(count.latest, used);
+        }
+      }
+      const tags = [...counts.values()].sort((left, right) => right.weight - left.weight ||
+        right.latest - left.latest || descending(right.tag, left.tag)).map(item => item.tag);
+      writingTags = { tags, rankedAt: now, expiresAt };
+      return tags;
     },
     selectCalendar(state, month, timezone) {
       const counts = new Map();

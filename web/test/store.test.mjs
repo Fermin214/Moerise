@@ -12,6 +12,21 @@ const page = (mode, next_cursor, items = [], extra) => ({
 });
 const cursorOf = path => new URL(path, 'https://notes.example').searchParams.get('cursor');
 
+test('writing tags weight recent normal notes, break ties by time and name, and expire recency', () => {
+  const now = Date.parse('2026-11-20T00:00:00Z');
+  const store = createNoteStore({ request() { assert.fail('writing tags use the local replica'); } });
+  for (const name of ['old1', 'old2', 'old3', 'old4', 'old5']) {
+    store.applyNote(note(name, 1, { tags: ['高频'] }));
+  }
+  store.applyNote(note('recent', 1, { update_time: '2026-11-19T00:00:00Z', tags: ['zeta', 'alpha', 'alpha'] }));
+  store.applyNote(note('older', 1, { update_time: '2026-11-08T00:00:00Z', tags: ['次近'] }));
+  store.applyNote(note('archive', 1, { state: 'ARCHIVED', update_time: '2026-11-20T00:00:00Z', tags: ['归档'] }));
+  assert.deepEqual(store.selectWritingTags(now), ['高频', 'alpha', 'zeta', '次近']);
+  store.applyNote(note('edit', 1, { update_time: '2026-11-19T00:00:00Z', tags: ['alpha'] }));
+  assert.deepEqual(store.selectWritingTags(now), ['alpha', '高频', 'zeta', '次近']);
+  assert.deepEqual(store.selectWritingTags(now + 14 * 86400000), ['高频', 'alpha', 'zeta', '次近']);
+});
+
 test('hydration displays its first page and keeps one total order across states and timestamps', async () => {
   const gate = Promise.withResolvers(), partial = Promise.withResolvers(), calls = [];
   const older = note('z', 1, { create_time: '2026-10-31T23:50:00.000001Z' });

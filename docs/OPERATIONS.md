@@ -20,6 +20,7 @@ Moerise Core 支持 Docker Compose 与 Linux 原生二进制运行。单个 Core
 | `MOERISE_WEB_ENABLED` | `web.enabled` | Compose 为 `true`；Core 默认 `false` | 是否启用 Web 客户端会话支持 |
 | `MOERISE_TELEMETRY_FORWARDING` | `telemetry_forwarding` | `true` | 允许 Core 把用户同意分享的汇总转发给构建时指定的项目接收端。重启 Core 后生效。 |
 | `MOERISE_PUBLIC_ORIGIN` | `web.public_origin` | Web 启用时必填 | Web 客户端公开 origin，协议、主机名和端口须与浏览器访问地址一致 |
+| `MOERISE_EXTRA_ORIGINS` | `web.extra_origins` | `[]` | 本人会话和客户端同步的额外 HTTPS origin，环境变量使用逗号分隔，修改后重启 Core |
 | `MOERISE_TIMEZONE` | `timezone` | `Asia/Hong_Kong` | IANA 时区标识，用于每日回顾计算与时间线显示 |
 | `MOERISE_STATE_DIR` | `state_dir` | `/data/state` | 保存业务数据库 `state.sqlite3` 的持久化目录 |
 | `MOERISE_INDEX_DIR` | `index_dir` | `/data/index` | 保存可重建索引库 `index.sqlite3` 的持久化目录 |
@@ -66,6 +67,10 @@ docker compose stop layout && docker compose rm -f layout
 ### 3. HTTPS 与运行检查
 
 Core 的端口默认绑定回环地址。Core 在 `http://localhost:3000` 同时提供网页与 API。远程访问时，在 Core 前配置 HTTPS 反向代理，将 `MOERISE_PUBLIC_ORIGIN` 设为浏览器访问的完整 origin（如 `https://notes.example.com`）；按需开放 REST、MCP 和飞书回调路径。AI 客户端优先使用独立动态令牌，按需授权并可即时吊销。
+
+同时使用桌面回环地址和手机同步地址时，将回环地址保留在 `web.public_origin`。可以将 Cloudflare Tunnel、反代或 Tailscale 提供的 HTTPS 地址写入 `web.extra_origins`，例如 `["https://notes.example.com"]`。CLI 和桌面 Core 均支持使用 `MOERISE_EXTRA_ORIGINS` 覆盖额外地址。最多配置四个不同的额外地址，各 HTTPS 入口须使用不同的主机名，因为同一主机的不同端口共用 Cookie。反代须保留访问时的 `Host`，并将 `X-Forwarded-Proto` 设置为单个 `https`。每个地址分别登录。Core 每次启动时都撤销已移除地址的会话，包括关闭 Web 后的启动。重新加入地址后须重新登录。额外地址仅用于本人会话认证与客户端同步。导入导出识别本站链接、飞书保存回执仍使用 `web.public_origin`。
+
+Windows 本机 Core 在 `%LOCALAPPDATA%\Moerise\` 保存 `config.json`、`state\` 和 `index\`。`logs\` 中保留两份 Core 日志，每份最多 2 MiB。首次启动优先使用 `127.0.0.1:8787`，被占用时依次尝试 `18787` 至 `18810`，成功绑定后将地址写入配置。此后沿用同一端口。备份时一并保管 `config.json` 中的密钥。已有状态库但配置缺失或损坏时，应恢复原配置。给手机开通首次登录前，先退出桌面 Core 释放写锁，再用 `moerise-cli.exe reset-password --config "<路径>"` 为本机 `owner` 设置口令。
 
 ```bash
 curl --fail http://localhost:3000/health/ready
@@ -116,7 +121,7 @@ docker compose run --rm --no-deps -T moerise backup --output /backups/state-snap
 docker compose up -d moerise
 ```
 
-恢复会校验备份的所有文件及数据库完整性，校验通过后才替换现用数据。`--safety-backup` 指定一个新目录，原样保全被替换的状态库、SQLite 日志和现存附件。恢复撤销旧会话与快照中的所有动态令牌，保留已送达通知的终态，启动后重建索引。静态令牌仍由部署配置控制。
+恢复会校验备份的所有文件及数据库完整性，校验通过后才替换现用数据。`--safety-backup` 指定一个新目录，原样保全被替换的状态库、SQLite 日志和现存附件。回滚旧版单文件快照前也会校验现用库的安全副本，替换失败时恢复原库的 SQLite 日志。恢复撤销旧会话与快照中的所有动态令牌，保留已送达通知的终态，启动后重建索引。静态令牌仍由部署配置控制。
 
 现用库的实例 ID 和作者必须与备份一致，即使部署未显式配置 `instance_id`。如现用库损坏而无法读取绑定，核对备份 `manifest.json` 的 `instance_id` 和 `user` 后，用 `--confirm-unreadable-state` 确认恢复。此参数不允许覆盖已读到的不同绑定。
 

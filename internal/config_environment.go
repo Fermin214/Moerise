@@ -15,6 +15,7 @@ func (c NotificationConfig) Clocks() []string {
 }
 
 func (s *Settings) loadEnvironment() error {
+	s.Web.loadExtraOriginsEnvironment()
 	fields := []struct {
 		name   string
 		target any
@@ -88,4 +89,13 @@ func (s *Settings) loadEnvironment() error {
 		s.AccessTokens = []AccessToken{{Name: "environment", Token: token, Scopes: scopes}}
 	}
 	return nil
+}
+
+func (c *WebConfig) loadExtraOriginsEnvironment() {
+	if value := os.Getenv("MOERISE_EXTRA_ORIGINS"); value != "" {
+		c.ExtraOrigins = strings.Split(value, ",")
+		for index := range c.ExtraOrigins {
+			c.ExtraOrigins[index] = strings.TrimSpace(c.ExtraOrigins[index])
+		}
+	}
 }

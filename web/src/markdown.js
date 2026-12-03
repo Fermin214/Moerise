@@ -148,8 +148,9 @@ function tagSeparator(char) {
   return char !== '#' && char !== '/' && char !== '\\' && char !== '_' && tagBoundary.test(char);
 }
 
-function tagSpans(text, tags, preceding = '') {
-  if (tags?.size === 0 || !text.includes('#') || protectedLine.test(text)) return [];
+function tagSpans(text, tags, preceding = '', allowBare = false) {
+  if (tags?.size === 0 || !text.includes('#') || protectedLine.test(text) &&
+      !(allowBare && /^ {0,3}#\s*$/.test(text))) return [];
   const protectedOffsets = new Uint8Array(text.length);
   for (const match of text.matchAll(protectedText)) protectedOffsets.fill(1, match.index, match.index + match[0].length);
   const spans = [];
@@ -158,9 +159,9 @@ function tagSpans(text, tags, preceding = '') {
       (/[\uDC00-\uDFFF]/.test(text[start - 1]) && /[\uD800-\uDBFF]/.test(text[start - 2] || '') ? 2 : 1))) : preceding;
     if (protectedOffsets[start] || left && !tagSeparator(left)) continue;
     tagName.lastIndex = start + 1;
-    const tag = tagName.exec(text)?.[0];
-    if (!tag || tags && !tags.has(tag)) continue;
-    const end = tagName.lastIndex;
+    const tag = tagName.exec(text)?.[0] ?? '';
+    if ((!tag && !allowBare) || tags && !tags.has(tag)) continue;
+    const end = start + 1 + tag.length;
     if ((end === text.length || tagSeparator(String.fromCodePoint(text.codePointAt(end)))) &&
         !protectedOffsets.subarray(start, end).includes(1)) spans.push({ start, end, tag });
   }
@@ -368,14 +369,14 @@ function codeSpans(text) {
   return spans;
 }
 
-function inlineSpans(text, tags, code, precedingAt) {
+function inlineSpans(text, tags, code, precedingAt, allowBare = false) {
   if (tags?.size === 0 || !text.includes('#')) return [];
   code ??= codeSpans(text);
   const spans = [];
   let offset = 0;
   let protectedIndex = 0;
   for (const [row, line] of text.split('\n').entries()) {
-    for (const span of tagSpans(line, tags, precedingAt?.(row))) {
+    for (const span of tagSpans(line, tags, precedingAt?.(row), allowBare)) {
       const start = span.start + offset, end = span.end + offset;
       while (protectedIndex < code.length && code[protectedIndex].end <= start) protectedIndex++;
       if (code[protectedIndex]?.opening < end) continue;
@@ -610,7 +611,7 @@ function previewCodeRows(lines, block, starts) {
   return contexts;
 }
 
-export function markdownPreviewScanner(note) {
+export function markdownPreviewScanner(note, allowBare = false) {
   const attachments = attachmentLinks(note), lineCache = new Map();
   function lineTokens(text, heading, preceding, context) {
     const key = !context && text.length <= 4096 ? `${heading ? 'h' : preceding}\n${text}` : null;
@@ -619,7 +620,7 @@ export function markdownPreviewScanner(note) {
       lineCache.delete(key); lineCache.set(key, cached);
       return cached;
     }
-    const tags = heading ? [] : inlineSpans(text, undefined, context?.protected, () => preceding);
+    const tags = heading ? [] : inlineSpans(text, undefined, context?.protected, () => preceding, allowBare);
     const tokens = [...previewInline(text, tags, attachments, 0, 0, context)];
     if (key !== null) {
       lineCache.set(key, tokens);
@@ -627,17 +628,43 @@ export function markdownPreviewScanner(note) {
     }
     return tokens;
   }
-  return text => previewDocument(text, lineTokens);
+  return text => previewDocument(text, lineTokens, allowBare);
 }
 
 export function createMarkdownPreview(text, note) {
   return markdownPreviewScanner(note)(text);
 }
 
-function previewDocument(text, lineTokens) {
+export function writingTagContext(text, caret, scan = markdownPreviewScanner(undefined, true)) {
+  const hash = text.lastIndexOf('#', caret - 1);
+  if (caret <= 0 || hash < 0 || /[\p{White_Space}`]/u.test(text.slice(hash, caret))) return null;
+  const tags = [...scan(text)()].filter(token => token.kind === 'tag');
+  const active = tags.find(({ from, to }) => from < caret && caret <= to);
+  if (!active) return null;
+  return { from: active.from, to: active.to, prefix: text.slice(active.from + 1, caret),
+    used: new Set(tags.filter(tag => tag !== active && tag.to > tag.from + 1)
+      .map(({ from, to }) => text.slice(from + 1, to).toLowerCase())) };
+}
+
+export function matchWritingTags(tags, { prefix, used }, limit = 8) {
+  const start = [], contains = [];
+  prefix = prefix.toLowerCase();
+  for (const tag of tags) {
+    const name = tag.toLowerCase();
+    if (used.has(name)) continue;
+    if (name.startsWith(prefix)) {
+      start.push(tag);
+      if (start.length === limit) return start;
+    } else if (contains.length < limit && name.includes(prefix)) contains.push(tag);
+  }
+  return [...start, ...contains].slice(0, limit);
+}
+
+function previewDocument(text, lineTokens, writingTags) {
   const lines = text.split(/\r\n?|\n/);
   const starts = [0, ...Array.from(text.matchAll(/\r\n?|\n/g), match => match.index + match[0].length)];
-  const blocks = [...markdownBlocks(lines)];
+  const fences = writingTags ? summaryFenceLines(lines) : null;
+  const blocks = [...markdownBlocks(fences ? lines.map((line, row) => fences.has(row) ? '' : line) : lines)];
   const blockStarts = blocks.map(block => starts[block.from]);
   const codeBlocks = new Map(), parsedRows = new Map();
   return function* visibleTokens(from = 0, to = text.length) {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -30,7 +32,9 @@ type App struct {
 	localSessions *localSessions
 	closers       []func()
 	closeOnce     sync.Once
+	serveMu       sync.Mutex
 	runtimeMu     sync.RWMutex
+	logger        *slog.Logger
 }
 
 func newApp(settings Settings, store *Store, source Source) *App {
@@ -52,7 +56,11 @@ func newApp(settings Settings, store *Store, source Source) *App {
 }
 
 // OpenApp 负责 serve 使用的写锁、数据库和网络资源。
-func OpenApp(settings Settings) (_ *App, result error) {
+func OpenApp(settings Settings) (*App, error) {
+	return openApp(settings, false)
+}
+
+func openApp(settings Settings, desktop bool) (_ *App, result error) {
 	var err error
 	if err := settings.loadBinding(); err != nil {
 		return nil, err
@@ -105,8 +113,17 @@ func OpenApp(settings Settings) (_ *App, result error) {
 		a.Search.Provider = provider
 		a.Vector = NewVectorIndexService(store, source, provider)
 	}
+	bindings := store.localSessionBindings()
+	if err := store.pruneLocalSessions(context.Background(), bindings); err != nil {
+		return nil, err
+	}
 	if settings.Web.Enabled {
-		sessions, err := newLocalSessions(store)
+		if desktop {
+			if err := store.initializeDesktopAccount(context.Background()); err != nil {
+				return nil, err
+			}
+		}
+		sessions, err := newLocalSessions(store, bindings)
 		if err != nil {
 			return nil, err
 		}
@@ -118,6 +135,8 @@ func OpenApp(settings Settings) (_ *App, result error) {
 
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
+		a.serveMu.Lock()
+		defer a.serveMu.Unlock()
 		for i := len(a.closers) - 1; i >= 0; i-- {
 			a.closers[i]()
 		}
@@ -125,6 +144,21 @@ func (a *App) Close() {
 }
 
 func (a *App) Run(ctx context.Context, server *http.Server) error {
+	address := server.Addr
+	if address == "" {
+		address = ":http"
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	return a.Serve(ctx, listener, server)
+}
+
+func (a *App) Serve(ctx context.Context, listener net.Listener, server *http.Server) error {
+	defer listener.Close()
+	a.serveMu.Lock()
+	defer a.serveMu.Unlock()
 	workerCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	type outcome struct {
@@ -150,7 +184,19 @@ func (a *App) Run(ctx context.Context, server *http.Server) error {
 		start("channels", a.RunChannels)
 		start("vector index", a.runVector)
 	}
-	go func() { done <- outcome{"HTTP", server.ListenAndServe()} }()
+	handler := server.Handler
+	if handler == nil {
+		handler = http.DefaultServeMux
+	}
+	requests := &drainingHandler{handler: handler}
+	server.Handler = requests
+	if a.logger != nil {
+		if server.ErrorLog == nil {
+			server.ErrorLog = slog.NewLogLogger(a.logger.Handler(), slog.LevelError)
+		}
+		a.logger.Info("service started", "address", listener.Addr().String(), "version", Version)
+	}
+	workers.Go(func() { done <- outcome{"HTTP", server.Serve(listener)} })
 	var result error
 	select {
 	case <-ctx.Done():
@@ -159,6 +205,10 @@ func (a *App) Run(ctx context.Context, server *http.Server) error {
 			result = fmt.Errorf("%s stopped: %w", stopped.name, stopped.err)
 		}
 	}
+	requests.mu.Lock()
+	requests.stopping = true
+	requests.mu.Unlock()
+	cancel()
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
 	if err := server.Shutdown(shutdownCtx); err != nil {
@@ -167,7 +217,30 @@ func (a *App) Run(ctx context.Context, server *http.Server) error {
 			result = err
 		}
 	}
-	cancel()
+	requests.active.Wait()
 	workers.Wait()
+	if a.logger != nil {
+		a.logger.Info("service stopped")
+	}
 	return result
+}
+
+type drainingHandler struct {
+	handler  http.Handler
+	mu       sync.Mutex
+	stopping bool
+	active   sync.WaitGroup
+}
+
+func (d *drainingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	if d.stopping {
+		d.mu.Unlock()
+		http.Error(w, "Service shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	d.active.Add(1)
+	d.mu.Unlock()
+	defer d.active.Done()
+	d.handler.ServeHTTP(w, r)
 }

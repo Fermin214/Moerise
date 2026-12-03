@@ -1,6 +1,96 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Draft, readAttachments, attachmentLimit } from '../src/draft.js';
+import { Draft, readAttachments, attachmentLimit, readDraft, readPendingCreates, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from '../src/draft.js';
+
+const readComposerDraft = owner => withComposerDraft(owner, ({ read }) => read());
+
+function mockStorage(t) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const storage = Object.create({
+    getItem(key) { return this[key] ?? null; },
+    setItem(key, value) { this[key] = value; },
+    removeItem(key) { delete this[key]; },
+  });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  return storage;
+}
+
+test('pending text creates persist by owner and key independently of the next draft', async t => {
+  mockStorage(t);
+  const model = new Draft();
+  model.content = '原始正文\n';
+  const original = model.begin();
+  updatePendingCreates('one', { add: original });
+  model.clear();
+  model.content = '另一条已提交';
+  const second = model.begin();
+  updatePendingCreates('one', { add: second });
+  updatePendingCreates('two', { add: second });
+  updatePendingCreates('one', { add: { key: 'attachment', content: '图片', attachments: [{}] } });
+  const next = { key: 'next', content: '下一条正在写' };
+  await writeComposerDraft('one', next);
+  const saved = readPendingCreates('one');
+  assert.deepEqual(saved.map(restorePendingCreate), [original, second]);
+  updatePendingCreates('one', { remove: original.key });
+  assert.deepEqual(readPendingCreates('one'), [{ key: second.key, content: second.content }]);
+  assert.deepEqual(await readComposerDraft('one'), next);
+  updatePendingCreates('one', { clear: true });
+  assert.deepEqual(readPendingCreates('one'), []);
+  assert.deepEqual(readPendingCreates('two'), [{ key: second.key, content: second.content }]);
+});
+
+test('confirming one window’s submission preserves another window’s concurrent enqueue', t => {
+  const storage = mockStorage(t);
+  const first = { key: 'first', content: '第一条', attachments: [] };
+  const second = { key: 'second', content: '第二条', attachments: [] };
+  updatePendingCreates('one', { add: first });
+  const remove = storage.removeItem.bind(storage);
+  Object.defineProperty(storage, 'removeItem', { value: key => {
+    updatePendingCreates('one', { add: second });
+    remove(key);
+  } });
+  updatePendingCreates('one', { remove: first.key });
+  assert.deepEqual(readPendingCreates('one'), [{ key: second.key, content: second.content }]);
+});
+
+test('a newer draft written between reading and clearing is saved after the old draft is cleared', async t => {
+  const storage = mockStorage(t);
+  const first = { key: 'first', content: '相同正文' }, second = { ...first, key: 'second' };
+  await writeComposerDraft('one', first);
+  const get = storage.getItem.bind(storage);
+  let interleavedWrite;
+  Object.defineProperty(storage, 'getItem', { value: key => {
+    const value = get(key);
+    if (key === 'moerise.composer-draft.v1:one' && !interleavedWrite) {
+      interleavedWrite = writeComposerDraft('one', second);
+    }
+    return value;
+  } });
+  await withComposerDraft('one', ({ read, clear }) => {
+    assert.equal(read().key, first.key);
+    assert.ok(interleavedWrite);
+    clear();
+  });
+  await interleavedWrite;
+  assert.deepEqual(await readComposerDraft('one'), second);
+});
+
+test('the old draft reader sees pure text and old-page edits are restored without a stale key', async t => {
+  mockStorage(t);
+  const oldText = '{"key":"旧正文","content":"原样保留"}';
+  writeDraft('one', null, oldText);
+  assert.deepEqual(await readComposerDraft('one'), { key: null, content: oldText });
+  const first = { key: 'first', content: '  新版草稿\n第二行  ' };
+  await writeComposerDraft('one', first);
+  assert.equal(readDraft('one'), first.content);
+  assert.deepEqual(await readComposerDraft('one'), first);
+  writeDraft('one', null, oldText);
+  assert.deepEqual(await readComposerDraft('one'), { key: null, content: oldText });
+});
 
 test('unknown results and edited text keep the same original content/key pair', () => {
   const draft = new Draft();
