@@ -17,9 +17,17 @@ internal const val boughCacheKind = "map-bough-v1"
 data class StarMapState(
     val snapshot: StarMap? = null, val status: String = "", val view: BoughView? = null, val fitScale: Double = 1.0,
     val selected: String? = null, val reader: Note? = null, val reading: Boolean = false, val readerError: String? = null,
-    val loading: Boolean = false, val posting: Boolean = false, val error: String? = null, val fullScreen: Boolean = false,
+    val loading: Boolean = false, val posting: Boolean = false, val error: String? = null,
     val focusYear: Int? = null, val activeGroup: String? = null, val disabledReason: String = "",
-)
+) {
+    val awayFromOverview: Boolean
+        get() {
+            val bounds = snapshot?.bounds ?: return false
+            val camera = view ?: return false
+            return activeGroup != null || camera.scale != fitScale ||
+                camera.x != (bounds.minX + bounds.maxX) / 2 || camera.y != (bounds.minY + bounds.maxY) / 2
+        }
+}
 
 data class MapMetric(val kind: String, val value: Long, val version: String)
 
@@ -109,7 +117,7 @@ class StarMapController(
             postJob?.cancel()
             refreshAfterLoad = false
             closeReader()
-            mutable.update { it.copy(loading = false, posting = false, fullScreen = false) }
+            mutable.update { it.copy(loading = false, posting = false) }
         }
     }
 
@@ -128,20 +136,24 @@ class StarMapController(
 
     fun back(): Boolean = when {
         state.value.selected != null -> { closeReader(); true }
-        state.value.fullScreen -> { fullScreen(); true }
         else -> false
     }
 
-    fun fullScreen() { mutable.update { it.copy(fullScreen = !it.fullScreen) } }
+    private fun fitViewport(bounds: BoughBounds?, width: Double, height: Double, density: Double): BoughView {
+        val fitted = fitBough(bounds, width, height, density)
+        if (bounds == null) return fitted
+        val scale = (height - 128 * density) / (bounds.maxY - bounds.minY)
+        return fitted.copy(scale = minOf(fitted.scale, scale.coerceAtLeast(.01)))
+    }
 
     fun size(width: Double, height: Double, density: Double) {
         if (width <= 0 || height <= 0 || (this.width == width && this.height == height && this.density == density)) return
         val bounds = state.value.snapshot?.bounds
-        val previous = fitBough(bounds, this.width, this.height, this.density)
+        val previous = fitViewport(bounds, this.width, this.height, this.density)
         this.width = width
         this.height = height
         this.density = density
-        val next = fitBough(bounds, width, height, density)
+        val next = fitViewport(bounds, width, height, density)
         mutable.update { state ->
             val view = state.view?.takeUnless { it == previous }?.let {
                 it.copy(scale = it.scale * next.scale / state.fitScale, squeeze = next.squeeze)
@@ -151,8 +163,8 @@ class StarMapController(
     }
 
     fun fit() {
-        val view = fitBough(state.value.snapshot?.bounds, width, height, density)
-        mutable.update { it.copy(view = view, fitScale = view.scale) }
+        val view = fitViewport(state.value.snapshot?.bounds, width, height, density)
+        mutable.update { it.copy(view = view, fitScale = view.scale, activeGroup = null) }
     }
 
     fun year(value: Int?) { mutable.update { it.copy(focusYear = value) } }
@@ -162,7 +174,7 @@ class StarMapController(
         mutable.update { it.copy(activeGroup = next) }
         val state = state.value
         val view = state.view ?: return null
-        if (next == null) return fitBough(state.snapshot?.bounds, width, height, density)
+        if (next == null) return fitViewport(state.snapshot?.bounds, width, height, density)
         val chain = state.snapshot?.branches?.firstOrNull { it.id == id }?.points ?: return null
         val anchor = chain[chain.size / 2]
         return view.copy(x = anchor.x, y = anchor.y, scale = maxOf(view.scale, state.fitScale * 1.3))
@@ -215,7 +227,7 @@ class StarMapController(
             try {
                 previous?.join()
                 if (owner != account) {
-                    mutable.update { StarMapState(loading = true, fullScreen = it.fullScreen) }
+                    mutable.value = StarMapState(loading = true)
                     val cache = cached(account)
                     if (!current(stamp, account, active)) return@launch
                     owner = account

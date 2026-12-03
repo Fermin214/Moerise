@@ -37,6 +37,9 @@ enum class WebIcon {
     Review,
     Walk,
     Map,
+    MapReset,
+    MapRefresh,
+    Play,
     Settings,
     User,
     More,
@@ -114,6 +117,9 @@ private fun WebIcon.svgPath(): String = when (this) {
     WebIcon.Review -> "M4.5 6.5C7 5.5 10 5.8 12 7.2C14 5.8 17 5.5 19.5 6.5V18C17 17 14 17.3 12 18.7C10 17.3 7 17 4.5 18ZM12 7.2V18.5"
     WebIcon.Walk -> "M8.5 17.5H13.5C15.8 17.5 15.8 12 12 12C8.2 12 8.2 6.5 10.5 6.5H15.5"
     WebIcon.Map -> "M6 21c4-3 3-6 7-9s3-6 6-8M10 16c-2-2-2-5-5-7m8 3c3 0 5-1 7-3m-4-1c-1-2-1-4-2-5M6 10c-2 0-3-1-3-2m16 2c1 0 2 1 2 2"
+    WebIcon.MapReset -> "M3 12h4m10 0h4M12 3v4m0 10v4M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0"
+    WebIcon.MapRefresh -> "M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"
+    WebIcon.Play -> "M8 6.5v11l9-5.5-9-5.5Z"
     WebIcon.Settings -> "M4.5 8h5M13.5 8h6M4.5 16h9M17.5 16h2"
     WebIcon.User -> "M5 20c1-4 4-5.5 7-5.5s6 1.5 7 5.5"
     WebIcon.More -> "M5 12h.01M12 12h.01M19 12h.01"

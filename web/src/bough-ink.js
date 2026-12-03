@@ -39,8 +39,7 @@ function rgba(rgb, a) {
 
 export const THEMES = {
   light: {
-    bg: '#F6F3EA',
-    vignette: 'rgba(198, 185, 160, 0.24)',
+    bg: '#F7F6F2',
     paperSpeck: 'rgba(128, 116, 96, 0.065)',
     paperFiber: 'rgba(116, 105, 86, 0.048)',
     inkWash: [116, 122, 116],
@@ -66,8 +65,7 @@ export const THEMES = {
     ring: '#B6402A',
   },
   dark: {
-    bg: '#161715',
-    vignette: 'rgba(4, 5, 4, 0.45)',
+    bg: '#161614',
     paperSpeck: 'rgba(232, 224, 208, 0.028)',
     paperFiber: 'rgba(210, 204, 192, 0.024)',
     inkWash: [98, 114, 108],

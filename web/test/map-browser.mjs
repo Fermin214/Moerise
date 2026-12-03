@@ -77,6 +77,18 @@ const year = (page, value) => page.locator(`[data-year="${value}"]`);
 const reader = page => page.locator('.map-reader');
 const ready = page => page.locator('#map-field[data-rendered="true"]').waitFor();
 
+async function assertPaperEdges(page) {
+  const { expected, corners } = await page.locator('.map-canvas').evaluate(canvas => {
+    const paper = getComputedStyle(canvas).getPropertyValue('--paper').trim().slice(1);
+    const expected = [0, 2, 4].map(offset => parseInt(paper.slice(offset, offset + 2), 16));
+    const context = canvas.getContext('2d');
+    const corners = [[0, 0], [canvas.width - 1, 0], [0, canvas.height - 1], [canvas.width - 1, canvas.height - 1]]
+      .map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data).slice(0, 3));
+    return { expected, corners };
+  });
+  for (const corner of corners) assert.deepEqual(corner, expected);
+}
+
 async function screenPosition(page, point) {
   return page.evaluate(({ x, y }) => {
     const rect = document.querySelector('.map-canvas').getBoundingClientRect(), view = history.state.mapView;
@@ -90,8 +102,7 @@ test('paper, LOD, year focus, keyboard reader and a hidden cross-year echo share
   await ready(page);
   assert.deepEqual(await page.locator('nav.sidebar-nav a').allTextContents(), ['随笔', '回顾', '漫步', '折枝', '归档']);
   assert.equal(await page.title(), 'Moerise');
-  const paper = await page.locator('.map-canvas').evaluate(canvas => Array.from(canvas.getContext('2d').getImageData(2, 2, 1, 1).data));
-  assert.ok(paper[0] > 180 && paper[1] > 180 && paper[2] > 165, paper.join(','));
+  await assertPaperEdges(page);
   assert.equal(await point(page, 2).count(), 0);
   const hidden = await screenPosition(page, state.map.points[2]);
   await page.mouse.click(hidden.x, hidden.y);
@@ -116,8 +127,11 @@ test('paper, LOD, year focus, keyboard reader and a hidden cross-year echo share
   await page.keyboard.press('Escape');
   await reader(page).waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.activeElement?.dataset.note === 'memos/n1');
+  const reset = page.getByRole('button', { name: '全图复位', includeHidden: true });
+  await reset.waitFor();
   await page.keyboard.press('Home');
   await page.waitForFunction(() => document.querySelector('#map-field').dataset.lod === '0');
+  await reset.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: '刷新折枝' }).click();
   await page.waitForFunction(() => history.state.mapView.frame === 'c'.repeat(64));
   assert.equal(state.rebuilds, 1);
@@ -126,9 +140,26 @@ test('paper, LOD, year focus, keyboard reader and a hidden cross-year echo share
 test('dark Bough, English navigation and fixed document title across routes', async t => {
   const { page, url } = await fixture(t, { colorScheme: 'dark', width: 390, height: 844, language: 'en-US' });
   await ready(page);
+  assert.equal(await page.locator('.mobile-toolbar b').textContent(), 'Bough');
+  assert.equal(await page.locator('#search-toggle').isVisible(), false);
+  assert.equal(await page.locator('#view-title').isVisible(), false);
+  const reset = page.locator('.map-tools [aria-label="Reset view"]');
+  assert.equal(await reset.isVisible(), false);
+  await field(page).press('+');
+  await reset.waitFor();
+  const tools = await page.locator('.map-tools').boundingBox(), years = await page.locator('.bough-years').boundingBox();
+  const canvas = await field(page).boundingBox();
+  assert.equal(canvas.width - tools.x - tools.width, 16);
+  assert.equal(canvas.y + canvas.height - tools.y - tools.height, 16);
+  assert.ok(years.y + years.height <= tools.y);
+  await reset.click();
+  await reset.waitFor({ state: 'hidden' });
+  await assertPaperEdges(page);
+  await page.locator('#navigation-toggle').click();
+  await page.locator('#navigation-dialog a[href="/"]').click();
+  await page.locator('#search-toggle').waitFor();
+  assert.equal(await page.locator('.mobile-toolbar b').textContent(), 'Moerise');
   assert.deepEqual(await page.locator('nav.sidebar-nav a').allTextContents(), ['Notes', 'Review', 'Walk', 'Bough', 'Archive']);
-  const paper = await page.locator('.map-canvas').evaluate(canvas => Array.from(canvas.getContext('2d').getImageData(2, 2, 1, 1).data));
-  assert.ok(paper[0] < 45 && Math.abs(paper[0] - paper[2]) < 12, paper.join(','));
   for (const path of ['/', '/review', '/walk', '/map', '/archived', '/settings', '/notes/n0']) {
     await page.goto(url + path);
     await page.locator('main[aria-label]').waitFor();
@@ -140,6 +171,27 @@ test('an older algorithm displays an upgrade message', async t => {
   const { page } = await fixture(t, { data: { ...boughFixture(), algorithm: 'umap-balanced-v1' } });
   await page.getByText('折枝版本不匹配，请将 Core 与客户端升级到相互兼容的版本。').waitFor();
   assert.equal(await page.locator('.bough-point').count(), 0);
+});
+
+test('a failed refresh on a narrow screen leaves the canvas tools and retry clickable', async t => {
+  const { page, state } = await fixture(t, { width: 320, height: 670, language: 'en-US' });
+  await ready(page);
+  await field(page).press('+');
+  const reset = page.getByRole('button', { name: 'Reset view', includeHidden: true });
+  await reset.waitFor();
+  state.map = { ...state.map, algorithm: 'umap-balanced-v1' };
+  await page.getByRole('button', { name: 'Refresh Bough' }).click();
+  const alert = page.getByRole('alert').filter({ hasText: 'Bough versions differ' });
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await alert.waitFor();
+  const notice = await alert.boundingBox(), tools = await page.locator('.map-tools').boundingBox();
+  assert.ok(notice.y + notice.height <= tools.y);
+  await reset.click();
+  await reset.waitFor({ state: 'hidden' });
+  state.map = { ...state.map, algorithm: 'bough-v1' };
+  await retry.click();
+  await alert.waitFor({ state: 'hidden' });
+  await retry.waitFor({ state: 'hidden' });
 });
 
 test('a long cross-year reader leaves the echoed flower and its ring above the sheet', async t => {

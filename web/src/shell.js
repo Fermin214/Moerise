@@ -70,7 +70,7 @@ export function initShell(onOpenNavigation) {
     if (compact.matches) {
       header.append(search);
       dialog.append(sidebar);
-      searchOpen ||= editingSearch;
+      searchOpen = main.dataset.page !== 'map' && (searchOpen || editingSearch);
       search.hidden = !searchOpen;
     } else {
       app.insertBefore(sidebar, main);
@@ -137,7 +137,7 @@ export function initShell(onOpenNavigation) {
   }).observe(header);
   layout();
   return {
-    closeNavigation,
+    closeNavigation, closeSearch,
     reset() { closeNavigation(); closeSearch(); revealAccount(); },
   };
 }

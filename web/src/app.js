@@ -1030,6 +1030,10 @@ async function showRoute({ focus = false } = {}) {
   cardObserver.disconnect();
   const generation = epoch, sequence = ++viewSequence;
   $('main').dataset.page = location.pathname.slice(1) || 'home';
+  const mapRoute = location.pathname === '/map';
+  setText($('mobile-header').querySelector('b'), mapRoute ? l("折枝") : 'Moerise');
+  $('search-toggle').hidden = mapRoute;
+  if (mapRoute) shell.closeSearch();
   moduleReload = false;
   $('notes').setAttribute('aria-busy', 'false');
   $('notes').replaceChildren(); closeMenus();

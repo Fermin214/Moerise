@@ -280,8 +280,8 @@ class QuickNoteTest {
         }
         if (compose.model().mobile.session.state.value.profile?.stargazingEnabled == true) {
             compose.navigate("map")
-            compose.clickTag("map_fullscreen")
-            compose.clickTag("map_fullscreen")
+            compose.onNodeWithTag("map_page").assertExists()
+            compose.onNodeWithTag("open_search").assertDoesNotExist()
         }
         compose.navigate("settings")
         for (index in 0..3) compose.clickTag("settings_tab_$index")
