@@ -199,6 +199,8 @@ func readSecret(label string, stdin bool) (string, error) {
 }
 
 func serve(settings moerise.Settings, address, webDir string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	resources := moerise.ConfigureRuntime()
 	app, err := moerise.OpenApp(settings)
 	if err != nil {
@@ -215,9 +217,14 @@ func serve(settings moerise.Settings, address, webDir string) error {
 	server := &http.Server{Addr: address, Handler: api, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 60 * time.Second,
 		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelError)}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	slog.Info("service started", "address", address, "version", moerise.Version,
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	slog.Info("service started", "address", listener.Addr().String(), "version", moerise.Version,
 		"cpus", resources.CPUs, "memory_budget", resources.MemoryBytes, "go_memory_limit", resources.GoMemoryBytes)
-	return app.Run(ctx, server)
+	return app.Serve(ctx, listener, server)
 }

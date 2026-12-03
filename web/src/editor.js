@@ -1,7 +1,7 @@
 import { Compartment, Decoration, EditorState, EditorView, ViewPlugin, WidgetType, defaultKeymap, history, historyKeymap, keymap, placeholder } from './cm-editor.js';
-import { markdownPreviewScanner } from './markdown.js';
+import { markdownPreviewScanner, matchWritingTags, writingTagContext } from './markdown.js';
 import { editorSource, sourceText } from './editor-source.js';
-import { resolveText } from './i18n.js';
+import { l, resolveText, setAttr } from './i18n.js';
 
 const lineClasses = {
   h1: 'cm-md-h1', h2: 'cm-md-h2', h3: 'cm-md-h3', h4: 'cm-md-h4', h5: 'cm-md-h5', h6: 'cm-md-h6',
@@ -19,6 +19,33 @@ const marker = Decoration.mark({ class: 'cm-md-marker' });
 const ordinal = Decoration.mark({ class: 'cm-md-marker cm-md-ordinal' });
 const hidden = Decoration.replace({});
 const writingKeymap = defaultKeymap.filter(binding => binding.key !== 'Escape');
+let nextTagList = 0;
+
+const hasFiles = transfer => transfer?.types.includes('Files') || !!transfer?.files.length;
+
+export function bindAttachmentDrop(form, onFiles) {
+  let depth = 0;
+  const reset = () => { depth = 0; form.classList.remove('is-drop-target'); };
+  form.addEventListener('dragenter', event => {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    depth++;
+    form.classList.add('is-drop-target');
+  });
+  form.addEventListener('dragover', event => {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  form.addEventListener('dragleave', () => { if (depth && --depth === 0) reset(); });
+  form.addEventListener('drop', event => {
+    reset();
+    if (event.defaultPrevented || !hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    onFiles([...event.dataTransfer.files]);
+  });
+  return reset;
+}
 class Bullet extends WidgetType {
   toDOM(view) {
     const node = view.dom.ownerDocument.createElement('span');
@@ -65,11 +92,90 @@ function liveDecorations(view, tokens, composing) {
 }
 
 export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, initialValue = '', readOnly = false,
-  note, onChange, onSubmit }) {
+  note, onChange, onSubmit, onFiles, writingTags }) {
   const access = new Compartment(), language = new Compartment();
   let locked = readOnly, composing = false, destroyed = false, compositionRevision = 0;
   const scan = markdownPreviewScanner(note);
+  const scanWritingTags = writingTags && markdownPreviewScanner(undefined, true);
+  const tagList = writingTags && host.ownerDocument.createElement('div');
+  let choices = [], focusedTag = 0, tagRange = null, dismissed = null;
+  if (tagList) {
+    tagList.id = `writing-tags-${++nextTagList}`;
+    tagList.className = 'writing-tags';
+    tagList.hidden = true;
+    tagList.setAttribute('role', 'listbox');
+    setAttr(tagList, 'aria-label', l("标签建议"));
+    tagList.addEventListener('mousedown', event => event.preventDefault());
+  }
   const composingNow = view => composing || view.composing || view.compositionStarted;
+  const compositionKey = event => event.isComposing || event.keyCode === 229 || composingNow(view);
+  function delegateCompositionKey(event) {
+    if (!['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(event.key) || !compositionKey(event)) return;
+    event.stopPropagation();
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.preventDefault();
+  }
+  function closeTags(view) {
+    if (!tagList || tagList.hidden) return;
+    tagList.hidden = true;
+    view.contentDOM.removeAttribute('aria-activedescendant');
+  }
+  function selectTag(view, index) {
+    focusedTag = index;
+    const option = tagList.children[index];
+    for (const child of tagList.children) child.setAttribute('aria-selected', String(child === option));
+    view.contentDOM.setAttribute('aria-activedescendant', option.id);
+    const top = option.getBoundingClientRect(), list = tagList.getBoundingClientRect();
+    if (top.top < list.top) tagList.scrollTop += top.top - list.top;
+    else if (top.bottom > list.bottom) tagList.scrollTop += top.bottom - list.bottom;
+  }
+  function acceptTag(view, index) {
+    if (!tagRange || locked || composingNow(view)) return;
+    const { from, to } = tagRange;
+    const insert = `#${choices[index]}${to === view.state.doc.length ? ' ' : ''}`;
+    const caret = from + insert.length;
+    const change = view.state.update({ changes: { from, to, insert }, selection: { anchor: caret },
+      userEvent: 'input.complete', scrollIntoView: true });
+    dismissed = { doc: change.state.doc, caret };
+    closeTags(view);
+    view.dispatch(change);
+    view.focus();
+  }
+  function refreshTags(view) {
+    if (!tagList || composingNow(view)) return;
+    const { main, ranges } = view.state.selection;
+    if (locked || !view.hasFocus || !main.empty || ranges.length !== 1 ||
+        dismissed?.doc === view.state.doc && dismissed.caret === main.head) {
+      closeTags(view);
+      return;
+    }
+    const previous = tagRange;
+    const line = view.state.doc.lineAt(main.head);
+    const prefix = line.text.slice(0, main.head - line.from);
+    tagRange = prefix.includes('#') ? writingTagContext(view.state.doc.toString(), main.head, scanWritingTags) : null;
+    const next = tagRange && matchWritingTags(writingTags(), tagRange);
+    if (!next?.length) { closeTags(view); return; }
+    if (!tagList.hidden && previous?.from === tagRange.from && next.length === choices.length &&
+        next.every((tag, index) => tag === choices[index])) return;
+    choices = next;
+    tagList.replaceChildren(...choices.map((tag, index) => {
+      const option = host.ownerDocument.createElement('button');
+      option.type = 'button';
+      option.tabIndex = -1;
+      option.id = `${tagList.id}-${index}`;
+      option.setAttribute('role', 'option');
+      option.textContent = `#${tag}`;
+      option.addEventListener('click', () => acceptTag(view, index));
+      return option;
+    }));
+    tagList.hidden = false;
+    selectTag(view, 0);
+  }
+  function dismissTags(view) {
+    if (!tagList || tagList.hidden) return false;
+    dismissed = { doc: view.state.doc, caret: view.state.selection.main.head };
+    closeTags(view);
+    return true;
+  }
   const preview = ViewPlugin.fromClass(class {
     constructor(view) {
       this.tokens = scan(view.state.doc.toString());
@@ -117,12 +223,27 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
       EditorState.lineSeparator.of('\n'),
       source.extensions,
       EditorView.contentAttributes.of(id ? { id } : {}),
+      ...(tagList ? [EditorView.contentAttributes.of({
+        'aria-controls': tagList.id, 'aria-autocomplete': 'list',
+      })] : []),
       EditorView.lineWrapping, access.of(readAccess()), language.of(localize()), history(), preview,
       EditorView.domEventObservers({
         compositionstart: (_, view) => compositionChanged(true, view),
         compositionend: (_, view) => compositionChanged(false, view),
       }),
       EditorView.domEventHandlers({
+        drop(event) {
+          if (!onFiles || !hasFiles(event.dataTransfer)) return false;
+          onFiles([...event.dataTransfer.files]);
+          return true;
+        },
+        paste(event) {
+          if (!onFiles) return false;
+          const images = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'));
+          if (!images.length) return false;
+          onFiles(images);
+          return true;
+        },
         beforeinput(event, view) {
           const { doc, readOnly, selection } = view.state;
           const { from, to } = selection.main;
@@ -131,14 +252,22 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
           view.dispatch(view.state.replaceSelection(event.data), { userEvent: 'input.type', scrollIntoView: true });
           return true;
         },
-        keydown: event => event.key === 'Enter' && (event.ctrlKey || event.metaKey) &&
-          (event.isComposing || event.keyCode === 229),
+        keydown(event, view) {
+          if (event.key === 'Escape') return dismissTags(view);
+          if (!tagList || tagList.hidden || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+          if (event.key === 'Enter') { acceptTag(view, focusedTag); return true; }
+          const direction = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+          if (!direction) return false;
+          selectTag(view, (focusedTag + direction + choices.length) % choices.length);
+          return true;
+        },
       }),
       keymap.of([
         { key: 'Mod-Enter', run: submit }, { key: 'Ctrl-Enter', run: submit }, { key: 'Cmd-Enter', run: submit },
         ...historyKeymap, ...writingKeymap,
       ]),
       EditorView.updateListener.of(update => {
+        refreshTags(update.view);
         if (!update.docChanged) return;
         host.classList.toggle('is-empty', !update.state.doc.length);
         onChange(sourceText(update.state));
@@ -146,6 +275,8 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     ] });
   };
   const view = new EditorView({ state: stateFor(initialValue), parent: host });
+  host.addEventListener('keydown', delegateCompositionKey, { capture: true });
+  if (tagList) host.after(tagList);
   host.classList.toggle('is-empty', !view.state.doc.length);
   const languageObserver = new MutationObserver(() => view.dispatch({ effects: language.reconfigure(localize()) }));
   languageObserver.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['lang'] });
@@ -153,6 +284,8 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     view,
     getValue: () => sourceText(view.state),
     setValue(value) {
+      closeTags(view);
+      dismissed = null;
       composing = false;
       compositionRevision++;
       view.setState(stateFor(value));
@@ -164,11 +297,15 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
       view.dispatch({ effects: access.reconfigure(readAccess()) });
     },
     focus: () => view.focus(),
+    refreshTags: () => refreshTags(view),
+    handleEscape: () => composingNow(view) || dismissTags(view),
     moveCursorToEnd: () => view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true }),
     isFocused: () => view.hasFocus,
     destroy() {
       destroyed = true;
       languageObserver.disconnect();
+      host.removeEventListener('keydown', delegateCompositionKey, { capture: true });
+      tagList?.remove();
       view.destroy();
     },
   };

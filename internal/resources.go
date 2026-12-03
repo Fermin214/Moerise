@@ -40,6 +40,9 @@ func detectResources(read func(string) ([]byte, error)) RuntimeResources {
 			physical = positiveLimit(fields[1]) * 1024
 		}
 	}
+	if physical == 0 {
+		physical = platformPhysicalMemory()
+	}
 	groups, _ := read("/proc/self/cgroup")
 	membership := map[string]string{}
 	for _, line := range strings.Split(string(groups), "\n") {

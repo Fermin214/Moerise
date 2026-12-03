@@ -2,7 +2,21 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { performance } from 'node:perf_hooks';
 import { readFileSync } from 'node:fs';
-import { createMarkdownPreview, markdownPreviewScanner, renderMarkdown, safeLink, walkSummaryBody } from '../src/markdown.js';
+import { createMarkdownPreview, markdownPreviewScanner, matchWritingTags, renderMarkdown, safeLink, walkSummaryBody, writingTagContext } from '../src/markdown.js';
+
+test('writing tags share Markdown boundaries and exclude the active token from deduplication', () => {
+  const source = '#项目 #重复\n写作，#项尾：跟进 `#隐藏`';
+  const from = source.indexOf('#项尾'), caret = from + '#项'.length;
+  const active = writingTagContext(source, caret);
+  assert.deepEqual(active, { from, to: from + '#项尾'.length, prefix: '项', used: new Set(['项目', '重复']) });
+  assert.deepEqual(matchWritingTags(['子项目', '项目', '项尾', '专项'], active), ['项尾', '子项目', '专项']);
+  assert.deepEqual(writingTagContext('#项', 2)?.used, new Set());
+  assert.equal(writingTagContext('#', 1)?.prefix, '');
+  for (const text of ['正文#项', '\\#项', 'https://example.org/#项', '[#项](https://example.org)',
+    '`#项`', '前 `跨行\n#项 内联代码`', '```txt\n#项\n```', '> ```txt\n> #项\n> ```', '    #项', '# 标题 #项']) {
+    assert.equal(writingTagContext(text, text.indexOf('#项') + '#项'.length), null, text);
+  }
+});
 
 class Node {
   constructor(tag, text = '') { this.tag = tag; this.children = []; this.text = text; }

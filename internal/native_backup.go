@@ -238,28 +238,12 @@ func installNativeBackup(settings Settings, staging string) error {
 		}
 		return err
 	}
-	moved := []string{}
-	restoreMoved := func() error {
-		var err error
-		for _, suffix := range moved {
-			err = errors.Join(err, os.Rename(filepath.Join(staging, "replaced"+suffix), state+suffix))
-		}
+	if err := replaceStateDatabase(state, filepath.Join(staging, "state.sqlite3"), os.Rename); err != nil {
 		err = errors.Join(err, os.Rename(currentAttachments, filepath.Join(staging, "attachments")))
 		if oldAttachments {
 			err = errors.Join(err, os.Rename(replacedAttachments, currentAttachments))
 		}
 		return err
-	}
-	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		err := os.Rename(state+suffix, filepath.Join(staging, "replaced"+suffix))
-		if err == nil {
-			moved = append(moved, suffix)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return errors.Join(err, restoreMoved())
-		}
-	}
-	if err := os.Rename(filepath.Join(staging, "state.sqlite3"), state); err != nil {
-		return errors.Join(err, restoreMoved())
 	}
 	if err := removeDatabase(filepath.Join(settings.IndexDir, "index.sqlite3")); err != nil {
 		return err
@@ -268,4 +252,50 @@ func installNativeBackup(settings Settings, staging string) error {
 		return err
 	}
 	return nil
+}
+
+func checkpointRollbackState(state string) error {
+	db, err := openDB(state, false)
+	if err != nil {
+		return err
+	}
+	var busy, frames, checkpointed int
+	err = db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &checkpointed)
+	if err := errors.Join(err, db.Close()); err != nil {
+		return fmt.Errorf("checkpoint before rollback: %w", err)
+	}
+	if busy != 0 || frames != checkpointed {
+		return errors.New("cannot checkpoint the current state before rollback")
+	}
+	return nil
+}
+
+func replaceStateDatabase(state, replacement string, install func(string, string) error) (result error) {
+	staging, err := os.MkdirTemp(filepath.Dir(state), ".replaced-state-*")
+	if err != nil {
+		return err
+	}
+	moved := []string{}
+	defer func() {
+		if result != nil {
+			var restoreErr error
+			for _, suffix := range moved {
+				restoreErr = errors.Join(restoreErr, os.Rename(filepath.Join(staging, "state.sqlite3"+suffix), state+suffix))
+			}
+			if restoreErr != nil {
+				result = errors.Join(result, fmt.Errorf("cannot restore database sidecars from %s: %w", staging, restoreErr))
+				return
+			}
+		}
+		_ = os.RemoveAll(staging)
+	}()
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		err := os.Rename(state+suffix, filepath.Join(staging, "state.sqlite3"+suffix))
+		if err == nil {
+			moved = append(moved, suffix)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return install(replacement, state)
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,7 +47,7 @@ func stateEncryptionKey(value string) ([]byte, error) {
 }
 
 func (config *WebConfig) validate() error {
-	if !config.Enabled {
+	if !config.Enabled && len(config.ExtraOrigins) == 0 {
 		return nil
 	}
 	origin, err := canonicalWebOrigin(config.PublicOrigin)
@@ -54,8 +55,84 @@ func (config *WebConfig) validate() error {
 		return err
 	}
 	config.PublicOrigin = origin
+	httpsHosts := map[string]struct{}{}
+	if primary, _ := url.Parse(origin); primary.Scheme == "https" {
+		httpsHosts[strings.TrimSuffix(primary.Hostname(), ".")] = struct{}{}
+	}
+	extras := make([]string, 0, len(config.ExtraOrigins))
+	for _, value := range config.ExtraOrigins {
+		extra, err := canonicalWebOrigin(value)
+		if err != nil || !strings.HasPrefix(extra, "https://") || extra == origin {
+			return errors.New("web.extra_origins requires HTTPS origins distinct from web.public_origin")
+		}
+		if slices.Contains(extras, extra) {
+			continue
+		}
+		address, _ := url.Parse(extra)
+		host := strings.TrimSuffix(address.Hostname(), ".")
+		if _, exists := httpsHosts[host]; exists {
+			return errors.New("HTTPS origins must use distinct hostnames because session cookies are shared across ports")
+		}
+		httpsHosts[host] = struct{}{}
+		extras = append(extras, extra)
+	}
+	if len(extras) > 4 {
+		return errors.New("web.extra_origins allows at most four distinct origins")
+	}
+	config.ExtraOrigins = extras
+	if !config.Enabled {
+		return nil
+	}
 	_, err = stateEncryptionKey(config.StateEncryptionKey)
 	return err
+}
+
+type sessionOriginKey struct{}
+
+func (config WebConfig) requestOrigin(r *http.Request) (string, error) {
+	if len(config.ExtraOrigins) == 0 {
+		return config.PublicOrigin, nil
+	}
+	proto := r.Header.Values("X-Forwarded-Proto")
+	if len(proto) > 1 || (len(proto) == 1 && proto[0] != "https") ||
+		strings.ContainsAny(r.Host, "/?#\\@") {
+		return "", originRejected()
+	}
+	scheme := "http"
+	if r.TLS != nil || len(proto) == 1 {
+		scheme = "https"
+	} else if hasProxyHeaders(r.Header) || !loopbackPeer(r.RemoteAddr) {
+		return "", originRejected()
+	}
+	origin, err := canonicalWebOrigin(scheme + "://" + r.Host)
+	if err != nil || (origin != config.PublicOrigin && !slices.Contains(config.ExtraOrigins, origin)) {
+		return "", originRejected()
+	}
+	return origin, nil
+}
+
+func hasProxyHeaders(header http.Header) bool {
+	for name := range header {
+		name = strings.ToLower(name)
+		if name == "forwarded" || name == "via" || name == "x-real-ip" ||
+			strings.HasPrefix(name, "x-forwarded-") || strings.HasPrefix(name, "cf-connecting-") {
+			return true
+		}
+	}
+	return false
+}
+
+func loopbackPeer(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
+}
+
+func originRejected() error {
+	return failure("ORIGIN_REJECTED", "Request origin is not allowed", http.StatusForbidden, false)
 }
 
 func canonicalWebOrigin(value string) (string, error) {

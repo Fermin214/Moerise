@@ -287,7 +287,7 @@ func BenchmarkBoughSnapshot2500(b *testing.B) {
 	b.Cleanup(func() { _ = store.Close() })
 	app := newApp(settings, store, nativeSource{store})
 	b.Cleanup(app.Close)
-	app.localSessions, err = newLocalSessions(store)
+	app.localSessions, err = newLocalSessions(store, store.localSessionBindings())
 	if err != nil {
 		b.Fatal(err)
 	}

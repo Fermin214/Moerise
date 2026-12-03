@@ -1,6 +1,9 @@
 package web
 
 import (
+	"bytes"
+	"encoding/json"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +13,40 @@ import (
 	"testing"
 	"time"
 )
+
+func TestEmbeddedWebManifestAndIcons(t *testing.T) {
+	handler := Handler("", http.NotFoundHandler())
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || !strings.Contains(response.Header().Get("Content-Security-Policy"), "manifest-src 'self'") {
+			t.Fatalf("%s: status %d, headers %v", path, response.Code, response.Header())
+		}
+		return response
+	}
+	if !strings.Contains(get("/").Body.String(), `rel="manifest" href="/manifest.webmanifest"`) {
+		t.Fatal("embedded page has no manifest link")
+	}
+	manifest := get("/manifest.webmanifest")
+	var document struct {
+		Display string
+		Icons   []struct{ Src, Sizes, Type string }
+	}
+	if manifest.Header().Get("Content-Type") != "application/manifest+json; charset=utf-8" ||
+		json.Unmarshal(manifest.Body.Bytes(), &document) != nil || document.Display != "standalone" || len(document.Icons) != 2 {
+		t.Fatalf("invalid embedded manifest: %s", manifest.Body.String())
+	}
+	for _, icon := range document.Icons {
+		response := get(icon.Src)
+		image, err := png.DecodeConfig(bytes.NewReader(response.Body.Bytes()))
+		want := map[string]int{"192x192": 192, "512x512": 512}[icon.Sizes]
+		if err != nil || want == 0 || image.Width != want || image.Height != want ||
+			response.Header().Get("Content-Type") != icon.Type || icon.Type != "image/png" {
+			t.Fatalf("invalid embedded icon %s: %+v %v", icon.Src, image, err)
+		}
+	}
+}
 
 func TestStaticRoutesAndEncodings(t *testing.T) {
 	dir := t.TempDir()

@@ -298,6 +298,8 @@ func NewStore(settings Settings) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.noteMu.Lock()
+	defer s.noteMu.Unlock()
 	var errs []error
 	if s.indexRO != nil {
 		errs = append(errs, s.indexRO.Close())

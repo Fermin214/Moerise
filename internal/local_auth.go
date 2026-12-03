@@ -24,7 +24,8 @@ const localSessionLifetime = 30 * 24 * time.Hour
 
 type localSessions struct {
 	store      *Store
-	binding    string
+	bindings   map[string]string
+	origin     string
 	setupToken string
 	securityMu sync.Mutex
 	active     map[string]map[*sessionRequest]struct{}
@@ -40,6 +41,11 @@ type accountSetup struct {
 type changePasswordRequest struct {
 	Current string `json:"current_password"`
 	Next    string `json:"new_password"`
+}
+
+type localAccountCredentials struct {
+	login string
+	hash  string
 }
 
 func encodeLocalPassword(password string, salt []byte) []byte {
@@ -119,12 +125,38 @@ func (s *Store) claimLocalAccount(ctx context.Context, input accountSetup) error
 	return nil
 }
 
-func newLocalSessions(store *Store) (*localSessions, error) {
-	result := &localSessions{store: store,
-		binding: hashBytes(canonicalJSON([]string{store.Settings.Memos.InstanceID,
-			store.Settings.Memos.User, store.Settings.Web.PublicOrigin})),
+func (s *Store) localSessionBindings() map[string]string {
+	web := s.Settings.Web
+	bindings := make(map[string]string, len(web.ExtraOrigins)+1)
+	origins := append([]string{web.PublicOrigin}, web.ExtraOrigins...)
+	for _, value := range origins {
+		origin, err := canonicalWebOrigin(value)
+		if err == nil {
+			bindings[origin] = hashBytes(canonicalJSON([]string{s.Settings.Memos.InstanceID, s.Settings.Memos.User, origin}))
+		}
+	}
+	return bindings
+}
+
+func (s *Store) pruneLocalSessions(ctx context.Context, bindings map[string]string) error {
+	query := `DELETE FROM local_sessions WHERE instance_id=?`
+	args := make([]any, 1, len(bindings)+1)
+	args[0] = s.Settings.Memos.InstanceID
+	if len(bindings) != 0 {
+		query += ` AND binding_hash NOT IN (` + strings.Repeat("?,", len(bindings)-1) + `?)`
+		for _, binding := range bindings {
+			args = append(args, binding)
+		}
+	}
+	_, err := s.state.ExecContext(ctx, query, args...)
+	return err
+}
+
+func newLocalSessions(store *Store, bindings map[string]string) (*localSessions, error) {
+	result := &localSessions{store: store, origin: store.Settings.Web.PublicOrigin, bindings: bindings,
 		active: map[string]map[*sessionRequest]struct{}{}}
-	exists, err := store.hasLocalAccount(context.Background())
+	ctx := context.Background()
+	exists, err := store.hasLocalAccount(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -162,6 +194,14 @@ func newLocalSessions(store *Store) (*localSessions, error) {
 	return result, nil
 }
 
+func (s *localSessions) binding(ctx context.Context) string {
+	origin, ok := ctx.Value(sessionOriginKey{}).(string)
+	if !ok {
+		origin = s.origin
+	}
+	return s.bindings[origin]
+}
+
 func (s *localSessions) claim(ctx context.Context, input accountSetup) error {
 	s.securityMu.Lock()
 	defer s.securityMu.Unlock()
@@ -186,20 +226,32 @@ func (s *localSessions) claim(ctx context.Context, input accountSetup) error {
 func (s *localSessions) Login(ctx context.Context, username, password string) (string, *SessionIdentity, error) {
 	s.securityMu.Lock()
 	defer s.securityMu.Unlock()
-	instance := s.store.Settings.Memos.InstanceID
-	var hash, login string
-	identity := &SessionIdentity{InstanceID: instance, binding: s.binding}
-	err := s.store.state.QueryRowContext(ctx, `SELECT author_id,display_name,login_name,password_hash,password_epoch
-		FROM local_accounts WHERE instance_id=?`, instance).Scan(&identity.User.Name, &identity.User.DisplayName, &login, &hash, &identity.revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil, sessionUnauthorized()
-	}
+	identity, credentials, err := s.account(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	if !verifyLocalPassword(password, hash) || login != normalizeLogin(username) {
+	if !verifyLocalPassword(password, credentials.hash) || credentials.login != normalizeLogin(username) {
 		return "", nil, failure("INVALID_CREDENTIALS", "Username or password is incorrect", 401, false)
 	}
+	return s.issue(ctx, identity)
+}
+
+func (s *localSessions) account(ctx context.Context) (*SessionIdentity, localAccountCredentials, error) {
+	var credentials localAccountCredentials
+	identity := &SessionIdentity{InstanceID: s.store.Settings.Memos.InstanceID, binding: s.binding(ctx)}
+	if identity.binding == "" {
+		return nil, credentials, sessionUnauthorized()
+	}
+	err := s.store.state.QueryRowContext(ctx, `SELECT author_id,display_name,password_epoch,login_name,password_hash
+		FROM local_accounts WHERE instance_id=?`, identity.InstanceID).
+		Scan(&identity.User.Name, &identity.User.DisplayName, &identity.revision, &credentials.login, &credentials.hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, credentials, sessionUnauthorized()
+	}
+	return identity, credentials, err
+}
+
+func (s *localSessions) issue(ctx context.Context, identity *SessionIdentity) (string, *SessionIdentity, error) {
 	raw, err := rawSessionID()
 	if err != nil {
 		return "", nil, err
@@ -217,19 +269,19 @@ func (s *localSessions) Login(ctx context.Context, username, password string) (s
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO local_sessions(session_hash,instance_id,author_id,binding_hash,
 			csrf_token,password_epoch,expires_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)`, identity.sessionHash,
-			instance, identity.User.Name, identity.binding, identity.CSRFToken, identity.revision, identity.ExpiresAt.Unix(), now.Unix())
+			identity.InstanceID, identity.User.Name, identity.binding, identity.CSRFToken, identity.revision, identity.ExpiresAt.Unix(), now.Unix())
 		return err
 	})
 	return raw, identity, err
 }
 
 func (s *localSessions) identity(ctx context.Context, hash string) (*SessionIdentity, error) {
-	result := &SessionIdentity{InstanceID: s.store.Settings.Memos.InstanceID, sessionHash: hash, binding: s.binding}
+	result := &SessionIdentity{InstanceID: s.store.Settings.Memos.InstanceID, sessionHash: hash, binding: s.binding(ctx)}
 	var expires int64
 	err := s.store.state.QueryRowContext(ctx, `SELECT a.author_id,a.display_name,s.csrf_token,s.password_epoch,s.expires_at
 		FROM local_sessions s JOIN local_accounts a ON a.instance_id=s.instance_id AND a.author_id=s.author_id
 		WHERE s.session_hash=? AND s.instance_id=? AND s.binding_hash=? AND s.password_epoch=a.password_epoch AND s.expires_at>?`,
-		hash, result.InstanceID, s.binding, time.Now().Unix()).
+		hash, result.InstanceID, result.binding, time.Now().Unix()).
 		Scan(&result.User.Name, &result.User.DisplayName, &result.CSRFToken, &result.revision, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, sessionUnauthorized()

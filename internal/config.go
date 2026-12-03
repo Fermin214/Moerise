@@ -41,9 +41,10 @@ type MemosConfig struct {
 }
 
 type WebConfig struct {
-	Enabled            bool   `json:"enabled"`
-	PublicOrigin       string `json:"public_origin"`
-	StateEncryptionKey string `json:"state_encryption_key"`
+	Enabled            bool     `json:"enabled"`
+	PublicOrigin       string   `json:"public_origin"`
+	StateEncryptionKey string   `json:"state_encryption_key"`
+	ExtraOrigins       []string `json:"extra_origins,omitempty"`
 }
 
 type AccessToken struct {

@@ -22,6 +22,73 @@ export function writeDraft(owner, name, value) {
     else localStorage.setItem(key, name ? JSON.stringify(value) : value);
   } catch {}
 }
+
+const composerDraftStateKey = owner => `moerise.composer-draft.v1:${encodeURIComponent(owner)}`;
+const pendingCreatesPrefix = owner => `moerise.pending-creates:${encodeURIComponent(owner)}:`;
+const pendingCreateKey = (owner, key) => pendingCreatesPrefix(owner) + encodeURIComponent(key);
+
+function readComposerDraft(owner, stateKey) {
+  const content = readDraft(owner);
+  if (content === null) return null;
+  try {
+    const state = JSON.parse(localStorage.getItem(stateKey));
+    if (state?.content === content && typeof state.key === 'string') return { key: state.key, content };
+  } catch {}
+  return { key: null, content };
+}
+
+export async function withComposerDraft(owner, operation) {
+  if (!owner) return;
+  const textKey = draftKey(owner), stateKey = composerDraftStateKey(owner);
+  return navigator.locks.request(stateKey, () => operation({
+    read: () => readComposerDraft(owner, stateKey),
+    write(draft) {
+      localStorage.setItem(textKey, draft.content);
+      localStorage.setItem(stateKey, JSON.stringify(draft));
+    },
+    clear() {
+      try {
+        localStorage.removeItem(textKey);
+        localStorage.removeItem(stateKey);
+      } catch {}
+    },
+  }));
+}
+
+export function writeComposerDraft(owner, draft) {
+  return withComposerDraft(owner, ({ write, clear }) => draft?.content ? write(draft) : clear()).catch(() => {});
+}
+
+export function readPendingCreates(owner) {
+  if (!owner) return [];
+  try {
+    const prefix = pendingCreatesPrefix(owner);
+    return Object.keys(localStorage).filter(key => key.startsWith(prefix)).flatMap(storageKey => {
+      try {
+        const content = localStorage.getItem(storageKey), key = decodeURIComponent(storageKey.slice(prefix.length));
+        return key && content?.trim() ? [{ key, content }] : [];
+      } catch { return []; }
+    });
+  } catch { return []; }
+}
+
+export function updatePendingCreates(owner, { add, remove, clear = false }) {
+  if (!owner) return;
+  if (clear) {
+    const prefix = pendingCreatesPrefix(owner);
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(prefix)) localStorage.removeItem(key);
+    }
+    return;
+  }
+  if (add && !add.attachments.length) localStorage.setItem(pendingCreateKey(owner, add.key), add.content);
+  if (remove) localStorage.removeItem(pendingCreateKey(owner, remove));
+}
+
+export function restorePendingCreate({ key, content }) {
+  const attachments = Object.freeze([]);
+  return Object.freeze({ key, content, attachments, body: Object.freeze({ content, attachments }) });
+}
 export const attachmentLimit = 8 * 1024 * 1024;
 export const attachmentCountLimit = 10;
 export const rejectedDraft = code => [
@@ -76,7 +143,7 @@ export class Draft {
     return !!this.pending;
   }
 
-  begin(extra = {}, { retained = 0 } = {}) {
+  begin(extra = {}, { retained = 0, key } = {}) {
     if (!this.pending) {
       if (!this.content.trim() && !this.attachments.length && !retained) {
         throw Object.assign(new Error(l("请写下正文或添加附件。")), { code: 'CONTENT_EMPTY' });
@@ -90,7 +157,7 @@ export class Draft {
         ...extra, content: this.content, attachments,
         ...(extra.remove_attachments ? { remove_attachments: Object.freeze([...extra.remove_attachments]) } : {}),
       });
-      this.pending = Object.freeze({ key: crypto.randomUUID(), content: this.content, attachments, body });
+      this.pending = Object.freeze({ key: key ?? crypto.randomUUID(), content: this.content, attachments, body });
     }
     return this.pending;
   }

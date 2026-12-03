@@ -72,7 +72,9 @@ adb install -r mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 ## Core 连接与真实服务联调
 
-连接页接受与 `web.public_origin` 相同的 Web 入口，API 位于 `/api/app/v1`。登录密码仅用于登录请求；会话 Cookie 使用 Android Keystore 的 AES-GCM 密钥加密后存入免备份目录，CSRF 只保存在内存。Cookie 限定同一 scheme、host 和端口，不跟随重定向，不启用底层写入自动重试。
+连接页接受 `web.public_origin` 或 Core 配置的额外 HTTPS 入口，API 位于 `/api/app/v1`。手机同步桌面本机库时，填写 `web.extra_origins` 或 `MOERISE_EXTRA_ORIGINS` 中配置的完整外部 HTTPS 地址。各 HTTPS 入口须使用不同的主机名。重启 Core 后额外入口配置生效，仅用于本人会话认证与客户端同步。导入导出识别本站链接、飞书保存回执仍以 `web.public_origin` 为准。
+
+登录密码仅用于登录请求，会话 Cookie 使用 Android Keystore 的 AES-GCM 密钥加密后存入免备份目录，CSRF 只保存在内存。Cookie 限定同一 scheme、host 和端口，各入口分别登录。客户端不跟随重定向，不启用底层写入自动重试。
 会话恢复、连接检查与普通 API 共用 65 秒请求时限，建立连接的时限为 10 秒。
 GET 与只读 POST `/search` 遇到复用连接的 EOF 时，
 清除该客户端的空闲连接后重连一次，两次请求共用 65 秒时限。各客户端使用独立连接池；
