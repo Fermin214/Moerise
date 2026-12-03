@@ -111,9 +111,24 @@ def release_package(root, repo, sha, component):
     return tag, files, images, notes
 
 
-def release_assets(release_path):
-    records = output('gh', 'api', '--paginate', f'{release_path}/assets', '--jq', '.[] | @json')
-    return {asset['name']: asset for asset in map(json.loads, records.splitlines())}
+def retryable_asset_request(error):
+    detail = (error.stderr or '').strip()
+    status = re.match(r'HTTP/\S+ (\d{3})\b', error.stdout or '') or re.search(r'\bHTTP (\d{3})\b', detail)
+    if status:
+        return status[1].startswith(('2', '5'))
+    return detail.startswith(('Get "', 'Post "', 'error connecting to ')) or detail in ('EOF', 'unexpected EOF')
+
+
+def release_assets(release_path, *, attempts=1):
+    for attempt in range(1, attempts + 1):
+        try:
+            records = output('gh', 'api', '--paginate', f'{release_path}/assets', '--jq', '.[] | @json',
+                             stderr=subprocess.PIPE)
+            return {asset['name']: asset for asset in map(json.loads, records.splitlines())}
+        except subprocess.CalledProcessError as error:
+            if attempt == attempts or not retryable_asset_request(error):
+                raise SystemExit(f'Could not list assets for {release_path}: {error.stderr.strip() or error}') from error
+            sleep(0.2)
 
 
 def asset_digest(repo, asset):
@@ -147,12 +162,9 @@ def upload_asset(repo, release_path, upload_url, file, digest):
                    '--silent', '--include', stderr=subprocess.PIPE)
             return
         except subprocess.CalledProcessError as error:
-            detail = (error.stderr or '').strip()
-            status = re.match(r'HTTP/\S+ (\d{3})\b', error.stdout or '')
-            transient = int(status[1]) >= 500 if status else detail.startswith(('Post "', 'error connecting to '))
-            if transient:
+            if retryable_asset_request(error):
                 sleep(0.2)
-                asset = release_assets(release_path).get(file.name)
+                asset = release_assets(release_path, attempts=ASSET_UPLOAD_ATTEMPTS).get(file.name)
                 if asset and asset_digest(repo, asset) == digest:
                     return
                 if attempt < ASSET_UPLOAD_ATTEMPTS:
@@ -161,7 +173,7 @@ def upload_asset(repo, release_path, upload_url, file, digest):
                     if asset.get('state') == 'starter':
                         delete_asset(repo, asset)
                         continue
-            raise SystemExit(f'Could not upload {file.name}: {detail or error}') from error
+            raise SystemExit(f'Could not upload {file.name}: {error.stderr.strip() or error}') from error
 
 
 def tag_target(tag):

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RELEASES = f'repos/{REPO}/releases'
 RELEASE_PATH = f'{RELEASES}/99'
 UPLOAD_URL = f'https://uploads.github.com/{RELEASE_PATH}/assets'
-LIST_ASSETS = call('gh', 'api', '--paginate', f'{RELEASE_PATH}/assets', '--jq', '.[] | @json')
+LIST_ASSETS = call('gh', 'api', '--paginate', f'{RELEASE_PATH}/assets', '--jq', '.[] | @json', stderr=subprocess.PIPE)
 
 
 def write_android_artifact(root, sha, version='0.2.0'):
@@ -241,15 +241,24 @@ class PublishTests(unittest.TestCase):
             lost_response = subprocess.CalledProcessError(
                 1, post.args, output='', stderr=f'Post "{UPLOAD_URL}": EOF\n',
             )
-            for error, current, recovery_calls in (
-                (bad_gateway, json.dumps(starter), [delete_starter, post]),
-                (bad_gateway, '', [post]),
-                (lost_response, json.dumps(uploaded), []),
+            lost_query = subprocess.CalledProcessError(
+                1, LIST_ASSETS.args, stderr=f'Get "https://api.github.com/{RELEASE_PATH}/assets": EOF\n',
+            )
+            truncated_response = subprocess.CalledProcessError(
+                1, post.args, output='HTTP/2.0 201 Created\n\n', stderr='unexpected EOF\n',
+            )
+            for error, query_errors, current, recovery_calls in (
+                (bad_gateway, [], json.dumps(starter), [delete_starter, post]),
+                (bad_gateway, [], '', [post]),
+                (lost_response, [], json.dumps(uploaded), []),
+                (lost_response, [lost_query], '', [post]),
+                (truncated_response, [], json.dumps(uploaded), []),
             ):
-                with self.subTest(current=current), \
+                with self.subTest(error=error.stderr, query_errors=len(query_errors), current=current), \
                         patch.object(publish, 'sleep'), \
                         patch.object(publish, 'output', side_effect=[
-                            '', error, current, *([''] * len(recovery_calls)), json.dumps(release), json.dumps(uploaded),
+                            '', error, *query_errors, current, *([''] * len(recovery_calls)),
+                            json.dumps(release), json.dumps(uploaded),
                         ]) as output:
                     result = publish.upload(
                         REPO, SHA, tag, [package], None, release, {package.name: digest}, {package.name: old_asset},
@@ -258,6 +267,7 @@ class PublishTests(unittest.TestCase):
                     self.assertEqual(output.call_args_list, [
                         call('gh', 'api', '--method', 'DELETE', f'{RELEASES}/assets/101'),
                         post,
+                        *([LIST_ASSETS] * len(query_errors)),
                         LIST_ASSETS,
                         *recovery_calls,
                         call('gh', 'api', RELEASE_PATH),
