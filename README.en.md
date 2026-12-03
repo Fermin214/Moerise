@@ -1,6 +1,6 @@
 # Moerise
 
-Moerise 0.5.2 · A single-user, self-hosted note system built on local SQLite, with an embedded bilingual web UI and an offline-first native Android app.
+Moerise · A single-user, self-hosted note system built on local SQLite, with an embedded bilingual web UI and an offline-first native Android app.
 
 [简体中文](README.md) · [Getting Started](docs/GETTING-STARTED.md) · [Operations](docs/OPERATIONS.md) · [API Documentation](docs/API-V1.md) · [Contributing](CONTRIBUTING.md)
 
