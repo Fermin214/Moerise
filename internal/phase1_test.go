@@ -3,6 +3,7 @@ package moerise
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -231,26 +232,22 @@ func runPhase1AutoBackupAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := preUpgradeDB.Exec(`INSERT INTO notifications
+	_, err = preUpgradeDB.Exec(`INSERT INTO notifications
 		(id, instance_id, user_name, channel_key, logical_key, kind, local_date, status, platform_uuid, available_at, created_at, updated_at)
 		VALUES ('n-pending', ?, ?, 'tg:1', 'lk-1', 'review', '2026-10-30', 'pending', 'pu-1', 0, '2026-10-30T00:00:00Z', '2026-10-30T00:00:00Z')`,
-		settings.Memos.InstanceID, settings.Memos.User); err != nil {
-		t.Fatal(err)
-	}
-	if err := preUpgradeDB.Close(); err != nil {
+		settings.Memos.InstanceID, settings.Memos.User)
+	if err := errors.Join(err, preUpgradeDB.Close()); err != nil {
 		t.Fatal(err)
 	}
 
-	originalBackup := filepath.Join(t.TempDir(), "pre-v020.sqlite3")
+	const originalBackup = "pre-v020.sqlite3"
 	for i := range 7 {
 		stateDB, err := openDB(filepath.Join(settings.StateDir, "state.sqlite3"), false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := stateDB.Exec(`DELETE FROM schema_migrations WHERE version = '008'`); err != nil {
-			t.Fatal(err)
-		}
-		if err := stateDB.Close(); err != nil {
+		_, err = stateDB.Exec(`DELETE FROM schema_migrations WHERE version = '008'`)
+		if err := errors.Join(err, stateDB.Close()); err != nil {
 			t.Fatal(err)
 		}
 		upgraded, err := NewStore(settings)
@@ -269,7 +266,7 @@ func runPhase1AutoBackupAndRollback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(originalBackup, body, 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(autoBackupDir(settings), originalBackup), body, 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -280,6 +277,12 @@ func runPhase1AutoBackupAndRollback(t *testing.T) {
 		t.Fatalf("expected max %d auto backups retained, got %d (%v)", maxAutoMigrationBackups, len(entries), err)
 	}
 
+	t.Chdir(root)
+	for _, prefix := range []string{"./", "." + string(os.PathSeparator)} {
+		if _, err := resolveRollbackBackup(settings, prefix+originalBackup); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("explicit backup path %q: %v", prefix+originalBackup, err)
+		}
+	}
 	res, err := Rollback(settings, originalBackup, filepath.Join(t.TempDir(), "safety"))
 	if err != nil || !res.CrossVersion || res.DowngradeVersion != "0.2.0" || res.MaxSnapshotMigration != "007" {
 		t.Fatalf("rollback result unexpected: %+v err=%v", res, err)
@@ -291,6 +294,7 @@ func runPhase1AutoBackupAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer postRollbackDB.Close()
 	var notifStatus, notifErr string
 	var restoreCount int
 	if err := postRollbackDB.QueryRow(`SELECT status, COALESCE(last_error, '') FROM notifications WHERE id = 'n-pending'`).Scan(&notifStatus, &notifErr); err != nil {
@@ -300,8 +304,7 @@ func runPhase1AutoBackupAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, err := appliedMigrations(postRollbackDB)
-	_ = postRollbackDB.Close()
-	if err != nil {
+	if err := errors.Join(err, postRollbackDB.Close()); err != nil {
 		t.Fatal(err)
 	}
 	if notifStatus != "unknown" || notifErr != "STATE_RESTORED" || restoreCount != 1 {

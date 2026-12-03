@@ -235,6 +235,9 @@ func (s *Store) saveAttachmentBlob(data io.Reader, limit int64, expectedHash str
 		return key, size, nil
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
+		if exists, statErr := os.Lstat(target); statErr == nil && exists.Mode().IsRegular() && exists.Size() == size {
+			return key, size, nil
+		}
 		return "", 0, err
 	}
 	return key, size, nil

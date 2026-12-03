@@ -61,16 +61,23 @@ func (s *Store) lockBackground(ctx context.Context) (func(), error) {
 	return func() { s.background.Release(1) }, nil
 }
 
-func openDBWithOptions(path, syncMode string, readonly, immutable bool, maxConns int) (*sql.DB, error) {
+func databaseFileURL(path string) (url.URL, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return url.URL{}, err
 	}
 	slash := filepath.ToSlash(absolute)
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	address := url.URL{Scheme: "file", Path: slash}
+	return url.URL{Scheme: "file", Path: slash}, nil
+}
+
+func openDBWithOptions(path, syncMode string, readonly, immutable bool, maxConns int) (*sql.DB, error) {
+	address, err := databaseFileURL(path)
+	if err != nil {
+		return nil, err
+	}
 	options := url.Values{}
 	if readonly {
 		options.Set("mode", "ro")
@@ -297,9 +304,11 @@ func (s *Store) Close() error {
 		errs = append(errs, s.indexRO.Close())
 	}
 	if s.index != nil {
+		_, _ = s.index.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 		errs = append(errs, s.index.Close())
 	}
 	if s.state != nil {
+		_, _ = s.state.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 		errs = append(errs, s.state.Close())
 	}
 	return errors.Join(errs...)

@@ -81,11 +81,24 @@ npm --prefix web test
 go test -race ./...
 ```
 
+### 3. Windows Core 构建与单元测试
+
+在仓库根目录用 PowerShell 执行。构建产物为 `build/moerise.exe`，可运行 `.\build\moerise.exe version` 查看版本。
+
+```powershell
+npm --prefix web ci --omit=dev
+npm --prefix web run build
+$env:CGO_ENABLED = '0'
+go build -trimpath -o build/moerise.exe .
+go vet ./...
+go test -count=1 . ./internal ./cmd/...
+```
+
 ---
 
 ## 四、Playwright 浏览器自动化测试
 
-发往 `main` 的 PR 按变更路径运行检查。Go 改动并行运行构建与单元测试、竞态检测和原生及迁移集成测试。Web 或其共用脚本改动运行 Web 检查。Android 客户端、Core 或隔离联调输入改动运行 Android JVM 测试、Lint、APK 构建与真实 Core API 联调。发布守护测试由 `scope` 按路径执行。手动运行 `Checks` 覆盖全部组及 Linux 发布预演。同一 PR 推送新提交会取消旧检查，`PR gate` 要求新提交的全部适用检查通过。失败步骤、耗时和产物的查询方法见 [CI 排查技能](../.agents/skills/moerise-ci/SKILL.md)。
+发往 `main` 的 PR 按变更路径运行检查。Go 改动并行运行 Linux 构建与单元测试、竞态检测、原生及迁移集成测试，以及 `windows-latest` 上的 Core 构建与单元测试。Web 或其共用脚本改动运行 Web 检查。Android 客户端、Core 或隔离联调输入改动运行 Android JVM 测试、Lint、APK 构建与真实 Core API 联调。发布守护测试由 `scope` 按路径执行。手动运行 `Checks` 覆盖全部组及 Linux 发布预演。同一 PR 推送新提交会取消旧检查，`PR gate` 要求新提交的全部适用检查通过。失败步骤、耗时和产物的查询方法见 [CI 排查技能](../.agents/skills/moerise-ci/SKILL.md)。
 
 Moerise Web 前端使用 Playwright 覆盖真实的端到端浏览器交互：
 
