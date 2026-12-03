@@ -38,6 +38,93 @@ func (w *firstChunkWriter) Write(data []byte) (int, error) {
 	return size, err
 }
 
+func TestNativeAttachmentDownloadAllowsNoteWritesAndPurge(t *testing.T) {
+	settings := nativeTestSettings(t)
+	app := openTestApp(t, settings)
+	ctx := t.Context()
+	setup := accountSetup{Username: "owner", Password: "download-test-password"}
+	if err := app.Store.claimLocalAccount(ctx, setup); err != nil {
+		t.Fatal(err)
+	}
+	rawID, identity, err := app.localSessions.Login(ctx, setup.Username, setup.Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("attachment "), 32768)
+	note, _, err := app.Records.Create(ctx, "download-note", CreateNote{Content: "download", Attachments: []CreateAttachment{
+		{Filename: "download.txt", Type: "text/plain", Content: content},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := app.Records.Create(ctx, "other-note", CreateNote{Content: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := importedAttachmentLink(note.Name, note.AttachmentReceipts[0].Name)
+	api := NewClientAPI(app)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == endpoint {
+			w = &firstChunkWriter{ResponseWriter: w, release: release}
+		}
+		api.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(unblock)
+	client := server.Client()
+	client.Timeout = 10 * time.Second
+	request := func(method, path, key string, body []byte) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: api.cookieName(), Value: rawID})
+		req.Header.Set("Origin", settings.Web.PublicOrigin)
+		req.Header.Set("X-CSRF-Token", identity.CSRFToken)
+		req.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return response
+	}
+	download := request(http.MethodGet, endpoint, "", nil)
+	defer download.Body.Close()
+	first := make([]byte, 64)
+	if _, err := io.ReadFull(download.Body, first); download.StatusCode != http.StatusOK || err != nil {
+		t.Fatalf("first download chunk: HTTP %d, %v", download.StatusCode, err)
+	}
+	assertResponse := func(response *http.Response, want int) {
+		t.Helper()
+		defer response.Body.Close()
+		if response.StatusCode != want {
+			body, _ := io.ReadAll(response.Body)
+			t.Fatalf("%s %s: HTTP %d, want %d: %s", response.Request.Method, response.Request.URL.Path, response.StatusCode, want, body)
+		}
+	}
+	files := []CreateAttachment{{Filename: "other.txt", Type: "text/plain", Content: []byte("other attachment")}}
+	assertResponse(request(http.MethodPatch, "/api/app/v1/notes/"+strings.TrimPrefix(other.Name, "memos/"), "add-file",
+		canonicalJSON(UpdateNote{SourceHash: other.SourceHash, Attachments: &files})), http.StatusOK)
+	noteID := strings.TrimPrefix(note.Name, "memos/")
+	assertResponse(request(http.MethodDelete, "/api/app/v1/notes/"+noteID, "",
+		canonicalJSON(map[string]string{"source_hash": note.SourceHash})), http.StatusNoContent)
+	assertResponse(request(http.MethodDelete, "/api/app/v1/trash/"+noteID, "", nil), http.StatusNoContent)
+	if _, err := os.Lstat(filepath.Join(app.Store.attachmentDirectory(), hashBytes(content))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("purging the note left its attachment path: %v", err)
+	}
+	unblock()
+	rest, err := io.ReadAll(download.Body)
+	if err != nil || !bytes.Equal(append(first, rest...), content) {
+		t.Fatalf("open download was interrupted by purge: %d bytes, %v", len(first)+len(rest), err)
+	}
+}
+
 func TestNativeRevocationInterruptsDownloads(t *testing.T) {
 	for _, requestType := range []string{"attachment", "zip"} {
 		t.Run(requestType, func(t *testing.T) {

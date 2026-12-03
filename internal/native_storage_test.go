@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -186,50 +185,6 @@ func TestStoreCloseWithCheckedOutConnection(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("store close waited for a checked-out connection")
-	}
-}
-
-func TestNativeAttachmentReadHoldsCollectionLock(t *testing.T) {
-	app := openTestApp(t, nativeTestSettings(t))
-	store := app.Store
-	ctx := t.Context()
-	data := []byte("附件正文")
-	note, _, err := app.Records.Create(ctx, "attachment-read", CreateNote{
-		Content:     "笔记",
-		Attachments: []CreateAttachment{{Filename: "note.txt", Type: "text/plain", Content: data}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := note.AttachmentReceipts[0].Name
-	attachment, content, err := store.openNativeAttachment(ctx, name, note.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeContent := sync.OnceValue(content.Close)
-	t.Cleanup(func() { _ = closeContent() })
-	if store.attachmentMu.TryLock() {
-		store.attachmentMu.Unlock()
-		t.Fatal("blob collection can start with an open attachment")
-	}
-	if err := app.Notes.Delete(ctx, note.Name, note.SourceHash); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := io.ReadAll(content); err != nil || !bytes.Equal(got, data) {
-		t.Fatalf("reading open attachment: %q %v", got, err)
-	}
-	if err := closeContent(); err != nil {
-		t.Fatal(err)
-	}
-	if !store.attachmentMu.TryLock() {
-		t.Fatal("closing the attachment left its collection lock held")
-	}
-	store.attachmentMu.Unlock()
-	if err := store.purgeTrash(ctx, note.Name, ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(store.attachmentDirectory(), attachment.Key)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("purging the note left its attachment behind: %v", err)
 	}
 }
 

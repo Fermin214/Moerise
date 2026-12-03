@@ -249,6 +249,14 @@ func (s *Store) collectAttachmentBlobs(ctx context.Context, keys []string) error
 	}
 	s.attachmentMu.Lock()
 	defer s.attachmentMu.Unlock()
+	root, err := os.OpenRoot(s.attachmentDirectory())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, key := range keys {
 		if !validSourceHash(key) {
 			continue
@@ -260,7 +268,7 @@ func (s *Store) collectAttachmentBlobs(ctx context.Context, keys []string) error
 			return err
 		}
 		if !exists {
-			if err := os.Remove(filepath.Join(s.attachmentDirectory(), key)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := root.Remove(key); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
