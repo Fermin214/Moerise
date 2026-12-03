@@ -1,5 +1,7 @@
 package io.github.fermin214.moerise.data
 
+import androidx.room.immediateTransaction
+import androidx.room.useWriterConnection
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.presentation.*
 import io.ktor.client.engine.mock.*
@@ -58,12 +60,18 @@ class StarMapRecoveryTest {
         fun version(digit: String) = ready.copy(layoutVersion = digit.repeat(64))
         try {
             repo.putCachedSnapshot(key, boughCacheKind, original)
+            repo.recordLocalNote(key, Note("one", "memos/fixture", "已同步正文", "NORMAL", "new-hash"))
             controller.restoreCache(key)
+            controller.prefetch(true)
+            val cold = request(1)
             controller.visible(true)
-            assertEquals(ready, controller.state.value.snapshot)
-            assertFalse(controller.state.value.waitingForFresh)
-            request(1).complete(original)
+            controller.prefetch(false)
+            assertTrue(controller.state.value.waitingForFresh)
+            val restored = version("e")
+            cold.complete(CoreJson.encodeToString(restored))
             advanceUntil { !controller.state.value.loading }
+            assertEquals(restored, controller.state.value.snapshot)
+            assertFalse(controller.state.value.waitingForFresh)
 
             controller.visible(false)
             controller.projectionChanged(key)
@@ -72,7 +80,7 @@ class StarMapRecoveryTest {
             online = false
             controller.connectivityChanged()
             controller.visible(true)
-            assertEquals(ready, controller.state.value.snapshot)
+            assertEquals(restored, controller.state.value.snapshot)
             assertFalse(controller.state.value.waitingForFresh)
             assertFalse(controller.state.value.loading)
             controller.visible(false)
@@ -88,26 +96,57 @@ class StarMapRecoveryTest {
             scheduler.runCurrent()
             assertTrue(controller.state.value.waitingForFresh)
             val newer = version("a")
-            fast.complete(CoreJson.encodeToString(newer))
+            coroutineScope {
+                val writerHeld = CompletableDeferred<Unit>()
+                val releaseWriter = CompletableDeferred<Unit>()
+                val writer = launch {
+                    db.useWriterConnection { it.immediateTransaction {
+                        writerHeld.complete(Unit)
+                        releaseWriter.await()
+                    } }
+                }
+                try {
+                    withTimeout(10_000) { writerHeld.await() }
+                    fast.complete(CoreJson.encodeToString(newer))
+                    advanceUntil { controller.state.value.snapshot == newer }
+                    assertFalse(controller.state.value.waitingForFresh)
+                    assertTrue(controller.state.value.loading)
+                    assertEquals(restored, decodeBough(assertNotNull(repo.readCachedSnapshot(key, boughCacheKind)).body))
+                } finally {
+                    releaseWriter.complete(Unit)
+                    writer.join()
+                }
+            }
             advanceUntil { !controller.state.value.loading }
-            assertFalse(controller.state.value.waitingForFresh)
-            assertEquals(newer, controller.state.value.snapshot)
             assertEquals(newer, decodeBough(assertNotNull(repo.readCachedSnapshot(key, boughCacheKind)).body))
             assertEquals(2, reads.get())
             controller.visible(false)
             controller.visible(true)
-            assertFalse(controller.state.value.loading)
             assertEquals(newer, controller.state.value.snapshot)
+            assertFalse(controller.state.value.waitingForFresh)
+            val reentered = version("f")
+            request(3).complete(CoreJson.encodeToString(reentered))
+            advanceUntil { !controller.state.value.loading }
+            assertEquals(reentered, controller.state.value.snapshot)
 
             controller.visible(false)
             controller.projectionChanged(key)
+            controller.prefetch(true)
+            request(4).complete(CoreJson.encodeToString(reentered))
+            advanceUntil { !controller.state.value.loading }
             controller.visible(true)
-            val slow = request(3)
+            controller.prefetch(false)
+            assertFalse(controller.state.value.loading)
+            assertEquals(4, reads.get())
+            controller.visible(false)
+            controller.projectionChanged(key)
+            controller.visible(true)
+            val slow = request(5)
             assertTrue(controller.state.value.waitingForFresh)
             scheduler.advanceTimeBy(180)
             scheduler.runCurrent()
             assertFalse(controller.state.value.waitingForFresh)
-            assertEquals(newer, controller.state.value.snapshot)
+            assertEquals(reentered, controller.state.value.snapshot)
             val latest = version("b")
             slow.complete(CoreJson.encodeToString(latest))
             advanceUntil { !controller.state.value.loading }
@@ -116,7 +155,7 @@ class StarMapRecoveryTest {
             controller.visible(false)
             controller.projectionChanged(key)
             controller.prefetch(true)
-            val canceled = request(4)
+            val canceled = request(6)
             controller.prefetch(false)
             canceled.complete(original)
             scheduler.runCurrent()

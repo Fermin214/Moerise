@@ -58,7 +58,8 @@ class StarMapController(
     private var visible = false
     private var drawerIntent = false
     private var stale = false
-    private var verified = false
+    private var prefetchedForEntry = false
+    private var cachedLayoutVersion: String? = null
     private var epoch = 0L
     private var readJob: Job? = null
     private var revealJob: Job? = null
@@ -90,12 +91,15 @@ class StarMapController(
         val snapshot = cached(account) ?: return
         if (stamp == epoch && owner == null && !state.value.loading && account == this.account()) {
             owner = account
+            stale = true
+            cachedLayoutVersion = snapshot.layoutVersion
             apply(snapshot)
         }
     }
 
     internal fun prefetch(intent: Boolean) {
         drawerIntent = intent
+        if (!intent) prefetchedForEntry = false
         if (intent && !visible && online() && (stale || state.value.snapshot == null)) {
             load()
         } else if (!intent && !visible && state.value.loading) {
@@ -116,14 +120,16 @@ class StarMapController(
         visible = value
         if (value) {
             openedAt = epochMillis()
-            if (state.value.snapshot == null || online() && (stale || !verified)) refresh()
-            if (stale && online() && state.value.snapshot != null && state.value.loading) {
+            val connected = online()
+            if (connected && account() != null && (stale && state.value.snapshot != null || owner != account()) && core() != null) {
                 mutable.update { it.copy(waitingForFresh = true) }
                 revealJob = scope.launch {
                     delay(180)
                     mutable.update { it.copy(waitingForFresh = false) }
                 }
             }
+            if (state.value.snapshot == null || owner != account() || connected && (!prefetchedForEntry || stale)) refresh()
+            prefetchedForEntry = false
         } else {
             ++epoch
             openedAt?.let { privacy?.record("stars", "canceled", it) }
@@ -153,7 +159,7 @@ class StarMapController(
         prefetch(false)
         owner = null
         stale = false
-        verified = false
+        cachedLayoutVersion = null
         firstDrawVersion = ""
         mutable.value = StarMapState()
     }
@@ -267,11 +273,16 @@ class StarMapController(
                 previous?.join()
                 if (!reading()) return@launch
                 if (owner != account) {
-                    mutable.value = StarMapState(loading = true)
+                    mutable.value = StarMapState(loading = true, waitingForFresh = state.value.waitingForFresh)
                     val cache = cached(account)
                     if (!reading()) return@launch
                     owner = account
-                    cache?.let(::apply)
+                    cachedLayoutVersion = cache?.layoutVersion
+                    if (cache == null) endWait()
+                    else {
+                        stale = true
+                        apply(cache)
+                    }
                 }
                 if (!online() || active == null) return@launch
                 val prefetched = !visible
@@ -283,23 +294,29 @@ class StarMapController(
                 val map = withContext(Dispatchers.Default) { decodeBough(body) }
                 if (!reading() || refreshAfterLoad) return@launch
                 metric("parse_ms", (epochMillis() - receivedAt).coerceAtLeast(0))
-                val repo = repository()
-                if (!reading()) return@launch
-                if (map.readable && body.length <= 8 * 1024 * 1024 && map.layoutVersion != state.value.snapshot?.layoutVersion) {
-                    repo.putCachedSnapshot(account, boughCacheKind, body, receivedAt)
-                } else if (!map.readable) repo.deleteCachedSnapshot(account, boughCacheKind)
-                if (!reading() || refreshAfterLoad) return@launch
                 stale = false
-                verified = true
+                prefetchedForEntry = prefetched && !visible
                 apply(map)
                 endWait()
-                if (prefetched && !visible) privacy?.record("stars", started = started, source = "prefetch")
+                if (prefetchedForEntry) privacy?.record("stars", started = started, source = "prefetch")
+                try {
+                    if (!map.readable) {
+                        repository().deleteCachedSnapshot(account, boughCacheKind)
+                        if (reading()) cachedLayoutVersion = null
+                    } else if (map.layoutVersion != cachedLayoutVersion && body.length <= 8 * 1024 * 1024) {
+                        repository().putCachedSnapshot(account, boughCacheKind, body, receivedAt)
+                        if (reading()) cachedLayoutVersion = map.layoutVersion
+                    }
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (current(stamp, account, active)) {
                     val code = errorCode(error)
                     if (code == "MAP_INCOMPATIBLE") {
                         repository().deleteCachedSnapshot(account, boughCacheKind)
+                        cachedLayoutVersion = null
                         closeReader()
                     }
                     mutable.update { it.copy(error = code, snapshot = it.snapshot.takeUnless { code == "MAP_INCOMPATIBLE" }) }

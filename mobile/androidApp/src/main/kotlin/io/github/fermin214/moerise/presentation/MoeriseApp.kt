@@ -421,8 +421,13 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             else homeNote.takeIf { it.name == remote.name } ?: NoteDetailState()
                                         } else NoteDetailState()
                                         val recent = !filtered && entry.key == newTimelineKey
-                                        Box(if (recent) Modifier.motionEnter(entry.key, distance = -18f, initialScale = .985f, spatial = true,
-                                            onFinished = { mobile.consumeNewTimelineKey(entry.key) }) else Modifier) {
+                                        val entrance = if (recent) {
+                                            val finish = { mobile.consumeNewTimelineKey(entry.key) }
+                                            DisposableEffect(mobile, entry.key) { onDispose(finish) }
+                                            Modifier.motionEnter(entry.key, distance = -18f, initialScale = .985f, spatial = true,
+                                                onFinished = finish)
+                                        } else Modifier
+                                        Box(entrance) {
                                         TimelineNoteCard(
                                             entry = entry,
                                             timezone = connection.profile!!.timezone,

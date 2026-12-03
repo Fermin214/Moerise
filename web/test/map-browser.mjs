@@ -232,6 +232,27 @@ test('a replica change holds the old Bough off the canvas until the 180 ms fallb
   await page.waitForFunction(frame => history.state.mapView.frame === frame, fresh.layout_frame);
 });
 
+test('reconnecting refreshes a Bough opened offline without leaving the page', async t => {
+  const { page, state } = await fixture(t, { width: 460 });
+  await ready(page);
+  const oldFrame = state.map.layout_frame;
+  state.map = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
+  await page.locator('nav.sidebar-nav a[href="/"]').dispatchEvent('click');
+  await page.waitForURL('**/');
+  const endpoint = '**/api/app/v1/map';
+  let reads = 0;
+  page.on('request', request => { if (request.url().endsWith('/api/app/v1/map')) reads++; });
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await page.locator('nav.sidebar-nav a[href="/map"]').dispatchEvent('click');
+  await ready(page);
+  assert.equal(await page.evaluate(() => history.state.mapView.frame), oldFrame);
+  assert.equal(reads, 0);
+  await Promise.all([page.waitForResponse(endpoint), page.context().setOffline(false)]);
+  await page.waitForFunction(frame => history.state.mapView.frame === frame, state.map.layout_frame);
+  assert.equal(reads, 1);
+});
+
 test('a failed refresh on a narrow screen leaves the canvas tools and retry clickable', async t => {
   const { page, state } = await fixture(t, { width: 320, height: 670, language: 'en-US' });
   await ready(page);

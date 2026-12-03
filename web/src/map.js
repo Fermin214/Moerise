@@ -150,6 +150,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   let data, view, overview, activeGroup = '', focusYear = 'all', selected = '', hovered = '', growth = 1;
   let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerEchoes, readerClose;
   let resetting = false;
+  let refreshOnReconnect = false;
   let displayedNote, displayedMissing, framedEcho;
   let readerName = '', restoreReaderFocus, openedAt, candidate, flowerUnderPointer, origin, dragged, blankTap, viewSaveTimer;
   let currentVisible = [];
@@ -569,11 +570,13 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     const fallback = stageMapFallback(cached, initialStale, online, value => {
       if (!controller.signal.aborted) apply(value);
     });
-    if (!online && cached) {
+    if (!online && data) {
+      refreshOnReconnect = true;
       requestController = null;
       field.setAttribute('aria-busy', 'false');
       return;
     }
+    refreshOnReconnect = false;
     field.setAttribute('aria-busy', 'true');
     if (!data && !fallback.delayed) setMessage(l("正在加载折枝…"));
     try {
@@ -741,6 +744,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     else if (!framedEcho && motionFrame == null) keepFlowerVisible();
   });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleDraw, { signal });
+  window.addEventListener('online', () => { if (refreshOnReconnect) load(); }, { signal });
   const theme = new MutationObserver(scheduleDraw);
   return {
     async mount(parent) {

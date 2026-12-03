@@ -467,9 +467,10 @@ class AndroidUiRegressionTest {
                 controller.visible(true)
                 host.get().setContent { MoeriseTheme { StarMapScreen(controller, client, true, strings, onMenu = {}) } }
             }
-            waitForMainCondition("refresh is waiting while the previous map is visible") {
+            waitForMainCondition("refresh is waiting with a cached map") {
                 refreshStarted.isCompleted && controller.state.value.view != null && controller.state.value.snapshot != null
             }
+            compose.runOnUiThread { shadowOf(Looper.getMainLooper()).idleFor(180, TimeUnit.MILLISECONDS) }
             compose.runOnIdle { controller.transform(1.5, panX = 55.0) }
             val reset = compose.onNodeWithTag("map_fit").assertIsDisplayed()
             val before = controller.state.value.view
@@ -3395,17 +3396,35 @@ class AndroidUiRegressionTest {
             composer.performClick().assertIsFocused().performTextReplacement(queuedBody)
             composer.assertTextContains(queuedBody)
             val entrance = scope.async(start = CoroutineStart.UNDISPATCHED) { mobile.newTimelineKey.first { it != null } }
-            compose.onNodeWithTag("quick_save").assertIsEnabled()
-                .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
-            waitForMainCondition("the composer clears after the local commit") {
-                mobile.editor.state.value.let { it.draft?.content == "" || it.error != null }
+            val queued = try {
+                compose.mainClock.autoAdvance = false
+                compose.onNodeWithTag("quick_save").assertIsEnabled()
+                    .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+                waitForMainCondition("the composer clears after the local commit") {
+                    mobile.editor.state.value.let { it.draft?.content == "" || it.error != null }
+                }
+                assertNull(mobile.editor.state.value.error)
+                val saved = runBlocking { repository.queuedNotes(account).single() }
+                assertEquals(queuedBody, saved.content)
+                val queuedKey = "queued:${saved.id}"
+                assertEquals(queuedKey, runBlocking { withTimeout(5_000) { entrance.await() } })
+                closed()
+                compose.mainClock.advanceTimeBy(48)
+                val card = compose.onNodeWithTag("queued_note_${saved.id}")
+                card.assertIsDisplayed()
+                assertEquals(queuedKey, mobile.newTimelineKey.value)
+                compose.runOnUiThread { mobile.search.change(SearchQuery(tags = setOf("writing"))) }
+                compose.mainClock.advanceTimeBy(32)
+                card.assertDoesNotExist()
+                assertNull(mobile.newTimelineKey.value)
+                compose.runOnUiThread { mobile.search.change(SearchQuery()) }
+                compose.mainClock.advanceTimeBy(32)
+                card.assertExists()
+                assertNull(mobile.newTimelineKey.value)
+                saved
+            } finally {
+                compose.mainClock.autoAdvance = true
             }
-            assertNull(mobile.editor.state.value.error)
-            val queued = runBlocking { repository.queuedNotes(account).single() }
-            assertEquals(queuedBody, queued.content)
-            assertEquals("queued:${queued.id}", runBlocking { withTimeout(5_000) { entrance.await() } })
-            closed()
-            waitForMainCondition("the entrance animation consumes the new timeline key") { mobile.newTimelineKey.value == null }
             openDrawer()
             compose.onNodeWithTag("nav_archive").performScrollTo().performClick()
             waitForTag("archive_timeline")
