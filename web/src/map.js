@@ -105,9 +105,10 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   const labels = node('div', 'bough-labels');
   const semantics = node('div', 'sr');
   const tools = node('div', 'map-tools');
+  const status = node('div', 'map-status');
   const message = node('p', 'sub'), preview = node('div', 'map-preview');
   const reader = node('aside', 'map-reader');
-  const retry = button('btn map-retry', l("重试"), () => load());
+  const retry = button('ghost map-retry', l("重试"), () => load());
   field.id = 'map-field';
   field.tabIndex = 0;
   field.setAttribute('role', 'group');
@@ -120,7 +121,8 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   for (const element of [reader, preview, years, retry, message, tools]) element.hidden = true;
   preview.setAttribute('role', 'tooltip');
   field.append(canvas, semantics, labels, tools, years, preview);
-  root.append(field, reader, message, retry);
+  status.append(message, retry);
+  root.append(field, reader, status);
 
   const scene = createBoughScene(canvas);
   const pageKey = history.state?.webKey;
@@ -133,6 +135,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   const excerpt = point => point?.excerpt || point?.tags.map(tag => `#${tag}`).join(' ') || l("附件笔记");
   const fit = () => fitBounds(data?.bounds, field.clientWidth, field.clientHeight);
   const camera = () => view && { ...view, fitScale: overview.scale };
+  const atOverview = (current, target) => current.x === target.x && current.y === target.y && current.scale === target.scale;
   const setMessage = (text = '', error = false) => {
     setText(message, text);
     message.hidden = !text;
@@ -152,6 +155,9 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     currentVisible = visible();
     scene.draw(data, camera(), focusYear, activeGroup, growth, selected, hovered, currentVisible);
     if (!data || !view) return;
+    const hideReset = !data.bounds || (!activeGroup && atOverview(view, overview));
+    if (hideReset && document.activeElement === reset) field.focus({ preventScroll: true });
+    reset.hidden = hideReset;
     const nextKey = `${data.layout_version}:${focusYear}:${activeGroup}:${lodBucket(view.scale, overview.scale)}:${growth}`;
     if (nextKey !== semanticKey) {
       semanticKey = nextKey;
@@ -240,14 +246,18 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     scheduleDraw();
   }
 
-  const reset = iconButton(tools, l("全图复位"), 'M3 12h4m10 0h4M12 3v4m0 10v4M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0', () => {
-    finishMotion(); hover(''); if (view) move(fit());
-  });
-  const replay = iconButton(tools, l("生长重演"), 'M3 12a9 9 0 1 0 4-7.5L3 8m0-5v5h5m3 1 5 3-5 3Z', () => {
+  function resetView() {
+    if (!data?.bounds) return;
+    activeGroup = '';
+    finishMotion(); hover(''); move(overview);
+  }
+  const reset = iconButton(tools, l("全图复位"), 'M3 12h4m10 0h4M12 3v4m0 10v4M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0', resetView);
+  reset.hidden = true;
+  const replay = iconButton(tools, l("生长重演"), 'M8 6.5v11l9-5.5-9-5.5Z', () => {
     if (!data?.bounds || reducedMotion.matches) return;
     animate(2200, value => { growth = value; scheduleDraw(); });
   });
-  const refresh = iconButton(tools, l("刷新折枝"), 'M3 12a9 9 0 0 1 15.3-6.4L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.3 6.4L3 16M3 21v-5h5', async () => {
+  const refresh = iconButton(tools, l("刷新折枝"), 'M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5', async () => {
     if (refreshPending) return;
     refreshPending = refresh.disabled = true;
     try {
@@ -572,7 +582,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     const key = event.key;
     if (key.toLowerCase() === 'r') { event.preventDefault(); load(); return; }
     if (!view) return;
-    if (key === 'Escape') { event.preventDefault(); reset.focus(); }
+    if (key === 'Escape') { event.preventDefault(); (reset.hidden ? refresh : reset).focus(); }
     else if (key === 'Tab') {
       const entries = visible();
       if (!entries.length) return;
@@ -588,7 +598,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       } else scheduleDraw();
     } else if (key === 'Enter' && event.target === field && selected && visible().some(point => point.name === selected)) {
       event.preventDefault(); readPoint(selected);
-    } else if (key === 'Home') { event.preventDefault(); reset.click(); }
+    } else if (key === 'Home') { event.preventDefault(); resetView(); }
     else if (['+', '=', '-', '_'].includes(key)) {
       event.preventDefault(); finishMotion();
       move(transformMapView(view, ['+', '='].includes(key) ? 1.25 : .8, { x: 0, y: 0 }, undefined, overview.scale));
@@ -603,7 +613,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     const before = overview, next = fit();
     overview = next;
     if (view && before) {
-      view = view === before || (view.x === before.x && view.y === before.y && view.scale === before.scale) ? next :
+      view = atOverview(view, before) ? next :
         { ...view, scale: next.scale * view.scale / before.scale, squeeze: next.squeeze };
       if (framedEcho && motionFrame == null) view = echoCamera(points.get(framedEcho));
       saveView();

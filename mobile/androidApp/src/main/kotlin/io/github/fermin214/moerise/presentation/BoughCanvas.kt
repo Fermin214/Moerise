@@ -9,7 +9,6 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import androidx.compose.foundation.Canvas
@@ -55,6 +54,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
@@ -282,11 +282,22 @@ private class BoughPaper(private val assets: BoughAssets, size: IntSize, density
             it.setLocalMatrix(Matrix().apply { setScale(density, density) })
         }
     }
-    private val shadow = Paint().apply {
-        val radius = max(size.width, size.height) * .78f
-        shader = RadialGradient(size.width * .5f, size.height * .48f, radius,
-            intArrayOf(NativeColor.TRANSPARENT, NativeColor.TRANSPARENT, assets.palette.vignette),
-            floatArrayOf(0f, min(size.width, size.height) * .30f / radius, 1f), Shader.TileMode.CLAMP)
+    private val edges = run {
+        val width = size.width.toFloat()
+        val height = size.height.toFloat()
+        val fade = 16 * density
+        val color = inkAlpha(assets.palette.paper, 1.0)
+        fun edge(x: Float, y: Float, dx: Float, dy: Float): Pair<RectF, Paint> {
+            val rect = RectF(min(x, x + dx), min(y, y + dy),
+                if (dx == 0f) width else max(x, x + dx), if (dy == 0f) height else max(y, y + dy))
+            val tint = Paint().apply {
+                shader = LinearGradient(x, y, x + dx, y + dy, intArrayOf(color, color, assets.palette.paper),
+                    floatArrayOf(0f, 1f / 16, 1f), Shader.TileMode.CLAMP)
+            }
+            return rect to tint
+        }
+        listOf(edge(0f, 0f, fade, 0f), edge(width, 0f, -fade, 0f),
+            edge(0f, 0f, 0f, fade), edge(0f, height, 0f, -fade))
     }
     private val ink = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         blendMode = if (assets.dark) BlendMode.SRC_OVER else BlendMode.MULTIPLY
@@ -295,11 +306,13 @@ private class BoughPaper(private val assets: BoughAssets, size: IntSize, density
     private val curve = Path()
     private val destination = RectF()
 
-    fun draw(canvas: NativeCanvas, width: Float, height: Float, bitmap: Bitmap?, bakeView: BoughView,
+    fun draw(canvas: NativeCanvas, width: Float, height: Float, frame: BoughFrame?,
         view: BoughView?, selected: String?, visible: List<BoughPoint>, links: List<BoughLink>, density: Float) {
         canvas.drawRect(0f, 0f, width, height, paper)
-        canvas.drawRect(0f, 0f, width, height, shadow)
-        if (bitmap == null || bitmap.isRecycled || view == null) return
+        for ((rect, tint) in edges) canvas.drawRect(rect, tint)
+        if (frame == null || view == null) return
+        val bitmap = frame.bitmap
+        val bakeView = frame.sceneKey.view
         val scale = view.scale / bakeView.scale
         val center = view.screen(bakeView.x, bakeView.y, width.toDouble(), height.toDouble())
         val halfWidth = bitmap.width * scale * view.squeeze / bakeView.squeeze / 2
@@ -332,21 +345,38 @@ private class BoughPaper(private val assets: BoughAssets, size: IntSize, density
     }
 }
 
-private data class BoughFrame(val bitmap: Bitmap, val points: List<BoughPoint>)
+private data class BoughSceneKey(
+    val layoutVersion: String?, val dark: Boolean, val group: String?, val year: Int?,
+    val bucket: Int, val size: IntSize?, val view: BoughView,
+)
+
+private data class BoughFrame(
+    val bitmap: Bitmap, val points: List<BoughPoint>, val sceneKey: BoughSceneKey, val progress: Double,
+) {
+    val complete get() = progress == 1.0
+}
 
 private class BoughRaster {
     var published by mutableStateOf<BoughFrame?>(null)
         private set
 
-    suspend fun produce(size: IntSize, points: List<BoughPoint>, dispatcher: CoroutineDispatcher,
-        bake: suspend (Bitmap) -> Unit) {
-        val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+    suspend fun produce(sceneKey: BoughSceneKey, progress: Double, dispatcher: CoroutineDispatcher,
+        bake: suspend (Bitmap) -> List<BoughPoint>) {
+        val size = requireNotNull(sceneKey.size)
+        var pending: Bitmap? = null
         try {
-            withContext(dispatcher) { bake(bitmap) }
+            val frame = withContext(dispatcher) {
+                val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+                pending = bitmap
+                BoughFrame(bitmap, bake(bitmap), sceneKey, progress)
+            }
             currentCoroutineContext().ensureActive()
-            published = BoughFrame(bitmap, points)
+            val old = published
+            published = frame
+            pending = null
+            old?.bitmap?.recycle()
         } finally {
-            if (published?.bitmap !== bitmap) bitmap.recycle()
+            pending?.recycle()
         }
     }
 
@@ -378,36 +408,40 @@ internal fun BoughCanvas(
     val map = state.snapshot
     val view = state.view
     val bakeStep = (growth * replaySteps).toInt().coerceIn(0, replaySteps)
-    val progress = bakeStep.toDouble() / replaySteps
     val bucket = boughLod(view?.scale ?: state.fitScale, state.fitScale)
     val assets = remember(dark) { BoughAssets(dark) }
-    val nextPoints = remember(map?.layoutVersion, bucket, state.focusYear, state.activeGroup, bakeStep) {
-        map?.let { visibleBoughPoints(it, bucket, state.focusYear, state.activeGroup, progress) }.orEmpty()
-    }
     val rasterSize = if (size.width > 0 && size.height > 0) boughRasterSize(size.width, size.height) else null
-    val paper = remember(assets, size, density.density) {
-        if (size.width > 0 && size.height > 0) BoughPaper(assets, size, density.density) else null
-    }
+    val paper = remember(assets, size, density.density) { BoughPaper(assets, size, density.density) }
     val fit = remember(map?.layoutVersion, size, density.density) {
         fitBough(map?.bounds, size.width.toDouble(), size.height.toDouble(), density.density.toDouble())
     }
     val bakeView = remember(fit, rasterSize, size) {
         fit.copy(scale = fit.scale * (rasterSize?.height ?: 1) / max(1, size.height))
     }
-    val raster = remember(map?.layoutVersion, dark, state.activeGroup, state.focusYear, bucket, rasterSize, bakeView, bakeStep) { BoughRaster() }
-    DisposableEffect(raster) { onDispose { raster.clear() } }
-    LaunchedEffect(raster) {
-        if (rasterSize != null && map?.bounds != null) {
+    val sceneKey = BoughSceneKey(map?.layoutVersion, dark, state.activeGroup, state.focusYear, bucket, rasterSize, bakeView)
+    val requestedStep by rememberUpdatedState(bakeStep)
+    val drawn by rememberUpdatedState(onDrawn)
+    val raster = remember { BoughRaster() }
+    DisposableEffect(Unit) { onDispose { raster.clear() } }
+    LaunchedEffect(sceneKey) {
+        if (rasterSize == null || map?.bounds == null) return@LaunchedEffect
+        snapshotFlow { requestedStep }.conflate().collect { step ->
+            val progress = (step.toDouble() / replaySteps).coerceAtLeast(.02)
             val start = epochMillis()
-            raster.produce(rasterSize, nextPoints, bakeDispatcher) {
-                bakeBough(it, map, assets, bakeView, state.activeGroup, state.focusYear, bucket, progress)
+            raster.produce(sceneKey, progress, bakeDispatcher) {
+                bakeBough(it, map, assets, bakeView, sceneKey.group, sceneKey.year, sceneKey.bucket, progress)
+                if (step == replaySteps) visibleBoughPoints(map, sceneKey.bucket, sceneKey.year, sceneKey.group, progress)
+                else emptyList()
             }
-            if (bakeStep == replaySteps) onDrawn((epochMillis() - start).coerceAtLeast(0))
+            if (step == replaySteps) drawn((epochMillis() - start).coerceAtLeast(0))
         }
     }
-    val visible = raster.published?.points.orEmpty()
+    val published = raster.published
+    val readyFrame = published?.takeIf { it.sceneKey == sceneKey && it.complete && bakeStep == replaySteps }
+    val visible = readyFrame?.points.orEmpty()
+    val labelProgress = published?.takeIf { it.sceneKey.layoutVersion == sceneKey.layoutVersion }?.progress ?: 0.0
     val activeView by rememberUpdatedState(view)
-    val activeRaster by rememberUpdatedState(raster)
+    val activeFrame by rememberUpdatedState(readyFrame)
     val transform by rememberUpdatedState(onTransform)
     val selectPoint by rememberUpdatedState(onPick)
     var focused by remember(map?.layoutFrame) { mutableStateOf<String?>(null) }
@@ -451,13 +485,13 @@ internal fun BoughCanvas(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val base = activeView ?: return@awaitEachGesture
-                val frame = activeRaster.published
+                val frame = activeFrame
                 var moved = false
                 while (true) {
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) {
-                        if (!moved && frame != null && activeRaster.published === frame) pickBough(frame.points, base, size.width.toDouble(), size.height.toDouble(),
+                        if (!moved && frame != null && activeFrame === frame && raster.published === frame) pickBough(frame.points, base, size.width.toDouble(), size.height.toDouble(),
                             down.position.x.toDouble(), down.position.y.toDouble(), density.density.toDouble())?.let { selectPoint(it.name) }
                         break
                     }
@@ -476,9 +510,9 @@ internal fun BoughCanvas(
             }
         }) {
             drawIntoCanvas { canvas ->
-                val frame = raster.published
-                paper?.draw(canvas.nativeCanvas, this.size.width, this.size.height, frame?.bitmap, bakeView, view,
-                    state.selected ?: keyboardPoint?.name, frame?.points.orEmpty(), map?.links.orEmpty(), density.density)
+                val frame = raster.published.takeIf { map?.bounds != null }
+                paper.draw(canvas.nativeCanvas, this.size.width, this.size.height, frame, view,
+                    state.selected ?: keyboardPoint?.name, visible, map?.links.orEmpty(), density.density)
             }
         }
         if (view != null) {
@@ -495,20 +529,22 @@ internal fun BoughCanvas(
                 }
             }
             for (label in map?.labels.orEmpty()) {
-                if (label.birth > progress) continue
+                if (published == null || label.birth > labelProgress) continue
                 val position = view.screen(label.x, label.y, size.width.toDouble(), size.height.toDouble())
                 if (position.x !in 0.0..size.width.toDouble() || position.y !in 0.0..size.height.toDouble()) continue
-                BoughLabelAt(boughLabel(label, strings), position, assets.palette, label.id == state.activeGroup) { onGroup(label.id) }
+                BoughLabelAt(boughLabel(label, strings), position, assets.palette, label.id == state.activeGroup,
+                    if (readyFrame != null) { { onGroup(label.id) } } else null)
             }
         }
     }
 }
 
 @Composable
-private fun BoughLabelAt(text: String, position: BoughPosition, palette: BoughPalette, active: Boolean, tap: () -> Unit) {
+private fun BoughLabelAt(text: String, position: BoughPosition, palette: BoughPalette, active: Boolean, tap: (() -> Unit)?) {
     var bounds by remember { mutableStateOf(IntSize.Zero) }
     Text(text, Modifier.offset { IntOffset(position.x.roundToInt() - bounds.width / 2, position.y.roundToInt() - bounds.height / 2) }
-        .onSizeChanged { bounds = it }.clickable(role = Role.Button, onClick = tap).padding(horizontal = 4.dp, vertical = 3.dp),
+        .onSizeChanged { bounds = it }.then(if (tap != null) Modifier.clickable(role = Role.Button, onClick = tap) else Modifier)
+        .padding(horizontal = 4.dp, vertical = 3.dp),
         style = MaterialTheme.typography.bodyMedium, fontSize = 15.sp, color = Color(if (active) palette.ring else palette.label),
         maxLines = 1)
 }

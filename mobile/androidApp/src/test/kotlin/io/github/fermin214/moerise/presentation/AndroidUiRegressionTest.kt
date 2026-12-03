@@ -261,7 +261,7 @@ class AndroidUiRegressionTest {
             while (true) (pending.poll() ?: break).run()
             waitForMainCondition("raster $count is published") { baked.get() == count }
         }
-        fun assertBlank(nextName: String) {
+        fun assertPicksUnavailable(nextName: String) {
             waitForMainCondition("replacement raster is queued") { pending.isNotEmpty() }
             compose.onNodeWithTag("map_point_${previous.name}").assertDoesNotExist()
             compose.onNodeWithTag("map_point_$nextName").assertDoesNotExist()
@@ -272,19 +272,139 @@ class AndroidUiRegressionTest {
             publish(1)
             compose.onNodeWithTag("map_point_${previous.name}").assertIsDisplayed()
             changeView { year.value = next.year }
-            assertBlank(next.name)
+            assertPicksUnavailable(next.name)
             publish(2)
             compose.onNodeWithTag("map_point_${next.name}").assertIsDisplayed()
             changeView { year.value = null }
             publish(3)
             compose.onNodeWithTag("map_point_${next.name}").assertDoesNotExist()
             changeView { zoom.value = 1.7 }
-            assertBlank(next.name)
+            assertPicksUnavailable(next.name)
             publish(4)
             field.performTouchInput { click(center) }
             compose.runOnIdle { assertEquals(listOf(next.name), picks) }
         } finally {
             while (true) (pending.poll() ?: break).run()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun boughReplayKeepsThePublishedInkWhileBakingAndSettlesOnTheCompleteFrame() {
+        createHost()
+        val layout = decodeBough(io.github.fermin214.moerise.data.boughContract("ready"))
+        val growth = mutableStateOf(1.0)
+        val view = mutableStateOf(BoughView())
+        val pending = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+        val dispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { pending.add(block) }
+        }
+        var completeDraws = 0
+        compose.runOnUiThread {
+            host.get().setContent {
+                Box(Modifier.size(280.dp)) {
+                    BoughCanvas(StarMapState(snapshot = layout, view = view.value, fitScale = view.value.scale),
+                        strings, false, growth.value, remember { androidx.compose.ui.focus.FocusRequester() },
+                        onSize = { width, height, density -> view.value = fitBough(layout.bounds, width, height, density) },
+                        onTransform = { _, _, _, _, _ -> }, onGroup = {}, onPick = {}, onFit = {}, onRefresh = {},
+                        onDrawn = { completeDraws++ }, bakeDispatcher = dispatcher)
+                }
+            }
+        }
+        val field = compose.onNodeWithTag("bough_canvas").assertIsDisplayed()
+        val flower = compose.onNodeWithTag("map_point_${layout.points.single().name}")
+        fun pixels() = withNodeBitmap(field) { bitmap ->
+            assertEquals(LightMoerisePalette.Paper.toArgb(), bitmap.getPixel(0, 0))
+            assertEquals(LightMoerisePalette.Paper.toArgb(), bitmap.getPixel(bitmap.width - 1, bitmap.height - 1))
+            IntArray(bitmap.width * bitmap.height).also {
+                bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            }.contentHashCode()
+        }
+        fun advance(progress: Double) {
+            compose.runOnUiThread {
+                growth.value = progress
+                Snapshot.sendApplyNotifications()
+            }
+            compose.waitForIdle()
+        }
+        try {
+            waitForMainCondition("initial ink is queued") { pending.isNotEmpty() }
+            pending.remove().run()
+            waitForMainCondition("initial ink is published") { completeDraws == 1 }
+            flower.assertExists()
+            val complete = pixels()
+
+            advance(.5)
+            waitForMainCondition("replay ink is queued") { pending.isNotEmpty() }
+            assertEquals(complete, pixels())
+            flower.assertDoesNotExist()
+            advance(.75)
+            advance(1.0)
+            assertEquals(1, pending.size)
+            assertEquals(complete, pixels())
+
+            pending.remove().run()
+            waitForMainCondition("complete replay frame is queued") { pending.isNotEmpty() }
+            assertNotEquals(complete, pixels())
+            flower.assertDoesNotExist()
+            pending.remove().run()
+            waitForMainCondition("complete replay frame is published") { completeDraws == 2 }
+            flower.assertExists()
+            assertEquals(complete, pixels())
+        } finally {
+            while (true) (pending.poll() ?: break).run()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun boughToolsHideResetAtTheExactOverviewAndDisableReplayWithReducedMotion() {
+        createHost()
+        val folder = Files.createTempDirectory("bough-tools-").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val account = "https://notes.example\u0000one\u0000users/owner"
+        val body = io.github.fermin214.moerise.data.boughContract("ready")
+            .replace("\"min_x\": -150", "\"min_x\": -90.2")
+            .replace("\"x\": 30,", "\"x\": -40,")
+        val controller = StarMapController({ repository }, { null }, { account }, scope)
+        val reduced = mutableStateOf(false)
+        try {
+            runBlocking { repository.putCachedSnapshot(account, boughCacheKind, body) }
+            compose.runOnUiThread {
+                controller.visible(true)
+                host.get().setContent {
+                    MoeriseTheme {
+                        Box(Modifier.size(340.dp, 520.dp)) {
+                            CompositionLocalProvider(LocalReducedMotion provides reduced.value) {
+                                StarMapScreen(controller, null, true, strings, onMenu = {})
+                            }
+                        }
+                    }
+                }
+            }
+            val reset = compose.onNodeWithTag("map_fit")
+            val replay = compose.onNodeWithTag("map_replay")
+            val branch = compose.onNodeWithText("Spring")
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText("Spring") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+            val overview = checkNotNull(controller.state.value.view)
+            reset.assertDoesNotExist()
+            replay.assertIsEnabled()
+            branch.performClick()
+            waitForMainCondition("camera reaches the branch anchor") { controller.state.value.view?.x == -40.0 }
+            reset.assertIsDisplayed()
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText("Spring") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+            branch.performClick()
+            compose.mainClock.advanceTimeBy(400)
+            compose.runOnIdle { assertEquals(overview, controller.state.value.view) }
+            reset.assertDoesNotExist()
+            compose.runOnIdle { reduced.value = true }
+            replay.assertIsDisplayed().assertIsNotEnabled()
+        } finally {
+            compose.runOnUiThread { scope.cancel() }
+            database.close()
+            folder.deleteRecursively()
         }
     }
 

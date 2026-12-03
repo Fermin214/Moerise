@@ -924,6 +924,12 @@ test('large tag lists share sidebar scrolling and reveal account controls on upw
       assert.deepEqual(await page.locator('#sidebar *').evaluateAll(nodes => nodes
         .filter(node => /^(auto|scroll)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight)
         .map(node => node.className)), ['sidebar-body']);
+      const scrollbarInset = await body.evaluate(node => {
+        const sidebar = node.closest('.side');
+        return sidebar.getBoundingClientRect().right - parseFloat(getComputedStyle(sidebar).borderRightWidth) -
+          node.getBoundingClientRect().right;
+      });
+      assert.equal(scrollbarInset, 0);
       assert.equal(await page.locator('#tags').evaluate(node => node.scrollTop), 0);
       assert.ok((await page.locator('#account').boundingBox()).y > viewport.height - 140);
       if (language === 'en') {

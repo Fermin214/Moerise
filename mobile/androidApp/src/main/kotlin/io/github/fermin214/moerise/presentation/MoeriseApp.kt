@@ -376,7 +376,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                             onSearch = { searchOpen = !searchOpen }, onWalk = ::startWalk,
                             onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading, composerEcho = echoVisible) }
                         page == "map" -> StarMapScreen(mobile, strings,
-                            onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen }, onTag = tagFromReading)
+                            onMenu = ::openDrawer, onTag = tagFromReading)
                         else -> Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().testTag("home")) {
                             WebToolbar(strings, onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen },
                                 syncStatus = sync.status, onSync = { if (sync.status == SyncStatus.SIGN_IN) navigate("connect") else mobile.synchronize() },

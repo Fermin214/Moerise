@@ -55,15 +55,17 @@ export function visiblePoints(data, view, focusYear, activeGroup, growth = 1) {
     (pointAppearance(point, latest, focusYear, activeGroup, bucket)?.alpha ?? 0) >= .25);
 }
 
-function paper(context, assets, palette, width, height) {
-  context.fillStyle = assets.paperPattern;
+function drawPaper(context, pattern, color, width, height) {
+  context.fillStyle = pattern;
   context.fillRect(0, 0, width, height);
-  const vignette = context.createRadialGradient(width * .5, height * .48, Math.min(width, height) * .3,
-    width * .5, height * .5, Math.max(width, height) * .78);
-  vignette.addColorStop(0, 'transparent');
-  vignette.addColorStop(1, palette.vignette);
-  context.fillStyle = vignette;
-  context.fillRect(0, 0, width, height);
+  const edge = 16;
+  for (const [x, y, dx, dy] of [[0, 0, edge, 0], [width, 0, -edge, 0], [0, 0, 0, edge], [0, height, 0, -edge]]) {
+    const fade = context.createLinearGradient(x, y, x + dx, y + dy);
+    fade.addColorStop(1 / edge, color);
+    fade.addColorStop(1, `${color}00`);
+    context.fillStyle = fade;
+    context.fillRect(Math.min(x, x + dx), Math.min(y, y + dy), Math.abs(dx) || width, Math.abs(dy) || height);
+  }
 }
 
 function inkTree(context, data, assets, palette, focusYear, activeGroup, bucket, growth) {
@@ -129,7 +131,7 @@ export function createBoughScene(canvas) {
     const theme = getComputedStyle(canvas).colorScheme === 'dark' ? 'dark' : 'light';
     const palette = THEMES[theme], assets = buildAssets(theme, context);
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    paper(context, assets, palette, width, height);
+    drawPaper(context, assets.paperPattern, palette.bg, width, height);
     if (!data?.bounds || !view) return;
     const bucket = lodBucket(view.scale, view.fitScale);
     const { min_x: left, min_y: top, max_x: right, max_y: bottom } = data.bounds;

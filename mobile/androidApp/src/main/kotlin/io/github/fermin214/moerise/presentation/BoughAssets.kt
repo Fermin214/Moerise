@@ -33,8 +33,7 @@ internal fun inkFlow(value: Double) =
     inkNoise(value) * .62 + inkNoise(value * 2.13 + 7.3) * .28 + inkNoise(value * 4.31 + 19.1) * .10
 
 internal class BoughPalette(dark: Boolean) {
-    val paper = if (dark) 0x161715 else 0xf6f3ea
-    val vignette = if (dark) inkAlpha(0x040504, .45) else inkAlpha(0xc6b9a0, .24)
+    val paper = if (dark) 0x161614 else 0xf7f6f2
     val speck = if (dark) inkAlpha(0xe8e0d0, .028) else inkAlpha(0x807460, .065)
     val fiber = if (dark) inkAlpha(0xd2ccc0, .024) else inkAlpha(0x746956, .048)
     val pulp = if (dark) inkAlpha(0xfff8e8, .012) else inkAlpha(0xb6a88e, .026)
