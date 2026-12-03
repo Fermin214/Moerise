@@ -10,7 +10,8 @@ import { createWebServer } from './fixture-server.mjs';
 const runtime = process.env.MOERISE_PLAYWRIGHT_MODULE;
 const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = runtime ? await import(pathToFileURL(runtime).href) : await import('playwright');
 
-async function fixture(t, { colorScheme = 'light', width = 1360, height = 960, data = boughFixture(), language = 'zh-CN', bodies = {} } = {}) {
+async function fixture(t, { colorScheme = 'light', width = 1360, height = 960, data = boughFixture(), language = 'zh-CN',
+  bodies = {}, reducedMotion = 'reduce' } = {}) {
   const notes = data.points.map(point => ({ name: point.name, content: bodies[point.name] ?? point.excerpt, state: 'NORMAL',
     tags: point.tags.map(tag => tag.replace(/^#/, '')),
     source_hash: point.source_hash, create_time: point.create_time, attachments: [] }));
@@ -54,8 +55,9 @@ async function fixture(t, { colorScheme = 'light', width = 1360, height = 960, d
     for (const server of [web, core]) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
   });
   browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
-  const context = await browser.newContext({ locale: language, colorScheme, viewport: { width, height }, reducedMotion: 'reduce' });
+  const context = await browser.newContext({ locale: language, colorScheme, viewport: { width, height }, reducedMotion });
   const page = await context.newPage(), errors = [];
+  if (reducedMotion === 'no-preference') await page.clock.install();
   await returningBrowser(page);
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -235,6 +237,97 @@ test('a long cross-year reader leaves the echoed flower above the sheet', async 
   assert.ok(spot.x - 12 > canvas.x && spot.x + 12 < canvas.x + canvas.width);
 });
 
+test('a tall floating reader keeps both echo flowers and their curve below the card', async t => {
+  const data = boughFixture();
+  const { page } = await fixture(t, { data, width: 1440, height: 900,
+    bodies: { 'memos/n1': Array.from({ length: 40 }, (_, index) => `第 ${index} 段跨年笔记正文`).join('\n\n') } });
+  await ready(page);
+  await field(page).press('Tab');
+  await page.keyboard.press('Enter');
+  await reader(page).getByRole('button', { name: '跨年回响的正文' }).click();
+  await reader(page).getByText('第 39 段跨年笔记正文').waitFor();
+  await page.waitForFunction(() => history.state.mapView.selected === 'memos/n1' && document.querySelector('#map-field').dataset.lod === '2');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const canvas = await field(page).boundingBox(), card = await reader(page).boundingBox();
+  const start = await screenPosition(page, data.points[0]), end = await screenPosition(page, data.points[1]);
+  const controlY = (start.y + end.y) / 2 - Math.min(65, Math.abs(end.x - start.x) * .22);
+  for (const spot of [start, end]) {
+    assert.ok(spot.x - 20 > canvas.x && spot.x + 20 < canvas.x + canvas.width, JSON.stringify({ start, end, canvas, card }));
+    assert.ok(spot.y - 20 > card.y + card.height && spot.y + 20 < canvas.y + canvas.height);
+  }
+  const samples = [.25, .5, .75].map(progress => {
+    const x = start.x + (end.x - start.x) * progress;
+    const y = (1 - progress) ** 2 * start.y + 2 * progress * (1 - progress) * controlY + progress ** 2 * end.y;
+    assert.ok(y > card.y + card.height && y < canvas.y + canvas.height);
+    return { x: x - canvas.x, y: y - canvas.y };
+  });
+  const curveInk = () => page.locator('.map-canvas').evaluate((element, samples) => {
+    const context = element.getContext('2d'), scale = element.width / element.clientWidth;
+    return samples.map(({ x, y }) => Array.from(context.getImageData(x * scale - 2, y * scale - 2, 5, 5).data));
+  }, samples);
+  const withEcho = await curveInk();
+  await page.keyboard.press('Escape');
+  await reader(page).waitFor({ state: 'hidden' });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const withoutEcho = await curveInk();
+  withEcho.forEach((pixels, index) => assert.notDeepEqual(pixels, withoutEcho[index]));
+});
+
+test('focusing a visible branch finishes replay immediately', async t => {
+  const { page } = await fixture(t, { reducedMotion: 'no-preference' });
+  await ready(page);
+  await page.clock.pauseAt(new Date(Date.now() + 2000));
+  const replay = page.getByRole('button', { name: '生长重演' });
+  const branch = page.getByRole('button', { name: '春', exact: true });
+  await replay.press('Enter');
+  await page.clock.runFor(1800);
+  assert.equal(await branch.isVisible(), true);
+  assert.equal(await point(page, 0).count(), 0);
+  await branch.press('Enter');
+  await page.clock.runFor(400);
+  assert.equal(await branch.getAttribute('aria-pressed'), 'true');
+  assert.equal(await point(page, 0).count(), 1);
+});
+
+test('tapping during replay cannot open a flower that has not been drawn yet', async t => {
+  const { page, state } = await fixture(t, { reducedMotion: 'no-preference' });
+  await ready(page);
+  await page.clock.pauseAt(new Date(Date.now() + 2000));
+  const spot = await screenPosition(page, state.map.points[0]);
+  await page.getByRole('button', { name: '生长重演' }).press('Enter');
+  await page.clock.runFor(1000);
+  assert.equal(await point(page, 0).count(), 0);
+  await page.mouse.click(spot.x, spot.y);
+  await page.clock.runFor(32);
+  assert.equal(await reader(page).isVisible(), false);
+  assert.equal(await point(page, 0).count(), 1);
+  await page.mouse.click(spot.x, spot.y);
+  assert.equal(await reader(page).isVisible(), true);
+});
+
+test('a double click on a visible petal beyond the note hit radius leaves the view zoomed', async t => {
+  const { page, state } = await fixture(t);
+  await ready(page);
+  const blossom = state.map.points[0];
+  for (let zoom = 0; zoom < 7; zoom++) await field(page).press('+');
+  await page.keyboard.press('Tab');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const before = await page.evaluate(() => history.state.mapView);
+  const spot = await screenPosition(page, blossom);
+  const petal = { x: spot.x + Math.cos(blossom.rotation) * 27, y: spot.y + Math.sin(blossom.rotation) * 27 };
+  const canvas = page.locator('.map-canvas');
+  const ink = await canvas.evaluate((element, position) => {
+    const rect = element.getBoundingClientRect(), scale = element.width / rect.width;
+    const [red, green] = element.getContext('2d').getImageData((position.x - rect.x) * scale, (position.y - rect.y) * scale, 1, 1).data;
+    return red - green;
+  }, petal);
+  assert.ok(ink > 20, `expected red petal at ${JSON.stringify(petal)}, got ${ink}`);
+  await page.mouse.dblclick(petal.x, petal.y);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.deepEqual(await page.evaluate(() => history.state.mapView), before);
+  assert.equal(await reader(page).isVisible(), false);
+});
+
 test('refresh replaces an open card’s echo list and jump coordinates', async t => {
   const { page, state } = await fixture(t);
   await ready(page);
@@ -318,6 +411,7 @@ test('blank canvas clears the reader ink while Escape keeps the flower keyboard 
   await page.keyboard.press('Tab');
   await page.waitForFunction(() => document.activeElement?.dataset.note === 'memos/n1');
   await field(page).press('+');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
   const zoomedSource = await screenPosition(page, data.points[0]);
   await page.mouse.click(zoomedSource.x, zoomedSource.y);
   await reader(page).waitFor();

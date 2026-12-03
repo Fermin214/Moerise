@@ -30,6 +30,8 @@ import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.domain.BoughPoint
 import io.github.fermin214.moerise.domain.BoughView
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -50,27 +52,32 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
     val reducedMotion = LocalReducedMotion.current
     val density = LocalDensity.current.density
     val map = state.snapshot
-    val growth = remember(map?.layoutVersion) { Animatable(1f) }
-    var animation by remember { mutableStateOf<Job?>(null) }
+    val layoutFrame = map?.layoutFrame
+    val growth = remember(layoutFrame) { Animatable(1f) }
+    var replaying by remember(layoutFrame) { mutableStateOf(false) }
+    var animation by remember(layoutFrame) { mutableStateOf<Job?>(null) }
+    DisposableEffect(layoutFrame) { onDispose { animation?.cancel() } }
     val stopMotion: () -> Unit = {
         animation?.cancel()
-        if (growth.value != 1f) scope.launch { growth.snapTo(1f) }
+        replaying = false
     }
     fun moveTo(target: BoughView, after: () -> Unit = {}) {
         stopMotion()
         val start = state.view ?: target
         if (reducedMotion || start == target) {
-            controller.camera(target)
-            after()
+            if (controller.camera(target, layoutFrame)) after()
             return
         }
         animation = scope.launch {
             Animatable(0f).animateTo(1f, tween(340, easing = FastOutSlowInEasing)) {
-                controller.camera(target.copy(x = inkMix(start.x, target.x, value.toDouble()),
-                    y = inkMix(start.y, target.y, value.toDouble()), scale = inkMix(start.scale, target.scale, value.toDouble())))
+                val next = target.copy(x = inkMix(start.x, target.x, value.toDouble()),
+                    y = inkMix(start.y, target.y, value.toDouble()), scale = inkMix(start.scale, target.scale, value.toDouble()))
+                if (!controller.camera(next, layoutFrame)) {
+                    cancel()
+                    ensureActive()
+                }
             }
-            controller.camera(target)
-            after()
+            if (controller.camera(target, layoutFrame)) after()
         }
     }
     val resetView: () -> Unit = { if (map?.bounds != null) controller.fit { moveTo(it) } }
@@ -88,7 +95,7 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
         val readerHeight = minOf(maxHeight * .65f, 544.dp)
         val wideReader = maxWidth > 900.dp
         Box(Modifier.fillMaxSize().drawerGestureRegion()) {
-            BoughCanvas(state, strings, dark, growth.value.toDouble(), mapFocus, controller::size,
+            BoughCanvas(state, strings, dark, { if (replaying) growth.value.toDouble() else 1.0 }, mapFocus, controller::size,
                 onTransform = { factor, x, y, dx, dy ->
                     if (animation?.isActive == true) stopMotion()
                     controller.transform(factor, x, y, dx, dy)
@@ -108,7 +115,9 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
                     animation?.cancel()
                     animation = scope.launch {
                         growth.snapTo(0f)
+                        replaying = true
                         growth.animateTo(1f, tween(3800, easing = Easing { it * it * (3 - 2 * it) }))
+                        replaying = false
                     }
                 }, Modifier.testTag("map_replay"), enabled = map?.bounds != null && !reducedMotion, glyphSize = 18.dp, tint = toolTint)
             }

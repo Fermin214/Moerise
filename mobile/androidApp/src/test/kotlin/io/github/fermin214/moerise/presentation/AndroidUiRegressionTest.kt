@@ -189,7 +189,7 @@ class AndroidUiRegressionTest {
                 Column {
                     Box(Modifier.size(280.dp)) {
                         BoughCanvas(StarMapState(snapshot = layout, view = view.value, fitScale = overview.scale),
-                            strings, false, 1.0, focus,
+                            strings, false, { 1.0 }, focus,
                             onSize = { width, height, density ->
                                 overview = fitBough(layout.bounds, width, height, density)
                                 if (view.value == null) view.value = overview
@@ -242,7 +242,7 @@ class AndroidUiRegressionTest {
             host.get().setContent {
                 Box(Modifier.size(280.dp)) {
                     BoughCanvas(StarMapState(snapshot = layout, view = BoughView(x = next.x, y = next.y, scale = zoom.value),
-                        fitScale = 1.0, focusYear = year.value), strings, false, 1.0, remember { androidx.compose.ui.focus.FocusRequester() },
+                        fitScale = 1.0, focusYear = year.value), strings, false, { 1.0 }, remember { androidx.compose.ui.focus.FocusRequester() },
                         onSize = { _, _, _ -> }, onTransform = { _, _, _, _, _ -> }, onGroup = {}, onPick = { picks += it },
                         onFit = {}, onRefresh = {}, onDrawn = { baked.incrementAndGet() }, bakeDispatcher = dispatcher)
                 }
@@ -290,7 +290,7 @@ class AndroidUiRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun boughReplayKeepsThePublishedInkWhileBakingAndSettlesOnTheCompleteFrame() {
+    fun boughReplayDiscardsPendingInkAfterTapUntilTheCompleteFrameIsReady() {
         createHost()
         val layout = decodeBough(io.github.fermin214.moerise.data.boughContract("ready"))
         val growth = mutableStateOf(1.0)
@@ -304,7 +304,7 @@ class AndroidUiRegressionTest {
             host.get().setContent {
                 Box(Modifier.size(280.dp)) {
                     BoughCanvas(StarMapState(snapshot = layout, view = view.value, fitScale = view.value.scale),
-                        strings, false, growth.value, remember { androidx.compose.ui.focus.FocusRequester() },
+                        strings, false, { growth.value }, remember { androidx.compose.ui.focus.FocusRequester() },
                         onSize = { width, height, density -> view.value = fitBough(layout.bounds, width, height, density) },
                         onTransform = { _, _, _, _, _ -> }, onGroup = {}, onPick = {}, onFit = {}, onRefresh = {},
                         onDrawn = { completeDraws++ }, onTouchStart = { growth.value = 1.0 }, bakeDispatcher = dispatcher)
@@ -338,15 +338,18 @@ class AndroidUiRegressionTest {
             waitForMainCondition("replay ink is queued") { pending.isNotEmpty() }
             assertEquals(complete, pixels())
             flower.assertDoesNotExist()
+            pending.remove().run()
+            compose.waitUntil(10_000) { pixels() != complete }
+            val partial = pixels()
             advance(.75)
+            waitForMainCondition("next replay ink is queued") { pending.isNotEmpty() }
             field.performTouchInput { click(center) }
             compose.runOnIdle { assertEquals(1.0, growth.value) }
-            assertEquals(1, pending.size)
-            assertEquals(complete, pixels())
+            assertEquals(partial, pixels())
 
             pending.remove().run()
             waitForMainCondition("complete replay frame is queued") { pending.isNotEmpty() }
-            assertNotEquals(complete, pixels())
+            assertEquals(partial, pixels())
             flower.assertDoesNotExist()
             pending.remove().run()
             waitForMainCondition("complete replay frame is published") { completeDraws == 2 }
@@ -354,6 +357,100 @@ class AndroidUiRegressionTest {
             assertEquals(complete, pixels())
         } finally {
             while (true) (pending.poll() ?: break).run()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun boughDoubleTapOnAZoomedPetalDoesNotResetTheView() {
+        createHost()
+        val layout = decodeBough(io.github.fermin214.moerise.data.boughContract("ready"))
+        val blossom = layout.points.single()
+        var resets = 0
+        val baked = java.util.concurrent.atomic.AtomicBoolean()
+        compose.runOnUiThread {
+            host.get().setContent {
+                Box(Modifier.size(280.dp)) {
+                    BoughCanvas(StarMapState(snapshot = layout, view = BoughView(blossom.x, blossom.y, 3.0)),
+                        strings, false, { 1.0 }, remember { androidx.compose.ui.focus.FocusRequester() },
+                        onSize = { _, _, _ -> }, onTransform = { _, _, _, _, _ -> }, onGroup = {},
+                        onPick = { error("The petal lies outside the note hit radius") }, onFit = { resets++ }, onRefresh = {},
+                        onDrawn = { baked.set(true) })
+                }
+            }
+        }
+        val canvas = compose.onNodeWithTag("bough_canvas").assertIsDisplayed()
+        compose.waitUntil(10_000) { baked.get() }
+        withNodeBitmap(canvas) { bitmap ->
+            val pixel = bitmap.getPixel(bitmap.width / 2 + 27, bitmap.height / 2 + 5)
+            assertTrue(android.graphics.Color.red(pixel) - android.graphics.Color.green(pixel) > 20)
+        }
+        canvas.performTouchInput { doubleClick(center + Offset(27f, 5f)) }
+        compose.runOnIdle { assertEquals(0, resets) }
+        canvas.performTouchInput { doubleClick(Offset(width * .10f, height * .65f)) }
+        compose.runOnIdle { assertEquals(1, resets) }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun boughRefreshDuringAnimatedResetFitsTheNewLayoutFrame() {
+        createHost()
+        val folder = Files.createTempDirectory("bough-refresh-camera-").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val origin = "https://notes.example"
+        val account = "$origin\u0000one\u0000users/owner"
+        val body = io.github.fermin214.moerise.data.boughContract("ready")
+        val nextFrame = "d".repeat(64)
+        val next = body.replace("a".repeat(64), "e".repeat(64)).replace("b".repeat(64), nextFrame)
+            .replace("\"min_x\": -150", "\"min_x\": -350")
+        val refreshStarted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val client = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/app/v1/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"test"}""")
+                "/api/app/v1/map" -> {
+                    refreshStarted.complete(Unit)
+                    release.await()
+                    respond(next)
+                }
+                else -> error("Unexpected request ${request.url}")
+            }
+        })
+        val controller = StarMapController({ repository }, { client }, { account }, scope)
+        try {
+            runBlocking { repository.putCachedSnapshot(account, boughCacheKind, body) }
+            compose.runOnUiThread {
+                controller.visible(true)
+                host.get().setContent { MoeriseTheme { StarMapScreen(controller, client, true, strings, onMenu = {}) } }
+            }
+            waitForMainCondition("refresh is waiting while the previous map is visible") {
+                refreshStarted.isCompleted && controller.state.value.view != null && controller.state.value.snapshot != null
+            }
+            compose.runOnIdle { controller.transform(1.5, panX = 55.0) }
+            val reset = compose.onNodeWithTag("map_fit").assertIsDisplayed()
+            val before = controller.state.value.view
+            compose.mainClock.autoAdvance = false
+            reset.performClick()
+            compose.mainClock.advanceTimeBy(120)
+            assertNotEquals(before, controller.state.value.view)
+            release.complete(Unit)
+            waitForMainCondition("refresh fits the new frame before the animation completes") {
+                !controller.state.value.loading && controller.state.value.snapshot?.layoutFrame == nextFrame
+            }
+            val overview = checkNotNull(controller.state.value.view)
+            assertEquals(-100.0, overview.x)
+            compose.mainClock.advanceTimeBy(400)
+            compose.runOnIdle { assertEquals(overview, controller.state.value.view) }
+            reset.assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+            release.complete(Unit)
+            compose.runOnUiThread { scope.cancel() }
+            client.close()
+            database.close()
+            folder.deleteRecursively()
         }
     }
 

@@ -109,7 +109,7 @@ class StarBenchmarkActivity : ComponentActivity() {
                     Text("$count", modifier = Modifier.semantics { contentDescription = "scene_ready_$drawnVersion" })
                     Box(Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "scene_canvas" }) {
                         val map = state.snapshot
-                        if (map != null) BoughCanvas(state, Strings(UiLanguage.CHINESE), dark, 1.0, focus,
+                        if (map != null) BoughCanvas(state, Strings(UiLanguage.CHINESE), dark, { 1.0 }, focus,
                             onSize = { width, height, density ->
                                 val fitted = fitBough(map.bounds, width, height, density)
                                 state = state.copy(view = fitted, fitScale = fitted.scale)

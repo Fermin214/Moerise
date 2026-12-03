@@ -57,7 +57,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
@@ -71,6 +73,11 @@ private val budHighlight = ColorMatrixColorFilter(floatArrayOf(
 ))
 
 private fun flowerSize(point: BoughPoint, kind: String) = (if (kind == "red_bud") min(point.size, 10.6) else point.size) * 2.30
+
+private fun flowerDiameter(point: BoughPoint, kind: String, growth: Double): Double {
+    val bloom = if (growth >= 1) 1.0 else 1 - (1 - ((growth - point.birth) / .055).coerceIn(0.0, 1.0)).pow(3)
+    return flowerSize(point, kind) * bloom
+}
 
 private fun flowerCenter(point: BoughPoint, kind: String, size: Double): Pair<Double, Double> {
     val offset = if (kind == "blossom") 0.0 else size * .08
@@ -249,8 +256,7 @@ private class InkBrush(private val canvas: NativeCanvas, private val assets: Bou
             red -> assets.redBuds
             else -> assets.buds
         }
-        val bloom = if (growth >= 1) 1.0 else 1 - (1 - ((growth - point.birth) / .055).coerceIn(0.0, 1.0)).pow(3)
-        val size = flowerSize(point, appearance.kind) * bloom
+        val size = flowerDiameter(point, appearance.kind, growth)
         val (x, y) = flowerCenter(point, appearance.kind, size)
         val diameter = if (selected) size * 1.25 else size
         bitmapPaint.colorFilter = if (selected && !blossom && !red) budHighlight else null
@@ -395,26 +401,40 @@ private data class BoughSceneKey(
 )
 
 private data class BoughFrame(
-    val bitmap: Bitmap, val points: List<BoughPoint>, val sceneKey: BoughSceneKey, val progress: Double,
+    val bitmap: Bitmap, val points: List<BoughPoint>, val sceneKey: BoughSceneKey, val map: StarMap, val progress: Double,
 ) {
     val complete get() = progress == 1.0
+
+    fun hitsFlower(x: Double, y: Double, selected: String?): Boolean {
+        val latest = map.years.last()
+        return map.points.any { point ->
+            if (point.birth > progress) return@any false
+            val appearance = boughAppearance(point, latest, sceneKey.year, sceneKey.group, sceneKey.bucket) ?: return@any false
+            val diameter = flowerDiameter(point, appearance.kind, progress)
+            val (centerX, centerY) = flowerCenter(point, appearance.kind, diameter)
+            val magnification = if (point.name == selected && appearance.alpha >= .25) 1.25 else 1.0
+            val radius = diameter * (if (appearance.kind == "blossom") .38 else .30) * magnification
+            radius > 0 && hypot(x - centerX, y - centerY) <= radius
+        }
+    }
 }
 
 private class BoughRaster {
     var published by mutableStateOf<BoughFrame?>(null)
         private set
 
-    suspend fun produce(sceneKey: BoughSceneKey, progress: Double, dispatcher: CoroutineDispatcher,
-        bake: suspend (Bitmap) -> List<BoughPoint>) {
+    suspend fun produce(sceneKey: BoughSceneKey, map: StarMap, progress: Double, dispatcher: CoroutineDispatcher,
+        canPublish: () -> Boolean, bake: suspend (Bitmap) -> List<BoughPoint>) {
         val size = requireNotNull(sceneKey.size)
         var pending: Bitmap? = null
         try {
             val frame = withContext(dispatcher) {
                 val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
                 pending = bitmap
-                BoughFrame(bitmap, bake(bitmap), sceneKey, progress)
+                BoughFrame(bitmap, bake(bitmap), sceneKey, map, progress)
             }
             currentCoroutineContext().ensureActive()
+            if (!canPublish()) return
             val old = published
             published = frame
             pending = null
@@ -442,7 +462,7 @@ internal fun boughLabel(label: BoughLabel, strings: Strings) = when (label.id) {
 
 @Composable
 internal fun BoughCanvas(
-    state: StarMapState, strings: Strings, dark: Boolean, growth: Double, focusRequester: FocusRequester,
+    state: StarMapState, strings: Strings, dark: Boolean, growth: () -> Double, focusRequester: FocusRequester,
     onSize: (Double, Double, Double) -> Unit, onTransform: (Double, Double, Double, Double, Double) -> Unit,
     onGroup: (String) -> Unit, onPick: (String) -> Unit, onFit: () -> Unit, onRefresh: () -> Unit, onDrawn: (Long) -> Unit,
     onTouchStart: () -> Unit = {},
@@ -452,7 +472,9 @@ internal fun BoughCanvas(
     var size by remember { mutableStateOf(IntSize.Zero) }
     val map = state.snapshot
     val view = state.view
-    val bakeStep = (growth * replaySteps).toInt().coerceIn(0, replaySteps)
+    val activeGrowth by rememberUpdatedState(growth)
+    fun requestedStep() = (activeGrowth() * replaySteps).toInt().coerceIn(0, replaySteps)
+    val bakeStep = requestedStep()
     val bucket = boughLod(view?.scale ?: state.fitScale, state.fitScale)
     val assets = remember(dark) { BoughAssets(dark) }
     val rasterSize = if (size.width > 0 && size.height > 0) boughRasterSize(size.width, size.height) else null
@@ -464,21 +486,26 @@ internal fun BoughCanvas(
         fit.copy(scale = fit.scale * (rasterSize?.height ?: 1) / max(1, size.height))
     }
     val sceneKey = BoughSceneKey(map?.layoutVersion, dark, state.activeGroup, state.focusYear, bucket, rasterSize, bakeView)
-    val requestedStep by rememberUpdatedState(bakeStep)
     val drawn by rememberUpdatedState(onDrawn)
     val raster = remember { BoughRaster() }
     DisposableEffect(Unit) { onDispose { raster.clear() } }
     LaunchedEffect(sceneKey) {
         if (rasterSize == null || map?.bounds == null) return@LaunchedEffect
-        snapshotFlow { requestedStep }.conflate().collect { step ->
+        suspend fun render(step: Int) {
+            val complete = step == replaySteps
             val progress = (step.toDouble() / replaySteps).coerceAtLeast(.02)
             val start = epochMillis()
-            raster.produce(sceneKey, progress, bakeDispatcher) {
+            raster.produce(sceneKey, map, progress, bakeDispatcher,
+                canPublish = { complete == (requestedStep() == replaySteps) }) {
                 bakeBough(it, map, assets, bakeView, sceneKey.group, sceneKey.year, sceneKey.bucket, progress)
-                if (step == replaySteps) visibleBoughPoints(map, sceneKey.bucket, sceneKey.year, sceneKey.group, progress)
+                if (complete) visibleBoughPoints(map, sceneKey.bucket, sceneKey.year, sceneKey.group, progress)
                 else emptyList()
             }
-            if (step == replaySteps) drawn((epochMillis() - start).coerceAtLeast(0))
+            if (complete && requestedStep() == replaySteps) drawn((epochMillis() - start).coerceAtLeast(0))
+        }
+        snapshotFlow { requestedStep() == replaySteps }.collectLatest { complete ->
+            if (complete) render(replaySteps)
+            else snapshotFlow { requestedStep() }.filter { it < replaySteps }.conflate().collect { render(it) }
         }
     }
     val published = raster.published
@@ -493,6 +520,7 @@ internal fun BoughCanvas(
     val reset by rememberUpdatedState(onFit)
     var focused by remember(map?.layoutFrame) { mutableStateOf<String?>(null) }
     val keyboardPoint = visible.firstOrNull { it.name == focused }
+    val selected by rememberUpdatedState(state.selected ?: keyboardPoint?.name)
     Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged {
         size = it
         onSize(it.width.toDouble(), it.height.toDouble(), density.density.toDouble())
@@ -533,10 +561,16 @@ internal fun BoughCanvas(
             var blankTime = 0L
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                touchStart()
                 val base = activeView ?: return@awaitEachGesture
                 val frame = activeFrame
-                val painted = raster.published?.takeIf { it.complete }
+                val painted = raster.published
+                val x = down.position.x.toDouble()
+                val y = down.position.y.toDouble()
+                val point = painted?.let { pickBough(it.points, base, size.width.toDouble(), size.height.toDouble(), x, y, density.density.toDouble()) }
+                val worldX = base.x + (x - size.width / 2.0) / (base.scale * base.squeeze)
+                val worldY = base.y + (y - size.height / 2.0) / base.scale
+                val flowerUnderPointer = point != null || painted?.hitsFlower(worldX, worldY, selected.takeIf { frame === painted }) == true
+                touchStart()
                 var moved = false
                 while (true) {
                     val event = awaitPointerEvent()
@@ -547,12 +581,10 @@ internal fun BoughCanvas(
                     }
                     if (!change.pressed) {
                         if (!moved && painted != null) {
-                            val point = pickBough(painted.points, base, size.width.toDouble(), size.height.toDouble(),
-                                down.position.x.toDouble(), down.position.y.toDouble(), density.density.toDouble())
                             val interval = down.uptimeMillis - blankTime
-                            if (point != null) {
+                            if (flowerUnderPointer) {
                                 blankPosition = Offset.Unspecified
-                                if (frame === painted && activeFrame === frame && raster.published === frame) selectPoint(point.name)
+                                if (point != null && frame === painted && activeFrame === frame && raster.published === frame) selectPoint(point.name)
                             } else if (blankPosition != Offset.Unspecified &&
                                 interval in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
                                 (down.position - blankPosition).getDistance() <= 24.dp.toPx()) {

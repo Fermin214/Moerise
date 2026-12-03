@@ -164,7 +164,7 @@ class StarMapController(
         }
     }
 
-    fun fit(move: (BoughView) -> Unit = ::camera) {
+    fun fit(move: (BoughView) -> Unit = { camera(it) }) {
         val view = fitViewport(state.value.snapshot?.bounds, width, height, density)
         mutable.update { it.copy(fitScale = view.scale, activeGroup = null) }
         move(view)
@@ -192,7 +192,9 @@ class StarMapController(
         return view.copy(x = point.x, y = point.y + room / scale, scale = scale)
     }
 
-    fun camera(view: BoughView) { mutable.update { it.copy(view = view) } }
+    internal fun camera(view: BoughView, layoutFrame: String? = state.value.snapshot?.layoutFrame): Boolean =
+        mutable.updateAndGet { if (it.snapshot?.layoutFrame == layoutFrame) it.copy(view = view) else it }
+            .snapshot?.layoutFrame == layoutFrame
 
     fun transform(factor: Double, beforeX: Double = 0.0, beforeY: Double = 0.0, panX: Double = 0.0, panY: Double = 0.0) {
         if (!factor.isFinite() || factor <= 0) return

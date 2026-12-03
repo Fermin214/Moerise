@@ -1,5 +1,5 @@
 import { l, setAttr, setText } from './i18n.js';
-import { createBoughScene, fitBounds, lodBucket, transformMapView, visiblePoints } from './bough-scene.js';
+import { createBoughScene, echoBend, fitBounds, flowerCenter, flowerRadius, lodBucket, pointAppearance, transformMapView, visiblePoints } from './bough-scene.js';
 import { usage, resultOf } from './privacy.js';
 
 const resource = /^memos\/[A-Za-z0-9_-]+$/;
@@ -130,7 +130,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   let data, view, overview, activeGroup = '', focusYear = 'all', selected = '', hovered = '', growth = 1;
   let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerEchoes, readerClose;
   let displayedNote, displayedMissing, framedEcho;
-  let readerName = '', restoreReaderFocus, openedAt, candidate, origin, dragged, blankTap, viewSaveTimer;
+  let readerName = '', restoreReaderFocus, openedAt, candidate, flowerUnderPointer, origin, dragged, blankTap, viewSaveTimer;
   let currentVisible = [];
   const excerpt = point => point?.excerpt || point?.tags.map(tag => `#${tag}`).join(' ') || l("附件笔记");
   const fit = () => fitBounds(data?.bounds, field.clientWidth, field.clientHeight);
@@ -339,8 +339,9 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     return visiblePoints(data, { ...camera(), scale }, focusYear, activeGroup, growth)
       .filter(echo => names.includes(echo.name))
       .map(echo => {
-        const x = (echo.x - point.x) * scale * view.squeeze, y = (echo.y - point.y) * scale;
-        return { x, y, controlY: y / 2 - Math.min(65, Math.abs(x) * .22) };
+        const x = (echo.x - point.x) * scale * view.squeeze, y = (echo.y - point.y) * scale, controlY = y / 2 - echoBend(x);
+        const turn = controlY < Math.min(0, y) ? controlY / (2 * controlY - y) : 0;
+        return { echo, x, y, minY: 2 * (1 - turn) * turn * controlY + turn ** 2 * y };
       });
   }
 
@@ -351,17 +352,27 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     const right = Math.max(0, fieldRect.right - card.right), bottom = Math.max(0, fieldRect.bottom - card.bottom);
     const spaces = [[0, 0, left, height], [0, 0, width, top],
       [width - right, 0, right, height], [0, height - bottom, width, bottom]];
-    const [x, y, w, h] = spaces.reduce((best, area) => area[2] * area[3] > best[2] * best[3] ? area : best);
-    const scale = Math.max(zoom, Math.min(view.scale, Math.min(w, h) / (point.size * 2 + 16)));
+    spaces.sort((first, second) => second[2] * second[3] - first[2] * first[3]);
+    const largest = spaces[0];
+    const scale = Math.max(zoom, Math.min(view.scale, Math.min(largest[2], largest[3]) / (point.size * 2 + 16)));
     const offsets = echoOffsets(point, scale);
-    const fitCenter = (start, span, offsets) => {
-      const low = start + 16 - Math.min(0, ...offsets);
-      const high = start + span - 16 - Math.max(0, ...offsets);
-      const center = start + span / 2;
-      return low <= high ? Math.min(high, Math.max(low, center)) : center;
+    const margin = (flower, selected) => {
+      const appearance = pointAppearance(flower, data.years.at(-1), focusYear, activeGroup, lodBucket(scale, overview.scale));
+      if (!appearance) return 16;
+      const center = flowerCenter(flower, appearance.kind, growth);
+      const radius = flowerRadius(flower, appearance.kind, growth, selected);
+      return Math.max(16, (radius + Math.hypot(center.x - flower.x, center.y - flower.y)) * scale + 2);
     };
-    const centerX = fitCenter(x, w, offsets.map(offset => offset.x));
-    const centerY = fitCenter(y, h, offsets.flatMap(offset => [offset.y, offset.controlY]));
+    const selectedMargin = margin(point, true);
+    const flowers = offsets.map(offset => ({ ...offset, margin: margin(offset.echo, false) }));
+    const minX = Math.min(-selectedMargin, ...flowers.map(flower => flower.x - flower.margin));
+    const maxX = Math.max(selectedMargin, ...flowers.map(flower => flower.x + flower.margin));
+    const minY = Math.min(-selectedMargin, ...flowers.map(flower => Math.min(flower.y - flower.margin, flower.minY - 2)));
+    const maxY = Math.max(selectedMargin, ...flowers.map(flower => flower.y + flower.margin));
+    const fitting = spaces.find(([, , w, h]) => w >= maxX - minX && h >= maxY - minY);
+    const [x, y, w, h] = fitting || largest;
+    const centerX = fitting ? Math.min(x + w - maxX, Math.max(x - minX, x + w / 2)) : x + w / 2;
+    const centerY = fitting ? Math.min(y + h - maxY, Math.max(y - minY, y + h / 2)) : y + h / 2;
     return { ...view, x: point.x + (width / 2 - centerX) / (scale * view.squeeze),
       y: point.y + (height / 2 - centerY) / scale, scale };
   }
@@ -425,10 +436,10 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     const fieldRect = field.getBoundingClientRect(), card = reader.getBoundingClientRect();
     const x = fieldRect.left + fieldRect.width / 2 + (point.x - view.x) * view.scale * view.squeeze;
     const y = fieldRect.top + fieldRect.height / 2 + (point.y - view.y) * view.scale;
-    const overlapsCard = (dx, dy, controlY) =>
+    const overlapsCard = (dx, dy, minY) =>
       x + Math.max(0, dx) + 12 > card.left && x + Math.min(0, dx) - 12 < card.right &&
-      y + Math.max(0, dy) + 12 > card.top && y + Math.min(0, dy, controlY) - 12 < card.bottom;
-    if (overlapsCard(0, 0, 0) || echoOffsets(point, view.scale).some(offset => overlapsCard(offset.x, offset.y, offset.controlY))) {
+      y + Math.max(0, dy) + 12 > card.top && y + Math.min(0, dy, minY) - 12 < card.bottom;
+    if (overlapsCard(0, 0, 0) || echoOffsets(point, view.scale).some(offset => overlapsCard(offset.x, offset.y, offset.minY))) {
       move(echoCamera(point, view.scale));
     }
   }
@@ -474,6 +485,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     labels.replaceChildren();
     for (const label of next.labels) {
       const control = button('bough-label', groupNames[label.id] || label.label, () => {
+        finishMotion();
         activeGroup = activeGroup === label.id ? '' : label.id;
         hover('');
         const anchor = next.branches.find(branch => branch.id === label.id)?.points;
@@ -554,9 +566,8 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     return { x: clientX - rect.left - rect.width / 2, y: clientY - rect.top - rect.height / 2 };
   }
   function pick(event) {
-    if (!view) return;
     const rect = canvas.getBoundingClientRect();
-    return scene.pick(event.clientX - rect.left, event.clientY - rect.top, view, visible());
+    return scene.pick(event.clientX - rect.left, event.clientY - rect.top);
   }
   function gesture() {
     const [first, second] = pointers.values();
@@ -567,13 +578,15 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   field.addEventListener('pointerdown', event => {
     if (event.target !== canvas) blankTap = undefined;
     if (!view || event.target !== canvas || event.button !== 0 || pointers.size >= 2) return;
-    finishMotion();
-    scheduleDraw();
     if (!pointers.size) {
       origin = { x: event.clientX, y: event.clientY };
       candidate = pick(event)?.name;
+      const rect = canvas.getBoundingClientRect();
+      flowerUnderPointer = !candidate && scene.hitsFlower(event.clientX - rect.left, event.clientY - rect.top);
       dragged = false;
     } else dragged = true;
+    finishMotion();
+    scheduleDraw();
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     field.setPointerCapture(event.pointerId);
     field.classList.add('dragging', 'pointer-focus');
@@ -597,7 +610,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (!pointers.delete(event.pointerId) || pointers.size) return;
     field.classList.remove('dragging');
     if (dragged) saveView();
-    if (type !== 'pointerup' || dragged || candidate) {
+    if (type !== 'pointerup' || dragged || candidate || flowerUnderPointer) {
       blankTap = undefined;
       if (type === 'pointerup' && !dragged && candidate) readPoint(candidate);
       return;
