@@ -5,10 +5,12 @@ import android.graphics.BitmapShader
 import android.graphics.BlendMode
 import android.graphics.Canvas as NativeCanvas
 import android.graphics.Color as NativeColor
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import androidx.compose.foundation.Canvas
@@ -31,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -59,7 +62,20 @@ import kotlinx.coroutines.withContext
 import kotlin.math.*
 
 private const val maxBoughPixels = 2_600_000
-private const val replaySteps = 24
+private const val replaySteps = 36
+private val budHighlight = ColorMatrixColorFilter(floatArrayOf(
+    .88f, 0f, 0f, 0f, 30.6f,
+    0f, .88f, 0f, 0f, 30.6f,
+    0f, 0f, .88f, 0f, 30.6f,
+    0f, 0f, 0f, 1f, 0f,
+))
+
+private fun flowerSize(point: BoughPoint, kind: String) = (if (kind == "red_bud") min(point.size, 10.6) else point.size) * 2.30
+
+private fun flowerCenter(point: BoughPoint, kind: String, size: Double): Pair<Double, Double> {
+    val offset = if (kind == "blossom") 0.0 else size * .08
+    return point.x + cos(point.outAngle) * offset to point.y + sin(point.outAngle) * offset
+}
 
 internal fun boughRasterSize(width: Int, height: Int): IntSize {
     val ratio = min(1.0, sqrt(maxBoughPixels / (width.toDouble() * height)))
@@ -76,14 +92,13 @@ private class InkBrush(private val canvas: NativeCanvas, private val assets: Bou
     private val palette = assets.palette
 
     private fun stamp(bitmap: Bitmap, x: Double, y: Double, angle: Double, width: Double, height: Double,
-        alpha: Double, anchor: Double = .5) {
+        alpha: Double) {
         if (width <= 0 || height <= 0) return
         bitmapPaint.alpha = (alpha.coerceIn(0.0, 1.0) * 255).roundToInt()
         canvas.save()
         canvas.translate(x.toFloat(), y.toFloat())
         canvas.rotate((angle * 180 / PI).toFloat())
-        bounds.set((-width * anchor).toFloat(), (-height / 2).toFloat(),
-            (width * (1 - anchor)).toFloat(), (height / 2).toFloat())
+        bounds.set((-width / 2).toFloat(), (-height / 2).toFloat(), (width / 2).toFloat(), (height / 2).toFloat())
         canvas.drawBitmap(bitmap, null, bounds, bitmapPaint)
         canvas.restore()
     }
@@ -226,7 +241,7 @@ private class InkBrush(private val canvas: NativeCanvas, private val assets: Bou
         canvas.restore()
     }
 
-    fun flower(point: BoughPoint, appearance: BoughAppearance, growth: Double) {
+    fun flower(point: BoughPoint, appearance: BoughAppearance, growth: Double, selected: Boolean = false) {
         val blossom = appearance.kind == "blossom"
         val red = appearance.kind == "red_bud"
         val images = when {
@@ -235,9 +250,12 @@ private class InkBrush(private val canvas: NativeCanvas, private val assets: Bou
             else -> assets.buds
         }
         val bloom = if (growth >= 1) 1.0 else 1 - (1 - ((growth - point.birth) / .055).coerceIn(0.0, 1.0)).pow(3)
-        val size = (if (red) min(point.size, 10.6) else point.size) * 2.30 * bloom
-        stamp(images[point.sprite % images.size], point.x, point.y, if (blossom) point.rotation else point.outAngle,
-            size, size, appearance.alpha, if (blossom) .5 else .42)
+        val size = flowerSize(point, appearance.kind) * bloom
+        val (x, y) = flowerCenter(point, appearance.kind, size)
+        val diameter = if (selected) size * 1.25 else size
+        bitmapPaint.colorFilter = if (selected && !blossom && !red) budHighlight else null
+        stamp(images[point.sprite % images.size], x, y, if (blossom) point.rotation else point.outAngle,
+            diameter, diameter, if (selected) 1.0 else appearance.alpha)
     }
 }
 
@@ -303,11 +321,12 @@ private class BoughPaper(private val assets: BoughAssets, size: IntSize, density
         blendMode = if (assets.dark) BlendMode.SRC_OVER else BlendMode.MULTIPLY
     }
     private val overlay = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val wash = Paint(Paint.ANTI_ALIAS_FLAG)
     private val curve = Path()
     private val destination = RectF()
 
     fun draw(canvas: NativeCanvas, width: Float, height: Float, frame: BoughFrame?,
-        view: BoughView?, selected: String?, visible: List<BoughPoint>, links: List<BoughLink>, density: Float) {
+        view: BoughView?, selected: String?, visible: List<BoughPoint>, map: StarMap?, density: Float) {
         canvas.drawRect(0f, 0f, width, height, paper)
         for ((rect, tint) in edges) canvas.drawRect(rect, tint)
         if (frame == null || view == null) return
@@ -319,10 +338,34 @@ private class BoughPaper(private val assets: BoughAssets, size: IntSize, density
         val halfHeight = bitmap.height * scale / 2
         destination.set((center.x - halfWidth).toFloat(), (center.y - halfHeight).toFloat(),
             (center.x + halfWidth).toFloat(), (center.y + halfHeight).toFloat())
+        val point = visible.firstOrNull { it.name == selected }
+        val scene = frame.sceneKey
+        val appearance = if (point != null && map != null) {
+            boughAppearance(point, map.years.last(), scene.year, scene.group, scene.bucket)
+        } else null
+        fun world() {
+            canvas.translate(width / 2, height / 2)
+            canvas.scale((view.scale * view.squeeze).toFloat(), view.scale.toFloat())
+            canvas.translate(-view.x.toFloat(), -view.y.toFloat())
+        }
+        if (point != null && appearance != null) {
+            val palette = assets.palette
+            val size = flowerSize(point, appearance.kind)
+            val (x, y) = flowerCenter(point, appearance.kind, size)
+            val radius = max(9 * density / view.scale, size * .52).toFloat()
+            wash.shader = RadialGradient(x.toFloat(), y.toFloat(), radius,
+                intArrayOf(inkAlpha(palette.active, palette.bloomWashAlpha),
+                    inkAlpha(palette.active, .08), inkAlpha(palette.active, 0.0)),
+                floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
+            canvas.save()
+            world()
+            canvas.drawRect(x.toFloat() - radius, y.toFloat() - radius, x.toFloat() + radius, y.toFloat() + radius, wash)
+            canvas.restore()
+        }
         canvas.drawBitmap(bitmap, null, destination, ink)
-        val point = visible.firstOrNull { it.name == selected } ?: return
+        if (point == null || appearance == null) return
         val start = view.screen(point.x, point.y, width.toDouble(), height.toDouble())
-        for (link in links) {
+        for (link in map?.links.orEmpty()) {
             val target = when (point.name) {
                 link.source -> link.target
                 link.target -> link.source
@@ -339,9 +382,10 @@ private class BoughPaper(private val assets: BoughAssets, size: IntSize, density
             overlay.strokeWidth = (.7 + link.weight * .4).toFloat() * density
             canvas.drawPath(curve, overlay)
         }
-        overlay.color = assets.palette.ring
-        overlay.strokeWidth = density
-        canvas.drawCircle(start.x.toFloat(), start.y.toFloat(), max(6 * density, (point.size * view.scale * .7).toFloat()), overlay)
+        canvas.save()
+        world()
+        InkBrush(canvas, assets).flower(point, appearance, 1.0, selected = true)
+        canvas.restore()
     }
 }
 
@@ -401,6 +445,7 @@ internal fun BoughCanvas(
     state: StarMapState, strings: Strings, dark: Boolean, growth: Double, focusRequester: FocusRequester,
     onSize: (Double, Double, Double) -> Unit, onTransform: (Double, Double, Double, Double, Double) -> Unit,
     onGroup: (String) -> Unit, onPick: (String) -> Unit, onFit: () -> Unit, onRefresh: () -> Unit, onDrawn: (Long) -> Unit,
+    onTouchStart: () -> Unit = {},
     bakeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     val density = LocalDensity.current
@@ -444,6 +489,8 @@ internal fun BoughCanvas(
     val activeFrame by rememberUpdatedState(readyFrame)
     val transform by rememberUpdatedState(onTransform)
     val selectPoint by rememberUpdatedState(onPick)
+    val touchStart by rememberUpdatedState(onTouchStart)
+    val reset by rememberUpdatedState(onFit)
     var focused by remember(map?.layoutFrame) { mutableStateOf<String?>(null) }
     val keyboardPoint = visible.firstOrNull { it.name == focused }
     Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged {
@@ -482,17 +529,40 @@ internal fun BoughCanvas(
         Canvas(Modifier.fillMaxSize().testTag("bough_canvas").semantics {
             contentDescription = keyboardPoint?.excerpt?.takeIf { it.isNotBlank() } ?: strings.text("折枝", "Bough")
         }.pointerInput(density.density, map?.layoutFrame) {
+            var blankPosition = Offset.Unspecified
+            var blankTime = 0L
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                touchStart()
                 val base = activeView ?: return@awaitEachGesture
                 val frame = activeFrame
+                val painted = raster.published?.takeIf { it.complete }
                 var moved = false
                 while (true) {
                     val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null || change.isConsumed) {
+                        blankPosition = Offset.Unspecified
+                        break
+                    }
                     if (!change.pressed) {
-                        if (!moved && frame != null && activeFrame === frame && raster.published === frame) pickBough(frame.points, base, size.width.toDouble(), size.height.toDouble(),
-                            down.position.x.toDouble(), down.position.y.toDouble(), density.density.toDouble())?.let { selectPoint(it.name) }
+                        if (!moved && painted != null) {
+                            val point = pickBough(painted.points, base, size.width.toDouble(), size.height.toDouble(),
+                                down.position.x.toDouble(), down.position.y.toDouble(), density.density.toDouble())
+                            val interval = down.uptimeMillis - blankTime
+                            if (point != null) {
+                                blankPosition = Offset.Unspecified
+                                if (frame === painted && activeFrame === frame && raster.published === frame) selectPoint(point.name)
+                            } else if (blankPosition != Offset.Unspecified &&
+                                interval in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
+                                (down.position - blankPosition).getDistance() <= 24.dp.toPx()) {
+                                blankPosition = Offset.Unspecified
+                                reset()
+                            } else {
+                                blankPosition = down.position
+                                blankTime = change.uptimeMillis
+                            }
+                        } else blankPosition = Offset.Unspecified
                         break
                     }
                     val multi = event.changes.count { it.pressed } > 1
@@ -512,7 +582,7 @@ internal fun BoughCanvas(
             drawIntoCanvas { canvas ->
                 val frame = raster.published.takeIf { map?.bounds != null }
                 paper.draw(canvas.nativeCanvas, this.size.width, this.size.height, frame, view,
-                    state.selected ?: keyboardPoint?.name, visible, map?.links.orEmpty(), density.density)
+                    state.selected ?: keyboardPoint?.name, visible, map, density.density)
             }
         }
         if (view != null) {
@@ -545,6 +615,6 @@ private fun BoughLabelAt(text: String, position: BoughPosition, palette: BoughPa
     Text(text, Modifier.offset { IntOffset(position.x.roundToInt() - bounds.width / 2, position.y.roundToInt() - bounds.height / 2) }
         .onSizeChanged { bounds = it }.then(if (tap != null) Modifier.clickable(role = Role.Button, onClick = tap) else Modifier)
         .padding(horizontal = 4.dp, vertical = 3.dp),
-        style = MaterialTheme.typography.bodyMedium, fontSize = 15.sp, color = Color(if (active) palette.ring else palette.label),
+        style = MaterialTheme.typography.bodyMedium, fontSize = 15.sp, color = Color(if (active) inkAlpha(palette.active, 1.0) else palette.label),
         maxLines = 1)
 }

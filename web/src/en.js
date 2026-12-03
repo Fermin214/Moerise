@@ -178,7 +178,6 @@ export const english = {
   "折枝已关闭。": "Bough is disabled.",
   "全图复位": "Reset view",
   "生长重演": "Replay growth",
-  "刷新折枝": "Refresh Bough",
   "全岁": "All years",
   "年份": "Year",
   "岁月回响": "Echoes",

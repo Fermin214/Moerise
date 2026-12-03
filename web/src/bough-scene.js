@@ -68,6 +68,25 @@ function drawPaper(context, pattern, color, width, height) {
   }
 }
 
+function flowerSize(point, kind) {
+  return (kind === 'red_bud' ? Math.min(point.size, 10.6) : point.size) * 2.30;
+}
+
+function drawFlower(context, assets, point, kind, growth, alpha, selected = false) {
+  const blossom = kind === 'blossom';
+  const sprites = blossom ? assets.blossoms : kind === 'red_bud' ? assets.redBuds : selected ? assets.brightBuds : assets.buds;
+  const bloom = growth === 1 ? 1 : 1 - (1 - growthAt(growth, point.birth, point.birth + .055)) ** 3;
+  const diameter = flowerSize(point, kind) * bloom;
+  const center = blossom ? 0 : diameter * .08;
+  const radius = diameter * (selected ? .625 : .5);
+  context.save();
+  context.globalAlpha = alpha;
+  context.translate(point.x, point.y);
+  context.rotate(blossom ? point.rotation : point.out_angle);
+  context.drawImage(sprites[point.sprite % sprites.length], center - radius, -radius, radius * 2, radius * 2);
+  context.restore();
+}
+
 function inkTree(context, data, assets, palette, focusYear, activeGroup, bucket, growth) {
   const latest = data.years.at(-1);
   const branches = data.branches.map(branch => {
@@ -94,15 +113,7 @@ function inkTree(context, data, assets, palette, focusYear, activeGroup, bucket,
       if (growth < point.birth) continue;
       const ink = pointAppearance(point, latest, focusYear, activeGroup, bucket);
       if (!ink || (ink.kind === 'blossom') !== pass) continue;
-      const sprites = pass ? assets.blossoms : ink.kind === 'red_bud' ? assets.redBuds : assets.buds;
-      const birth = growth === 1 ? 1 : 1 - (1 - growthAt(growth, point.birth, point.birth + .055)) ** 3;
-      const diameter = (ink.kind === 'red_bud' ? Math.min(point.size, 10.6) : point.size) * 2.30 * birth;
-      context.save();
-      context.globalAlpha = ink.alpha;
-      context.translate(point.x, point.y);
-      context.rotate(pass ? point.rotation : point.out_angle);
-      context.drawImage(sprites[point.sprite % sprites.length], -diameter * (pass ? .5 : .42), -diameter * .5, diameter, diameter);
-      context.restore();
+      drawFlower(context, assets, point, ink.kind, growth, ink.alpha);
     }
   }
 }
@@ -118,7 +129,7 @@ export function createBoughScene(canvas) {
     y: height / 2 + (point.y - view.y) * view.scale,
   });
 
-  function draw(data, view, focusYear, activeGroup, growth, selected, hovered, visible) {
+  function draw(data, view, focusYear, activeGroup, growth, selected, hovered, readerName, visible) {
     width = canvas.clientWidth;
     height = canvas.clientHeight;
     if (!width || !height) return;
@@ -153,12 +164,37 @@ export function createBoughScene(canvas) {
       cacheKey = key;
     }
     const origin = position({ x: left, y: top }, view);
+    const chosen = visible.find(point => point.name === selected);
+    const highlighted = visible.find(point => point.name === hovered);
+    const kind = point => pointAppearance(point, data.years.at(-1), focusYear, activeGroup, bucket).kind;
+    const inWorld = paint => {
+      context.save();
+      context.translate(width / 2, height / 2);
+      context.scale(view.scale * view.squeeze, view.scale);
+      context.translate(-view.x, -view.y);
+      paint();
+      context.restore();
+    };
+    if (chosen || highlighted) inWorld(() => {
+      for (const point of new Set([chosen, highlighted])) {
+        if (!point) continue;
+        const appearance = kind(point), size = flowerSize(point, appearance);
+        const offset = appearance === 'blossom' ? 0 : size * .08;
+        const x = point.x + Math.cos(point.out_angle) * offset, y = point.y + Math.sin(point.out_angle) * offset;
+        const radius = Math.max(9 / view.scale, size * .52);
+        const opacity = point === chosen ? 1 : .5;
+        const wash = context.createRadialGradient(x, y, 0, x, y, radius);
+        wash.addColorStop(0, `rgba(${palette.bloomWash},${palette.bloomWashAlpha * opacity})`);
+        wash.addColorStop(.55, `rgba(${palette.bloomWash},${.08 * opacity})`);
+        wash.addColorStop(1, `rgba(${palette.bloomWash},0)`);
+        context.fillStyle = wash;
+        context.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+      }
+    });
     if (theme === 'light') context.globalCompositeOperation = 'multiply';
     context.drawImage(inkLayer, origin.x, origin.y, worldWidth * view.scale * view.squeeze, worldHeight * view.scale);
     context.globalCompositeOperation = 'source-over';
-    const chosen = visible.find(point => point.name === selected);
-    const highlighted = visible.find(point => point.name === hovered);
-    if (chosen) {
+    if (chosen && chosen.name === readerName) {
       const start = position(chosen, view);
       for (const link of data.links) {
         const target = link.source === selected ? link.target : link.target === selected ? link.source : '';
@@ -173,16 +209,7 @@ export function createBoughScene(canvas) {
         context.stroke();
       }
     }
-    for (const point of new Set([chosen, highlighted])) {
-      if (!point) continue;
-      const center = position(point, view);
-      context.strokeStyle = palette.ring;
-      context.lineWidth = 1;
-      context.beginPath();
-      context.ellipse(center.x, center.y, Math.max(6, point.size * view.scale * .7),
-        Math.max(6, point.size * view.scale * .7), 0, 0, Math.PI * 2);
-      context.stroke();
-    }
+    if (chosen) inWorld(() => drawFlower(context, assets, chosen, kind(chosen), growth, 1, true));
   }
 
   function pick(x, y, view, visible) {

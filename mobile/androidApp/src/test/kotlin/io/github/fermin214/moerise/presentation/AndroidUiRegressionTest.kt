@@ -307,7 +307,7 @@ class AndroidUiRegressionTest {
                         strings, false, growth.value, remember { androidx.compose.ui.focus.FocusRequester() },
                         onSize = { width, height, density -> view.value = fitBough(layout.bounds, width, height, density) },
                         onTransform = { _, _, _, _, _ -> }, onGroup = {}, onPick = {}, onFit = {}, onRefresh = {},
-                        onDrawn = { completeDraws++ }, bakeDispatcher = dispatcher)
+                        onDrawn = { completeDraws++ }, onTouchStart = { growth.value = 1.0 }, bakeDispatcher = dispatcher)
                 }
             }
         }
@@ -339,7 +339,8 @@ class AndroidUiRegressionTest {
             assertEquals(complete, pixels())
             flower.assertDoesNotExist()
             advance(.75)
-            advance(1.0)
+            field.performTouchInput { click(center) }
+            compose.runOnIdle { assertEquals(1.0, growth.value) }
             assertEquals(1, pending.size)
             assertEquals(complete, pixels())
 
@@ -358,7 +359,7 @@ class AndroidUiRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun boughToolsHideResetAtTheExactOverviewAndDisableReplayWithReducedMotion() {
+    fun boughToolsShowResetBeyondTheOverviewThresholdAndResetOnDoubleTap() {
         createHost()
         val folder = Files.createTempDirectory("bough-tools-").toFile()
         val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
@@ -391,6 +392,14 @@ class AndroidUiRegressionTest {
             val overview = checkNotNull(controller.state.value.view)
             reset.assertDoesNotExist()
             replay.assertIsEnabled()
+            val canvas = compose.onNodeWithTag("bough_canvas")
+            compose.runOnIdle { controller.transform(1.08, panX = 12.0) }
+            reset.assertDoesNotExist()
+            compose.runOnIdle { controller.transform(1.18) }
+            reset.assertIsDisplayed()
+            canvas.performTouchInput { doubleClick(Offset(width * .10f, height * .65f)) }
+            waitForMainCondition("double tap returns to overview") { controller.state.value.view == overview }
+            reset.assertDoesNotExist()
             branch.performClick()
             waitForMainCondition("camera reaches the branch anchor") { controller.state.value.view?.x == -40.0 }
             reset.assertIsDisplayed()

@@ -128,9 +128,9 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   const pageKey = history.state?.webKey;
   const points = new Map(), semanticButtons = new Map(), labelButtons = new Map(), pointers = new Map();
   let data, view, overview, activeGroup = '', focusYear = 'all', selected = '', hovered = '', growth = 1;
-  let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerTags, readerEchoes, readerClose;
+  let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerEchoes, readerClose;
   let displayedNote, displayedMissing, framedEcho;
-  let refreshPending = false, readerName = '', openedAt, candidate, origin, dragged, viewSaveTimer;
+  let readerName = '', restoreReaderFocus, openedAt, candidate, origin, dragged, blankTap, viewSaveTimer;
   let currentVisible = [];
   const excerpt = point => point?.excerpt || point?.tags.map(tag => `#${tag}`).join(' ') || l("附件笔记");
   const fit = () => fitBounds(data?.bounds, field.clientWidth, field.clientHeight);
@@ -153,9 +153,11 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     displayFrame = null;
     if (signal.aborted) return;
     currentVisible = visible();
-    scene.draw(data, camera(), focusYear, activeGroup, growth, selected, hovered, currentVisible);
+    scene.draw(data, camera(), focusYear, activeGroup, growth, selected, hovered, readerName, currentVisible);
     if (!data || !view) return;
-    const hideReset = !data.bounds || (!activeGroup && atOverview(view, overview));
+    const zoom = view.scale / overview.scale;
+    const offset = Math.hypot((view.x - overview.x) * view.squeeze, view.y - overview.y) * view.scale;
+    const hideReset = !data.bounds || (!activeGroup && zoom >= .85 && zoom <= 1.20 && offset <= 40);
     if (hideReset && document.activeElement === reset) field.focus({ preventScroll: true });
     reset.hidden = hideReset;
     const nextKey = `${data.layout_version}:${focusYear}:${activeGroup}:${lodBucket(view.scale, overview.scale)}:${growth}`;
@@ -246,26 +248,22 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     scheduleDraw();
   }
 
-  function resetView() {
+  function resetView(smooth = false) {
     if (!data?.bounds) return;
     activeGroup = '';
-    finishMotion(); hover(''); move(overview);
+    finishMotion();
+    hover('');
+    if (smooth && !atOverview(view, overview)) focusCamera(overview);
+    else move(overview);
   }
-  const reset = iconButton(tools, l("全图复位"), 'M3 12h4m10 0h4M12 3v4m0 10v4M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0', resetView);
+  const reset = iconButton(tools, l("全图复位"), 'M3 12h4m10 0h4M12 3v4m0 10v4M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0', () => resetView(true));
   reset.hidden = true;
   const replay = iconButton(tools, l("生长重演"), 'M8 6.5v11l9-5.5-9-5.5Z', () => {
     if (!data?.bounds || reducedMotion.matches) return;
-    animate(2200, value => { growth = value; scheduleDraw(); });
-  });
-  const refresh = iconButton(tools, l("刷新折枝"), 'M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5', async () => {
-    if (refreshPending) return;
-    refreshPending = refresh.disabled = true;
-    try {
-      await request('/map/rebuild', { method: 'POST', body: {}, controller: lifecycle });
-      await load();
-    } catch (error) {
-      if (!signal.aborted) fail(error);
-    } finally { refreshPending = refresh.disabled = false; }
+    finishMotion();
+    growth = 0;
+    scheduleDraw();
+    animate(3800, value => { growth = value * value * (3 - 2 * value); scheduleDraw(); });
   });
   const fullscreen = iconButton(tools, l("全屏预览"), 'M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5', () => {
     const active = !root.classList.contains('map-fullscreen');
@@ -297,16 +295,26 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     scheduleDraw();
   }
 
-  function dismissReader() {
-    if (history.state?.mapReader) history.back();
-    else clearReader(true);
+  function dismissReader(restoreFocus = true) {
+    if (!history.state?.mapReader) {
+      clearReader(restoreFocus);
+      return;
+    }
+    if (restoreReaderFocus !== undefined) return;
+    restoreReaderFocus = restoreFocus;
+    if (!restoreFocus) {
+      selected = '';
+      scheduleDraw();
+    }
+    history.back();
   }
 
   window.addEventListener('popstate', () => {
     if (location.pathname !== '/map' || history.state?.webKey !== pageKey) return;
     const target = history.state?.mapView?.selected;
     if (history.state?.mapReader && points.has(target)) readPoint(target);
-    else if (readerName) clearReader(true);
+    else if (readerName) clearReader(restoreReaderFocus ?? true);
+    restoreReaderFocus = undefined;
   }, { signal });
 
   function updateNote() {
@@ -321,7 +329,22 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     readerBody.replaceChildren(content);
   }
 
-  function echoCamera(point) {
+  function echoNames(name) {
+    return data.links.flatMap(link => link.source === name ? [link.target] : link.target === name ? [link.source] : []);
+  }
+
+  function echoOffsets(point, scale) {
+    const names = echoNames(point.name);
+    if (!names.length) return [];
+    return visiblePoints(data, { ...camera(), scale }, focusYear, activeGroup, growth)
+      .filter(echo => names.includes(echo.name))
+      .map(echo => {
+        const x = (echo.x - point.x) * scale * view.squeeze, y = (echo.y - point.y) * scale;
+        return { x, y, controlY: y / 2 - Math.min(65, Math.abs(x) * .22) };
+      });
+  }
+
+  function echoCamera(point, zoom = overview.scale * 1.7) {
     const fieldRect = field.getBoundingClientRect(), card = reader.getBoundingClientRect();
     const width = fieldRect.width, height = fieldRect.height;
     const left = Math.max(0, card.left - fieldRect.left), top = Math.max(0, card.top - fieldRect.top);
@@ -329,9 +352,18 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     const spaces = [[0, 0, left, height], [0, 0, width, top],
       [width - right, 0, right, height], [0, height - bottom, width, bottom]];
     const [x, y, w, h] = spaces.reduce((best, area) => area[2] * area[3] > best[2] * best[3] ? area : best);
-    const scale = Math.max(overview.scale * 1.7, Math.min(view.scale, Math.min(w, h) / (point.size * 2 + 16)));
-    return { ...view, x: point.x + (width / 2 - x - w / 2) / (scale * view.squeeze),
-      y: point.y + (height / 2 - y - h / 2) / scale, scale };
+    const scale = Math.max(zoom, Math.min(view.scale, Math.min(w, h) / (point.size * 2 + 16)));
+    const offsets = echoOffsets(point, scale);
+    const fitCenter = (start, span, offsets) => {
+      const low = start + 16 - Math.min(0, ...offsets);
+      const high = start + span - 16 - Math.max(0, ...offsets);
+      const center = start + span / 2;
+      return low <= high ? Math.min(high, Math.max(low, center)) : center;
+    };
+    const centerX = fitCenter(x, w, offsets.map(offset => offset.x));
+    const centerY = fitCenter(y, h, offsets.flatMap(offset => [offset.y, offset.controlY]));
+    return { ...view, x: point.x + (width / 2 - centerX) / (scale * view.squeeze),
+      y: point.y + (height / 2 - centerY) / scale, scale };
   }
 
   function jumpTo(name) {
@@ -339,21 +371,18 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (!point || !view) return;
     activeGroup = '';
     setYear('all');
-    readPoint(name);
+    readPoint(name, false);
     framedEcho = name;
     focusCamera(echoCamera(point), () => move(echoCamera(points.get(name))));
   }
 
   function updateReaderSnapshot() {
-    const point = points.get(readerName);
-    readerTags.hidden = point.tags.length === 0;
-    setText(readerTags, point.tags.map(tag => `#${tag}`).join(' '));
     const focused = document.activeElement;
     const focusedEcho = readerEchoes.contains(focused) ? focused.dataset.note : null;
-    const echoes = data.links.flatMap(link => link.source === readerName ? [link.target] : link.target === readerName ? [link.source] : []);
-    const items = echoes.map(name => {
+    const items = echoNames(readerName).map(name => {
       const item = node('li');
-      const control = button('ghost', excerpt(points.get(name)), () => jumpTo(name));
+      const control = button('ghost', '', () => jumpTo(name));
+      control.append(node('span', '', excerpt(points.get(name))));
       control.dataset.note = name;
       item.append(control);
       return item;
@@ -366,7 +395,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     }
   }
 
-  function readPoint(name) {
+  function readPoint(name, avoidCard = true) {
     const point = points.get(name);
     if (!point || signal.aborted || readerName === name) return;
     if (framedEcho) finishMotion();
@@ -374,10 +403,8 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (!history.state?.mapReader) pushLayer({ mapReader: true });
     selected = readerName = name;
     const header = node('div', 'map-reader-tools');
-    readerClose = iconButton(header, l("关闭笔记详情"), 'M6 6l12 12M18 6L6 18', dismissReader);
+    readerClose = iconButton(header, l("关闭笔记详情"), 'M6 6l12 12M18 6L6 18', () => dismissReader());
     readerBody = node('div');
-    readerTags = node('p', 'bough-reader-tags');
-    header.prepend(readerTags);
     readerEchoes = node('div', 'bough-reader-echoes');
     readerEchoes.append(node('h2', '', l("岁月回响")), node('ul', 'bough-echo-list'));
     displayedNote = displayedMissing = undefined;
@@ -386,9 +413,24 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     reader.hidden = false;
     reader.scrollTop = 0;
     updateNote();
+    if (avoidCard) keepFlowerVisible();
     readerClose.focus({ preventScroll: true });
     saveView();
     scheduleDraw();
+  }
+
+  function keepFlowerVisible() {
+    const point = points.get(readerName);
+    if (!point) return;
+    const fieldRect = field.getBoundingClientRect(), card = reader.getBoundingClientRect();
+    const x = fieldRect.left + fieldRect.width / 2 + (point.x - view.x) * view.scale * view.squeeze;
+    const y = fieldRect.top + fieldRect.height / 2 + (point.y - view.y) * view.scale;
+    const overlapsCard = (dx, dy, controlY) =>
+      x + Math.max(0, dx) + 12 > card.left && x + Math.min(0, dx) - 12 < card.right &&
+      y + Math.max(0, dy) + 12 > card.top && y + Math.min(0, dy, controlY) - 12 < card.bottom;
+    if (overlapsCard(0, 0, 0) || echoOffsets(point, view.scale).some(offset => overlapsCard(offset.x, offset.y, offset.controlY))) {
+      move(echoCamera(point, view.scale));
+    }
   }
 
   function hover(name) {
@@ -523,8 +565,10 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       distance: Math.hypot(first.x - second.x, first.y - second.y) };
   }
   field.addEventListener('pointerdown', event => {
+    if (event.target !== canvas) blankTap = undefined;
     if (!view || event.target !== canvas || event.button !== 0 || pointers.size >= 2) return;
     finishMotion();
+    scheduleDraw();
     if (!pointers.size) {
       origin = { x: event.clientX, y: event.clientY };
       candidate = pick(event)?.name;
@@ -553,15 +597,29 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (!pointers.delete(event.pointerId) || pointers.size) return;
     field.classList.remove('dragging');
     if (dragged) saveView();
-    if (type === 'pointerup' && !dragged) {
-      if (candidate) readPoint(candidate);
-      else if (readerName) dismissReader();
+    if (type !== 'pointerup' || dragged || candidate) {
+      blankTap = undefined;
+      if (type === 'pointerup' && !dragged && candidate) readPoint(candidate);
+      return;
+    }
+    if (readerName) dismissReader(false);
+    else if (selected) {
+      selected = '';
+      scheduleDraw();
+    }
+    if (blankTap && event.timeStamp - blankTap.time <= 300 &&
+        Math.hypot(event.clientX - blankTap.x, event.clientY - blankTap.y) <= 24) {
+      blankTap = undefined;
+      resetView(true);
+    } else {
+      blankTap = { x: event.clientX, y: event.clientY, time: event.timeStamp };
     }
   });
   field.addEventListener('pointerleave', () => hover(''));
   field.addEventListener('wheel', event => {
     if (!view || !data?.bounds || event.target !== canvas) return;
     event.preventDefault();
+    blankTap = undefined;
     finishMotion();
     hover('');
     const amount = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? field.clientHeight : 1);
@@ -582,7 +640,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     const key = event.key;
     if (key.toLowerCase() === 'r') { event.preventDefault(); load(); return; }
     if (!view) return;
-    if (key === 'Escape') { event.preventDefault(); (reset.hidden ? refresh : reset).focus(); }
+    if (key === 'Escape') { event.preventDefault(); (reset.hidden ? (replay.disabled ? fullscreen : replay) : reset).focus(); }
     else if (key === 'Tab') {
       const entries = visible();
       if (!entries.length) return;
@@ -622,6 +680,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   });
   const readerResize = new ResizeObserver(() => {
     if (framedEcho && motionFrame == null) move(echoCamera(points.get(framedEcho)));
+    else if (!framedEcho && motionFrame == null) keepFlowerVisible();
   });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleDraw, { signal });
   const theme = new MutationObserver(scheduleDraw);

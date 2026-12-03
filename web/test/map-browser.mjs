@@ -11,10 +11,11 @@ const runtime = process.env.MOERISE_PLAYWRIGHT_MODULE;
 const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = runtime ? await import(pathToFileURL(runtime).href) : await import('playwright');
 
 async function fixture(t, { colorScheme = 'light', width = 1360, height = 960, data = boughFixture(), language = 'zh-CN', bodies = {} } = {}) {
-  const notes = data.points.map(point => ({ name: point.name, content: bodies[point.name] ?? point.excerpt, state: 'NORMAL', tags: [],
+  const notes = data.points.map(point => ({ name: point.name, content: bodies[point.name] ?? point.excerpt, state: 'NORMAL',
+    tags: point.tags.map(tag => tag.replace(/^#/, '')),
     source_hash: point.source_hash, create_time: point.create_time, attachments: [] }));
   const sync = syncFixture();
-  const state = { map: data, rebuilds: 0 };
+  const state = { map: data };
   const core = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost'), path = url.pathname;
     const json = (value, status = 200) => {
@@ -31,11 +32,7 @@ async function fixture(t, { colorScheme = 'light', width = 1360, height = 960, d
       }
       json({ user: { name: 'users/1', display_name: '作者' }, csrf_token: 'csrf', timezone: 'Asia/Hong_Kong', stargazing_enabled: true });
     } else if (path === '/api/app/v1/map') json(state.map);
-    else if (path === '/api/app/v1/map/rebuild') {
-      state.rebuilds++;
-      state.map = { ...state.map, layout_version: String(state.rebuilds % 10).repeat(64), layout_frame: 'c'.repeat(64) };
-      json({ status: 'queued' }, 202);
-    } else if (path === '/api/app/v1/sync/notes') json(sync(url.searchParams, notes));
+    else if (path === '/api/app/v1/sync/notes') json(sync(url.searchParams, notes));
     else if (path === '/api/app/v1/models') json({ embedding: { enabled: false } });
     else if (path === '/api/app/v1/reviews/daily') json({ date: '2026-12-02', timezone: 'Asia/Hong_Kong', items: [] });
     else json({ error: { code: 'NOT_FOUND' } }, 404);
@@ -127,14 +124,16 @@ test('paper, LOD, year focus, keyboard reader and a hidden cross-year echo share
   await page.keyboard.press('Escape');
   await reader(page).waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.activeElement?.dataset.note === 'memos/n1');
+  await page.keyboard.press('Tab');
+  await page.waitForFunction(() => document.activeElement?.dataset.note === 'memos/n2');
   const reset = page.getByRole('button', { name: '全图复位', includeHidden: true });
   await reset.waitFor();
   await page.keyboard.press('Home');
   await page.waitForFunction(() => document.querySelector('#map-field').dataset.lod === '0');
   await reset.waitFor({ state: 'hidden' });
-  await page.getByRole('button', { name: '刷新折枝' }).click();
+  state.map = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
+  await field(page).press('r');
   await page.waitForFunction(() => history.state.mapView.frame === 'c'.repeat(64));
-  assert.equal(state.rebuilds, 1);
 });
 
 test('dark Bough, English navigation and fixed document title across routes', async t => {
@@ -145,15 +144,23 @@ test('dark Bough, English navigation and fixed document title across routes', as
   assert.equal(await page.locator('#view-title').isVisible(), false);
   const reset = page.locator('.map-tools [aria-label="Reset view"]');
   assert.equal(await reset.isVisible(), false);
+  const overview = await page.evaluate(() => history.state.mapView);
+  const canvas = await field(page).boundingBox();
+  const blank = { x: canvas.x + 28, y: canvas.y + 100 };
+  await page.mouse.move(blank.x, blank.y);
+  await page.mouse.wheel(0, -35);
+  await page.waitForFunction(scale => history.state.mapView.scale > scale, overview.scale);
+  assert.equal(await reset.isVisible(), false);
   await field(page).press('+');
   await reset.waitFor();
   const tools = await page.locator('.map-tools').boundingBox(), years = await page.locator('.bough-years').boundingBox();
-  const canvas = await field(page).boundingBox();
   assert.equal(canvas.width - tools.x - tools.width, 16);
   assert.equal(canvas.y + canvas.height - tools.y - tools.height, 16);
   assert.ok(years.y + years.height <= tools.y);
-  await reset.click();
+  await page.mouse.dblclick(blank.x, blank.y);
   await reset.waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.evaluate(() => history.state.mapView), overview);
+  assert.equal(await page.locator('.map-tools .btn:visible').count(), 2);
   await assertPaperEdges(page);
   await page.locator('#navigation-toggle').click();
   await page.locator('#navigation-dialog a[href="/"]').click();
@@ -197,7 +204,7 @@ test('a failed refresh on a narrow screen leaves the canvas tools and retry clic
   const reset = page.getByRole('button', { name: 'Reset view', includeHidden: true });
   await reset.waitFor();
   state.map = { ...state.map, algorithm: 'umap-balanced-v1' };
-  await page.getByRole('button', { name: 'Refresh Bough' }).click();
+  await field(page).press('r');
   const alert = page.getByRole('alert').filter({ hasText: 'Bough versions differ' });
   const retry = page.getByRole('button', { name: 'Retry' });
   await alert.waitFor();
@@ -211,7 +218,7 @@ test('a failed refresh on a narrow screen leaves the canvas tools and retry clic
   await retry.waitFor({ state: 'hidden' });
 });
 
-test('a long cross-year reader leaves the echoed flower and its ring above the sheet', async t => {
+test('a long cross-year reader leaves the echoed flower above the sheet', async t => {
   const { page, state } = await fixture(t, { width: 390, height: 670,
     bodies: { 'memos/n1': Array.from({ length: 40 }, (_, index) => `第 ${index} 段跨年笔记正文`).join('\n\n') } });
   await ready(page);
@@ -228,28 +235,35 @@ test('a long cross-year reader leaves the echoed flower and its ring above the s
   assert.ok(spot.x - 12 > canvas.x && spot.x + 12 < canvas.x + canvas.width);
 });
 
-test('refresh replaces an open card’s tags, echo list and jump coordinates', async t => {
+test('refresh replaces an open card’s echo list and jump coordinates', async t => {
   const { page, state } = await fixture(t);
   await ready(page);
   await field(page).focus();
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
   await reader(page).getByRole('button', { name: '跨年回响的正文' }).waitFor();
-  state.map.points = state.map.points.map((entry, index) => index === 0 ? { ...entry, tags: ['刷新后的标签'] } :
-    index === 3 ? { ...entry, x: 130, y: -100, excerpt: '新回响' } : entry);
+  const longEcho = '新回响'.repeat(40);
+  state.map.points = state.map.points.map((entry, index) =>
+    index === 3 ? { ...entry, x: 130, y: -100, excerpt: longEcho } : entry);
   state.map.links = [{ source: 'memos/n0', target: 'memos/n3', weight: .87 }];
-  await page.getByRole('button', { name: '刷新折枝' }).press('Enter');
-  await reader(page).getByText('#刷新后的标签').waitFor();
+  state.map.layout_version = 'd'.repeat(64);
+  await field(page).press('r');
+  const echo = reader(page).getByRole('button', { name: longEcho });
+  await echo.waitFor();
   assert.equal(await reader(page).getByRole('button', { name: '跨年回响的正文' }).count(), 0);
-  await reader(page).getByRole('button', { name: '新回响' }).click();
+  assert.equal(await echo.evaluate(button => getComputedStyle(button).borderRadius), '8px');
+  assert.equal(await echo.locator('span').evaluate(span => span.scrollHeight > span.clientHeight &&
+    getComputedStyle(span).webkitLineClamp === '2'), true);
+  await echo.click();
   await page.waitForFunction(() => history.state.mapView.selected === 'memos/n3' && document.querySelector('#map-field').dataset.lod === '2');
   const spot = await screenPosition(page, state.map.points[3]);
   const card = await reader(page).boundingBox(), canvas = await field(page).boundingBox();
-  assert.ok(spot.x + 12 < card.x && spot.x - 12 > canvas.x, JSON.stringify({ spot, card, canvas }));
+  assert.ok((spot.x + 12 < card.x || spot.y - 12 > card.y + card.height) &&
+    spot.x - 12 > canvas.x && spot.y - 12 > canvas.y, JSON.stringify({ spot, card, canvas }));
 });
 
-test('rebuilding after an echo jump fits the new frame and keeps the reader open', async t => {
-  const { page } = await fixture(t);
+test('refreshing after an echo jump fits the new frame and keeps the reader open', async t => {
+  const { page, state } = await fixture(t);
   await ready(page);
   const overview = await page.evaluate(() => history.state.mapView);
   await field(page).focus();
@@ -257,11 +271,60 @@ test('rebuilding after an echo jump fits the new frame and keeps the reader open
   await page.keyboard.press('Enter');
   await reader(page).getByRole('button', { name: '跨年回响的正文' }).click();
   await page.waitForFunction(() => history.state.mapView.selected === 'memos/n1' && document.querySelector('#map-field').dataset.lod === '2');
-  await page.getByRole('button', { name: '刷新折枝' }).press('Enter');
+  state.map = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
+  await field(page).press('r');
   await page.waitForFunction(() => history.state.mapView.frame === 'c'.repeat(64) && document.querySelector('#map-field').dataset.lod === '0');
   assert.equal(await reader(page).isVisible(), true);
   assert.deepEqual(await page.evaluate(() => history.state.mapView),
     { ...overview, frame: 'c'.repeat(64), selected: 'memos/n1' });
+});
+
+test('blank canvas clears the reader ink while Escape keeps the flower keyboard cursor', async t => {
+  const data = boughFixture();
+  data.points[1].lod = 0;
+  const { page } = await fixture(t, { data, width: 1440, height: 900, bodies: { 'memos/n0': '短笺正文' } });
+  await ready(page);
+  const canvas = page.locator('.map-canvas');
+  const base = await canvas.evaluate(element => element.toDataURL());
+  const box = await canvas.boundingBox();
+  const source = await screenPosition(page, data.points[0]), target = await screenPosition(page, data.points[1]);
+  const curve = { x: (source.x + target.x) / 2 - box.x,
+    y: (source.y + target.y) / 2 - Math.min(65, Math.abs(source.x - target.x) * .22) / 2 - box.y };
+  const echoInk = () => canvas.evaluate((element, { x, y }) => {
+    const ratio = element.width / element.clientWidth;
+    return Array.from(element.getContext('2d').getImageData(x * ratio - 3, y * ratio - 3, 7, 7).data);
+  }, curve);
+  const before = await echoInk();
+  await page.mouse.click(source.x, source.y);
+  await reader(page).getByText('短笺正文').waitFor();
+  const card = await reader(page).boundingBox();
+  assert.equal(card.y - box.y, 20);
+  assert.equal(box.x + box.width - card.x - card.width, 20);
+  assert.ok(card.height >= 160 && card.height < box.height / 2);
+  assert.equal(await reader(page).getByText('#tag0', { exact: true }).count(), 1);
+  assert.notDeepEqual(await echoInk(), before);
+  await page.mouse.click(box.x + 28, box.y + 100);
+  await reader(page).waitFor({ state: 'hidden' });
+  await page.waitForFunction(base => document.querySelector('.map-canvas').toDataURL() === base, base);
+  assert.equal(await field(page).evaluate(element => element === document.activeElement), true);
+  await page.mouse.click(source.x, source.y);
+  await reader(page).waitFor();
+  await page.keyboard.press('Escape');
+  await reader(page).waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.dataset.note === 'memos/n0');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.deepEqual(await echoInk(), before);
+  assert.notEqual(await canvas.evaluate(element => element.toDataURL()), base);
+  await page.keyboard.press('Tab');
+  await page.waitForFunction(() => document.activeElement?.dataset.note === 'memos/n1');
+  await field(page).press('+');
+  const zoomedSource = await screenPosition(page, data.points[0]);
+  await page.mouse.click(zoomedSource.x, zoomedSource.y);
+  await reader(page).waitFor();
+  await page.mouse.dblclick(box.x + 28, box.y + 100);
+  await reader(page).waitFor({ state: 'hidden' });
+  await page.waitForFunction(base => document.querySelector('.map-canvas').toDataURL() === base, base);
+  assert.equal(new URL(page.url()).pathname, '/map');
 });
 
 test('zooming out over a focused bud returns focus to the canvas for keyboard navigation', async t => {
