@@ -62,6 +62,7 @@ class ScopeTest(unittest.TestCase):
             "docs/Android guide\n说明.md": [],
             "docs/OPERATIONS.md": [],
             "docs/STARGAZING.md": [],
+            "docs/WINDOWS.md": ["go"],
             "docs/android/INSTALL.md": [],
             "docs/android/RELEASE-CHECKLIST.md": [],
             "docs/android/THIRD_PARTY_NOTICES.md": ["android"],
@@ -76,6 +77,10 @@ class ScopeTest(unittest.TestCase):
             "go.sum": ["go", "android", "linux_release"],
             "scripts/testweb/main.go": ["go", "android", "linux_release"],
             "cmd/moerise-telemetry/main.go": ["go", "linux_release"],
+            "cmd/moerise-desktop/main_windows.go": ["go"],
+            "cmd/moerise-desktop/resources/Moerise.ico": ["go"],
+            "cmd/moerise-desktop/resources_windows_amd64.syso": ["go"],
+            "cmd/moerise-desktop/ui/desktop.html": ["go"],
             "tests/acceptance_test.go": ["go", "linux_release"],
             "config.example.json": ["android", "linux_release"],
             "LICENSE": ["android", "linux_release"],
@@ -93,14 +98,17 @@ class ScopeTest(unittest.TestCase):
             "scripts/release/build-images.sh": ["linux_release", "release_guards"],
             "scripts/release/smoke-core.sh": ["linux_release", "release_guards"],
             "scripts/release/publish.py": ["release_guards"],
+            "scripts/release/windows_package.py": ["go", "release_guards"],
             ".github/workflows/checks.yml": SCOPE_FLAGS,
             ".github/workflows/android-checks.yml": ["android"],
             ".github/actions/android-setup/action.yml": ["android"],
             ".github/actions/android-robolectric/action.yml": ["android"],
+            ".github/actions/windows-package/action.yml": ["go", "release_guards"],
             ".github/workflows/release.yml": ["linux_release"],
             ".github/workflows/main-smoke.yml": ["linux_release", "release_guards"],
             ".github/workflows/publish.yml": ["linux_release", "release_guards"],
             ".github/workflows/android-release.yml": ["release_guards"],
+            ".github/workflows/windows-release.yml": ["go", "release_guards"],
         }
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -151,7 +159,7 @@ class ScopeTest(unittest.TestCase):
         ))
         self.assertEqual(guards["run"], "python3 -B -m unittest discover -s scripts/release -p 'test_*.py'")
         self.assertEqual(JOBS["scope"]["steps"][-2]["run"],
-                         "test -f docs/OPERATIONS.md && test -f docs/STARGAZING.md")
+                         "test -f docs/OPERATIONS.md && test -f docs/STARGAZING.md && test -f docs/WINDOWS.md")
         for name, flag in (("go-suites", "go"), ("web", "web"), ("android-pr", "android"),
                            ("linux-preview", "linux_release")):
             with self.subTest(job=name):
@@ -175,6 +183,27 @@ class ScopeTest(unittest.TestCase):
         })
         for job in (JOBS["go"], gate):
             self.assertEqual(job["if"], "${{ always() && github.event_name == 'pull_request' }}")
+
+    def test_windows_package_wiring(self):
+        action = "./.github/actions/windows-package"
+        suites = JOBS["go-suites"]
+        self.assertIn({"suite": "windows", "os": "windows-latest"}, suites["strategy"]["matrix"]["include"])
+        preview, = (step for step in suites["steps"] if step.get("uses") == action)
+        self.assertEqual(preview["if"], "matrix.suite == 'windows'")
+        self.assertEqual(preview["with"]["artifact"], "windows-preview-amd64")
+        main = workflow("workflows/main-smoke.yml")
+        self.assertEqual(main["jobs"]["windows"]["uses"], "./.github/workflows/windows-release.yml")
+        release = workflow("workflows/windows-release.yml")["jobs"]["package"]
+        self.assertEqual(release["runs-on"], "windows-latest")
+        self.assertIn({"run": "npm --prefix web run build"}, release["steps"])
+        self.assertEqual(release["steps"][-1]["uses"], action)
+        self.assertEqual(release["steps"][-1]["with"]["artifact"], "windows-amd64")
+        upload = workflow("actions/windows-package/action.yml")["runs"]["steps"][-1]
+        self.assertRegex(upload["uses"], r"^actions/upload-artifact@[0-9a-f]{40}$")
+        for step in release["steps"]:
+            uses = step.get("uses", "")
+            if uses.startswith("actions/"):
+                self.assertRegex(uses, r"^actions/[\w-]+@[0-9a-f]{40}$")
 
     def test_android_jobs_and_cache_wiring(self):
         checks = workflow("workflows/android-checks.yml")

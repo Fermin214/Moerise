@@ -47,6 +47,7 @@ jobs:
           echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
           if [[ "$COMPONENT" != android ]]; then
             gh run download "$MAIN_RUN" --dir "$RUNNER_TEMP/release" -p 'linux-*' -p 'image-*'
+            gh run download "$MAIN_RUN" --dir "$RUNNER_TEMP/release/windows-amd64" -n windows-amd64
           fi
           if [[ "$COMPONENT" != core-web ]]; then
             gh run download "$MAIN_RUN" --dir "$RUNNER_TEMP/release/android/android-release" -n android-release

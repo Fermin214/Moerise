@@ -1,0 +1,123 @@
+package desktop
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
+)
+
+const ControlOrigin = "http://wails.localhost"
+
+func WebURL(value string) (*url.URL, string) {
+	if strings.Contains(value, "\\") || strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+		return nil, ""
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Opaque != "" || parsed.User != nil ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || strings.HasSuffix(parsed.Host, ":") {
+		return nil, ""
+	}
+	host := parsed.Hostname()
+	if addr, err := netip.ParseAddr(host); err == nil && addr.Zone() == "" {
+		if addr.Is6() != strings.HasPrefix(parsed.Host, "[") {
+			return nil, ""
+		}
+		host = addr.String()
+	} else {
+		host, err = idna.Lookup.ToASCII(host)
+		if err != nil || host == "" || strings.HasPrefix(parsed.Host, "[") || strings.ContainsAny(host, ":/%[]") {
+			return nil, ""
+		}
+		host = strings.ToLower(host)
+		withoutDot := strings.TrimSuffix(host, ".")
+		lastLabel := withoutDot[strings.LastIndexByte(withoutDot, '.')+1:]
+		if lastLabel == "" || strings.Contains(withoutDot, "..") ||
+			strings.Trim(lastLabel, "0123456789") == "" ||
+			(strings.HasPrefix(lastLabel, "0x") && strings.Trim(lastLabel[2:], "0123456789abcdef") == "") {
+			return nil, ""
+		}
+	}
+	port := parsed.Port()
+	if port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return nil, ""
+		}
+		port = strconv.FormatUint(number, 10)
+	}
+	if port == "" || parsed.Scheme == "https" && port == "443" || parsed.Scheme == "http" && port == "80" {
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+	} else {
+		host = net.JoinHostPort(host, port)
+	}
+	return parsed, parsed.Scheme + "://" + host
+}
+
+func ValidateRemoteOrigin(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	parsed, origin := WebURL(value)
+	if parsed == nil || parsed.Scheme != "https" ||
+		(parsed.EscapedPath() != "" && parsed.EscapedPath() != "/") ||
+		parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(value, "#") {
+		return "", errors.New("请输入 HTTPS 服务器地址，例如 https://notes.example.com")
+	}
+	return origin, nil
+}
+
+type NavigationAction uint8
+
+const (
+	BlockNavigation NavigationAction = iota
+	KeepNavigation
+	OpenExternal
+)
+
+func NavigationPolicy(target, sourceOrigin string) NavigationAction {
+	_, origin := WebURL(target)
+	switch {
+	case origin == "" || origin == ControlOrigin:
+		return BlockNavigation
+	case origin == sourceOrigin:
+		return KeepNavigation
+	default:
+		return OpenExternal
+	}
+}
+
+func SameOrigin(value, origin string) bool {
+	_, actual := WebURL(value)
+	return actual != "" && actual == origin
+}
+
+type FirstRemoteNavigation struct {
+	waiting bool
+	started bool
+	id      uint64
+}
+
+func NewFirstRemoteNavigation(waiting bool) FirstRemoteNavigation {
+	return FirstRemoteNavigation{waiting: waiting}
+}
+
+func (first *FirstRemoteNavigation) Begin(id uint64) {
+	if first.waiting && !first.started {
+		first.started = true
+		first.id = id
+	}
+}
+
+func (first *FirstRemoteNavigation) Failed(id uint64, success bool) bool {
+	if !first.waiting || !first.started || id != first.id {
+		return false
+	}
+	*first = FirstRemoteNavigation{}
+	return !success
+}

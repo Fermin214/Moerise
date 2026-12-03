@@ -5,6 +5,7 @@
 | 产品介绍 | [README](../README.md) |
 | 快速上手 | [指南](GETTING-STARTED.md) |
 | 运行与恢复 | [指南](OPERATIONS.md) |
+| Windows 桌面应用 | [安装、资料源与本机运维](WINDOWS.md) |
 | Web 界面 | [指南](WEB.md) |
 | 折枝 | [水墨古梅、年份聚焦与岁月回响](STARGAZING.md) |
 | 每日回顾 | [指南](DAILY-REVIEW.md) |

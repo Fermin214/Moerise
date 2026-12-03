@@ -8,6 +8,9 @@ import re
 import subprocess
 from time import sleep
 from urllib.parse import urlencode
+from zipfile import BadZipFile
+
+from windows_package import verify_artifact
 
 ARCHES = ('amd64', 'arm64')
 ASSET_UPLOAD_ATTEMPTS = 4
@@ -107,6 +110,15 @@ def release_package(root, repo, sha, component):
         android_tag, android_files, _, _ = android_release(root, sha)
         if android_tag != f'android-{tag}':
             raise SystemExit(f'Linux and Android versions differ: {tag}, {android_tag}')
+    value = tag.removeprefix('v')
+    windows_version = version(json.loads(output('git', 'show', f'{sha}:web/package.json'))['version'])
+    if windows_version != value:
+        raise SystemExit(f'Linux package and source Web versions differ: {value}, {windows_version}')
+    try:
+        files.append(verify_artifact(root, sha, windows_version))
+    except (OSError, ValueError, BadZipFile) as error:
+        raise SystemExit(f'Invalid Windows release artifact: {error}') from error
+    if component == 'both':
         files.extend(android_files)
     return tag, files, images, notes
 

@@ -45,7 +45,9 @@ jobs:
             fi
           }
           core=(internal main.go go.mod go.sum ':(top,glob)web/*.go' scripts/testweb cmd/moerise-telemetry)
-          select_check go "${core[@]}" ':(top,glob)*.go' tests .github/workflows/checks.yml
+          select_check go "${core[@]}" ':(top,glob)*.go' tests cmd/moerise-desktop \
+            scripts/release/windows_package.py docs/WINDOWS.md .github/actions/windows-package \
+            .github/workflows/{checks,windows-release}.yml
           select_check web web scripts/lib ':(top,glob)scripts/acceptance/*.mjs' .github/workflows/checks.yml \
             mobile/core/markdown/src/test/resources
           android_scope=$(git diff --no-renames --name-only -z HEAD^1 HEAD | python3 scripts/android/ci-scope.py)
@@ -58,9 +60,10 @@ jobs:
             Dockerfile .dockerignore .env.example config.example.json LICENSE \
             compose.yaml scripts/lib/process.mjs scripts/acceptance/{check-compose,check-telemetry}.mjs \
             scripts/release/{build-images,smoke-core}.sh .github/workflows/{checks,main-smoke,publish,release}.yml
-          select_check release_guards scripts/release .github/workflows/{checks,main-smoke,publish,android-release}.yml
+          select_check release_guards scripts/release .github/actions/windows-package \
+            .github/workflows/{checks,main-smoke,publish,android-release,windows-release}.yml
       - name: Check packaged documentation exists
-        run: test -f docs/OPERATIONS.md && test -f docs/STARGAZING.md
+        run: test -f docs/OPERATIONS.md && test -f docs/STARGAZING.md && test -f docs/WINDOWS.md
       - name: Check release guards
         if: steps.scope.outputs.release_guards == 'true' || steps.scope.outputs.linux_release == 'true' || steps.scope.outputs.android == 'true'
         run: python3 -B -m unittest discover -s scripts/release -p 'test_*.py'
@@ -81,7 +84,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v6.5.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: "24"
           cache: npm
@@ -93,16 +96,21 @@ jobs:
         shell: bash
         run: |
           go mod verify
-          test -z "$(gofmt -l main.go internal tests web/*.go scripts/testweb)"
+          test -z "$(gofmt -l main.go internal tests web/*.go scripts/testweb cmd/moerise-desktop)"
       - run: go vet ./...
         if: matrix.suite == 'build' || matrix.suite == 'windows'
       - run: go test -count=1 ./...
         if: matrix.suite == 'build' || matrix.suite == 'windows'
       - name: Build without cgo
-        if: matrix.suite == 'build' || matrix.suite == 'windows'
+        if: matrix.suite == 'build'
         env:
           CGO_ENABLED: "0"
-        run: go build -trimpath -o build/${{ matrix.suite == 'windows' && 'moerise.exe' || 'moerise' }} .
+        run: go build -trimpath -o build/moerise .
+      - uses: ./.github/actions/windows-package
+        if: matrix.suite == 'windows'
+        with:
+          artifact: windows-preview-amd64
+          retention: "14"
       - name: Check races
         if: matrix.suite == 'race'
         run: go test -race ./... -count=1 -timeout=30m
