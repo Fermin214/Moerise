@@ -40,15 +40,33 @@ func init() {
 	registerWebViewEvent[wv.ICoreWebView2ScriptDialogOpeningEventArgs]("{EF381BF9-AFA8-4E37-91C4-8AC48524BDFB}")
 }
 
-func bindWebViewEvent[Args any](view *wv.ICoreWebView2, proc wv.ComProc, callback webViewCallback[Args]) error {
+type webViewSubscription struct {
+	remove wv.ComProc
+	token  uint64
+}
+
+func bindWebViewEvent[Args any](guard *guardedWebView, add, remove wv.ComProc, callback webViewCallback[Args]) error {
+	view := guard.current()
+	if view == nil {
+		return errWebViewUnavailable
+	}
 	event := combridge.New[webViewEvent[Args]](callback)
 	defer event.Close()
-	var token wv.EventRegistrationToken
-	result, _, _ := proc.Call(uintptr(unsafe.Pointer(view)), event.Ref(), uintptr(unsafe.Pointer(&token)))
+	var token uint64
+	result, _, _ := add.Call(uintptr(unsafe.Pointer(view)), event.Ref(), uintptr(unsafe.Pointer(&token)))
 	if result != 0 {
 		return syscall.Errno(result)
 	}
+	guard.subscriptions = append(guard.subscriptions, webViewSubscription{remove: remove, token: token})
 	return nil
+}
+
+func (event webViewSubscription) unsubscribe(view *wv.ICoreWebView2) {
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		_, _, _ = event.remove.Call(uintptr(unsafe.Pointer(view)), uintptr(event.token), uintptr(event.token>>32))
+		return
+	}
+	_, _, _ = event.remove.Call(uintptr(unsafe.Pointer(view)), uintptr(event.token))
 }
 
 func webViewString(object unsafe.Pointer, getter wv.ComProc) (string, error) {
@@ -73,51 +91,121 @@ func webViewFlag(object unsafe.Pointer, setter wv.ComProc, enabled bool) error {
 	return nil
 }
 
-func wailsWebView(window *application.WebviewWindow) (*wv.ICoreWebView2, error) {
-	implementation := reflect.ValueOf(window).Elem().FieldByName("impl")
-	if implementation.Kind() == reflect.Interface && !implementation.IsNil() {
-		nativeWindow := implementation.Elem()
-		if nativeWindow.Kind() == reflect.Pointer && !nativeWindow.IsNil() {
-			chromium := nativeWindow.Elem().FieldByName("chromium")
-			if chromium.Kind() == reflect.Pointer && !chromium.IsNil() {
-				view := chromium.Elem().FieldByName("webview")
-				if view.Kind() == reflect.Pointer && !view.IsNil() &&
-					view.Type().Elem().PkgPath() == "github.com/wailsapp/wails/v3/internal/webview2/pkg/edge" &&
-					view.Type().Elem().Name() == "ICoreWebView2" {
-					return (*wv.ICoreWebView2)(view.UnsafePointer()), nil
-				}
-			}
-		}
-	}
-	return nil, errors.New("无法连接 Wails WebView2 导航接口")
+type chromiumController interface {
+	IsReady() bool
+	Close()
 }
+
+type webViewBinding struct {
+	controller chromiumController
+	view       *wv.ICoreWebView2
+}
+
+func wailsWebView(window *application.WebviewWindow) webViewBinding {
+	implementation := reflect.ValueOf(window).Elem().FieldByName("impl")
+	if implementation.Kind() != reflect.Interface || implementation.IsNil() {
+		return webViewBinding{}
+	}
+	nativeWindow := implementation.Elem()
+	if nativeWindow.Kind() != reflect.Pointer || nativeWindow.IsNil() {
+		return webViewBinding{}
+	}
+	chromium := nativeWindow.Elem().FieldByName("chromium")
+	if chromium.Kind() != reflect.Pointer || chromium.IsNil() {
+		return webViewBinding{}
+	}
+	view := chromium.Elem().FieldByName("webview")
+	if view.Kind() != reflect.Pointer ||
+		view.Type().Elem().PkgPath() != "github.com/wailsapp/wails/v3/internal/webview2/pkg/edge" ||
+		view.Type().Elem().Name() != "ICoreWebView2" {
+		return webViewBinding{}
+	}
+	controller, ok := reflect.NewAt(chromium.Type().Elem(), chromium.UnsafePointer()).Interface().(chromiumController)
+	if !ok {
+		return webViewBinding{}
+	}
+	binding := webViewBinding{controller: controller}
+	if controller.IsReady() {
+		binding.view = (*wv.ICoreWebView2)(view.UnsafePointer())
+	}
+	return binding
+}
+
+var errWebViewUnavailable = errors.New("WebView2 尚未就绪")
 
 type guardedWebView struct {
-	view         *wv.ICoreWebView2
-	origin       string
-	target       string
-	navigationID uint64
-	navigating   bool
-	generation   uint64
-	quiet        bool
-	firstRemote  desktop.FirstRemoteNavigation
-	onOffline    func()
-	onLoaded     func()
-	onPreview    func(string)
+	lookup        func() webViewBinding
+	binding       webViewBinding
+	subscriptions []webViewSubscription
+	closed        bool
+	previewOnly   bool
+	origin        string
+	target        string
+	navigationID  uint64
+	navigating    bool
+	generation    uint64
+	quiet         bool
+	firstRemote   desktop.FirstRemoteNavigation
+	onOffline     func()
+	onLoaded      func()
+	onPopup       func(string)
 }
 
-func (guard *guardedWebView) attach(view *wv.ICoreWebView2) error {
-	table := view.Vtbl
-	if err := errors.Join(
-		bindWebViewEvent(view, table.AddNavigationStarting, guard.starting),
-		bindWebViewEvent(view, table.AddNavigationCompleted, guard.completed),
-		bindWebViewEvent(view, table.AddNewWindowRequested, guard.popup),
-		bindWebViewEvent(view, table.AddScriptDialogOpening, guard.scriptDialog),
-	); err != nil {
-		return err
+func (guard *guardedWebView) current() *wv.ICoreWebView2 {
+	if guard.closed || guard.binding.view == nil || guard.binding != guard.lookup() {
+		return nil
 	}
-	guard.view = view
-	return nil
+	return guard.binding.view
+}
+
+func (guard *guardedWebView) attach() (bool, error) {
+	if guard.closed {
+		return false, nil
+	}
+	binding := guard.lookup()
+	if binding.controller == nil {
+		return false, errors.New("无法连接 Wails WebView2 导航接口")
+	}
+	if binding.view == nil || guard.binding == binding {
+		return false, nil
+	}
+	guard.detach()
+	guard.binding = binding
+	guard.target, guard.quiet, guard.navigating = "", false, false
+	guard.generation++
+	table := binding.view.Vtbl
+	if err := errors.Join(
+		bindWebViewEvent(guard, table.AddNavigationStarting, table.RemoveNavigationStarting, guard.starting),
+		bindWebViewEvent(guard, table.AddNavigationCompleted, table.RemoveNavigationCompleted, guard.completed),
+		bindWebViewEvent(guard, table.AddNewWindowRequested, table.RemoveNewWindowRequested, guard.popup),
+		bindWebViewEvent(guard, table.AddScriptDialogOpening, table.RemoveScriptDialogOpening, guard.scriptDialog),
+	); err != nil {
+		guard.detach()
+		return false, err
+	}
+	return true, nil
+}
+
+func (guard *guardedWebView) detach() {
+	binding, subscriptions := guard.binding, guard.subscriptions
+	guard.binding, guard.subscriptions = webViewBinding{}, nil
+	for _, event := range subscriptions {
+		if guard.lookup() != binding {
+			return
+		}
+		event.unsubscribe(binding.view)
+	}
+}
+
+func (guard *guardedWebView) close() {
+	if guard.closed || guard.lookup == nil {
+		return
+	}
+	guard.closed = true
+	guard.detach()
+	if controller := guard.lookup().controller; controller != nil {
+		controller.Close()
+	}
 }
 
 func setBrowserDialogs(view *wv.ICoreWebView2, enabled bool) error {
@@ -130,26 +218,36 @@ func setBrowserDialogs(view *wv.ICoreWebView2, enabled bool) error {
 }
 
 func (guard *guardedWebView) navigate(target, origin string, remote, quiet bool) error {
+	view := guard.current()
+	if view == nil {
+		return errWebViewUnavailable
+	}
 	if quiet != guard.quiet {
-		if err := setBrowserDialogs(guard.view, !quiet); err != nil {
+		if err := setBrowserDialogs(view, !quiet); err != nil {
 			return err
+		}
+		if guard.current() != view {
+			return errWebViewUnavailable
 		}
 	}
 	guard.generation++
 	guard.target, guard.origin, guard.quiet, guard.navigating = target, origin, quiet, false
 	guard.firstRemote = desktop.NewFirstRemoteNavigation(remote)
-	if err := guard.view.Navigate(target); err != nil {
+	if err := view.Navigate(target); err != nil {
 		guard.target, guard.quiet = "", false
 		guard.firstRemote = desktop.FirstRemoteNavigation{}
-		if quiet {
-			return errors.Join(err, setBrowserDialogs(guard.view, true))
+		if quiet && guard.current() == view {
+			return errors.Join(err, setBrowserDialogs(view, true))
 		}
 		return err
 	}
 	return nil
 }
 
-func (guard *guardedWebView) starting(_ *wv.ICoreWebView2, args *wv.ICoreWebView2NavigationStartingEventArgs) uintptr {
+func (guard *guardedWebView) starting(view *wv.ICoreWebView2, args *wv.ICoreWebView2NavigationStartingEventArgs) uintptr {
+	if guard.current() != view {
+		return 0
+	}
 	uri, err := webViewString(unsafe.Pointer(args), args.Vtbl.GetUri)
 	if err != nil {
 		_ = webViewFlag(unsafe.Pointer(args), args.Vtbl.PutCancel, true)
@@ -165,7 +263,9 @@ func (guard *guardedWebView) starting(_ *wv.ICoreWebView2, args *wv.ICoreWebView
 	}
 	switch desktop.NavigationPolicy(uri, guard.origin) {
 	case desktop.KeepNavigation:
-		return 0
+		if !guard.previewOnly || desktop.AttachmentPreviewURL(uri, guard.origin) {
+			return 0
+		}
 	case desktop.OpenExternal:
 		user, _ := args.GetIsUserInitiated()
 		redirect, _ := args.GetIsRedirected()
@@ -178,10 +278,13 @@ func (guard *guardedWebView) starting(_ *wv.ICoreWebView2, args *wv.ICoreWebView
 }
 
 func (guard *guardedWebView) completed(view *wv.ICoreWebView2, args *wv.ICoreWebView2NavigationCompletedEventArgs) uintptr {
+	if guard.current() != view {
+		return 0
+	}
 	id, idErr := args.GetNavigationId()
 	if idErr == nil && guard.navigating && id == guard.navigationID {
 		guard.navigating = false
-		if guard.quiet {
+		if guard.quiet && guard.current() == view {
 			_ = setBrowserDialogs(view, true)
 			guard.quiet = false
 		}
@@ -195,8 +298,11 @@ func (guard *guardedWebView) completed(view *wv.ICoreWebView2, args *wv.ICoreWeb
 	return 0
 }
 
-func (guard *guardedWebView) popup(_ *wv.ICoreWebView2, args *wv.ICoreWebView2NewWindowRequestedEventArgs) uintptr {
+func (guard *guardedWebView) popup(view *wv.ICoreWebView2, args *wv.ICoreWebView2NewWindowRequestedEventArgs) uintptr {
 	_ = webViewFlag(unsafe.Pointer(args), args.Vtbl.PutHandled, true)
+	if guard.current() != view {
+		return 0
+	}
 	uri, err := webViewString(unsafe.Pointer(args), args.Vtbl.GetUri)
 	user, _ := args.GetIsUserInitiated()
 	if err != nil || !user {
@@ -204,8 +310,8 @@ func (guard *guardedWebView) popup(_ *wv.ICoreWebView2, args *wv.ICoreWebView2Ne
 	}
 	switch desktop.NavigationPolicy(uri, guard.origin) {
 	case desktop.KeepNavigation:
-		if guard.onPreview != nil {
-			guard.onPreview(uri)
+		if guard.onPopup != nil {
+			guard.onPopup(uri)
 		}
 	case desktop.OpenExternal:
 		go func() { _ = openShell(uri, "") }()
@@ -213,7 +319,10 @@ func (guard *guardedWebView) popup(_ *wv.ICoreWebView2, args *wv.ICoreWebView2Ne
 	return 0
 }
 
-func (guard *guardedWebView) scriptDialog(_ *wv.ICoreWebView2, args *wv.ICoreWebView2ScriptDialogOpeningEventArgs) uintptr {
+func (guard *guardedWebView) scriptDialog(view *wv.ICoreWebView2, args *wv.ICoreWebView2ScriptDialogOpeningEventArgs) uintptr {
+	if guard.current() != view {
+		return 0
+	}
 	kind, _ := args.GetKind()
 	if guard.quiet && kind == wv.COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD {
 		_ = args.Accept()
@@ -222,9 +331,10 @@ func (guard *guardedWebView) scriptDialog(_ *wv.ICoreWebView2, args *wv.ICoreWeb
 }
 
 func (guard *guardedWebView) source() string {
-	if guard.view == nil {
+	view := guard.current()
+	if view == nil {
 		return ""
 	}
-	source, _ := webViewString(unsafe.Pointer(guard.view), guard.view.Vtbl.GetSource)
+	source, _ := webViewString(unsafe.Pointer(view), view.Vtbl.GetSource)
 	return source
 }

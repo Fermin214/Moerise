@@ -74,6 +74,25 @@ func TestRemoteOrigin(t *testing.T) {
 	}
 }
 
+func TestAttachmentPreviewURL(t *testing.T) {
+	const origin = "https://notes.example"
+	const attachment = "/api/app/v1/notes/note_1/attachments/picture-1/content"
+	for _, target := range []string{origin + attachment, "https://NOTES.example:443" + attachment + "?download=1"} {
+		if !AttachmentPreviewURL(target, origin) {
+			t.Errorf("rejected same-origin attachment %q", target)
+		}
+	}
+	for _, target := range []string{
+		origin + "/", origin + "/notes/note_1", origin + attachment + "/extra",
+		origin + "/api/app/v1/notes/note_1/attachments/%2e%2e/content",
+		"https://another.example" + attachment, "http://notes.example" + attachment,
+	} {
+		if AttachmentPreviewURL(target, origin) {
+			t.Errorf("accepted non-attachment or cross-origin URL %q", target)
+		}
+	}
+}
+
 func TestNavigationPolicy(t *testing.T) {
 	for _, item := range []struct {
 		input, origin string

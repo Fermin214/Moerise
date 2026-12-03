@@ -28,25 +28,32 @@ import (
 const captureShortcut = "Ctrl+Alt+M"
 
 type desktopHost struct {
-	root       string
-	paths      moerise.DesktopPaths
-	app        *application.App
-	window     *application.WebviewWindow
-	guard      guardedWebView
-	preview    *application.WebviewWindow
-	settings   desktop.Settings
-	page       string
-	returnPage string
-	leave      desktop.LeaveCheck
-	busy       bool
-	hotkey     *application.MenuItem
-	browser    *application.MenuItem
-	shortcut   bool
-	closing    atomic.Bool
-	ready      atomic.Bool
-	startup    sync.Once
-	coreMu     sync.Mutex
-	core       *localService
+	root        string
+	paths       moerise.DesktopPaths
+	app         *application.App
+	window      *application.WebviewWindow
+	guard       guardedWebView
+	preview     *attachmentPreview
+	settings    desktop.Settings
+	page        string
+	returnPage  string
+	leave       desktop.LeaveCheck
+	busy        bool
+	applying    bool
+	sourceReady func()
+	hotkey      *application.MenuItem
+	browser     *application.MenuItem
+	shortcut    bool
+	closing     atomic.Bool
+	ready       atomic.Bool
+	startup     sync.Once
+	coreMu      sync.Mutex
+	core        *localService
+}
+
+type attachmentPreview struct {
+	window *application.WebviewWindow
+	guard  guardedWebView
 }
 
 func main() {
@@ -99,7 +106,13 @@ func runDesktop(instance *singleInstance) error {
 		},
 		Assets:            application.AssetOptions{Handler: http.HandlerFunc(desktopPage), DisableLogging: true},
 		RawMessageHandler: host.receiveMessage,
-		OnShutdown:        host.shutdown,
+		OnShutdown: func() {
+			host.shutdown()
+			if host.preview != nil {
+				host.preview.guard.close()
+			}
+			host.guard.close()
+		},
 		ErrorHandler: func(err error) {
 			var fatal *application.FatalError
 			if errors.As(err, &fatal) {
@@ -121,6 +134,7 @@ func runDesktop(instance *singleInstance) error {
 		Permissions:      map[application.PermissionType]application.Permission{application.PermissionClipboardRead: application.PermissionDefault},
 		Windows:          application.WindowsWindow{Theme: application.SystemDefault},
 	})
+	host.guard.lookup = func() webViewBinding { return wailsWebView(host.window) }
 	host.window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 		if !host.closing.Load() {
 			event.Cancel()
@@ -133,26 +147,20 @@ func runDesktop(instance *singleInstance) error {
 	host.guard.onOffline = func() {
 		generation := host.guard.generation
 		go application.InvokeAsync(func() {
-			if !host.closing.Load() && host.page == "" && host.guard.generation == generation {
+			if !host.closing.Load() && host.page == "" && host.guard.generation == generation && host.guard.current() != nil {
 				host.showPage("/offline", false)
 			}
 		})
 	}
 	host.guard.onLoaded = func() {
+		generation := host.guard.generation
 		go application.InvokeAsync(func() {
-			if !host.closing.Load() {
+			if !host.closing.Load() && host.guard.generation == generation && host.guard.current() != nil {
 				host.window.ExecJS(titleThemeJS)
 			}
 		})
 	}
-	host.guard.onPreview = func(target string) {
-		origin := host.guard.origin
-		go application.InvokeAsync(func() {
-			if !host.closing.Load() && host.guard.origin == origin {
-				host.openPreview(target, origin)
-			}
-		})
-	}
+	host.guard.onPopup = host.queuePopup
 	host.setupTray()
 	watching := make(chan struct{})
 	go func() {
@@ -188,25 +196,22 @@ func (host *desktopHost) webViewReady() {
 	if host.closing.Load() {
 		return
 	}
-	view, err := wailsWebView(host.window)
+	attached, err := host.guard.attach()
 	if err != nil {
 		host.report(err)
 		host.app.Quit()
 		return
 	}
-	if host.guard.view == view {
-		return
-	}
-	if err := host.guard.attach(view); err != nil {
-		host.report(err)
-		host.app.Quit()
+	if !attached {
 		return
 	}
 	setWindowIcon(host.window)
 	if host.ready.Load() {
-		if host.busy {
+		if host.applying {
+			host.finishSource()
 			return
 		}
+		host.busy = false
 		if host.page != "" {
 			host.showPage(host.page, false)
 		} else {
@@ -267,7 +272,7 @@ func (host *desktopHost) setupTray() {
 }
 
 func (host *desktopHost) activate(capture bool) {
-	if !host.ready.Load() || host.closing.Load() || host.window.NativeWindow() == nil {
+	if !host.ready.Load() || host.closing.Load() || host.guard.current() == nil || host.window.NativeWindow() == nil {
 		return
 	}
 	var screen *application.Screen
@@ -280,7 +285,7 @@ func (host *desktopHost) activate(capture bool) {
 	positionOnScreen(host.window, screen)
 	host.window.Show()
 	host.window.Focus()
-	if capture && host.page == "" && !host.busy {
+	if capture && host.page == "" && !host.busy && host.guard.current() != nil {
 		host.window.ExecJS(focusComposerJS)
 	}
 }
@@ -360,7 +365,7 @@ func (host *desktopHost) useLocal() {
 }
 
 func (host *desktopHost) withLeaveCheck(action string, proceed func()) {
-	if !host.ready.Load() || host.busy || host.closing.Load() {
+	if !host.ready.Load() || host.busy || host.closing.Load() || host.guard.current() == nil {
 		return
 	}
 	if host.page != "" {
@@ -369,18 +374,22 @@ func (host *desktopHost) withLeaveCheck(action string, proceed func()) {
 	}
 	host.busy = true
 	origin := host.guard.origin
+	binding := host.guard.binding
+	canLeave := func() bool {
+		return !host.closing.Load() && host.guard.binding == binding && host.guard.current() != nil
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 		defer cancel()
 		confirm := host.leave.NeedsConfirmation(ctx, origin, func(id string) {
 			application.InvokeAsync(func() {
-				if !host.closing.Load() {
+				if canLeave() {
 					host.window.ExecJS(fmt.Sprintf(checkLeaveJS, id))
 				}
 			})
 		})
 		application.InvokeAsync(func() {
-			if host.closing.Load() {
+			if !canLeave() {
 				return
 			}
 			accepted := !confirm
@@ -392,8 +401,11 @@ func (host *desktopHost) withLeaveCheck(action string, proceed func()) {
 				dialog.AddButton(action).OnClick(func() { accepted = true })
 				dialog.Show()
 			}
+			if !canLeave() {
+				return
+			}
 			host.busy = false
-			if accepted && !host.closing.Load() {
+			if accepted {
 				proceed()
 			}
 		})
@@ -402,6 +414,7 @@ func (host *desktopHost) withLeaveCheck(action string, proceed func()) {
 
 func (host *desktopHost) applySource(next desktop.Settings, persist, confirmed, firstRemote bool) {
 	host.busy = true
+	host.applying = true
 	host.window.SetEnabled(false)
 	previous := host.settings
 	go func() {
@@ -410,28 +423,40 @@ func (host *desktopHost) applySource(next desktop.Settings, persist, confirmed, 
 			if host.closing.Load() {
 				return
 			}
-			host.busy = false
-			host.window.SetEnabled(true)
-			if err != nil {
-				if host.page == startingPage {
-					host.showPage("/choose", false)
-				}
-				host.report(err)
-				return
-			}
-			host.closePreview()
-			host.settings = next
-			host.browser.SetEnabled(true)
-			host.page = ""
-			if err := host.guard.navigate(target, origin, firstRemote, confirmed); err != nil {
-				if next.Mode == desktop.RemoteMode && firstRemote {
-					host.showPage("/offline", false)
-				} else {
+			host.sourceReady = func() {
+				if err != nil {
+					if host.page == startingPage {
+						host.showPage("/choose", false)
+					}
 					host.report(err)
+					return
+				}
+				host.closePreview()
+				host.settings = next
+				host.browser.SetEnabled(true)
+				host.page = ""
+				if err := host.guard.navigate(target, origin, firstRemote, confirmed); err != nil {
+					if next.Mode == desktop.RemoteMode && firstRemote {
+						host.showPage("/offline", false)
+					} else {
+						host.report(err)
+					}
 				}
 			}
+			host.finishSource()
 		})
 	}()
+}
+
+func (host *desktopHost) finishSource() {
+	if host.sourceReady == nil || host.guard.current() == nil {
+		return
+	}
+	finish := host.sourceReady
+	host.sourceReady = nil
+	host.applying, host.busy = false, false
+	host.window.SetEnabled(true)
+	finish()
 }
 
 func (host *desktopHost) prepareSource(previous, next desktop.Settings, persist bool) (string, string, error) {
@@ -537,11 +562,11 @@ func (host *desktopHost) receiveMessage(window application.Window, raw string, s
 		return
 	}
 	application.InvokeAsync(func() {
-		if host.closing.Load() || window != host.window || host.guard.view == nil {
+		if host.closing.Load() || window != host.window {
 			return
 		}
 		current := host.guard.source()
-		if current != source.TopOrigin {
+		if current != source.TopOrigin || host.guard.current() == nil {
 			return
 		}
 		if message.Action == "leave" && message.Dirty != nil && desktop.SameOrigin(current, host.guard.origin) {
@@ -575,7 +600,10 @@ func (host *desktopHost) controlAction(message desktopMessage) {
 		if host.page == "/server" {
 			origin, err := desktop.ValidateRemoteOrigin(message.Origin)
 			if err != nil {
-				_ = host.guard.view.PostWebMessageAsString(err.Error())
+				if view := host.guard.current(); view != nil {
+					payload, _ := json.Marshal(map[string]string{"type": "server-address-error", "message": err.Error()})
+					_ = view.PostWebMessageAsJson(string(payload))
+				}
 				return
 			}
 			next := desktop.Settings{Mode: desktop.RemoteMode, RemoteOrigin: origin, DisableHotkey: host.settings.DisableHotkey}
@@ -597,47 +625,70 @@ func (host *desktopHost) controlAction(message desktopMessage) {
 }
 
 func (host *desktopHost) closePreview() {
-	if host.preview != nil {
-		host.preview.Close()
-		host.preview = nil
+	preview := host.preview
+	if preview == nil {
+		return
 	}
+	host.preview = nil
+	preview.guard.close()
+	preview.window.Close()
+}
+
+func (host *desktopHost) queuePopup(target string) {
+	origin, generation := host.guard.origin, host.guard.generation
+	go application.InvokeAsync(func() {
+		if host.closing.Load() || host.busy || host.guard.generation != generation || host.guard.current() == nil {
+			return
+		}
+		if desktop.AttachmentPreviewURL(target, origin) {
+			host.openPreview(target, origin)
+			return
+		}
+		host.withLeaveCheck("打开链接", func() {
+			if host.guard.generation == generation {
+				if err := host.guard.navigate(target, origin, false, true); err != nil {
+					host.report(err)
+				}
+			}
+		})
+	})
 }
 
 func (host *desktopHost) openPreview(target, origin string) {
 	host.closePreview()
-	preview := host.app.Window.NewWithOptions(application.WebviewWindowOptions{
+	window := host.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "preview", Title: "Moerise · 预览", URL: "/preview", Width: 880, Height: 680, Hidden: true,
 		Permissions: map[application.PermissionType]application.Permission{application.PermissionClipboardRead: application.PermissionDefault},
 		Windows:     application.WindowsWindow{Theme: application.SystemDefault},
 	})
+	preview := &attachmentPreview{window: window}
+	preview.guard.lookup = func() webViewBinding { return wailsWebView(window) }
+	preview.guard.previewOnly = true
 	host.preview = preview
-	guard := &guardedWebView{}
-	preview.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+	window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(func() {
 			if host.preview != preview || host.closing.Load() {
 				return
 			}
-			view, err := wailsWebView(preview)
-			if err == nil && guard.view == view {
+			attached, err := preview.guard.attach()
+			if err == nil && !attached {
 				return
 			}
 			if err == nil {
-				err = guard.attach(view)
-			}
-			if err == nil {
-				err = guard.navigate(target, origin, false, false)
+				err = preview.guard.navigate(target, origin, false, false)
 			}
 			if err != nil {
 				host.closePreview()
 				host.report(err)
 				return
 			}
-			setWindowIcon(preview)
-			preview.Show()
+			setWindowIcon(window)
+			window.Show()
 		})
 	})
-	preview.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
-		application.InvokeAsync(func() {
+	window.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
+		application.InvokeSync(func() {
+			preview.guard.close()
 			if host.preview == preview {
 				host.preview = nil
 			}

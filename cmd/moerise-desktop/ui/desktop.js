@@ -22,12 +22,12 @@ document.querySelector('form').addEventListener('submit', event => {
   post('connect', { origin: field.value });
 });
 window.chrome.webview.addEventListener('message', event => {
-  error.textContent = event.data;
+  const response = event.data;
+  if (current?.id !== 'server' || response?.type !== 'server-address-error' || typeof response.message !== 'string') return;
+  error.textContent = response.message;
   error.hidden = false;
-  if (current?.id === 'server') {
-    field.setAttribute('aria-invalid', 'true');
-    field.setAttribute('aria-describedby', 'error');
-    field.focus();
-  }
+  field.setAttribute('aria-invalid', 'true');
+  field.setAttribute('aria-describedby', 'error');
+  field.focus();
 });
 if (current?.id === 'server') field.focus();

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -13,6 +14,8 @@ import (
 )
 
 const ControlOrigin = "http://wails.localhost"
+
+var attachmentContentPath = regexp.MustCompile(`^/api/app/v1/notes/[a-zA-Z0-9_-]+/attachments/[a-zA-Z0-9][a-zA-Z0-9-]{0,35}/content$`)
 
 func WebURL(value string) (*url.URL, string) {
 	if strings.Contains(value, "\\") || strings.IndexFunc(value, unicode.IsSpace) >= 0 {
@@ -95,6 +98,11 @@ func NavigationPolicy(target, sourceOrigin string) NavigationAction {
 func SameOrigin(value, origin string) bool {
 	_, actual := WebURL(value)
 	return actual != "" && actual == origin
+}
+
+func AttachmentPreviewURL(value, origin string) bool {
+	parsed, actual := WebURL(value)
+	return parsed != nil && actual == origin && actual != ControlOrigin && attachmentContentPath.MatchString(parsed.EscapedPath())
 }
 
 type FirstRemoteNavigation struct {
