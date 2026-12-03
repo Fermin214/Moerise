@@ -34,9 +34,8 @@ internal fun inkFlow(value: Double) =
 
 internal class BoughPalette(dark: Boolean) {
     val paper = if (dark) 0x161614 else 0xf7f6f2
-    val speck = if (dark) inkAlpha(0xe8e0d0, .028) else inkAlpha(0x807460, .065)
+    val speck = if (dark) inkAlpha(0xe8e0d0, .014) else inkAlpha(0x807460, .0325)
     val fiber = if (dark) inkAlpha(0xd2ccc0, .024) else inkAlpha(0x746956, .048)
-    val pulp = if (dark) inkAlpha(0xfff8e8, .012) else inkAlpha(0xb6a88e, .026)
     val wash = if (dark) 0x62726c else 0x747a74
     val ink = if (dark) 0x94a69f else 0x424844
     val deep = if (dark) 0xccdad3 else 0x202422
@@ -49,7 +48,8 @@ internal class BoughPalette(dark: Boolean) {
     val stamen = if (dark) 0xb36f4f else 0x6e2b1e
     val anther = if (dark) 0xe7b983 else 0xe7c48b
     val label = if (dark) inkAlpha(0xdedace, .86) else inkAlpha(0x2e3230, .84)
-    val ring = if (dark) inkAlpha(0xefe3ce, 1.0) else inkAlpha(0xb6402a, 1.0)
+    val active = if (dark) 0xefe3ce else 0xb6402a
+    val bloomWashAlpha = if (dark) .30 else .28
     val echo = if (dark) inkAlpha(0xe8d0ae, .52) else inkAlpha(0xb6402a, .48)
 }
 
@@ -88,20 +88,6 @@ internal class BoughAssets(val dark: Boolean) {
         val random = InkRandom(if (dark) 7033 else 4011)
         val size = 320
         canvas.drawColor(inkAlpha(palette.paper, 1.0))
-        repeat(36) {
-            val bx = (random.next() * size).toFloat()
-            val by = (random.next() * size).toFloat()
-            val radius = (22 + random.next() * 42).toFloat()
-            wrap(size) { ox, oy ->
-                val x = bx + ox
-                val y = by + oy
-                if (x + radius >= 0 && x - radius <= size && y + radius >= 0 && y - radius <= size) {
-                    paint.shader = RadialGradient(x, y, radius, palette.pulp, Color.TRANSPARENT, Shader.TileMode.CLAMP)
-                    canvas.drawCircle(x, y, radius, paint)
-                }
-            }
-        }
-        paint.shader = null
         paint.color = palette.speck
         repeat(920) {
             val x = (random.next() * size).toFloat()

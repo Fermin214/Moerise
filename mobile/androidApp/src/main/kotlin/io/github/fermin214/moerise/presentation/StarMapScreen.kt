@@ -1,13 +1,15 @@
 package io.github.fermin214.moerise.presentation
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -15,15 +17,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.domain.BoughPoint
 import io.github.fermin214.moerise.domain.BoughView
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -42,25 +50,37 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
     val mapFocus = remember { FocusRequester() }
     val dark = LocalMoeriseColors.current.dark
     val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current.density
     val map = state.snapshot
-    val growth = remember(map?.layoutVersion) { Animatable(1f) }
-    var animation by remember { mutableStateOf<Job?>(null) }
+    val layoutFrame = map?.layoutFrame
+    val growth = remember(layoutFrame) { Animatable(1f) }
+    var replaying by remember(layoutFrame) { mutableStateOf(false) }
+    var animation by remember(layoutFrame) { mutableStateOf<Job?>(null) }
+    DisposableEffect(layoutFrame) { onDispose { animation?.cancel() } }
     val stopMotion: () -> Unit = {
         animation?.cancel()
-        if (growth.value != 1f) scope.launch { growth.snapTo(1f) }
+        replaying = false
     }
     fun moveTo(target: BoughView, after: () -> Unit = {}) {
         stopMotion()
         val start = state.view ?: target
+        if (reducedMotion || start == target) {
+            if (controller.camera(target, layoutFrame)) after()
+            return
+        }
         animation = scope.launch {
             Animatable(0f).animateTo(1f, tween(340, easing = FastOutSlowInEasing)) {
-                controller.camera(target.copy(x = inkMix(start.x, target.x, value.toDouble()),
-                    y = inkMix(start.y, target.y, value.toDouble()), scale = inkMix(start.scale, target.scale, value.toDouble())))
+                val next = target.copy(x = inkMix(start.x, target.x, value.toDouble()),
+                    y = inkMix(start.y, target.y, value.toDouble()), scale = inkMix(start.scale, target.scale, value.toDouble()))
+                if (!controller.camera(next, layoutFrame)) {
+                    cancel()
+                    ensureActive()
+                }
             }
-            controller.camera(target)
-            after()
+            if (controller.camera(target, layoutFrame)) after()
         }
     }
+    val resetView: () -> Unit = { if (map?.bounds != null) controller.fit { moveTo(it) } }
     val closeReader: () -> Unit = { controller.closeReader(); mapFocus.requestFocus() }
     PlatformBackHandler(state.selected != null) { closeReader() }
     val message = when {
@@ -75,45 +95,49 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
         val readerHeight = minOf(maxHeight * .65f, 544.dp)
         val wideReader = maxWidth > 900.dp
         Box(Modifier.fillMaxSize().drawerGestureRegion()) {
-            BoughCanvas(state, strings, dark, growth.value.toDouble(), mapFocus, controller::size,
+            BoughCanvas(state, strings, dark, { if (replaying) growth.value.toDouble() else 1.0 }, mapFocus, controller::size,
                 onTransform = { factor, x, y, dx, dy ->
                     if (animation?.isActive == true) stopMotion()
                     controller.transform(factor, x, y, dx, dy)
                 },
                 onGroup = { controller.group(it)?.let { target -> moveTo(target) } },
-                onPick = controller::select, onFit = { stopMotion(); controller.fit() },
-                onRefresh = controller::refresh, onDrawn = controller::drawn)
+                onPick = controller::select, onFit = resetView,
+                onRefresh = controller::refresh, onDrawn = controller::drawn, onTouchStart = stopMotion)
         }
         val toolTint = MoeriseColors.Ink.copy(alpha = .48f)
         if (enabled && state.status != "disabled") {
             Row(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp)) {
-                if (state.awayFromOverview) {
-                    LightIconButton(WebIcon.MapReset, strings.text("全图复位", "Reset view"), {
-                        stopMotion()
-                        controller.fit()
-                    }, Modifier.testTag("map_fit"), glyphSize = 18.dp, tint = toolTint)
+                if (state.awayFromOverview(density)) {
+                    LightIconButton(WebIcon.MapReset, strings.text("全图复位", "Reset view"), resetView,
+                        Modifier.testTag("map_fit"), glyphSize = 18.dp, tint = toolTint)
                 }
                 LightIconButton(WebIcon.Play, strings.text("生长重演", "Replay growth"), {
                     animation?.cancel()
                     animation = scope.launch {
-                        growth.snapTo(.02f)
-                        growth.animateTo(1f, tween(2200, easing = LinearEasing))
+                        growth.snapTo(0f)
+                        replaying = true
+                        growth.animateTo(1f, tween(3800, easing = Easing { it * it * (3 - 2 * it) }))
+                        replaying = false
                     }
                 }, Modifier.testTag("map_replay"), enabled = map?.bounds != null && !reducedMotion, glyphSize = 18.dp, tint = toolTint)
-                LightIconButton(WebIcon.MapRefresh, strings.text("刷新折枝", "Refresh Bough"), controller::rebuild,
-                    Modifier.testTag("map_rebuild"), enabled = !state.loading && !state.posting, glyphSize = 18.dp, tint = toolTint)
             }
         }
         if (map != null && map.years.size > 1) {
-            Surface(Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 68.dp),
-                color = MoeriseColors.Surface, shape = RoundedCornerShape(40.dp)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
-                    for (year in listOf(null) + map.years) {
-                        FilterChip(selected = state.focusYear == year,
-                            onClick = { stopMotion(); controller.year(year) },
-                            modifier = Modifier.padding(horizontal = 2.dp).testTag("bough_year_${year ?: "all"}"),
-                            label = { Text(year?.toString() ?: strings.text("全岁", "All years")) },
-                            shape = RoundedCornerShape(32.dp), border = null)
+            val underline = if (dark) Color(0xFFEFE3CE) else Color(0xFFB6402A)
+            Row(Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 68.dp)
+                .horizontalScroll(rememberScrollState()).selectableGroup()) {
+                for (year in listOf(null) + map.years) {
+                    val selected = state.focusYear == year
+                    Box(Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                        .selectable(selected, role = Role.Tab, interactionSource = null, indication = null,
+                            onClick = { stopMotion(); controller.year(year) })
+                        .testTag("bough_year_${year ?: "all"}").padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text(year?.toString() ?: strings.text("全岁", "All years"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MoeriseColors.Ink.copy(alpha = if (selected) 1f else .45f))
+                        if (selected) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 9.dp)
+                            .size(18.dp, 1.dp).background(underline))
                     }
                 }
             }
@@ -180,9 +204,10 @@ private fun BoughReader(state: StarMapState, core: CoreClient?, strings: Strings
                     if (echoes.isNotEmpty()) {
                         Text(strings.text("岁月回响", "Echoes"), style = MaterialTheme.typography.titleSmall)
                         for (echo in echoes) TextButton(onClick = { onEcho(echo) }, modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 6.dp)) {
+                            shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                             Text(echo.excerpt.ifBlank { echo.tags.joinToString(" ") { "#$it" } }
-                                .ifBlank { strings.text("附件笔记", "Attachment note") }, modifier = Modifier.fillMaxWidth())
+                                .ifBlank { strings.text("附件笔记", "Attachment note") }, modifier = Modifier.fillMaxWidth(),
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

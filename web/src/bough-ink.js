@@ -40,7 +40,7 @@ function rgba(rgb, a) {
 export const THEMES = {
   light: {
     bg: '#F7F6F2',
-    paperSpeck: 'rgba(128, 116, 96, 0.065)',
+    paperSpeck: 'rgba(128, 116, 96, 0.0325)',
     paperFiber: 'rgba(116, 105, 86, 0.048)',
     inkWash: [116, 122, 116],
     inkMid: [66, 72, 68],
@@ -62,11 +62,12 @@ export const THEMES = {
     label: 'rgba(46, 50, 48, 0.84)',
     labelActive: '#B6402A',
     echoLine: 'rgba(182, 64, 42, 0.48)',
-    ring: '#B6402A',
+    bloomWash: [182, 64, 42],
+    bloomWashAlpha: .28,
   },
   dark: {
     bg: '#161614',
-    paperSpeck: 'rgba(232, 224, 208, 0.028)',
+    paperSpeck: 'rgba(232, 224, 208, 0.014)',
     paperFiber: 'rgba(210, 204, 192, 0.024)',
     inkWash: [98, 114, 108],
     inkMid: [148, 166, 159],
@@ -88,7 +89,8 @@ export const THEMES = {
     label: 'rgba(222, 218, 208, 0.86)',
     labelActive: '#EFE3CE',
     echoLine: 'rgba(232, 208, 174, 0.52)',
-    ring: '#EFE3CE',
+    bloomWash: [239, 227, 206],
+    bloomWashAlpha: .30,
   },
 };
 
@@ -101,7 +103,8 @@ const assetCache = {
   deepDabs: [],
   blossoms: [],
   redBuds: [],
-  buds: []
+  buds: [],
+  brightBuds: [],
 };
 
 function traceOrganicBlob(g, cx, cy, rx, ry, lobes, jitter, rand) {
@@ -201,27 +204,6 @@ export function buildAssets(themeKey, mainCtx) {
   const pCtx = pCan.getContext('2d');
   pCtx.fillStyle = pal.bg;
   pCtx.fillRect(0, 0, TS, TS);
-
-  for (let i = 0; i < 36; i++) {
-    const bx = rand() * TS;
-    const by = rand() * TS;
-    const r = 22 + rand() * 42;
-    const col0 = isLight ? 'rgba(182, 168, 142, 0.026)' : 'rgba(255, 248, 232, 0.012)';
-    for (let ox = -TS; ox <= TS; ox += TS) {
-      for (let oy = -TS; oy <= TS; oy += TS) {
-        const x = bx + ox;
-        const y = by + oy;
-        if (x + r < 0 || x - r > TS || y + r < 0 || y - r > TS) continue;
-        const gr = pCtx.createRadialGradient(x, y, 1, x, y, r);
-        gr.addColorStop(0, col0);
-        gr.addColorStop(1, 'rgba(0,0,0,0)');
-        pCtx.fillStyle = gr;
-        pCtx.beginPath();
-        pCtx.arc(x, y, r, 0, Math.PI * 2);
-        pCtx.fill();
-      }
-    }
-  }
 
   pCtx.fillStyle = pal.paperSpeck;
   for (let i = 0; i < 920; i++) {
@@ -419,6 +401,16 @@ export function buildAssets(themeKey, mainCtx) {
     makeWatercolorBud(pal.budWash, pal.budMid, pal.budRim, pal.calyx, 'cluster3', 303),
     makeWatercolorBud(pal.budMid, pal.budRim, pal.calyx, pal.calyx, 'single', 404)
   ];
+  assetCache.brightBuds = assetCache.buds.map(bud => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = bud.width;
+    const context = canvas.getContext('2d');
+    context.drawImage(bud, 0, 0);
+    context.globalCompositeOperation = 'source-atop';
+    context.fillStyle = 'rgba(255, 255, 255, .12)';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas;
+  });
 
   assetCache.redBuds = [
     makeWatercolorBud(pal.redBudWash, pal.redBudMid, pal.redBudRim, pal.calyx, 'single', 505),

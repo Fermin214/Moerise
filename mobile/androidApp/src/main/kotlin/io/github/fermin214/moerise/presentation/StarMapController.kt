@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.hypot
 
 internal const val boughCacheKind = "map-bough-v1"
 
@@ -20,13 +21,14 @@ data class StarMapState(
     val loading: Boolean = false, val posting: Boolean = false, val error: String? = null,
     val focusYear: Int? = null, val activeGroup: String? = null, val disabledReason: String = "",
 ) {
-    val awayFromOverview: Boolean
-        get() {
-            val bounds = snapshot?.bounds ?: return false
-            val camera = view ?: return false
-            return activeGroup != null || camera.scale != fitScale ||
-                camera.x != (bounds.minX + bounds.maxX) / 2 || camera.y != (bounds.minY + bounds.maxY) / 2
-        }
+    fun awayFromOverview(density: Float): Boolean {
+        val bounds = snapshot?.bounds ?: return false
+        val camera = view ?: return false
+        val zoom = camera.scale / fitScale
+        val dx = (camera.x - (bounds.minX + bounds.maxX) / 2) * camera.squeeze
+        val dy = camera.y - (bounds.minY + bounds.maxY) / 2
+        return activeGroup != null || zoom !in .85..1.20 || hypot(dx, dy) * camera.scale > 40 * density
+    }
 }
 
 data class MapMetric(val kind: String, val value: Long, val version: String)
@@ -162,9 +164,10 @@ class StarMapController(
         }
     }
 
-    fun fit() {
+    fun fit(move: (BoughView) -> Unit = { camera(it) }) {
         val view = fitViewport(state.value.snapshot?.bounds, width, height, density)
-        mutable.update { it.copy(view = view, fitScale = view.scale, activeGroup = null) }
+        mutable.update { it.copy(fitScale = view.scale, activeGroup = null) }
+        move(view)
     }
 
     fun year(value: Int?) { mutable.update { it.copy(focusYear = value) } }
@@ -189,7 +192,9 @@ class StarMapController(
         return view.copy(x = point.x, y = point.y + room / scale, scale = scale)
     }
 
-    fun camera(view: BoughView) { mutable.update { it.copy(view = view) } }
+    internal fun camera(view: BoughView, layoutFrame: String? = state.value.snapshot?.layoutFrame): Boolean =
+        mutable.updateAndGet { if (it.snapshot?.layoutFrame == layoutFrame) it.copy(view = view) else it }
+            .snapshot?.layoutFrame == layoutFrame
 
     fun transform(factor: Double, beforeX: Double = 0.0, beforeY: Double = 0.0, panX: Double = 0.0, panY: Double = 0.0) {
         if (!factor.isFinite() || factor <= 0) return

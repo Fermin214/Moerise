@@ -29,7 +29,7 @@ class StarRenderingTest {
         compose.activityRule.scenario.onActivity { activity ->
             activity.setContent {
                 val current = state.value
-                BoughCanvas(current, Strings(UiLanguage.CHINESE), dark.value, 1.0, remember { FocusRequester() },
+                BoughCanvas(current, Strings(UiLanguage.CHINESE), dark.value, { 1.0 }, remember { FocusRequester() },
                     onSize = { width, height, density ->
                         val fit = fitBough(map.bounds, width, height, density)
                         state.value = state.value.copy(view = fit, fitScale = fit.scale)
