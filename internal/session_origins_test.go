@@ -151,6 +151,23 @@ func TestLocalSessionsIsolateConfiguredOrigins(t *testing.T) {
 		t.Fatalf("re-added origin rejected a new session: %d %s", got.Code, got.Body)
 	}
 
+	api.app.Close()
+	settings.Web.Enabled, settings.Web.ExtraOrigins = false, nil
+	disabled := openTestApp(t, settings)
+	if disabled.localSessions != nil {
+		t.Fatal("disabling Web initialized local sessions")
+	}
+	disabled.Close()
+	settings.Web.Enabled, settings.Web.ExtraOrigins = true, []string{first, second}
+	api = NewClientAPI(openTestApp(t, settings))
+	if got := call(http.MethodGet, primary+sessionPath, "", "", remote, proxied); got.Code != 401 {
+		t.Fatalf("re-added origin accepted a cookie after removal with Web disabled: %d %s", got.Code, got.Body)
+	}
+	if got := call(http.MethodGet, primary+sessionPath, "", "", local, nil); got.Code != 200 {
+		t.Fatalf("disabling Web revoked the retained primary origin: %d %s", got.Code, got.Body)
+	}
+	other = signIn(second, second, nil, true)
+
 	app = api.app
 	app.Close()
 	settings.Web.PublicOrigin, settings.Web.ExtraOrigins = second, nil

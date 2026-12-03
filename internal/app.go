@@ -113,13 +113,17 @@ func openApp(settings Settings, desktop bool) (_ *App, result error) {
 		a.Search.Provider = provider
 		a.Vector = NewVectorIndexService(store, source, provider)
 	}
+	bindings := store.localSessionBindings()
+	if err := store.pruneLocalSessions(context.Background(), bindings); err != nil {
+		return nil, err
+	}
 	if settings.Web.Enabled {
 		if desktop {
 			if err := store.initializeDesktopAccount(context.Background()); err != nil {
 				return nil, err
 			}
 		}
-		sessions, err := newLocalSessions(store)
+		sessions, err := newLocalSessions(store, bindings)
 		if err != nil {
 			return nil, err
 		}

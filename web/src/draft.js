@@ -23,26 +23,40 @@ export function writeDraft(owner, name, value) {
   } catch {}
 }
 
-const composerDraftPrefix = '\u0000';
+const composerDraftStateKey = owner => `moerise.composer-draft.v1:${encodeURIComponent(owner)}`;
 const pendingCreatesPrefix = owner => `moerise.pending-creates:${encodeURIComponent(owner)}:`;
 const pendingCreateKey = (owner, key) => pendingCreatesPrefix(owner) + encodeURIComponent(key);
 
-export function readComposerDraft(owner) {
-  const value = readDraft(owner);
-  if (value === null) return null;
-  if (!value.startsWith(composerDraftPrefix)) return { key: null, content: value };
+function readComposerDraft(owner, stateKey) {
+  const content = readDraft(owner);
+  if (content === null) return null;
   try {
-    const draft = JSON.parse(value.slice(composerDraftPrefix.length));
-    return typeof draft?.key === 'string' && typeof draft.content === 'string' ? draft : null;
-  } catch { return null; }
+    const state = JSON.parse(localStorage.getItem(stateKey));
+    if (state?.content === content && typeof state.key === 'string') return { key: state.key, content };
+  } catch {}
+  return { key: null, content };
+}
+
+export async function withComposerDraft(owner, operation) {
+  if (!owner) return;
+  const textKey = draftKey(owner), stateKey = composerDraftStateKey(owner);
+  return navigator.locks.request(stateKey, () => operation({
+    read: () => readComposerDraft(owner, stateKey),
+    write(draft) {
+      localStorage.setItem(textKey, draft.content);
+      localStorage.setItem(stateKey, JSON.stringify(draft));
+    },
+    clear() {
+      try {
+        localStorage.removeItem(textKey);
+        localStorage.removeItem(stateKey);
+      } catch {}
+    },
+  }));
 }
 
 export function writeComposerDraft(owner, draft) {
-  writeDraft(owner, null, draft?.content ? composerDraftPrefix + JSON.stringify(draft) : null);
-}
-
-export function clearComposerDraft(owner, key) {
-  if (readComposerDraft(owner)?.key === key) writeComposerDraft(owner, null);
+  return withComposerDraft(owner, ({ write, clear }) => draft?.content ? write(draft) : clear()).catch(() => {});
 }
 
 export function readPendingCreates(owner) {

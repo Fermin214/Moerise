@@ -68,7 +68,7 @@ docker compose stop layout && docker compose rm -f layout
 
 Core 的端口默认绑定回环地址。Core 在 `http://localhost:3000` 同时提供网页与 API。远程访问时，在 Core 前配置 HTTPS 反向代理，将 `MOERISE_PUBLIC_ORIGIN` 设为浏览器访问的完整 origin（如 `https://notes.example.com`）；按需开放 REST、MCP 和飞书回调路径。AI 客户端优先使用独立动态令牌，按需授权并可即时吊销。
 
-同时使用桌面回环地址和手机同步地址时，将回环地址保留在 `web.public_origin`。可以将 Cloudflare Tunnel、反代或 Tailscale 提供的 HTTPS 地址写入 `web.extra_origins`，例如 `["https://notes.example.com"]`。CLI 和桌面 Core 均支持使用 `MOERISE_EXTRA_ORIGINS` 覆盖额外地址。最多配置四个不同的额外地址，各 HTTPS 入口须使用不同的主机名，因为同一主机的不同端口共用 Cookie。反代须保留访问时的 `Host`，并将 `X-Forwarded-Proto` 设置为单个 `https`。每个地址分别登录。移除地址并重启会撤销该地址的会话，重新加入后须重新登录。额外地址仅用于本人会话认证与客户端同步。导入导出识别本站链接、飞书保存回执仍使用 `web.public_origin`。
+同时使用桌面回环地址和手机同步地址时，将回环地址保留在 `web.public_origin`。可以将 Cloudflare Tunnel、反代或 Tailscale 提供的 HTTPS 地址写入 `web.extra_origins`，例如 `["https://notes.example.com"]`。CLI 和桌面 Core 均支持使用 `MOERISE_EXTRA_ORIGINS` 覆盖额外地址。最多配置四个不同的额外地址，各 HTTPS 入口须使用不同的主机名，因为同一主机的不同端口共用 Cookie。反代须保留访问时的 `Host`，并将 `X-Forwarded-Proto` 设置为单个 `https`。每个地址分别登录。Core 每次启动时都撤销已移除地址的会话，包括关闭 Web 后的启动。重新加入地址后须重新登录。额外地址仅用于本人会话认证与客户端同步。导入导出识别本站链接、飞书保存回执仍使用 `web.public_origin`。
 
 Windows 本机 Core 在 `%LOCALAPPDATA%\Moerise\` 保存 `config.json`、`state\` 和 `index\`。`logs\` 中保留两份 Core 日志，每份最多 2 MiB。首次启动优先使用 `127.0.0.1:8787`，被占用时依次尝试 `18787` 至 `18810`，成功绑定后将地址写入配置。此后沿用同一端口。备份时一并保管 `config.json` 中的密钥。已有状态库但配置缺失或损坏时，应恢复原配置。给手机开通首次登录前，先退出桌面 Core 释放写锁，再用 `moerise-cli.exe reset-password --config "<路径>"` 为本机 `owner` 设置口令。
 

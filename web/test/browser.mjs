@@ -14,8 +14,11 @@ const editField = '.cm-content';
 const searchMode = (page, mode) => page.locator(`#search-mode label[for="search-mode-${mode}"]`);
 const selectedMode = page => page.locator('#search-mode input:checked').inputValue();
 const storedComposer = () => {
-  const value = Object.entries(localStorage).find(([key]) => key.startsWith('moerise.draft:'))?.[1];
-  return value ? JSON.parse(value.slice(1)) : null;
+  const entry = Object.entries(localStorage).find(([key]) => key.startsWith('moerise.draft:'));
+  if (!entry) return null;
+  const [textKey, content] = entry;
+  const state = JSON.parse(localStorage.getItem(textKey.replace('moerise.draft:', 'moerise.composer-draft.v1:')));
+  return { key: state?.key ?? null, content };
 };
 const editorValue = field => field.evaluate(async node => {
   const bundle = name => document.querySelector(`link[rel="modulepreload"][href^="/${name}."]`).href;
@@ -1578,7 +1581,7 @@ test('reopening between enqueue and draft removal restores only the original sub
     Storage.prototype.removeItem = function (key) {
       if (key.startsWith('moerise.draft:')) {
         Storage.prototype.removeItem = remove;
-        return;
+        throw new Error('Interrupted draft cleanup');
       }
       return remove.call(this, key);
     };
@@ -1586,6 +1589,7 @@ test('reopening between enqueue and draft removal restores only the original sub
   state.unknownCreate = true;
   const input = page.locator('#content'), failure = page.locator('#create-failures');
   await input.fill('原提交正文');
+  await page.waitForFunction(() => Object.keys(localStorage).some(key => key.startsWith('moerise.composer-draft.v1:')));
   const saved = await page.evaluate(storedComposer);
   await page.locator('#save').click();
   await failure.getByRole('button', { name: '重试原提交' }).waitFor();
@@ -1596,6 +1600,7 @@ test('reopening between enqueue and draft removal restores only the original sub
   assert.equal(await editorValue(input), '');
   assert.equal(await page.evaluate(storedComposer), null);
   await input.fill('原提交正文');
+  await page.waitForFunction(() => Object.keys(localStorage).some(key => key.startsWith('moerise.composer-draft.v1:')));
   assert.notEqual((await page.evaluate(storedComposer)).key, saved.key);
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
@@ -1992,7 +1997,7 @@ test('search composition, menu keyboard, route focus and refresh protection pres
   assert.equal(state.session, true);
   assert.equal(await editorValue(page.locator('#content')), '刷新保护正文');
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)
-    .map(key => key.startsWith('moerise.draft:') ? 'draft' : key).sort()), ['draft', 'moerise.privacy.v1']);
+    .map(key => key.split(':')[0]).sort()), ['moerise.composer-draft.v1', 'moerise.draft', 'moerise.privacy.v1']);
   assert.equal((await page.evaluate(storedComposer)).content, '刷新保护正文');
   assert.equal(await page.evaluate(() => sessionStorage.length), 0);
   assert.deepEqual(errors, []);
@@ -3087,8 +3092,9 @@ test('English fallback, live language switching and stored preference preserve o
   await page.reload(); await page.locator('#workspace').waitFor({ state: 'visible' });
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
   assert.equal(await editorValue(page.locator('#content')), '未保存的想法 #标签');
-  assert.deepEqual(await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)
-    .filter(([key]) => !key.startsWith('moerise.draft:')))), { 'moerise.language': 'zh-CN', 'moerise.privacy.v1': 'off' });
+  const preferences = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)
+    .filter(([key]) => !['moerise.draft:', 'moerise.composer-draft.v1:'].some(prefix => key.startsWith(prefix)))));
+  assert.deepEqual(preferences, { 'moerise.language': 'zh-CN', 'moerise.privacy.v1': 'off' });
   await page.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('Storage blocked'); } }));
   page.once('dialog', prompt => prompt.accept());
   await page.reload(); await page.locator('#workspace').waitFor({ state: 'visible' });

@@ -125,29 +125,42 @@ func (s *Store) claimLocalAccount(ctx context.Context, input accountSetup) error
 	return nil
 }
 
-func newLocalSessions(store *Store) (*localSessions, error) {
-	web := store.Settings.Web
-	result := &localSessions{store: store, origin: web.PublicOrigin, bindings: map[string]string{},
-		active: map[string]map[*sessionRequest]struct{}{}}
-	instance := store.Settings.Memos.InstanceID
+func (s *Store) localSessionBindings() map[string]string {
+	web := s.Settings.Web
+	bindings := make(map[string]string, len(web.ExtraOrigins)+1)
 	origins := append([]string{web.PublicOrigin}, web.ExtraOrigins...)
-	bindings := make([]any, 1, len(origins)+1)
-	bindings[0] = instance
-	for _, origin := range origins {
-		binding := hashBytes(canonicalJSON([]string{instance, store.Settings.Memos.User, origin}))
-		result.bindings[origin] = binding
-		bindings = append(bindings, binding)
+	for _, value := range origins {
+		origin, err := canonicalWebOrigin(value)
+		if err == nil {
+			bindings[origin] = hashBytes(canonicalJSON([]string{s.Settings.Memos.InstanceID, s.Settings.Memos.User, origin}))
+		}
 	}
+	return bindings
+}
+
+func (s *Store) pruneLocalSessions(ctx context.Context, bindings map[string]string) error {
+	query := `DELETE FROM local_sessions WHERE instance_id=?`
+	args := make([]any, 1, len(bindings)+1)
+	args[0] = s.Settings.Memos.InstanceID
+	if len(bindings) != 0 {
+		query += ` AND binding_hash NOT IN (` + strings.Repeat("?,", len(bindings)-1) + `?)`
+		for _, binding := range bindings {
+			args = append(args, binding)
+		}
+	}
+	_, err := s.state.ExecContext(ctx, query, args...)
+	return err
+}
+
+func newLocalSessions(store *Store, bindings map[string]string) (*localSessions, error) {
+	result := &localSessions{store: store, origin: store.Settings.Web.PublicOrigin, bindings: bindings,
+		active: map[string]map[*sessionRequest]struct{}{}}
 	ctx := context.Background()
 	exists, err := store.hasLocalAccount(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if exists {
-		params := strings.Repeat("?,", len(origins)-1) + "?"
-		if _, err := store.state.ExecContext(ctx, `DELETE FROM local_sessions WHERE instance_id=? AND binding_hash NOT IN (`+params+`)`, bindings...); err != nil {
-			return nil, err
-		}
 		if err := os.Remove(store.setupTokenPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
