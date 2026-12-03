@@ -24,27 +24,6 @@ type loginWindow struct {
 	next  time.Time
 }
 
-type clientSessions interface {
-	Login(context.Context, string, string) (string, *SessionIdentity, error)
-	Authenticate(context.Context, string) (*SessionIdentity, error)
-	LocalIdentity(context.Context, string) (*SessionIdentity, error)
-	BindRequest(context.Context, *SessionIdentity) (context.Context, func(), error)
-	CheckActive(context.Context, *SessionIdentity) error
-	Logout(context.Context, string) error
-}
-
-type legacyClientSessions interface {
-	clientSessions
-	EvictAllAndCancel()
-}
-
-func (a *ClientAPI) sessions() clientSessions {
-	if a.app.localSessions != nil {
-		return a.app.localSessions
-	}
-	return a.app.Sessions
-}
-
 type ClientAPI struct {
 	app                   *App
 	telemetryClient       *http.Client
@@ -137,12 +116,6 @@ func (a *ClientAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err = liveListRequestError(r.Context(), err)
 	}
 	if err != nil {
-		if a.app != nil && a.app.Sessions != nil && !(r.URL.Path == "/api/app/v1/session" && r.Method == http.MethodPost) {
-			switch errorCode(err) {
-			case "UPSTREAM_AUTH", "IDENTITY_MISMATCH", "ACCOUNT_NOT_BOUND":
-				a.app.Sessions.EvictAllAndCancel()
-			}
-		}
 		writeClientError(w, err, id)
 	} else if status == -1 {
 		return
@@ -280,7 +253,7 @@ func (a *ClientAPI) allowLogin(r *http.Request, username string) bool {
 			entry = loginWindow{start: now}
 		}
 		entry.count++
-		if a.app.localSessions != nil && entry.count >= 3 {
+		if entry.count >= 3 {
 			entry.next = now.Add(time.Duration(1<<min(entry.count-3, 5)) * time.Second)
 		}
 		a.limits[key] = entry
@@ -311,7 +284,8 @@ func clientQueryError(r *http.Request) error {
 
 func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, error) {
 	notFound := failure("NOT_FOUND", "Not Found", 404, false)
-	if !a.app.startup.Web.Enabled || (a.app.localSessions == nil && a.app.Sessions == nil) {
+	local := a.app.localSessions
+	if !a.app.startup.Web.Enabled || local == nil {
 		return nil, 0, notFound
 	}
 	if len(r.Header.Values("Authorization")) != 0 {
@@ -321,8 +295,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		return nil, 0, err
 	}
 	path, method := r.URL.Path, r.Method
-	local := a.app.localSessions
-	if path == "/api/app/v1/setup" && local != nil {
+	if path == "/api/app/v1/setup" {
 		exists, err := a.app.Store.hasLocalAccount(r.Context())
 		if err != nil {
 			return nil, 0, err
@@ -354,25 +327,21 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		result := map[string]any{"login_methods": []string{"password"}, "notes": "ready",
 			"version": Version, "telemetry": map[string]any{"schema": 1, "allowed": telemetryEnabled(a.app.Store.Settings)},
 			"sync": map[string]bool{"notes": true}}
-		if local != nil {
-			exists, err := a.app.Store.hasLocalAccount(r.Context())
-			if err != nil {
-				return nil, 0, err
-			}
-			mode, err := a.app.Store.instanceMode(r.Context())
-			if err != nil {
-				return nil, 0, err
-			}
-			result["setup_required"] = !exists
-			result["notes"] = mode
-			result["sync"] = map[string]bool{"notes": mode == "ready"}
-		}
-		return result, 200, nil
-	}
-	if local != nil {
-		if err := a.app.Store.requireReady(r.Context()); err != nil {
+		exists, err := a.app.Store.hasLocalAccount(r.Context())
+		if err != nil {
 			return nil, 0, err
 		}
+		mode, err := a.app.Store.instanceMode(r.Context())
+		if err != nil {
+			return nil, 0, err
+		}
+		result["setup_required"] = !exists
+		result["notes"] = mode
+		result["sync"] = map[string]bool{"notes": mode == "ready"}
+		return result, 200, nil
+	}
+	if err := a.app.Store.requireReady(r.Context()); err != nil {
+		return nil, 0, err
 	}
 	if path == "/api/app/v1/session" && method == http.MethodPost {
 		var body ClientLogin
@@ -386,7 +355,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 			w.Header().Set("Retry-After", "60")
 			return nil, 0, failure("RATE_LIMITED", "Too many login attempts", 429, true)
 		}
-		rawID, identity, err := a.sessions().Login(r.Context(), body.Username, body.Password)
+		rawID, identity, err := local.Login(r.Context(), body.Username, body.Password)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -401,7 +370,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 			a.cookie(w, "", time.Time{})
 			return nil, 204, nil
 		}
-		identity, err := a.sessions().LocalIdentity(r.Context(), rawID)
+		identity, err := local.LocalIdentity(r.Context(), rawID)
 		if err != nil && errorCode(err) != "SESSION_UNAUTHORIZED" {
 			return nil, 0, err
 		}
@@ -409,7 +378,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 			if err := checkCSRF(r, identity); err != nil {
 				return nil, 0, err
 			}
-			if err := a.sessions().Logout(r.Context(), rawID); err != nil {
+			if err := local.Logout(r.Context(), rawID); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -419,11 +388,11 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 	if cookieErr != nil {
 		return nil, 0, cookieErr
 	}
-	identity, err := a.sessions().Authenticate(r.Context(), rawID)
+	identity, err := local.Authenticate(r.Context(), rawID)
 	if err != nil {
 		return nil, 0, err
 	}
-	ctx, release, err := a.sessions().BindRequest(r.Context(), identity)
+	ctx, release, err := local.BindRequest(r.Context(), identity)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -433,14 +402,11 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		if err := checkCSRF(r, identity); err != nil {
 			return nil, 0, err
 		}
-		if err := a.sessions().CheckActive(r.Context(), identity); err != nil {
+		if err := local.CheckActive(r.Context(), identity); err != nil {
 			return nil, 0, err
 		}
 	}
 	if strings.HasPrefix(path, "/api/app/v1/ai/") {
-		if local == nil {
-			return nil, 0, notFound
-		}
 		if strings.HasPrefix(path, "/api/app/v1/ai/tokens/") || path == "/api/app/v1/ai/tokens" {
 			return a.apiTokensRoute(w, r)
 		}
@@ -526,7 +492,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 			if err := readClientJSON(w, r, 12*1024*1024, []string{"content", "attachments"}, &body); err != nil {
 				return nil, 0, err
 			}
-			if err := a.sessions().CheckActive(r.Context(), identity); err != nil {
+			if err := local.CheckActive(r.Context(), identity); err != nil {
 				return nil, 0, err
 			}
 			note, status, err := a.app.Records.Create(r.Context(), r.Header.Get("Idempotency-Key"),
@@ -592,7 +558,7 @@ func (a *ClientAPI) notifications(w http.ResponseWriter, r *http.Request, identi
 		if err := readClientJSON(w, r, 65536, nil, &body); err != nil {
 			return nil, 0, err
 		}
-		if err := a.sessions().CheckActive(r.Context(), identity); err != nil {
+		if err := a.app.localSessions.CheckActive(r.Context(), identity); err != nil {
 			return nil, 0, err
 		}
 		result, err := a.app.Notifications.Retry(r.Context(), parts[0])

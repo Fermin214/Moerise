@@ -17,7 +17,7 @@ async function fixture(t, { colorScheme = 'light', width = 1360, height = 960, d
     tags: point.tags.map(tag => tag.replace(/^#/, '')),
     source_hash: point.source_hash, create_time: point.create_time, attachments: [] }));
   const sync = syncFixture();
-  const state = { map: data };
+  const state = { map: data, notes };
   const core = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost'), path = url.pathname;
     const json = (value, status = 200) => {
@@ -198,6 +198,38 @@ test('an initial load failure keeps retry at the top while the replacement reque
   } finally { release(); }
   await ready(page);
   await retry.waitFor({ state: 'hidden' });
+});
+
+test('a replica change holds the old Bough off the canvas until the 180 ms fallback', async t => {
+  const { page, state } = await fixture(t);
+  await ready(page);
+  await page.locator('nav.sidebar-nav a[href="/"]').click();
+  state.notes[0] = { ...state.notes[0], content: '同步后修改的笔记', source_hash: 'edited' };
+  await page.locator('#sync-trigger').click();
+  await page.locator('article[data-name="memos/n0"]').getByText(state.notes[0].content).waitFor();
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  const endpoint = '**/api/app/v1/map';
+  const { promise: response, resolve: release } = Promise.withResolvers();
+  const fresh = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
+  await page.route(endpoint, async route => {
+    await response;
+    await route.fulfill({ json: fresh });
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(endpoint), page.locator('nav.sidebar-nav a[href="/map"]').dispatchEvent('click')]);
+    assert.equal(await field(page).getAttribute('aria-busy'), 'true');
+    assert.equal(await page.locator('.map-status .sub').isVisible(), false);
+    await page.clock.runFor(175);
+    assert.equal(await field(page).getAttribute('data-rendered'), null);
+    await page.clock.runFor(40);
+    await ready(page);
+    assert.equal(await page.evaluate(() => history.state.mapView.frame), state.map.layout_frame);
+  } finally {
+    release();
+    await page.clock.resume();
+  }
+  await page.waitForFunction(frame => history.state.mapView.frame === frame, fresh.layout_frame);
 });
 
 test('a failed refresh on a narrow screen leaves the canvas tools and retry clickable', async t => {

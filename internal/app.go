@@ -27,7 +27,6 @@ type App struct {
 	Notifications *NotificationService
 	Vector        *VectorIndexService
 	Notes         *NoteService
-	Sessions      legacyClientSessions
 	localSessions *localSessions
 	closers       []func()
 	closeOnce     sync.Once

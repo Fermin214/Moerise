@@ -104,6 +104,9 @@ class MobileController(
     internal val notices = MobileNotices()
     private val mutableNewTimelineKey = MutableStateFlow<String?>(null)
     internal val newTimelineKey = mutableNewTimelineKey.asStateFlow()
+    internal fun consumeNewTimelineKey(key: String) {
+        mutableNewTimelineKey.compareAndSet(key, null)
+    }
     internal fun notice(code: String, undo: (() -> Unit)? = null) {
         notices.offer(MobileNotice(session.state.value.profile?.accountKey, code, undo))
     }
@@ -172,6 +175,12 @@ class MobileController(
         if (inForeground && !clearing.value && !state.needsLogin && state.connected) walk.prefetchInitial()
     }
 
+    fun prefetchBough(intent: Boolean) {
+        val state = session.state.value
+        stars.prefetch(intent && inForeground && !clearing.value && !state.needsLogin && state.connected &&
+            state.profile?.stargazingEnabled == true)
+    }
+
     fun recoverConnection() {
         val connection = session.state.value
         if (connection.captureAccount != null && !connection.connected && !clearing.value) {
@@ -232,6 +241,7 @@ class MobileController(
     fun page(value: String?) {
         val switched = visiblePage != value
         visiblePage = value
+        if (value != "home") mutableNewTimelineKey.value = null
         if (switched && value in setOf("home", "archive")) refreshTimelines(value)
         if (value == "home" || value == "archive") filterSource.value = if (value == "home") "NORMAL" else "ARCHIVED"
         refreshVisibleSearch()
@@ -247,7 +257,7 @@ class MobileController(
         privacy.foreground(value)
         prefetchAllowed.value = value && (visiblePage == null || visiblePage == "home")
         sync.foreground(value)
-        if (!value) { search.leave(); walk.invalidatePrefetch() }
+        if (!value) { search.leave(); walk.invalidatePrefetch(); prefetchBough(false) }
         else refreshVisibleSearch()
         if (!value) onQueueChanged()
         updateDiscovery()
@@ -307,6 +317,10 @@ class MobileController(
                 if (switched) clearDownloadsAfterSessionChange()
                 if (key != null && accountVisible(key)) coroutineScope {
                     launch { restoreEditors(key) }
+                    if (session.state.value.profile?.stargazingEnabled == true) launch {
+                        try { stars.restoreCache(key) }
+                        catch (error: Exception) { if (error is CancellationException) throw error }
+                    }
                     launch {
                         val repo = repository()
                         repo.projection.collect { revision ->
@@ -366,7 +380,6 @@ class MobileController(
                     coroutineScope {
                         launch { settings.prefetch() }
                         review.prefetch()
-                        if (profile.stargazingEnabled) stars.prefetch()
                     }
                 } catch (error: Exception) { if (error is CancellationException) throw error }
             }
@@ -437,7 +450,7 @@ class MobileController(
         }
     }
 
-    fun saveComposer(onResult: (SaveOutcome) -> Unit = {}) {
+    fun saveComposer(reveal: () -> Boolean = { false }, onResult: (SaveOutcome) -> Unit = {}) {
         leaveWriting()
         scope.launch {
             if (clearing.value) { onResult(SaveOutcome.NOT_COMMITTED); return@launch }
@@ -445,7 +458,9 @@ class MobileController(
                 val draft = editor.state.value.draft
                 if (enqueue(editor, true)) {
                     mutableComposerOpen.value = false
-                    if (draft?.targetName == null && draft != null) mutableNewTimelineKey.value = "queued:${draft.id}"
+                    if (draft != null && draft.targetName == null && visiblePage == "home" && reveal()) {
+                        mutableNewTimelineKey.value = "queued:${draft.id}"
+                    }
                     sync.request(SyncTrigger.ENQUEUED)
                     onResult(SaveOutcome.COMMITTED)
                     onQueueChanged()

@@ -11,6 +11,8 @@ import io.github.fermin214.moerise.presentation.DayCount
 import io.github.fermin214.moerise.presentation.SearchQuery
 import io.github.fermin214.moerise.presentation.TagCount
 import io.github.fermin214.moerise.presentation.TagPage
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -409,10 +411,6 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         transaction(publishesNotes = true) { applyNote(key, note) }
     }
 
-    suspend fun deleteLocalNote(key: String, name: String) {
-        transaction(publishesNotes = true) { applyNotes(key, deletions = listOf(name)) }
-    }
-
     suspend fun isNotesSynced(key: String): Boolean = db.dao().syncState(key)?.initialized == true
     suspend fun lastNoteSync(key: String): Long? = db.dao().syncState(key)?.updatedAt
 
@@ -474,6 +472,11 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
 
     suspend fun localTagPage(key: String, state: String): TagPage =
         TagPage(db.dao().tagCounts(key, state).map { TagCount(it.tag, it.count) })
+
+    internal suspend fun localWritingTags(key: String, now: Instant = Instant.now()): List<TagCount> {
+        val cutoff = sortableTime(now.minus(Duration.ofDays(14)).toString())
+        return db.dao().writingTagCounts(key, cutoff).map { TagCount(it.tag, it.count) }
+    }
 
     @OptIn(ExperimentalTime::class)
     suspend fun localCalendarPage(key: String, state: String, month: String, timezone: String): CalendarPage {

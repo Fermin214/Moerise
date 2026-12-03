@@ -95,7 +95,27 @@ function iconButton(parent, label, path, action) {
   return control;
 }
 
-export function createMapPage({ request, handleFailure, getNote, hydrated, renderNote, initialView, onViewChange, pushLayer, initialData, onData }) {
+export function stageMapFallback(data, stale, online, show) {
+  let timer;
+  const fallback = () => {
+    if (!data) return;
+    show(data);
+    data = null;
+  };
+  const delayed = !!data && stale && online;
+  if (delayed) timer = setTimeout(fallback, 180);
+  else fallback();
+  return {
+    delayed,
+    finish(useCache = false) {
+      clearTimeout(timer);
+      if (useCache) fallback();
+    },
+  };
+}
+
+export function createMapPage({ request, handleFailure, getNote, hydrated, renderNote, initialView, onViewChange, pushLayer,
+  initialData, initialStale, replicaRevision, onData }) {
   const lifecycle = new AbortController(), signal = lifecycle.signal;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const root = node('div', 'map-page');
@@ -543,25 +563,38 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (signal.aborted) return;
     requestController?.abort();
     const controller = requestController = new AbortController();
+    const revision = replicaRevision();
+    const online = navigator.onLine;
+    const cached = !data && validMap(initialData) ? initialData : null;
+    const fallback = stageMapFallback(cached, initialStale, online, value => {
+      if (!controller.signal.aborted) apply(value);
+    });
+    if (!online && cached) {
+      requestController = null;
+      field.setAttribute('aria-busy', 'false');
+      return;
+    }
     field.setAttribute('aria-busy', 'true');
-    if (!data) setMessage(l("正在加载折枝…"));
+    if (!data && !fallback.delayed) setMessage(l("正在加载折枝…"));
     try {
       const next = await request('/map', { controller });
       if (signal.aborted || controller !== requestController) return;
       if (next?.algorithm !== 'bough-v1') throw Object.assign(new Error('Incompatible Bough layout'), { code: 'MAP_INCOMPATIBLE' });
       if (!validMap(next)) throw Object.assign(new Error('Invalid Bough layout'), { code: 'MAP_RESPONSE_INVALID' });
       retry.hidden = true;
-      onData(next);
+      onData(next, revision);
       if (signal.aborted) return;
       if (!data || data.layout_version !== next.layout_version || data.status !== next.status) apply(next);
       else setMessage(next.status === 'empty' ? l("还没有可显示的笔记。") : '');
       if (openedAt != null) { usage('stars', 'success', performance.now() - openedAt); openedAt = null; }
     } catch (error) {
       if (controller === requestController && !signal.aborted && error.name !== 'AbortError') {
+        fallback.finish(true);
         fail(error);
         if (openedAt != null) { usage('stars', resultOf(error), performance.now() - openedAt); openedAt = null; }
       }
     } finally {
+      fallback.finish();
       if (controller === requestController) {
         requestController = null;
         field.setAttribute('aria-busy', 'false');
@@ -716,7 +749,6 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       resize.observe(field);
       readerResize.observe(reader);
       theme.observe(document.documentElement, { attributes: true });
-      if (validMap(initialData)) apply(initialData);
       await load();
     },
     updateNote,

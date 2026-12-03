@@ -175,6 +175,15 @@ interface LocalDao {
     suspend fun hasUnsettledActions(key: String): Boolean
     @Query("SELECT note_tags.tag AS tag, COUNT(*) AS count FROM note_tags INNER JOIN notes ON notes.accountKey = note_tags.accountKey AND notes.name = note_tags.name WHERE notes.accountKey = :key AND (:state = 'ALL' OR notes.state = :state) GROUP BY note_tags.tag ORDER BY count DESC, note_tags.tag ASC")
     suspend fun tagCounts(key: String, state: String): List<LocalTagRow>
+    @Query("""
+        SELECT note_tags.tag AS tag, COUNT(*) AS count
+        FROM note_tags INNER JOIN notes ON notes.accountKey = note_tags.accountKey AND notes.name = note_tags.name
+        WHERE notes.accountKey = :key AND notes.state = 'NORMAL'
+        GROUP BY note_tags.tag
+        ORDER BY count + 3 * SUM(MAX(notes.updateTime, notes.createTime) >= :cutoff) DESC,
+            MAX(MAX(notes.updateTime, notes.createTime)) DESC, note_tags.tag ASC
+    """)
+    suspend fun writingTagCounts(key: String, cutoff: String): List<LocalTagRow>
     @Query("SELECT * FROM sync_state WHERE accountKey = :key") suspend fun syncState(key: String): SyncStateEntity?
     @Upsert suspend fun putSyncState(state: SyncStateEntity)
     @Query("DELETE FROM sync_state WHERE accountKey = :key") suspend fun deleteSyncState(key: String)

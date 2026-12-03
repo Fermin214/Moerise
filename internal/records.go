@@ -2,8 +2,6 @@ package moerise
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"mime"
 	"regexp"
 	"strings"
@@ -60,17 +58,6 @@ func noteRequestHash(input CreateNote) string {
 		payload["attachments"] = files
 	}
 	return hashBytes(canonicalJSON(payload))
-}
-
-func (s *Store) savedNoteHash(key string) (string, error) {
-	var hash string
-	err := s.state.QueryRow(`SELECT request_hash FROM note_writes
-		WHERE instance_id = ? AND user_name = ? AND idempotency_key = ?`,
-		s.Settings.Memos.InstanceID, s.Settings.Memos.User, key).Scan(&hash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return hash, err
 }
 
 type RecordService struct {

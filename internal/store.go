@@ -39,7 +39,6 @@ type Store struct {
 	cooldownMu       sync.Mutex
 	cooldowns        map[string]time.Time
 	channelWake      chan struct{}
-	syncWake         chan struct{}
 	vectorWake       chan struct{}
 	noteMu           sync.Mutex
 	attachmentMu     sync.RWMutex
@@ -267,7 +266,7 @@ func NewStore(settings Settings) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{Settings: settings, state: state, index: index, background: semaphore.NewWeighted(1),
-		channelWake: make(chan struct{}, 1), syncWake: make(chan struct{}, 1), vectorWake: make(chan struct{}, 1)}
+		channelWake: make(chan struct{}, 1), vectorWake: make(chan struct{}, 1)}
 	for _, migration := range []struct {
 		db   *sql.DB
 		kind string

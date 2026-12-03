@@ -19,6 +19,7 @@ data class StarMapState(
     val snapshot: StarMap? = null, val status: String = "", val view: BoughView? = null, val fitScale: Double = 1.0,
     val selected: String? = null, val reader: Note? = null, val reading: Boolean = false, val readerError: String? = null,
     val loading: Boolean = false, val posting: Boolean = false, val error: String? = null,
+    val waitingForFresh: Boolean = false,
     val focusYear: Int? = null, val activeGroup: String? = null, val disabledReason: String = "",
 ) {
     fun awayFromOverview(density: Float): Boolean {
@@ -55,8 +56,12 @@ class StarMapController(
     val metrics = mutableMetrics.asSharedFlow()
     private var owner: String? = null
     private var visible = false
+    private var drawerIntent = false
+    private var stale = false
+    private var verified = false
     private var epoch = 0L
     private var readJob: Job? = null
+    private var revealJob: Job? = null
     private var postJob: Job? = null
     private var readerJob: Job? = null
     private var readerGeneration = 0L
@@ -80,27 +85,28 @@ class StarMapController(
         }
     }
 
-    suspend fun prefetch() {
-        val account = account() ?: return
-        val active = core() ?: return
-        if (visible || owner == account && state.value.snapshot != null) return
+    internal suspend fun restoreCache(account: String) {
         val stamp = epoch
-        val started = epochMillis()
-        val cached = cached(account)
-        val body = if (cached == null) active.boundedMap() else null
-        val snapshot = cached ?: body?.let {
-            try { withContext(Dispatchers.Default) { decodeBough(body) } } catch (_: IllegalArgumentException) { null }
-        } ?: return
-        if (stamp == epoch && !visible && snapshot.readable && account == this.account() && active === core()) {
+        val snapshot = cached(account) ?: return
+        if (stamp == epoch && owner == null && !state.value.loading && account == this.account()) {
             owner = account
             apply(snapshot)
-            if (body != null) repository().putCachedSnapshot(account, boughCacheKind, body, epochMillis())
-            privacy?.record("stars", started = started, source = "prefetch")
+        }
+    }
+
+    internal fun prefetch(intent: Boolean) {
+        drawerIntent = intent
+        if (intent && !visible && online() && (stale || state.value.snapshot == null)) {
+            load()
+        } else if (!intent && !visible && state.value.loading) {
+            ++epoch
+            stopRead()
         }
     }
 
     fun connectivityChanged() {
         val connected = online()
+        if (!connected) endWait()
         if (connected && !wasOnline && visible) refresh()
         wasOnline = connected
     }
@@ -108,25 +114,46 @@ class StarMapController(
     fun visible(value: Boolean) {
         if (value == visible) return
         visible = value
-        ++epoch
         if (value) {
             openedAt = epochMillis()
-            refresh()
+            if (state.value.snapshot == null || online() && (stale || !verified)) refresh()
+            if (stale && online() && state.value.snapshot != null && state.value.loading) {
+                mutable.update { it.copy(waitingForFresh = true) }
+                revealJob = scope.launch {
+                    delay(180)
+                    mutable.update { it.copy(waitingForFresh = false) }
+                }
+            }
         } else {
+            ++epoch
             openedAt?.let { privacy?.record("stars", "canceled", it) }
             openedAt = null
-            readJob?.cancel()
+            stopRead()
             postJob?.cancel()
-            refreshAfterLoad = false
             closeReader()
-            mutable.update { it.copy(loading = false, posting = false) }
+            mutable.update { it.copy(posting = false) }
         }
+    }
+
+    private fun endWait() {
+        revealJob?.cancel()
+        mutable.update { it.copy(waitingForFresh = false) }
+    }
+
+    private fun stopRead() {
+        readJob?.cancel()
+        refreshAfterLoad = false
+        endWait()
+        mutable.update { it.copy(loading = false) }
     }
 
     fun clear() {
         visible(false)
         ++epoch
+        prefetch(false)
         owner = null
+        stale = false
+        verified = false
         firstDrawVersion = ""
         mutable.value = StarMapState()
     }
@@ -222,34 +249,51 @@ class StarMapController(
     }
 
     fun refresh() {
-        if (!visible || state.value.loading || state.value.posting) return
+        if (visible) load()
+    }
+
+    private fun load() {
+        if (state.value.loading || state.value.posting) return
         val account = account() ?: return
         val active = core()
         val stamp = epoch
         val previous = readJob
-        mutable.update { it.copy(loading = true, error = null) }
+        val started = epochMillis()
+        fun reading() = stamp == epoch && (visible || drawerIntent) && account == this.account() && active === core()
+        refreshAfterLoad = false
+        mutable.update { it.copy(loading = true, error = if (visible) null else it.error) }
         readJob = scope.launch {
             try {
                 previous?.join()
+                if (!reading()) return@launch
                 if (owner != account) {
                     mutable.value = StarMapState(loading = true)
                     val cache = cached(account)
-                    if (!current(stamp, account, active)) return@launch
+                    if (!reading()) return@launch
                     owner = account
                     cache?.let(::apply)
                 }
                 if (!online() || active == null) return@launch
-                val body = active.api(HttpMethod.Get, "/map")
+                val prefetched = !visible
+                val body = if (prefetched) active.boundedMap()
+                    ?: if (visible) active.api(HttpMethod.Get, "/map") else return@launch
+                else active.api(HttpMethod.Get, "/map")
                 receivedAt = epochMillis()
                 metric("response_bytes", body.encodeToByteArray().size.toLong())
                 val map = withContext(Dispatchers.Default) { decodeBough(body) }
-                if (!current(stamp, account, active)) return@launch
+                if (!reading() || refreshAfterLoad) return@launch
                 metric("parse_ms", (epochMillis() - receivedAt).coerceAtLeast(0))
                 val repo = repository()
+                if (!reading()) return@launch
                 if (map.readable && body.length <= 8 * 1024 * 1024 && map.layoutVersion != state.value.snapshot?.layoutVersion) {
                     repo.putCachedSnapshot(account, boughCacheKind, body, receivedAt)
                 } else if (!map.readable) repo.deleteCachedSnapshot(account, boughCacheKind)
-                if (current(stamp, account, active)) apply(map)
+                if (!reading() || refreshAfterLoad) return@launch
+                stale = false
+                verified = true
+                apply(map)
+                endWait()
+                if (prefetched && !visible) privacy?.record("stars", started = started, source = "prefetch")
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (current(stamp, account, active)) {
@@ -263,13 +307,13 @@ class StarMapController(
                     openedAt = null
                 }
             } finally {
-                if (current(stamp, account, active)) {
+                if (reading()) {
                     mutable.update { it.copy(loading = false) }
-                    if (refreshAfterLoad) {
+                    if (refreshAfterLoad && visible && online()) {
                         refreshAfterLoad = false
                         readJob = null
                         refresh()
-                    }
+                    } else endWait()
                 }
             }
         }
@@ -337,7 +381,12 @@ class StarMapController(
     }
 
     internal suspend fun projectionChanged(key: String) {
-        if (key != account() || !visible) return
+        if (key != account()) return
+        stale = true
+        if (!visible) {
+            if (state.value.loading) refreshAfterLoad = true
+            return
+        }
         if (state.value.loading || state.value.posting) refreshAfterLoad = true else refresh()
         val name = state.value.selected ?: return
         val ticket = readerGeneration

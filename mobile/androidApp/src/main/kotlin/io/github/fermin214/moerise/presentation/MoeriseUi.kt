@@ -306,26 +306,6 @@ fun WebAction(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun WebSecondaryAction(
-    text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val active = actionHighlighted(interaction)
-    CompositionLocalProvider(LocalRippleConfiguration provides null) {
-        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 44.dp),
-            shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            interactionSource = interaction, border = BorderStroke(1.dp, MoeriseColors.Line),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = if (active) MoeriseColors.SurfaceMuted else MoeriseColors.Surface,
-                contentColor = MoeriseColors.Ink,
-                disabledContainerColor = MoeriseColors.Surface,
-                disabledContentColor = MoeriseColors.Muted,
-            )) { Text(text, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium)) }
-    }
-}
-
 @Composable
 internal fun actionHighlighted(interaction: MutableInteractionSource): Boolean {
     val pressed by interaction.collectIsPressedAsState()
@@ -400,7 +380,9 @@ fun WebTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifi
 fun WebTag(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(modifier.clickable(onClick = onClick), color = MoeriseColors.AccentSurface,
         shape = RoundedCornerShape(6.dp)) {
-        Text("#${text.removePrefix("#")}", style = MaterialTheme.typography.bodySmall,
-            color = MoeriseColors.Accent, modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp))
+        Box(contentAlignment = Alignment.Center) {
+            Text("#${text.removePrefix("#")}", style = MaterialTheme.typography.bodySmall,
+                color = MoeriseColors.Accent, modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp))
+        }
     }
 }

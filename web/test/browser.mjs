@@ -640,14 +640,14 @@ test('long timeline notes fold by height and collapse beneath the mobile sticky 
   assert.deepEqual(await preview.evaluate(element => {
     const style = getComputedStyle(element), shade = getComputedStyle(element, '::after');
     const line = Number.parseFloat(style.lineHeight), fade = Number.parseFloat(shade.height);
-    return [element.offsetHeight, line * 11, Math.abs(fade - line * 1.6) < 0.5,
-      shade.backgroundImage.includes('92%'), fade * .08 < 4];
-  }), [264, 264, true, true, true]);
+    return [element.offsetHeight, line * 11, Math.abs(fade - line * 2) < 0.5,
+      shade.backgroundImage.includes('84%')];
+  }), [264, 264, true, true]);
   assert.deepEqual(await expand.evaluate(button => {
     const text = document.createRange(); text.selectNodeContents(button);
     const bounds = button.getBoundingClientRect();
-    return [bounds.top - button.previousElementSibling.getBoundingClientRect().bottom, bounds.height >= 36,
-      bounds.width >= 44, bounds.bottom - text.getBoundingClientRect().bottom <= 4];
+    const bodyEnd = button.previousElementSibling.getBoundingClientRect().bottom;
+    return [bounds.top - bodyEnd, bounds.height >= 36, bounds.width >= 44, text.getBoundingClientRect().top - bodyEnd <= 8];
   }), [0, true, true, true]);
   assert.equal(await preview.locator('.attachment-list a').count(), 4);
   assert.equal(await preview.locator('.note-tags').count(), 1);
@@ -1226,12 +1226,16 @@ test('timeline colophons align with full touch targets below both tagged and unt
         const range = document.createRange(); range.selectNodeContents(node);
         return range.getBoundingClientRect();
       };
+      const dateHit = date.closest('.dlink').getBoundingClientRect();
       const more = card.querySelector('.note-colophon .more').getBoundingClientRect();
       const hit = button.getBoundingClientRect();
-      return { gap: printed(date).top - printed(button).bottom, height: hit.height, width: hit.width,
-        separate: hit.bottom <= more.top && hit.right <= more.left };
+      const body = button.previousElementSibling.getBoundingClientRect();
+      return { bodyGap: printed(button).top - body.bottom, dateGap: printed(date).top - printed(button).bottom,
+        height: hit.height, width: hit.width,
+        separate: body.bottom <= hit.top && hit.bottom <= dateHit.top && hit.bottom <= more.top && hit.right <= more.left };
     });
-    assert.ok(layout.gap >= 8 && layout.gap <= 14, JSON.stringify(layout));
+    assert.ok(layout.bodyGap >= 4 && layout.bodyGap <= 8 && layout.bodyGap < layout.dateGap, JSON.stringify(layout));
+    assert.ok(layout.dateGap >= 9 && layout.dateGap <= 15, JSON.stringify(layout));
     assert.ok(layout.separate && layout.height >= 36 && layout.width >= 44, JSON.stringify(layout));
     return toggle;
   };

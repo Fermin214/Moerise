@@ -46,7 +46,6 @@ button.tag{cursor:pointer;font-family:inherit}button.tag:hover{background:var(--
 .mi:hover{background:var(--surface-muted)}
 .mi.dg{color:var(--danger);margin-top:5px;position:relative}
 .mi.dg::before{content:"";position:absolute;left:4px;right:4px;top:-3px;height:1px;background:var(--surface-muted)}
-.scrim{position:fixed;top:0;right:0;bottom:0;left:0;z-index:25;border:0;background:transparent;cursor:default}
 .cfm{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px;padding:8px 8px 8px 14px;background:var(--danger-surface);border-radius:10px;font-size:var(--t3);color:var(--danger)}
 .danger{height:34px;padding:0 14px;border:0;border-radius:8px;background:var(--danger);color:var(--on-danger);font-size:var(--t3);font-weight:600;cursor:pointer}
 .danger:hover{background:var(--danger)}

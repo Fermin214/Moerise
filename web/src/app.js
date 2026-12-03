@@ -94,6 +94,7 @@ let lastTimeline = { path: '/', values: filters('') };
 let settingsPage = null, sessionSettings = null;
 let settingsAccount = null;
 let mapPage = null, mapView = null, mapSnapshot = null;
+let mapReplicaRevision = 0, mapSnapshotRevision = -1;
 let discoveryPage = null, discovery = null;
 const client = createClient({
   generation: () => epoch, session: () => identity,
@@ -364,6 +365,7 @@ function renderDetail() {
   $('empty').hidden = !!note || !store.hydrated;
 }
 function replicaChanged(change) {
+  mapReplicaRevision++;
   const visible = timeline?.update(change);
   if (change.entering && timeline && !visible && !$('composer').hidden) echoSaved();
   renderDetail();
@@ -1097,9 +1099,12 @@ async function showRoute({ focus = false } = {}) {
       renderNote: note => discoveryCard(note, 'card map-note', false),
       initialView: saved, pushLayer: router.pushLayer,
       initialData: mapSnapshot,
-      onData: value => {
+      initialStale: mapSnapshotRevision !== mapReplicaRevision,
+      replicaRevision: () => mapReplicaRevision,
+      onData: (value, revision) => {
         if (identity && generation === epoch && sequence === viewSequence) {
           mapSnapshot = value;
+          mapSnapshotRevision = revision;
           if (value.disabled_reason === 'stargazing') updateStargazing(false);
         }
       },

@@ -264,10 +264,6 @@ func (s *ReviewService) load(ctx context.Context, id string) (ReviewBatch, error
 	return s.loadRangeWith(ctx, id, 0, -1, false)
 }
 
-func (s *ReviewService) loadRange(ctx context.Context, id string, first, count int) (ReviewBatch, error) {
-	return s.loadRangeWith(ctx, id, first, count, false)
-}
-
 func (s *ReviewService) loadRangeWith(ctx context.Context, id string, first, count int, local bool) (ReviewBatch, error) {
 	instance, user := s.binding()
 	batch := ReviewBatch{Items: []ReviewItem{}}

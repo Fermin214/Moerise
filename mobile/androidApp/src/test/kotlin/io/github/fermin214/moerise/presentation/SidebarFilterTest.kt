@@ -21,6 +21,33 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [29])
 class SidebarFilterTest {
     @Test
+    fun writingRanksRecentUsageAheadOfOldFrequencyAndBreaksTiesByTimeThenName() = runBlocking {
+        val folder = Files.createTempDirectory("moerise-writing-rank-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        try {
+            val repository = NoteRepository(db)
+            val owner = "account"
+            val now = java.time.Instant.parse("2026-12-03T12:00:00Z")
+            suspend fun note(name: String, date: String, tags: List<String>, state: String = "NORMAL") {
+                repository.recordLocalNote(owner, Note("instance", "memos/$name", name, state, name,
+                    createTime = "2026-10-01T00:00:00Z", updateTime = date, tags = tags))
+            }
+            repeat(5) { note("old-$it", "2026-11-19T11:59:59Z", listOf("old")) }
+            note("cutoff", "2026-11-19T12:00:00Z", listOf("recent"))
+            note("today", "2026-12-03T09:00:00Z", listOf("recent", "beta", "alpha", "alpha"))
+            note("yesterday", "2026-12-02T09:00:00Z", listOf("aardvark"))
+            note("archive", "2026-12-03T11:00:00Z", listOf("hidden"), state = "ARCHIVED")
+            assertEquals(listOf("recent", "old", "alpha", "beta", "aardvark"),
+                repository.localWritingTags(owner, now).map { it.tag })
+            assertEquals(listOf("old", "recent", "aardvark", "alpha", "beta"),
+                repository.localTagPage(owner, "NORMAL").tags.map { it.tag })
+        } finally {
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun coldWritingSuggestionsUseOnlyTheSelectedAccountsLocalTags() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-writing-tags-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
