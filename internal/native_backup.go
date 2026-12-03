@@ -211,7 +211,8 @@ func checkSafetyPath(state, safety string) error {
 	if err != nil {
 		return err
 	}
-	if safety == state || strings.HasPrefix(safety, state+string(filepath.Separator)) {
+	relative, err := filepath.Rel(state, safety)
+	if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return errors.New("the safety backup must be outside the state directory")
 	}
 	if _, err := os.Lstat(safety); !errors.Is(err, os.ErrNotExist) {

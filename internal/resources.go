@@ -2,7 +2,7 @@ package moerise
 
 import (
 	"os"
-	"path/filepath"
+	"path"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -78,14 +78,14 @@ func detectResources(read func(string) ([]byte, error)) RuntimeResources {
 			if root != "/" && (group == root || strings.HasPrefix(group, root+"/")) {
 				relative = strings.TrimPrefix(group, root)
 			}
-			path := filepath.Join(mount, filepath.Clean("/"+relative))
+			directory := path.Join(mount, path.Clean("/"+relative))
 			for {
 				if controller == "" || controller == "memory" {
 					file := "memory.max"
 					if controller == "memory" {
 						file = "memory.limit_in_bytes"
 					}
-					data, _ := read(filepath.Join(path, file))
+					data, _ := read(path.Join(directory, file))
 					if limit := positiveLimit(string(data)); limit > 0 && (memory == 0 || limit < memory) {
 						memory = limit
 					}
@@ -93,28 +93,28 @@ func detectResources(read func(string) ([]byte, error)) RuntimeResources {
 				if controller == "" || controller == "cpu" {
 					var quota, period int64
 					if controller == "" {
-						data, _ := read(filepath.Join(path, "cpu.max"))
+						data, _ := read(path.Join(directory, "cpu.max"))
 						values := strings.Fields(string(data))
 						if len(values) == 2 {
 							quota, period = positiveLimit(values[0]), positiveLimit(values[1])
 						}
 					} else {
-						q, _ := read(filepath.Join(path, "cpu.cfs_quota_us"))
-						p, _ := read(filepath.Join(path, "cpu.cfs_period_us"))
+						q, _ := read(path.Join(directory, "cpu.cfs_quota_us"))
+						p, _ := read(path.Join(directory, "cpu.cfs_period_us"))
 						quota, period = positiveLimit(string(q)), positiveLimit(string(p))
 					}
 					if quota > 0 && period > 0 {
 						result.CPUs = min(result.CPUs, int((quota-1)/period+1))
 					}
 				}
-				if path == mount {
+				if directory == mount {
 					break
 				}
-				parent := filepath.Dir(path)
-				if parent == path || (parent != mount && !strings.HasPrefix(parent, mount+"/")) {
+				parent := path.Dir(directory)
+				if parent == directory || (parent != mount && !strings.HasPrefix(parent, mount+"/")) {
 					break
 				}
-				path = parent
+				directory = parent
 			}
 		}
 	}

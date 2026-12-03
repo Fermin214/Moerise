@@ -16,6 +16,16 @@ import (
 
 type nativeSource struct{ store *Store }
 
+type nativeAttachmentFile struct {
+	*os.File
+	unlock func()
+}
+
+func (f *nativeAttachmentFile) Close() error {
+	defer f.unlock()
+	return f.File.Close()
+}
+
 type sessionReader struct {
 	io.ReadSeeker
 	ctx context.Context
@@ -62,10 +72,16 @@ func (s nativeSource) Get(ctx context.Context, name string) (*Memo, error) {
 	return &memo, nil
 }
 
-func (s *Store) openNativeAttachment(ctx context.Context, name, parent string) (storedAttachment, *os.File, error) {
+func (s *Store) openNativeAttachment(ctx context.Context, name, parent string) (_ storedAttachment, _ *nativeAttachmentFile, err error) {
+	s.attachmentMu.RLock()
+	defer func() {
+		if err != nil {
+			s.attachmentMu.RUnlock()
+		}
+	}()
 	var file storedAttachment
 	var modified string
-	err := s.state.QueryRowContext(ctx, `SELECT a.name,a.filename,a.media_type,a.size_bytes,a.sha256,
+	err = s.state.QueryRowContext(ctx, `SELECT a.name,a.filename,a.media_type,a.size_bytes,a.sha256,
 		a.storage_key,a.create_time,n.update_time FROM note_attachments a
 		JOIN notes n ON n.instance_id=a.instance_id AND n.user_name=a.user_name AND n.name=a.memo_name
 		WHERE a.instance_id=? AND a.user_name=? AND a.name=? AND (?='' OR a.memo_name=?)
@@ -83,7 +99,10 @@ func (s *Store) openNativeAttachment(ctx context.Context, name, parent string) (
 		return file, nil, errors.New("invalid attachment storage key")
 	}
 	content, err := os.Open(filepath.Join(s.attachmentDirectory(), file.Key))
-	return file, content, err
+	if err != nil {
+		return file, nil, err
+	}
+	return file, &nativeAttachmentFile{File: content, unlock: s.attachmentMu.RUnlock}, nil
 }
 
 func (s nativeSource) DownloadAttachment(ctx context.Context, attachment map[string]any) (CreateAttachment, error) {

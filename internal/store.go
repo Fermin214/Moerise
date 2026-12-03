@@ -303,13 +303,14 @@ func (s *Store) Close() error {
 	if s.indexRO != nil {
 		errs = append(errs, s.indexRO.Close())
 	}
-	if s.index != nil {
-		_, _ = s.index.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-		errs = append(errs, s.index.Close())
-	}
-	if s.state != nil {
-		_, _ = s.state.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-		errs = append(errs, s.state.Close())
+	for _, db := range []*sql.DB{s.index, s.state} {
+		if db == nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+		cancel()
+		errs = append(errs, db.Close())
 	}
 	return errors.Join(errs...)
 }

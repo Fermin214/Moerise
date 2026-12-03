@@ -244,6 +244,9 @@ func (s *Store) saveAttachmentBlob(data io.Reader, limit int64, expectedHash str
 }
 
 func (s *Store) collectAttachmentBlobs(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
 	s.attachmentMu.Lock()
 	defer s.attachmentMu.Unlock()
 	for _, key := range keys {

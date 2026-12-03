@@ -96,10 +96,8 @@ jobs:
           test -z "$(gofmt -l main.go internal tests web/*.go scripts/testweb)"
       - run: go vet ./...
         if: matrix.suite == 'build' || matrix.suite == 'windows'
-      - run: go test ./... -count=1
-        if: matrix.suite == 'build'
-      - run: go test -count=1 . ./internal ./cmd/...
-        if: matrix.suite == 'windows'
+      - run: go test -count=1 ./...
+        if: matrix.suite == 'build' || matrix.suite == 'windows'
       - name: Build without cgo
         if: matrix.suite == 'build' || matrix.suite == 'windows'
         env:

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func nativeTestSettings(t *testing.T) Settings {
@@ -158,6 +160,76 @@ func TestStoreCloseCheckpointsStateWAL(t *testing.T) {
 		if err := copied.QueryRow("SELECT content FROM notes WHERE name = ?", note.Name).Scan(&content); err != nil || content != note.Content {
 			t.Fatalf("copied note %s: got %q, want %q (%v)", note.Name, content, note.Content, err)
 		}
+	}
+}
+
+func TestStoreCloseWithCheckedOutConnection(t *testing.T) {
+	store := testStore(t, testSettings(t))
+	conn, err := store.index.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	var closeErr error
+	t.Cleanup(func() {
+		conn.Close()
+		<-stopped
+	})
+	go func() {
+		closeErr = store.Close()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("store close waited for a checked-out connection")
+	}
+}
+
+func TestNativeAttachmentReadHoldsCollectionLock(t *testing.T) {
+	app := openTestApp(t, nativeTestSettings(t))
+	store := app.Store
+	ctx := t.Context()
+	data := []byte("附件正文")
+	note, _, err := app.Records.Create(ctx, "attachment-read", CreateNote{
+		Content:     "笔记",
+		Attachments: []CreateAttachment{{Filename: "note.txt", Type: "text/plain", Content: data}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := note.AttachmentReceipts[0].Name
+	attachment, content, err := store.openNativeAttachment(ctx, name, note.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeContent := sync.OnceValue(content.Close)
+	t.Cleanup(func() { _ = closeContent() })
+	if store.attachmentMu.TryLock() {
+		store.attachmentMu.Unlock()
+		t.Fatal("blob collection can start with an open attachment")
+	}
+	if err := app.Notes.Delete(ctx, note.Name, note.SourceHash); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(content); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("reading open attachment: %q %v", got, err)
+	}
+	if err := closeContent(); err != nil {
+		t.Fatal(err)
+	}
+	if !store.attachmentMu.TryLock() {
+		t.Fatal("closing the attachment left its collection lock held")
+	}
+	store.attachmentMu.Unlock()
+	if err := store.purgeTrash(ctx, note.Name, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store.attachmentDirectory(), attachment.Key)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("purging the note left its attachment behind: %v", err)
 	}
 }
 
@@ -309,6 +381,27 @@ func TestNativeRestoreRejectsForeignBinding(t *testing.T) {
 		if err != nil || instance != attempt.manifest.InstanceID || author != attempt.manifest.User {
 			t.Fatalf("rejected restore changed the live binding: %q %q %v", instance, author, err)
 		}
+	}
+}
+
+func TestNativeRestoreSafetyPathOutsideState(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "State")
+	for _, target := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"same directory", state, false},
+		{"child", filepath.Join(state, "before-restore"), false},
+		{"sibling with common prefix", filepath.Join(root, "State-backup"), true},
+		{"case variant", filepath.Join(root, "state", "before-restore"), runtime.GOOS != "windows"},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			if err := checkSafetyPath(state, target.path); (err == nil) != target.want {
+				t.Fatalf("safety path %q: %v", target.path, err)
+			}
+		})
 	}
 }
 
