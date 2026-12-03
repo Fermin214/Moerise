@@ -1,6 +1,6 @@
 # Moerise 开发指引
 
-Moerise 0.5.0 是单用户自托管笔记系统。`internal/` 是按业务前缀组织的单个 Go 包，使用 SQLite；`web/` 使用原生 JavaScript、HTML 和 CSS，由 Node.js 构建、Go 内嵌提供服务。工具链版本以 [go.mod](go.mod) 和 [web/package.json](web/package.json) 为准。
+Moerise 0.5.2 是单用户自托管笔记系统。`internal/` 是按业务前缀组织的单个 Go 包，使用 SQLite；`web/` 使用原生 JavaScript、HTML 和 CSS，由 Node.js 构建、Go 内嵌提供服务。工具链版本以 [go.mod](go.mod) 和 [web/package.json](web/package.json) 为准。
 
 ## 按任务定位
 

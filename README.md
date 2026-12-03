@@ -1,6 +1,6 @@
 # Moerise
 
-Moerise 0.5.1 · 单用户自托管笔记系统，基于本地 SQLite 存储，提供内嵌双语 Web 界面与离线优先的原生 Android 客户端。
+Moerise 0.5.2 · 单用户自托管笔记系统，基于本地 SQLite 存储，提供内嵌双语 Web 界面与离线优先的原生 Android 客户端。
 
 [English](README.en.md) · [快速上手](docs/GETTING-STARTED.md) · [运行与恢复](docs/OPERATIONS.md) · [API 文档](docs/API-V1.md) · [参与贡献](CONTRIBUTING.md)
 
