@@ -171,6 +171,68 @@ class StarMapRecoveryTest {
     }
 
     @Test
+    fun disablingDeletesTheRoomSnapshotBeforeTheControllerIsCleared() = runBlocking {
+        val folder = Files.createTempDirectory("bough-disabled-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scheduler = TestCoroutineScheduler()
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        val key = "https://notes.example\u0000one\u0000users/owner"
+        val disabled = boughContract("disabled")
+        val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.removePrefix("/api/app/v1")) {
+                "/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"test"}""")
+                "/map" -> respond(disabled)
+                else -> error("unexpected ${request.url}")
+            }
+        })
+        val controller = StarMapController({ repo }, { core }, { key }, scope)
+        suspend fun advanceUntil(done: () -> Boolean) = withTimeout(10_000) {
+            while (!done()) {
+                scheduler.runCurrent()
+                delay(1)
+            }
+        }
+        try {
+            repo.putCachedSnapshot(key, boughCacheKind, boughContract("ready"))
+            controller.restoreCache(key)
+            val parsed = scope.async(start = CoroutineStart.UNDISPATCHED) { controller.metrics.first { it.kind == "parse_ms" } }
+            val cleared = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                controller.state.first { it.disabledReason == "stargazing" }
+                controller.clear()
+            }
+            coroutineScope {
+                val writerHeld = CompletableDeferred<Unit>()
+                val releaseWriter = CompletableDeferred<Unit>()
+                val writer = launch {
+                    db.useWriterConnection { it.immediateTransaction {
+                        writerHeld.complete(Unit)
+                        releaseWriter.await()
+                    } }
+                }
+                try {
+                    withTimeout(10_000) { writerHeld.await() }
+                    controller.visible(true)
+                    advanceUntil { parsed.isCompleted }
+                    assertFalse(cleared.isCompleted)
+                } finally {
+                    releaseWriter.complete(Unit)
+                    writer.join()
+                }
+            }
+            advanceUntil { cleared.isCompleted }
+            assertEquals(StarMapState(), controller.state.value)
+            assertNull(repo.readCachedSnapshot(key, boughCacheKind))
+        } finally {
+            scope.cancel()
+            scheduler.runCurrent()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun oldRoomSnapshotAndInvalidCachedBoughRecoverOnFirstEntry() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("bough-cache-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)

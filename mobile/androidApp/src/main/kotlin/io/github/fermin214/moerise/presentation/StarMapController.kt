@@ -294,21 +294,24 @@ class StarMapController(
                 val map = withContext(Dispatchers.Default) { decodeBough(body) }
                 if (!reading() || refreshAfterLoad) return@launch
                 metric("parse_ms", (epochMillis() - receivedAt).coerceAtLeast(0))
+                if (!map.readable) {
+                    repository().deleteCachedSnapshot(account, boughCacheKind)
+                    if (!reading()) return@launch
+                    cachedLayoutVersion = null
+                    if (refreshAfterLoad) return@launch
+                }
                 stale = false
                 prefetchedForEntry = prefetched && !visible
                 apply(map)
                 endWait()
                 if (prefetchedForEntry) privacy?.record("stars", started = started, source = "prefetch")
-                try {
-                    if (!map.readable) {
-                        repository().deleteCachedSnapshot(account, boughCacheKind)
-                        if (reading()) cachedLayoutVersion = null
-                    } else if (map.layoutVersion != cachedLayoutVersion && body.length <= 8 * 1024 * 1024) {
+                if (map.readable && map.layoutVersion != cachedLayoutVersion && body.length <= 8 * 1024 * 1024) {
+                    try {
                         repository().putCachedSnapshot(account, boughCacheKind, body, receivedAt)
                         if (reading()) cachedLayoutVersion = map.layoutVersion
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
                     }
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
