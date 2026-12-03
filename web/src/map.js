@@ -129,6 +129,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   const points = new Map(), semanticButtons = new Map(), labelButtons = new Map(), pointers = new Map();
   let data, view, overview, activeGroup = '', focusYear = 'all', selected = '', hovered = '', growth = 1;
   let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerEchoes, readerClose;
+  let resetting = false;
   let displayedNote, displayedMissing, framedEcho;
   let readerName = '', restoreReaderFocus, openedAt, candidate, flowerUnderPointer, origin, dragged, blankTap, viewSaveTimer;
   let currentVisible = [];
@@ -234,6 +235,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   function finishMotion() {
     cancelAnimationFrame(motionFrame);
     motionFrame = null;
+    resetting = false;
     growth = 1;
     framedEcho = undefined;
   }
@@ -253,8 +255,10 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     activeGroup = '';
     finishMotion();
     hover('');
-    if (smooth && !atOverview(view, overview)) focusCamera(overview);
-    else move(overview);
+    if (smooth && !atOverview(view, overview)) {
+      resetting = true;
+      focusCamera(overview, () => { resetting = false; });
+    } else move(overview);
   }
   const reset = iconButton(tools, l("全图复位"), 'M3 12h4m10 0h4M12 3v4m0 10v4M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0', () => resetView(true));
   reset.hidden = true;
@@ -354,25 +358,29 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       [width - right, 0, right, height], [0, height - bottom, width, bottom]];
     spaces.sort((first, second) => second[2] * second[3] - first[2] * first[3]);
     const largest = spaces[0];
-    const scale = Math.max(zoom, Math.min(view.scale, Math.min(largest[2], largest[3]) / (point.size * 2 + 16)));
-    const offsets = echoOffsets(point, scale);
-    const margin = (flower, selected) => {
-      const appearance = pointAppearance(flower, data.years.at(-1), focusYear, activeGroup, lodBucket(scale, overview.scale));
-      if (!appearance) return 16;
-      const center = flowerCenter(flower, appearance.kind, growth);
-      const radius = flowerRadius(flower, appearance.kind, growth, selected);
-      return Math.max(16, (radius + Math.hypot(center.x - flower.x, center.y - flower.y)) * scale + 2);
+    const framingAt = scale => {
+      const bucket = lodBucket(scale, overview.scale), horizontalScale = scale * view.squeeze;
+      const flowers = [{ echo: point, x: 0, y: 0, minY: 0 }, ...echoOffsets(point, scale)];
+      let minX = 0, maxX = 0, minY = 0, maxY = 0;
+      for (const { echo, x, y, minY: curveTop } of flowers) {
+        const appearance = pointAppearance(echo, data.years.at(-1), focusYear, activeGroup, bucket);
+        const center = appearance ? flowerCenter(echo, appearance.kind, growth) : echo;
+        const radius = appearance ? flowerRadius(echo, appearance.kind, growth, echo === point) : 0;
+        const centerX = x + (center.x - echo.x) * horizontalScale;
+        const centerY = y + (center.y - echo.y) * scale;
+        minX = Math.min(minX, x - 16, centerX - radius * horizontalScale - 2);
+        maxX = Math.max(maxX, x + 16, centerX + radius * horizontalScale + 2);
+        minY = Math.min(minY, y - 16, centerY - radius * scale - 2, curveTop - 2);
+        maxY = Math.max(maxY, y + 16, centerY + radius * scale + 2);
+      }
+      const space = spaces.find(([, , w, h]) => w >= maxX - minX && h >= maxY - minY);
+      return { scale, space, minX, maxX, minY, maxY };
     };
-    const selectedMargin = margin(point, true);
-    const flowers = offsets.map(offset => ({ ...offset, margin: margin(offset.echo, false) }));
-    const minX = Math.min(-selectedMargin, ...flowers.map(flower => flower.x - flower.margin));
-    const maxX = Math.max(selectedMargin, ...flowers.map(flower => flower.x + flower.margin));
-    const minY = Math.min(-selectedMargin, ...flowers.map(flower => Math.min(flower.y - flower.margin, flower.minY - 2)));
-    const maxY = Math.max(selectedMargin, ...flowers.map(flower => flower.y + flower.margin));
-    const fitting = spaces.find(([, , w, h]) => w >= maxX - minX && h >= maxY - minY);
-    const [x, y, w, h] = fitting || largest;
-    const centerX = fitting ? Math.min(x + w - maxX, Math.max(x - minX, x + w / 2)) : x + w / 2;
-    const centerY = fitting ? Math.min(y + h - maxY, Math.max(y - minY, y + h / 2)) : y + h / 2;
+    const current = framingAt(Math.max(zoom, view.scale));
+    const { scale, space, minX, maxX, minY, maxY } = current.space || current.scale === zoom ? current : framingAt(zoom);
+    const [x, y, w, h] = space || largest;
+    const centerX = space ? Math.min(x + w - maxX, Math.max(x - minX, x + w / 2)) : x + w / 2;
+    const centerY = space ? Math.min(y + h - maxY, Math.max(y - minY, y + h / 2)) : y + h / 2;
     return { ...view, x: point.x + (width / 2 - centerX) / (scale * view.squeeze),
       y: point.y + (height / 2 - centerY) / scale, scale };
   }
@@ -686,6 +694,10 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (view && before) {
       view = atOverview(view, before) ? next :
         { ...view, scale: next.scale * view.scale / before.scale, squeeze: next.squeeze };
+      if (resetting) {
+        resetView(true);
+        return;
+      }
       if (framedEcho && motionFrame == null) view = echoCamera(points.get(framedEcho));
       saveView();
     }
