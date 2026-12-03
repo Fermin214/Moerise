@@ -186,7 +186,8 @@ class PublishTests(unittest.TestCase):
                      '-f', f'name=Moerise {tag}', '-f', 'body=- 变更说明'),
                 LIST_ASSETS,
                 call('gh', 'api', '--method', 'POST', f'{UPLOAD_URL}?name={package.name}',
-                     '-H', 'Content-Type: application/octet-stream', '--input', str(package), '--silent'),
+                     '-H', 'Content-Type: application/octet-stream', '--input', str(package),
+                     '--silent', '--include', stderr=subprocess.PIPE),
                 call('gh', 'api', RELEASE_PATH),
                 LIST_ASSETS,
             ])
@@ -214,7 +215,51 @@ class PublishTests(unittest.TestCase):
                 LIST_ASSETS,
                 call('gh', 'api', '--method', 'DELETE', f'{RELEASES}/assets/102'),
                 call('gh', 'api', '--method', 'POST', f'{UPLOAD_URL}?name={changed.name}',
-                     '-H', 'Content-Type: application/octet-stream', '--input', str(changed), '--silent'),
+                     '-H', 'Content-Type: application/octet-stream', '--input', str(changed),
+                     '--silent', '--include', stderr=subprocess.PIPE),
                 call('gh', 'api', RELEASE_PATH),
                 LIST_ASSETS,
             ])
+
+    def test_upload_recovers_from_transient_error_after_replacing_asset(self):
+        tag = 'v0.3.0'
+        release = dict(id=99, draft=True, tag_name=tag, upload_url=UPLOAD_URL + '{?name,label}')
+        with TemporaryDirectory() as directory:
+            package = Path(directory) / 'moerise_0.3.0_linux_amd64.tar.gz'
+            package.write_bytes(b'updated')
+            digest = 'sha256:' + publish.checksum(package)
+            old_asset = dict(id=101, name=package.name, digest='sha256:' + '0' * 64)
+            starter = dict(id=102, name=package.name, state='starter')
+            uploaded = dict(id=103, name=package.name, digest=digest)
+            post = call('gh', 'api', '--method', 'POST', f'{UPLOAD_URL}?name={package.name}',
+                        '-H', 'Content-Type: application/octet-stream', '--input', str(package),
+                        '--silent', '--include', stderr=subprocess.PIPE)
+            delete_starter = call('gh', 'api', '--method', 'DELETE', f'{RELEASES}/assets/102')
+            bad_gateway = subprocess.CalledProcessError(
+                1, post.args, output='HTTP/2.0 502 Bad Gateway\n\n', stderr='gh: HTTP 502\n',
+            )
+            lost_response = subprocess.CalledProcessError(
+                1, post.args, output='', stderr=f'Post "{UPLOAD_URL}": EOF\n',
+            )
+            for error, current, recovery_calls in (
+                (bad_gateway, json.dumps(starter), [delete_starter, post]),
+                (bad_gateway, '', [post]),
+                (lost_response, json.dumps(uploaded), []),
+            ):
+                with self.subTest(current=current), \
+                        patch.object(publish, 'sleep'), \
+                        patch.object(publish, 'output', side_effect=[
+                            '', error, current, *([''] * len(recovery_calls)), json.dumps(release), json.dumps(uploaded),
+                        ]) as output:
+                    result = publish.upload(
+                        REPO, SHA, tag, [package], None, release, {package.name: digest}, {package.name: old_asset},
+                    )
+                    self.assertEqual(result, (RELEASE_PATH, False))
+                    self.assertEqual(output.call_args_list, [
+                        call('gh', 'api', '--method', 'DELETE', f'{RELEASES}/assets/101'),
+                        post,
+                        LIST_ASSETS,
+                        *recovery_calls,
+                        call('gh', 'api', RELEASE_PATH),
+                        LIST_ASSETS,
+                    ])

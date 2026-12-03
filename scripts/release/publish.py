@@ -6,13 +6,15 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from time import sleep
 from urllib.parse import urlencode
 
 ARCHES = ('amd64', 'arm64')
+ASSET_UPLOAD_ATTEMPTS = 4
 
 
-def output(*args):
-    return subprocess.check_output(args, text=True).strip()
+def output(*args, stderr=None):
+    return subprocess.check_output(args, text=True, stderr=stderr).strip()
 
 
 def checksum(path):
@@ -132,6 +134,36 @@ def asset_digests(repo, assets):
     return {name: asset_digest(repo, asset) for name, asset in assets.items()}
 
 
+def delete_asset(repo, asset):
+    output('gh', 'api', '--method', 'DELETE', f"repos/{repo}/releases/assets/{asset['id']}")
+
+
+def upload_asset(repo, release_path, upload_url, file, digest):
+    query = urlencode({'name': file.name})
+    for attempt in range(1, ASSET_UPLOAD_ATTEMPTS + 1):
+        try:
+            output('gh', 'api', '--method', 'POST', f'{upload_url}?{query}',
+                   '-H', 'Content-Type: application/octet-stream', '--input', str(file),
+                   '--silent', '--include', stderr=subprocess.PIPE)
+            return
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or '').strip()
+            status = re.match(r'HTTP/\S+ (\d{3})\b', error.stdout or '')
+            transient = int(status[1]) >= 500 if status else detail.startswith(('Post "', 'error connecting to '))
+            if transient:
+                sleep(0.2)
+                asset = release_assets(release_path).get(file.name)
+                if asset and asset_digest(repo, asset) == digest:
+                    return
+                if attempt < ASSET_UPLOAD_ATTEMPTS:
+                    if not asset:
+                        continue
+                    if asset.get('state') == 'starter':
+                        delete_asset(repo, asset)
+                        continue
+            raise SystemExit(f'Could not upload {file.name}: {detail or error}') from error
+
+
 def tag_target(tag):
     ref = f'refs/tags/{tag}'
     ref_lines = output('git', 'ls-remote', '--tags', 'origin', ref, ref + '^{}').splitlines()
@@ -189,10 +221,8 @@ def upload(repo, sha, tag, files, notes_file, release, digests, assets):
         if asset:
             if asset_digest(repo, asset) == digests[file.name]:
                 continue
-            output('gh', 'api', '--method', 'DELETE', f"{endpoint}/assets/{asset['id']}")
-        query = urlencode({'name': file.name})
-        output('gh', 'api', '--method', 'POST', f'{upload_url}?{query}',
-               '-H', 'Content-Type: application/octet-stream', '--input', str(file), '--silent')
+            delete_asset(repo, asset)
+        upload_asset(repo, release_path, upload_url, file, digests[file.name])
     confirmed = json.loads(output('gh', 'api', release_path))
     if (not confirmed['draft'] or confirmed['tag_name'] != tag
             or asset_digests(repo, release_assets(release_path)) != digests):
