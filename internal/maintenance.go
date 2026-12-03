@@ -490,24 +490,31 @@ func reserveRollbackSafetyCopy(settings Settings, liveState string) (string, err
 	dest := filepath.Join(dir, fmt.Sprintf("pre-rollback-%s.sqlite3", time.Now().UTC().Format("20060102T150405.000000000Z")))
 	tmpPath := filepath.Join(dir, ".partial-safety-"+newID()+".sqlite3")
 	defer os.Remove(tmpPath)
-	db, err := openDB(liveState, false)
-	if err == nil {
-		_, vacuumErr := db.Exec("VACUUM INTO ?", tmpPath)
-		closeErr := db.Close()
-		if errors.Join(vacuumErr, closeErr) == nil && restrictPrivateFile(tmpPath) == nil {
-			if err := os.Rename(tmpPath, dest); err != nil {
-				return "", err
-			}
-			return dest, nil
-		}
+	db, err := openDBWithOptions(liveState, "FULL", true, false, 1)
+	if err != nil {
+		return "", err
 	}
-	if err := copyFileAtomic(liveState, dest); err != nil {
+	_, vacuumErr := db.Exec("VACUUM INTO ?", tmpPath)
+	if err := errors.Join(vacuumErr, db.Close()); err != nil {
+		return "", err
+	}
+	if err := restrictPrivateFile(tmpPath); err != nil {
+		return "", err
+	}
+	if err := verifySnapshot(settings, tmpPath); err != nil {
+		return "", fmt.Errorf("rollback safety copy: %w", err)
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
 		return "", err
 	}
 	return dest, nil
 }
 
 func Rollback(settings Settings, backup, safety string, options ...RestoreOptions) (RollbackResult, error) {
+	return rollback(settings, backup, safety, os.Rename, options...)
+}
+
+func rollback(settings Settings, backup, safety string, install func(string, string) error, options ...RestoreOptions) (RollbackResult, error) {
 	var result RollbackResult
 	entries, err := migrations.ReadDir("migrations/state")
 	if err != nil {
@@ -582,12 +589,15 @@ func Rollback(settings Settings, backup, safety string, options ...RestoreOption
 
 	statePath := filepath.Join(settings.StateDir, "state.sqlite3")
 	if _, statErr := os.Stat(statePath); statErr == nil {
-		if curDB, openErr := openDB(statePath, true); openErr == nil {
-			if curApplied, err := appliedMigrations(curDB); err == nil {
-				result.MaxCurrentMigration = maxMigrationKey(curApplied)
-			}
-			_ = curDB.Close()
+		curDB, err := openDBWithOptions(statePath, "FULL", true, false, 1)
+		if err != nil {
+			return result, err
 		}
+		curApplied, err := appliedMigrations(curDB)
+		if err := errors.Join(err, curDB.Close()); err != nil {
+			return result, err
+		}
+		result.MaxCurrentMigration = maxMigrationKey(curApplied)
 		if result.MaxCurrentMigration >= "011" {
 			if safety == "" {
 				return result, errors.New("rollback requires --safety-backup to save the native state and attachments")
@@ -650,12 +660,7 @@ func Rollback(settings Settings, backup, safety string, options ...RestoreOption
 	if err := checkDatabase(tempPath); err != nil {
 		return result, err
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if err := os.Remove(statePath + suffix); err != nil && !os.IsNotExist(err) {
-			return result, err
-		}
-	}
-	if err := os.Rename(tempPath, statePath); err != nil {
+	if err := replaceStateDatabase(statePath, tempPath, install); err != nil {
 		return result, err
 	}
 	if err := removeDatabase(filepath.Join(settings.IndexDir, "index.sqlite3")); err != nil {

@@ -1,10 +1,10 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
-import { Draft, readAttachments, readDraft, rejectedDraft, writeDraft } from './draft.js';
+import { Draft, readAttachments, readDraft, readPendingCreates, rejectedDraft, restorePendingCreate, updatePendingCreates, writeDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
 import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, validNote } from './routes.js';
 import { el, button } from './dom.js';
 import { observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
-import { createMarkdownEditor } from './editor.js';
+import { bindAttachmentDrop, createMarkdownEditor } from './editor.js';
 import { createTimeline } from './timeline.js';
 import { createNoteStore } from './store.js';
 import { createClient, validIdentity, sessionOwner } from './client.js';
@@ -37,8 +37,10 @@ function setLogoutCSRF(token) {
 }
 const shell = initShell(loadSidebar);
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
+const writingTags = () => store?.selectWritingTags() ?? [];
 const composerEditor = createMarkdownEditor({
   host: $('composer-editor'), id: 'content', ariaLabel: l("写点什么"), placeholder: l("此刻……"),
+  onFiles: readComposerFiles, writingTags,
   onChange: value => {
     if (!identity || draft.content === value) return;
     draft.content = value;
@@ -47,6 +49,7 @@ const composerEditor = createMarkdownEditor({
   },
   onSubmit: () => { if (!$('save').disabled) $('composer').requestSubmit(); },
 });
+const resetComposerDrop = bindAttachmentDrop($('composer'), readComposerFiles);
 const editors = new Map(), pendingWrites = new Map(), failures = new Map();
 const noteRefreshes = new Map();
 const refreshSync = Symbol('refresh');
@@ -78,7 +81,7 @@ const cardObserver = new ResizeObserver(entries => {
 });
 const sidebarCommits = new Map();
 let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null, foregroundSyncTimer = null;
-let epoch = 0, viewSequence = 0;
+let epoch = 0, viewSequence = 0, composerReadSequence = 0;
 let identity = null, authBusy = false, readingFiles = false, store = null;
 let activeCreate = null, createRecovery = null, backgroundSync = null;
 const replicaIdleWaiters = new Map();
@@ -140,6 +143,20 @@ const router = createRouter({
   },
 });
 
+const canFocusComposer = () => identity && !pageDirty() && !editors.size && !document.querySelector('dialog[open]');
+Object.defineProperties(window, {
+  __moeriseFocusComposer: {
+    async value() {
+      if (!canFocusComposer()) return false;
+      if (router.url !== '/') await navigate('/');
+      if (!canFocusComposer() || $('composer').hidden) return false;
+      composerEditor.focus();
+      return composerEditor.isFocused();
+    },
+  },
+  __moeriseHasUnsavedChanges: { value: leaveGuard.hasChanges },
+});
+
 function showError(element, err) {
   setText(element, err ? errorText(err) : '');
   element.hidden = !err;
@@ -166,6 +183,8 @@ function invalidate() {
   client.cancel();
   searchInput.cancel();
   activeCreate = null; readingFiles = false;
+  composerReadSequence++;
+  resetComposerDrop();
   return epoch;
 }
 function updateStargazing(enabled = identity?.stargazing_enabled !== false) {
@@ -185,6 +204,7 @@ function clearDrafts({ discard = false } = {}) {
   if (discard) {
     const owner = sessionOwner(identity);
     writeDraft(owner, null, null);
+    try { updatePendingCreates(owner, { clear: true }); } catch {}
     for (const [name, operation] of pendingWrites) {
       if (operation.editAttempt) writeDraft(owner, name, null);
     }
@@ -366,6 +386,8 @@ function renderDetail() {
 }
 function replicaChanged(change) {
   mapReplicaRevision++;
+  composerEditor.refreshTags();
+  for (const editor of editors.values()) editor.refreshTags();
   const visible = timeline?.update(change);
   if (change.entering && timeline && !visible && !$('composer').hidden) echoSaved();
   renderDetail();
@@ -376,8 +398,17 @@ function replicaChanged(change) {
 async function enter(value, restored = false) {
   identity = validIdentity(value);
   updateStargazing();
-  if (draftOwner && draftOwner !== sessionOwner(identity)) clearDrafts();
-  draft.content = readDraft(sessionOwner(identity)) ?? draft.content;
+  const owner = sessionOwner(identity);
+  if (draftOwner && draftOwner !== owner) clearDrafts();
+  draft.content = readDraft(owner) ?? draft.content;
+  for (const item of readPendingCreates(owner)) {
+    if (!createQueue.has(item.key)) {
+      createQueue.set(item.key, {
+        attempt: restorePendingCreate(item), status: 'failed', error: { code: 'NOTE_SAVE_UNCONFIRMED' },
+      });
+      syncStatus.start(item.key, { write: true })('unknown');
+    }
+  }
   draftOwner = null;
   store = createNoteStore({ request, onChange: replicaChanged });
   $('auth').hidden = true;
@@ -916,11 +947,28 @@ function startEdit(note) {
     writeDraft(owner, note.name, model.content === baselineContent ? null : { content: model.content, baselineSourceHash });
     update();
   }
+  async function readEditFiles(files) {
+    if (!files.length || add.disabled || editors.get(note.name) !== context) return;
+    const generation = epoch, sequence = ++readSequence;
+    reading = true; changed();
+    try {
+      const attachments = await readAttachments(files, model.attachments);
+      stale(generation);
+      if (sequence !== readSequence || editors.get(note.name) !== context || model.locked) return;
+      model.attachments.push(...attachments);
+      showError(message, null);
+    } catch (err) {
+      if (generation === epoch && sequence === readSequence) handleFailure(message, err.code ? err : { code: 'ATTACHMENT_READ' });
+    } finally { if (generation === epoch && sequence === readSequence) { reading = false; update(); } }
+  }
+  const resetDrop = bindAttachmentDrop(form, readEditFiles);
   const context = {
     draft: model, update,
+    refreshTags: () => editor?.refreshTags(),
     hasChanges: () => model.locked || reading || model.content !== baselineContent || !!model.attachments.length || !!removed.size,
     suspend() {
       readSequence++; reading = false;
+      resetDrop();
       editor?.destroy(); editor = null;
       modal?.destroy(); modal = null;
     },
@@ -936,9 +984,10 @@ function startEdit(note) {
     show() {
       if (modal) { editor.focus(); return; }
       modal = createModal({ parent: document.body, className: 'note-edit-dialog', label: l("编辑笔记"),
-        canClose: () => { requestClose(); return false; } });
+        canClose: () => { if (!editor?.handleEscape()) requestClose(); return false; } });
       editor = createMarkdownEditor({
         host: text, ariaLabel: l("编辑笔记内容"), placeholder: l("此刻……"), initialValue: model.content, note,
+        onFiles: readEditFiles, writingTags,
         onChange: value => { model.content = value; changed(); },
         onSubmit: () => { if (!save.disabled && (!comparisonHash || model.locked)) form.requestSubmit(); },
       });
@@ -964,17 +1013,9 @@ function startEdit(note) {
     },
   };
   editors.set(note.name, context);
-  input.addEventListener('change', async () => {
-    const generation = epoch, sequence = ++readSequence, files = [...input.files]; input.value = '';
-    reading = true; changed();
-    try {
-      const attachments = await readAttachments(files, model.attachments);
-      stale(generation);
-      if (sequence !== readSequence || editors.get(note.name) !== context || model.locked) return;
-      model.attachments.push(...attachments);
-    } catch (err) {
-      if (generation === epoch && sequence === readSequence) handleFailure(message, err.code ? err : { code: 'ATTACHMENT_READ' });
-    } finally { if (generation === epoch && sequence === readSequence) { reading = false; update(); } }
+  input.addEventListener('change', () => {
+    const files = [...input.files]; input.value = '';
+    readEditFiles(files);
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -1274,16 +1315,22 @@ async function synchronize() {
 
 $('sync-trigger').addEventListener('click', synchronize);
 $('add-attachment').addEventListener('click', () => $('attachment-input').click());
-$('attachment-input').addEventListener('change', async () => {
-  const generation = epoch, files = [...$('attachment-input').files]; $('attachment-input').value = '';
+$('attachment-input').addEventListener('change', event => {
+  const files = [...event.target.files]; event.target.value = '';
+  readComposerFiles(files);
+});
+async function readComposerFiles(files) {
+  if (!files.length || !identity || readingFiles) return;
+  const generation = epoch, sequence = ++composerReadSequence;
   readingFiles = true; updateComposer();
   try {
     const attachments = await readAttachments(files, draft.attachments); stale(generation);
+    if (sequence !== composerReadSequence) return;
     draft.attachments.push(...attachments); showError($('save-error'), null);
   } catch (err) {
-    if (generation === epoch) handleFailure($('save-error'), err.code ? err : { code: 'ATTACHMENT_READ' });
-  } finally { if (generation === epoch) { readingFiles = false; updateComposer(); } }
-});
+    if (generation === epoch && sequence === composerReadSequence) handleFailure($('save-error'), err.code ? err : { code: 'ATTACHMENT_READ' });
+  } finally { if (generation === epoch && sequence === composerReadSequence) { readingFiles = false; updateComposer(); } }
+}
 function echoSaved() {
   const status = $('composer-status');
   clearTimeout(savedEcho);
@@ -1296,9 +1343,12 @@ $('composer').addEventListener('submit', event => {
   if (readingFiles || !identity) return;
   let attempt;
   try { attempt = draft.begin(); } catch (err) { showError($('save-error'), err); return; }
+  const owner = sessionOwner(identity);
+  try { updatePendingCreates(owner, { add: attempt }); }
+  catch { draft.abandon(); showError($('save-error'), { code: 'DRAFT_STORAGE' }); return; }
   const returnFocus = composerEditor.isFocused() || document.activeElement === $('save');
   draft.clear();
-  writeDraft(sessionOwner(identity), null, null);
+  writeDraft(owner, null, null);
   composerEditor.setValue('');
   showError($('save-error'), null); updateComposer();
   if (returnFocus) composerEditor.focus();
@@ -1309,8 +1359,12 @@ function enqueueCreate(attempt) {
   leaveGuard.update();
   sendCreates();
 }
-function removeCreate(task) {
+function forgetCreate(task) {
   createQueue.delete(task.attempt.key);
+  try { updatePendingCreates(sessionOwner(identity), { remove: task.attempt.key }); } catch {}
+}
+function removeCreate(task) {
+  forgetCreate(task);
   syncStatus.clear(task.attempt.key);
   renderCreateFailures();
   leaveGuard.update();
@@ -1359,6 +1413,8 @@ function recoverCreate(task) {
     let replacement;
     try { replacement = model.begin(); }
     catch (error) { showError(message, error); return; }
+    try { updatePendingCreates(sessionOwner(identity), { add: replacement, remove: attempt.key }); }
+    catch { model.abandon(); showError(message, { code: 'DRAFT_STORAGE' }); return; }
     modal.close(true);
     enqueueCreate(replacement);
     removeCreate(task);
@@ -1407,7 +1463,7 @@ async function sendCreates() {
     stale(generation);
     if (!validNote(note)) throw Object.assign(new Error('Invalid create response'), { code: 'NOTE_SAVE_UNCONFIRMED' });
     transfer('success'); usage('create', 'success'); usage('save_ack', 'success', performance.now() - started);
-    createQueue.delete(attempt.key);
+    forgetCreate(task);
     store.applyNote(note, { created: true });
     if (store.pendingSync) syncReplica();
   } catch (err) {

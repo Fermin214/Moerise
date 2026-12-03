@@ -20,6 +20,7 @@ export function createLeaveGuard(isDirty) {
   }
   return {
     update,
+    hasChanges: () => !!isDirty(),
     cancel() { pending?.close(); },
     confirm(dirty = isDirty()) {
       if (!dirty) return Promise.resolve(true);

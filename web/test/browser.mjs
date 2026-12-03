@@ -164,17 +164,13 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     json(note);
   });
   core.listen(0, '127.0.0.1'); await once(core, 'listening');
-  const web = createWebServer({ coreOrigin: `http://127.0.0.1:${core.address().port}`, publicOrigin: 'http://127.0.0.1:3000' });
-  // The public origin is chosen after binding so the proxy validates real browser Origin.
+  const web = createWebServer({ coreOrigin: `http://127.0.0.1:${core.address().port}`, dist: '' });
   web.listen(0, '127.0.0.1'); await once(web, 'listening');
   const port = web.address().port;
-  await new Promise(resolve => web.close(resolve));
-  const live = createWebServer({ coreOrigin: `http://127.0.0.1:${core.address().port}`, publicOrigin: `http://127.0.0.1:${port}` });
-  live.listen(port, '127.0.0.1'); await once(live, 'listening');
   let browser;
   t.after(async () => {
     await browser?.close();
-    await Promise.all([core, live].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
+    await Promise.all([core, web].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
   });
   browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
   const context = await browser.newContext({ locale: language, viewport: { width: 1360, height: 960 }, ...options });
@@ -1517,9 +1513,8 @@ test('successful writes are silent, failed and unconfirmed writes use the warnin
   await context.setOffline(false);
 });
 
-test('a timed-out create keeps its retry while the next draft survives the earlier receipt and a reload', async t => {
+test('a create committed before reload replays the stored key and preserves the next draft', async t => {
   const { page, state, url } = await fixture(t);
-  await page.clock.install();
   await page.goto(url); await login(page);
   const endpoint = '**/api/app/v1/notes';
   const received = Promise.withResolvers(), release = Promise.withResolvers();
@@ -1539,9 +1534,12 @@ test('a timed-out create keeps its retry while the next draft survives the earli
   assert.equal(await editorValue(input), '');
   assert.equal(await protectedByGuard(), true);
   await input.fill('第二条尚在输入');
-  await page.clock.fastForward(65_001);
+  assert.equal(state.created, 1);
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
   const failure = page.locator('#create-failures');
-  await failure.getByText('请求超时，保存结果可能尚未确认。').waitFor();
+  await failure.getByText('保存结果尚未确认。').waitFor();
+  assert.equal(await editorValue(input), '第二条尚在输入');
   assert.equal(await protectedByGuard(), true);
   await page.locator('#account-settings').click();
   await page.locator('#logout').click();
@@ -1549,7 +1547,9 @@ test('a timed-out create keeps its retry while the next draft survives the earli
   await page.locator('nav a[href="/"]').click();
   release.resolve();
   await failure.getByRole('button', { name: '重试原提交' }).click();
-  await page.locator('#notes article').filter({ hasText: '第一条等待确认' }).waitFor();
+  await failure.getByRole('button', { name: '重试原提交' }).waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#notes article').filter({ hasText: '第一条等待确认' }).count(), 1);
+  assert.equal(state.created, 1);
   assert.equal(await editorValue(input), '第二条尚在输入');
   const writes = state.requests.filter(({ path, method }) => path === '/notes' && method === 'POST');
   assert.equal(writes.length, 2);
@@ -1558,6 +1558,154 @@ test('a timed-out create keeps its retry while the next draft survives the earli
   page.once('dialog', dialog => dialog.accept());
   await page.reload();
   await page.waitForFunction(() => document.getElementById('content')?.textContent === '第二条尚在输入');
+  assert.equal(await failure.getByRole('button', { name: '重试原提交' }).count(), 0);
+});
+
+test('writing suggestions preserve Tab, hand composition keys to the IME, and dismiss before the edit dialog', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  await page.locator('[data-name="memos/n00"]').waitFor();
+  const input = page.locator('#content');
+  const found = page.locator('#composer .writing-tags');
+  await replaceEditorText(input, '中文，#');
+  await found.waitFor();
+  assert.deepEqual(await found.getByRole('option').allTextContents(), ['#想法', '#灵感']);
+  assert.ok(await page.locator('#save').evaluate((save, list) =>
+    save.getBoundingClientRect().top - document.getElementById(list).getBoundingClientRect().bottom >= 10,
+  await found.getAttribute('id')));
+  await input.press('Tab');
+  assert.equal(await page.locator('#add-attachment').evaluate(node => node === document.activeElement), true);
+  await found.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Shift+Tab');
+  await found.waitFor();
+  await input.press('ArrowDown');
+  assert.equal(await found.locator('[aria-selected="true"]').textContent(), '#灵感');
+  await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+  const ime = await input.evaluate(node => ['ArrowDown', 'Enter', 'Escape'].map(key =>
+    node.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, isComposing: true }))));
+  assert.deepEqual(ime, [true, true, true]);
+  assert.equal(await found.locator('[aria-selected="true"]').textContent(), '#灵感');
+  await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await input.press('Enter');
+  assert.equal(await editorValue(input), '中文，#灵感 ');
+  await replaceEditorText(input, '中间，#想尾：后文');
+  for (let step = 0; step < 4; step++) await input.press('ArrowLeft');
+  await found.getByRole('option', { name: '#想法' }).click();
+  assert.equal(await editorValue(input), '中间，#想法：后文');
+  assert.equal(await found.isHidden(), true);
+  await replaceEditorText(input, '#想法，#');
+  assert.deepEqual(await found.getByRole('option').allTextContents(), ['#灵感']);
+  await replaceEditorText(input, '`#想`');
+  await input.press('ArrowLeft');
+  assert.equal(await found.isHidden(), true);
+  await replaceEditorText(input, '```\n#想');
+  assert.equal(await found.isHidden(), true);
+
+  await menu(page, 'n00', '编辑');
+  const editor = page.locator('form.editor[data-name="memos/n00"]');
+  const field = editor.locator(editField), tags = editor.locator('.writing-tags');
+  await replaceEditorText(field, '正文，#想');
+  await tags.waitFor();
+  await field.press('Escape');
+  assert.equal(await tags.isHidden(), true);
+  assert.equal(await editor.isVisible(), true);
+  assert.equal(await page.locator('.leave-dialog').count(), 0);
+  assert.deepEqual(await page.evaluate(async () => [
+    window.__moeriseHasUnsavedChanges(), await window.__moeriseFocusComposer(),
+  ]), [true, false]);
+  await field.press('Escape');
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await editor.waitFor({ state: 'detached' });
+  await page.locator('nav a[href="/archived"]').click();
+  assert.deepEqual(await page.evaluate(async () => [
+    await window.__moeriseFocusComposer(), location.pathname, document.activeElement.id,
+  ]), [true, '/', 'content']);
+});
+
+test('dropping onto CodeMirror and pasting an image attach files without changing the note text', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const input = page.locator('#content');
+  await input.fill('保留这行正文');
+  async function drop(field, name) {
+    return field.evaluate((node, filename) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(['拖入文件里的正文'], filename, { type: 'text/plain' }));
+      node.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer }));
+      const highlighted = node.closest('form').classList.contains('is-drop-target');
+      const consumed = !node.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+      return { highlighted, consumed, reset: !node.closest('form').classList.contains('is-drop-target') };
+    }, name);
+  }
+  assert.deepEqual(await drop(input.locator('.cm-line'), 'drop.txt'), { highlighted: true, consumed: true, reset: true });
+  await page.locator('#draft-attachments').getByRole('button', { name: '移除附件 drop.txt' }).waitFor();
+  assert.equal(await editorValue(input), '保留这行正文');
+  assert.equal(await input.evaluate((node, base64) => {
+    const clipboardData = new DataTransfer();
+    const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+    clipboardData.items.add(new File([bytes], 'clipboard.png', { type: 'image/png' }));
+    return !node.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+  }, png.toString('base64')), true);
+  await page.locator('#draft-attachments').getByRole('button', { name: '移除附件 clipboard.png' }).waitFor();
+  await page.locator('#save').click();
+  await page.locator('[data-name="memos/created-1"]').waitFor();
+  const created = state.requests.find(({ path, method }) => path === '/notes' && method === 'POST').body;
+  assert.equal(created.content, '保留这行正文');
+  assert.deepEqual(created.attachments.map(item => item.filename), ['drop.txt', 'clipboard.png']);
+
+  const original = state.notes.get('n00').content;
+  await menu(page, 'n00', '编辑');
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function () {
+      if (this.name !== 'late.txt') return read.call(this);
+      return new Promise(resolve => { window.releaseAttachment = () => read.call(this).then(resolve); });
+    };
+  });
+  const editor = page.locator('form.editor[data-name="memos/n00"]');
+  const field = editor.locator(editField);
+  assert.deepEqual(await drop(field.locator('.cm-line').first(), 'late.txt'), { highlighted: true, consumed: true, reset: true });
+  await page.waitForFunction(() => typeof window.releaseAttachment === 'function');
+  assert.equal(await editor.getAttribute('aria-busy'), 'true');
+  await editor.getByRole('button', { name: '取消' }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await editor.waitFor({ state: 'detached' });
+  await page.evaluate(async () => {
+    await window.releaseAttachment();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  await menu(page, 'n00', '编辑');
+  assert.equal(await editorValue(field), original);
+  assert.equal(await editor.getByRole('button', { name: '移除附件 late.txt' }).count(), 0);
+  assert.deepEqual(await drop(field.locator('.cm-line').first(), 'edit.txt'), { highlighted: true, consumed: true, reset: true });
+  await editor.getByRole('button', { name: '移除附件 edit.txt' }).waitFor();
+  await editor.locator('.save').click();
+  await editor.waitFor({ state: 'detached' });
+  const edited = state.requests.find(({ path, method }) => path === '/notes/n00' && method === 'PATCH').body;
+  assert.equal(edited.content, original);
+  assert.deepEqual(edited.attachments.map(item => item.filename), ['edit.txt']);
+});
+
+test('the embedded Go page exposes a standalone manifest with decodable icons', async t => {
+  const { page, url } = await fixture(t);
+  const response = await page.goto(url);
+  assert.match(response.headers()['content-security-policy'], /manifest-src 'self'/);
+  const manifest = await page.locator('link[rel="manifest"]').evaluate(async node => {
+    const response = await fetch(node.href);
+    const data = await response.json();
+    return {
+      status: response.status, type: response.headers.get('content-type'), display: data.display,
+      icons: await Promise.all(data.icons.map(async ({ src }) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+      })),
+    };
+  });
+  assert.deepEqual(manifest, { status: 200, type: 'application/manifest+json; charset=utf-8',
+    display: 'standalone', icons: [[192, 192], [512, 512]] });
 });
 
 test('a rejected create keeps recovery edits through session expiry and confirms discard', async t => {

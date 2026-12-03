@@ -26,6 +26,7 @@ func (s *Settings) loadEnvironment() error {
 		{"WEB_ENABLED", &s.Web.Enabled},
 		{"TELEMETRY_FORWARDING", &s.TelemetryForwarding},
 		{"PUBLIC_ORIGIN", &s.Web.PublicOrigin},
+		{"EXTRA_ORIGINS", &s.Web.ExtraOrigins},
 		{"STATE_ENCRYPTION_KEY", &s.Web.StateEncryptionKey},
 		{"CURSOR_SECRET", &s.CursorSecret},
 		{"TIMEZONE", &s.Timezone},

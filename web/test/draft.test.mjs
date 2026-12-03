@@ -1,6 +1,39 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Draft, readAttachments, attachmentLimit } from '../src/draft.js';
+import { Draft, readAttachments, attachmentLimit, readDraft, readPendingCreates, restorePendingCreate, updatePendingCreates, writeDraft } from '../src/draft.js';
+
+test('pending text creates persist by owner and key independently of the next draft', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = new Map();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  const model = new Draft();
+  model.content = '原始正文\n';
+  const original = model.begin();
+  updatePendingCreates('one', { add: original });
+  model.clear();
+  model.content = '另一条已提交';
+  const second = model.begin();
+  updatePendingCreates('one', { add: second });
+  updatePendingCreates('two', { add: second });
+  updatePendingCreates('one', { add: { key: 'attachment', content: '图片', attachments: [{}] } });
+  writeDraft('one', null, '下一条正在写');
+  const saved = readPendingCreates('one');
+  assert.deepEqual(saved.map(restorePendingCreate), [original, second]);
+  updatePendingCreates('one', { remove: original.key });
+  assert.deepEqual(readPendingCreates('one'), [{ key: second.key, content: second.content }]);
+  assert.equal(readDraft('one'), '下一条正在写');
+  updatePendingCreates('one', { clear: true });
+  assert.deepEqual(readPendingCreates('one'), []);
+  assert.deepEqual(readPendingCreates('two'), [{ key: second.key, content: second.content }]);
+});
 
 test('unknown results and edited text keep the same original content/key pair', () => {
   const draft = new Draft();

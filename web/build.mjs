@@ -55,9 +55,13 @@ const contents = new Map([
   ['index.html', html], ['styles.css', combined.join('\n') + '\n'],
   ...modules, ['favicon.svg', await readFile(`${source}/favicon.svg`, 'utf8')],
 ]);
+const stableFiles = new Set(['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']);
+for (const name of stableFiles) {
+  if (!contents.has(name)) contents.set(name, await readFile(`${source}/${name}`));
+}
 const hash = createHash('sha256');
 hash.update(await readFile(fileURLToPath(import.meta.url)));
-for (const [name, body] of contents) hash.update(name + '\0' + body + '\0');
+for (const [name, body] of contents) hash.update(name + '\0').update(body).update('\0');
 const version = hash.digest('hex').slice(0, 20);
 const versioned = name => name.replace(/(\.[a-z]+)$/, `.${version}$1`);
 const preload = new Set();
@@ -69,7 +73,7 @@ function dependencies(name) {
 }
 dependencies('app.js');
 html = html.replace(/\b(href|src)="\/([^"/]+)"/g, (match, attribute, name) =>
-  contents.has(name) ? `${attribute}="/${versioned(name)}"` : match);
+  contents.has(name) && !stableFiles.has(name) ? `${attribute}="/${versioned(name)}"` : match);
 html = html.replace('</head>', [...preload].map(name =>
   `  <link rel="modulepreload" href="/${versioned(name)}">`).join('\n') + '\n</head>');
 contents.set('index.html', html);
@@ -84,7 +88,7 @@ await Promise.all([...contents].map(async ([name, content]) => {
     compressBrotli(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }),
     compressGzip(body, { level: 9 }),
   ]);
-  const names = name === 'index.html' ? [name] : [name, versioned(name)];
+  const names = stableFiles.has(name) ? [name] : [name, versioned(name)];
   await Promise.all(names.flatMap(file => [
     writeFile(`${output}/${file}`, body), writeFile(`${output}/${file}.br`, br), writeFile(`${output}/${file}.gz`, gz),
   ]));

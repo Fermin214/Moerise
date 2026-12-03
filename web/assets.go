@@ -34,7 +34,7 @@ func Handler(directory string, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		name := strings.TrimPrefix(path, "/")
 		switch path {
 		case "/", "/archived", "/review", "/walk", "/map", "/settings":
@@ -45,7 +45,8 @@ func Handler(directory string, next http.Handler) http.Handler {
 			}
 		}
 		if strings.ContainsAny(r.URL.EscapedPath(), "%\\") || strings.Contains(name, "/") ||
-			!(name == "index.html" || strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css") || strings.HasSuffix(name, ".svg")) {
+			!(name == "index.html" || name == "manifest.webmanifest" || name == "icon-192.png" || name == "icon-512.png" ||
+				strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css") || strings.HasSuffix(name, ".svg")) {
 			http.NotFound(w, r)
 			return
 		}
@@ -79,7 +80,11 @@ func Handler(directory string, next http.Handler) http.Handler {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		extension := name[strings.LastIndex(name, "."):]
-		w.Header().Set("Content-Type", mime.TypeByExtension(extension))
+		contentType := mime.TypeByExtension(extension)
+		if extension == ".webmanifest" {
+			contentType = "application/manifest+json; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(body)

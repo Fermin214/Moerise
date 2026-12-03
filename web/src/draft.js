@@ -22,6 +22,36 @@ export function writeDraft(owner, name, value) {
     else localStorage.setItem(key, name ? JSON.stringify(value) : value);
   } catch {}
 }
+
+const pendingCreatesKey = owner => `moerise.pending-creates:${encodeURIComponent(owner)}`;
+
+export function readPendingCreates(owner) {
+  if (!owner) return [];
+  try {
+    const items = JSON.parse(localStorage.getItem(pendingCreatesKey(owner)));
+    return Array.isArray(items) ? items.filter(item =>
+      typeof item?.key === 'string' && item.key && typeof item.content === 'string' && item.content.trim()) : [];
+  } catch { return []; }
+}
+
+export function updatePendingCreates(owner, { add, remove, clear = false }) {
+  if (!owner) return;
+  const key = pendingCreatesKey(owner);
+  if (clear) {
+    localStorage.removeItem(key);
+    return;
+  }
+  if ((!add || add.attachments.length) && !remove) return;
+  const entries = readPendingCreates(owner).filter(item => item.key !== remove && item.key !== add?.key);
+  if (add && !add.attachments.length) entries.push({ key: add.key, content: add.content });
+  if (entries.length) localStorage.setItem(key, JSON.stringify(entries));
+  else localStorage.removeItem(key);
+}
+
+export function restorePendingCreate({ key, content }) {
+  const attachments = Object.freeze([]);
+  return Object.freeze({ key, content, attachments, body: Object.freeze({ content, attachments }) });
+}
 export const attachmentLimit = 8 * 1024 * 1024;
 export const attachmentCountLimit = 10;
 export const rejectedDraft = code => [

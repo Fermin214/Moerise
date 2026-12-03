@@ -276,6 +276,8 @@ export const english = {
   "合并并保存": "Save merged note",
   "取回编辑": "Edit failed note",
   "放弃这条": "Discard this note",
+  "标签建议": "Tag suggestions",
+  "无法在浏览器中保存待提交内容，请检查存储空间后重试。": "Unable to save the pending note in this browser. Check available storage and try again.",
   "编辑未发送的笔记": "Edit unsent note",
   "请选择非空附件。": "Select a nonempty attachment.",
   "折枝": "Bough",
