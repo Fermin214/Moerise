@@ -15,6 +15,7 @@ func (c NotificationConfig) Clocks() []string {
 }
 
 func (s *Settings) loadEnvironment() error {
+	s.Web.loadExtraOriginsEnvironment()
 	fields := []struct {
 		name   string
 		target any
@@ -26,7 +27,6 @@ func (s *Settings) loadEnvironment() error {
 		{"WEB_ENABLED", &s.Web.Enabled},
 		{"TELEMETRY_FORWARDING", &s.TelemetryForwarding},
 		{"PUBLIC_ORIGIN", &s.Web.PublicOrigin},
-		{"EXTRA_ORIGINS", &s.Web.ExtraOrigins},
 		{"STATE_ENCRYPTION_KEY", &s.Web.StateEncryptionKey},
 		{"CURSOR_SECRET", &s.CursorSecret},
 		{"TIMEZONE", &s.Timezone},
@@ -89,4 +89,13 @@ func (s *Settings) loadEnvironment() error {
 		s.AccessTokens = []AccessToken{{Name: "environment", Token: token, Scopes: scopes}}
 	}
 	return nil
+}
+
+func (c *WebConfig) loadExtraOriginsEnvironment() {
+	if value := os.Getenv("MOERISE_EXTRA_ORIGINS"); value != "" {
+		c.ExtraOrigins = strings.Split(value, ",")
+		for index := range c.ExtraOrigins {
+			c.ExtraOrigins[index] = strings.TrimSpace(c.ExtraOrigins[index])
+		}
+	}
 }

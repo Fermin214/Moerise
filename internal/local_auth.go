@@ -129,14 +129,25 @@ func newLocalSessions(store *Store) (*localSessions, error) {
 	web := store.Settings.Web
 	result := &localSessions{store: store, origin: web.PublicOrigin, bindings: map[string]string{},
 		active: map[string]map[*sessionRequest]struct{}{}}
-	for _, origin := range append([]string{web.PublicOrigin}, web.ExtraOrigins...) {
-		result.bindings[origin] = hashBytes(canonicalJSON([]string{store.Settings.Memos.InstanceID, store.Settings.Memos.User, origin}))
+	instance := store.Settings.Memos.InstanceID
+	origins := append([]string{web.PublicOrigin}, web.ExtraOrigins...)
+	bindings := make([]any, 1, len(origins)+1)
+	bindings[0] = instance
+	for _, origin := range origins {
+		binding := hashBytes(canonicalJSON([]string{instance, store.Settings.Memos.User, origin}))
+		result.bindings[origin] = binding
+		bindings = append(bindings, binding)
 	}
-	exists, err := store.hasLocalAccount(context.Background())
+	ctx := context.Background()
+	exists, err := store.hasLocalAccount(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if exists {
+		params := strings.Repeat("?,", len(origins)-1) + "?"
+		if _, err := store.state.ExecContext(ctx, `DELETE FROM local_sessions WHERE instance_id=? AND binding_hash NOT IN (`+params+`)`, bindings...); err != nil {
+			return nil, err
+		}
 		if err := os.Remove(store.setupTokenPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}

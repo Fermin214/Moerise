@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Draft, readAttachments, attachmentLimit, readDraft, readPendingCreates, restorePendingCreate, updatePendingCreates, writeDraft } from '../src/draft.js';
+import { Draft, readAttachments, attachmentLimit, clearComposerDraft, readComposerDraft, readPendingCreates, restorePendingCreate, updatePendingCreates, writeComposerDraft, writeDraft } from '../src/draft.js';
 
-test('pending text creates persist by owner and key independently of the next draft', t => {
+function mockStorage(t) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const values = new Map();
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: key => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: key => values.delete(key),
-  } });
+  const storage = Object.create({
+    getItem(key) { return this[key] ?? null; },
+    setItem(key, value) { this[key] = value; },
+    removeItem(key) { delete this[key]; },
+  });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
     else delete globalThis.localStorage;
   });
+  return storage;
+}
+
+test('pending text creates persist by owner and key independently of the next draft', t => {
+  mockStorage(t);
   const model = new Draft();
   model.content = '原始正文\n';
   const original = model.begin();
@@ -24,15 +29,44 @@ test('pending text creates persist by owner and key independently of the next dr
   updatePendingCreates('one', { add: second });
   updatePendingCreates('two', { add: second });
   updatePendingCreates('one', { add: { key: 'attachment', content: '图片', attachments: [{}] } });
-  writeDraft('one', null, '下一条正在写');
+  const next = { key: 'next', content: '下一条正在写' };
+  writeComposerDraft('one', next);
   const saved = readPendingCreates('one');
   assert.deepEqual(saved.map(restorePendingCreate), [original, second]);
   updatePendingCreates('one', { remove: original.key });
   assert.deepEqual(readPendingCreates('one'), [{ key: second.key, content: second.content }]);
-  assert.equal(readDraft('one'), '下一条正在写');
+  assert.deepEqual(readComposerDraft('one'), next);
   updatePendingCreates('one', { clear: true });
   assert.deepEqual(readPendingCreates('one'), []);
   assert.deepEqual(readPendingCreates('two'), [{ key: second.key, content: second.content }]);
+});
+
+test('confirming one window’s submission preserves another window’s concurrent enqueue', t => {
+  const storage = mockStorage(t);
+  const first = { key: 'first', content: '第一条', attachments: [] };
+  const second = { key: 'second', content: '第二条', attachments: [] };
+  updatePendingCreates('one', { add: first });
+  const remove = storage.removeItem.bind(storage);
+  Object.defineProperty(storage, 'removeItem', { value: key => {
+    updatePendingCreates('one', { add: second });
+    remove(key);
+  } });
+  updatePendingCreates('one', { remove: first.key });
+  assert.deepEqual(readPendingCreates('one'), [{ key: second.key, content: second.content }]);
+});
+
+test('clearing a submitted draft preserves a newer draft with identical content and loads old plain text', t => {
+  mockStorage(t);
+  writeDraft('one', null, '{"key":"旧正文","content":"原样保留"}');
+  assert.deepEqual(readComposerDraft('one'), { key: null, content: '{"key":"旧正文","content":"原样保留"}' });
+  const first = { key: 'first', content: '相同正文' };
+  writeComposerDraft('one', first);
+  const second = { ...first, key: 'second' };
+  writeComposerDraft('one', second);
+  clearComposerDraft('one', first.key);
+  assert.deepEqual(readComposerDraft('one'), second);
+  clearComposerDraft('one', second.key);
+  assert.equal(readComposerDraft('one'), null);
 });
 
 test('unknown results and edited text keep the same original content/key pair', () => {

@@ -26,6 +26,15 @@ func TestExtraOriginsConfigValidation(t *testing.T) {
 	if err := config.validate(); err == nil {
 		t.Fatal("accepted a duplicate of the primary origin")
 	}
+	for _, origins := range [][]string{
+		{"https://NOTES.example:8443"},
+		{"https://a.example", "https://A.example.:8443"},
+	} {
+		config.ExtraOrigins = origins
+		if err := config.validate(); err == nil || !strings.Contains(err.Error(), "distinct hostnames") {
+			t.Errorf("accepted shared HTTPS cookie hostname %v: %v", origins, err)
+		}
+	}
 	t.Setenv("MOERISE_EXTRA_ORIGINS", "https://A.example:443/, https://a.example, https://b.example:08443")
 	settings := Settings{Web: config}
 	if err := settings.loadEnvironment(); err != nil {
@@ -129,6 +138,17 @@ func TestLocalSessionsIsolateConfiguredOrigins(t *testing.T) {
 	}
 	if got := call(http.MethodGet, second+sessionPath, "", "", other, nil); got.Code != 200 {
 		t.Fatalf("remaining origin lost its persisted session: %d", got.Code)
+	}
+
+	api.app.Close()
+	settings.Web.ExtraOrigins = []string{first, second}
+	api = NewClientAPI(openTestApp(t, settings))
+	if got := call(http.MethodGet, primary+sessionPath, "", "", remote, proxied); got.Code != 401 {
+		t.Fatalf("re-added origin accepted its revoked cookie: %d %s", got.Code, got.Body)
+	}
+	remote = signIn(primary, first, proxied, true)
+	if got := call(http.MethodGet, primary+sessionPath, "", "", remote, proxied); got.Code != 200 {
+		t.Fatalf("re-added origin rejected a new session: %d %s", got.Code, got.Body)
 	}
 
 	app = api.app

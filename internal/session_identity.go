@@ -55,15 +55,26 @@ func (config *WebConfig) validate() error {
 		return err
 	}
 	config.PublicOrigin = origin
+	httpsHosts := map[string]struct{}{}
+	if primary, _ := url.Parse(origin); primary.Scheme == "https" {
+		httpsHosts[strings.TrimSuffix(primary.Hostname(), ".")] = struct{}{}
+	}
 	extras := make([]string, 0, len(config.ExtraOrigins))
 	for _, value := range config.ExtraOrigins {
 		extra, err := canonicalWebOrigin(value)
 		if err != nil || !strings.HasPrefix(extra, "https://") || extra == origin {
 			return errors.New("web.extra_origins requires HTTPS origins distinct from web.public_origin")
 		}
-		if !slices.Contains(extras, extra) {
-			extras = append(extras, extra)
+		if slices.Contains(extras, extra) {
+			continue
 		}
+		address, _ := url.Parse(extra)
+		host := strings.TrimSuffix(address.Hostname(), ".")
+		if _, exists := httpsHosts[host]; exists {
+			return errors.New("HTTPS origins must use distinct hostnames because session cookies are shared across ports")
+		}
+		httpsHosts[host] = struct{}{}
+		extras = append(extras, extra)
 	}
 	if len(extras) > 4 {
 		return errors.New("web.extra_origins allows at most four distinct origins")

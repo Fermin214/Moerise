@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,23 +37,32 @@ func TestDesktopConfigPreservesFixedOriginAndKeys(t *testing.T) {
 		t.Cleanup(func() { _ = preferred.Close() })
 	}
 	t.Setenv("TZ", "America/Chicago")
+	t.Setenv("MOERISE_EXTRA_ORIGINS", "https://FIRST.example:443/, https://phone.example:8443")
+	t.Setenv("MOERISE_PUBLIC_ORIGIN", "https://ignored.example")
+	t.Setenv("MOERISE_STATE_DIR", filepath.Join(root, "ignored"))
 	settings, listener, err := prepareDesktopConfig(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
+	if !slices.Equal(settings.Web.ExtraOrigins, []string{"https://first.example", "https://phone.example:8443"}) {
+		t.Fatalf("first-launch extra origins: %v", settings.Web.ExtraOrigins)
+	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	if port < 18787 || port > 18810 || settings.Web.PublicOrigin != "http://"+listener.Addr().String() {
 		t.Fatalf("fallback origin = %q, port = %d", settings.Web.PublicOrigin, port)
 	}
 	path := filepath.Join(root, "config.json")
+	t.Setenv("MOERISE_EXTRA_ORIGINS", "")
+	t.Setenv("MOERISE_PUBLIC_ORIGIN", "")
+	t.Setenv("MOERISE_STATE_DIR", "")
 	persisted, err := LoadDeploymentSettings(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	key, keyErr := stateEncryptionKey(persisted.Web.StateEncryptionKey)
 	cursor, cursorErr := base64.RawURLEncoding.DecodeString(persisted.CursorSecret)
-	if !persisted.Web.Enabled || keyErr != nil || cursorErr != nil || len(cursor) != 32 ||
+	if !persisted.Web.Enabled || len(persisted.Web.ExtraOrigins) != 0 || keyErr != nil || cursorErr != nil || len(cursor) != 32 ||
 		string(key) == string(cursor) || persisted.Timezone != "America/Chicago" ||
 		persisted.StateDir != filepath.Join(root, "state") || persisted.IndexDir != filepath.Join(root, "index") {
 		t.Fatal("desktop config did not persist valid settings")
@@ -66,13 +76,20 @@ func TestDesktopConfigPreservesFixedOriginAndKeys(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("MOERISE_EXTRA_ORIGINS", "http://phone.example")
+	if _, _, err := prepareDesktopConfig(paths); err == nil || !strings.Contains(err.Error(), "web.extra_origins") {
+		t.Fatalf("invalid extra origins on restart: %v", err)
+	}
+	t.Setenv("MOERISE_EXTRA_ORIGINS", "https://phone.example")
 	reopened, bound, err := prepareDesktopConfig(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bound.Close()
 	if reopened.Web.PublicOrigin != persisted.Web.PublicOrigin ||
-		reopened.Web.StateEncryptionKey != persisted.Web.StateEncryptionKey || reopened.CursorSecret != persisted.CursorSecret {
+		reopened.StateDir != persisted.StateDir || reopened.IndexDir != persisted.IndexDir ||
+		reopened.Web.StateEncryptionKey != persisted.Web.StateEncryptionKey || reopened.CursorSecret != persisted.CursorSecret ||
+		!slices.Equal(reopened.Web.ExtraOrigins, []string{"https://phone.example"}) {
 		t.Fatal("desktop config changed on restart")
 	}
 }

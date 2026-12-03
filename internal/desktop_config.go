@@ -56,8 +56,12 @@ func prepareDesktopConfig(paths DesktopPaths) (Settings, net.Listener, error) {
 	content, err := os.ReadFile(path)
 	if err == nil {
 		restoreConfig := errors.New("desktop configuration is invalid; restore the original config.json")
-		if decodeDeploymentSettings(content, &settings) != nil || !settings.Web.Enabled || settings.Validate() != nil {
+		if decodeDeploymentSettings(content, &settings) != nil || !settings.Web.Enabled {
 			return Settings{}, nil, restoreConfig
+		}
+		settings.Web.loadExtraOriginsEnvironment()
+		if err := settings.Validate(); err != nil {
+			return Settings{}, nil, fmt.Errorf("%w: %w", restoreConfig, err)
 		}
 		stateRel, stateErr := filepath.Rel(stateDir, settings.StateDir)
 		indexRel, indexErr := filepath.Rel(indexDir, settings.IndexDir)
@@ -93,7 +97,13 @@ func prepareDesktopConfig(paths DesktopPaths) (Settings, net.Listener, error) {
 	settings.CursorSecret = base64.RawURLEncoding.EncodeToString(randBytes32())
 	settings.Timezone = desktopTimeZone()
 	settings.StateDir, settings.IndexDir = stateDir, indexDir
-	if err := writeDesktopConfig(path, settings); err != nil {
+	persisted := settings
+	settings.Web.loadExtraOriginsEnvironment()
+	if err := settings.Validate(); err != nil {
+		_ = listener.Close()
+		return Settings{}, nil, err
+	}
+	if err := writeDesktopConfig(path, persisted); err != nil {
 		_ = listener.Close()
 		return Settings{}, nil, err
 	}

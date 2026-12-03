@@ -23,29 +23,52 @@ export function writeDraft(owner, name, value) {
   } catch {}
 }
 
-const pendingCreatesKey = owner => `moerise.pending-creates:${encodeURIComponent(owner)}`;
+const composerDraftPrefix = '\u0000';
+const pendingCreatesPrefix = owner => `moerise.pending-creates:${encodeURIComponent(owner)}:`;
+const pendingCreateKey = (owner, key) => pendingCreatesPrefix(owner) + encodeURIComponent(key);
+
+export function readComposerDraft(owner) {
+  const value = readDraft(owner);
+  if (value === null) return null;
+  if (!value.startsWith(composerDraftPrefix)) return { key: null, content: value };
+  try {
+    const draft = JSON.parse(value.slice(composerDraftPrefix.length));
+    return typeof draft?.key === 'string' && typeof draft.content === 'string' ? draft : null;
+  } catch { return null; }
+}
+
+export function writeComposerDraft(owner, draft) {
+  writeDraft(owner, null, draft?.content ? composerDraftPrefix + JSON.stringify(draft) : null);
+}
+
+export function clearComposerDraft(owner, key) {
+  if (readComposerDraft(owner)?.key === key) writeComposerDraft(owner, null);
+}
 
 export function readPendingCreates(owner) {
   if (!owner) return [];
   try {
-    const items = JSON.parse(localStorage.getItem(pendingCreatesKey(owner)));
-    return Array.isArray(items) ? items.filter(item =>
-      typeof item?.key === 'string' && item.key && typeof item.content === 'string' && item.content.trim()) : [];
+    const prefix = pendingCreatesPrefix(owner);
+    return Object.keys(localStorage).filter(key => key.startsWith(prefix)).flatMap(storageKey => {
+      try {
+        const content = localStorage.getItem(storageKey), key = decodeURIComponent(storageKey.slice(prefix.length));
+        return key && content?.trim() ? [{ key, content }] : [];
+      } catch { return []; }
+    });
   } catch { return []; }
 }
 
 export function updatePendingCreates(owner, { add, remove, clear = false }) {
   if (!owner) return;
-  const key = pendingCreatesKey(owner);
   if (clear) {
-    localStorage.removeItem(key);
+    const prefix = pendingCreatesPrefix(owner);
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(prefix)) localStorage.removeItem(key);
+    }
     return;
   }
-  if ((!add || add.attachments.length) && !remove) return;
-  const entries = readPendingCreates(owner).filter(item => item.key !== remove && item.key !== add?.key);
-  if (add && !add.attachments.length) entries.push({ key: add.key, content: add.content });
-  if (entries.length) localStorage.setItem(key, JSON.stringify(entries));
-  else localStorage.removeItem(key);
+  if (add && !add.attachments.length) localStorage.setItem(pendingCreateKey(owner, add.key), add.content);
+  if (remove) localStorage.removeItem(pendingCreateKey(owner, remove));
 }
 
 export function restorePendingCreate({ key, content }) {
@@ -106,7 +129,7 @@ export class Draft {
     return !!this.pending;
   }
 
-  begin(extra = {}, { retained = 0 } = {}) {
+  begin(extra = {}, { retained = 0, key } = {}) {
     if (!this.pending) {
       if (!this.content.trim() && !this.attachments.length && !retained) {
         throw Object.assign(new Error(l("请写下正文或添加附件。")), { code: 'CONTENT_EMPTY' });
@@ -120,7 +143,7 @@ export class Draft {
         ...extra, content: this.content, attachments,
         ...(extra.remove_attachments ? { remove_attachments: Object.freeze([...extra.remove_attachments]) } : {}),
       });
-      this.pending = Object.freeze({ key: crypto.randomUUID(), content: this.content, attachments, body });
+      this.pending = Object.freeze({ key: key ?? crypto.randomUUID(), content: this.content, attachments, body });
     }
     return this.pending;
   }

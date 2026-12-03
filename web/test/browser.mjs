@@ -13,6 +13,10 @@ import { createWebServer } from './fixture-server.mjs';
 const editField = '.cm-content';
 const searchMode = (page, mode) => page.locator(`#search-mode label[for="search-mode-${mode}"]`);
 const selectedMode = page => page.locator('#search-mode input:checked').inputValue();
+const storedComposer = () => {
+  const value = Object.entries(localStorage).find(([key]) => key.startsWith('moerise.draft:'))?.[1];
+  return value ? JSON.parse(value.slice(1)) : null;
+};
 const editorValue = field => field.evaluate(async node => {
   const bundle = name => document.querySelector(`link[rel="modulepreload"][href^="/${name}."]`).href;
   const { EditorView } = await import(bundle('cm-editor'));
@@ -116,7 +120,12 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     }
     if (path === '/notes' && req.method === 'POST') {
       const key = req.headers['idempotency-key']; assert.ok(key);
-      if (idempotency.has(key)) { json(idempotency.get(key)); return; }
+      if (idempotency.has(key)) {
+        const prior = idempotency.get(key);
+        if (notes.has(prior.name.split('/')[1])) json(prior);
+        else error('SOURCE_NOT_FOUND', 404);
+        return;
+      }
       assert.equal(body.tags, undefined);
       const id = `created-${++state.created}`;
       const note = { name: `memos/${id}`, content: body.content, attachments: [], source_hash: `v-${id}`,
@@ -1561,6 +1570,73 @@ test('a create committed before reload replays the stored key and preserves the 
   assert.equal(await failure.getByRole('button', { name: '重试原提交' }).count(), 0);
 });
 
+test('reopening between enqueue and draft removal restores only the original submission', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  await page.evaluate(() => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) {
+      if (key.startsWith('moerise.draft:')) {
+        Storage.prototype.removeItem = remove;
+        return;
+      }
+      return remove.call(this, key);
+    };
+  });
+  state.unknownCreate = true;
+  const input = page.locator('#content'), failure = page.locator('#create-failures');
+  await input.fill('原提交正文');
+  const saved = await page.evaluate(storedComposer);
+  await page.locator('#save').click();
+  await failure.getByRole('button', { name: '重试原提交' }).waitFor();
+  assert.deepEqual(await page.evaluate(storedComposer), saved);
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
+  await failure.getByText('保存结果尚未确认。').waitFor();
+  assert.equal(await editorValue(input), '');
+  assert.equal(await page.evaluate(storedComposer), null);
+  await input.fill('原提交正文');
+  assert.notEqual((await page.evaluate(storedComposer)).key, saved.key);
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
+  await failure.getByRole('button', { name: '重试原提交' }).click();
+  await failure.getByRole('button', { name: '重试原提交' }).waitFor({ state: 'hidden' });
+  assert.equal(state.created, 1);
+  assert.equal(await editorValue(input), '原提交正文');
+  const writes = state.requests.filter(({ path, method }) => path === '/notes' && method === 'POST');
+  assert.deepEqual(writes.map(write => write.headers['idempotency-key']), [saved.key, saved.key]);
+});
+
+test('discarding a deleted create removes only its pending submission across reloads', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const input = page.locator('#content'), failures = page.locator('#create-failures');
+  const removed = failures.locator('.note-error').filter({ hasText: '已从手机删除的笔记' });
+  const retained = failures.locator('.note-error').filter({ hasText: '仍待确认的笔记' });
+  state.unknownCreate = true;
+  await input.fill('已从手机删除的笔记');
+  await page.locator('#save').click();
+  await removed.getByRole('button', { name: '重试原提交' }).waitFor();
+  state.notes.delete('created-1');
+  state.unknownCreate = true;
+  await input.fill('仍待确认的笔记');
+  await page.locator('#save').click();
+  await retained.getByRole('button', { name: '重试原提交' }).waitFor();
+  await input.fill('下一条草稿');
+  await removed.getByRole('button', { name: '重试原提交' }).click();
+  await removed.getByText('这条提交对应的笔记已不存在。').waitFor();
+  assert.deepEqual(await removed.getByRole('button').allTextContents(), ['放弃这条']);
+  await removed.getByRole('button', { name: '放弃这条' }).click();
+  await page.getByRole('dialog', { name: '放弃未保存的修改？' }).getByRole('button', { name: '放弃修改' }).click();
+  await removed.waitFor({ state: 'detached' });
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
+  await retained.getByRole('button', { name: '重试原提交' }).waitFor();
+  assert.equal(await removed.count(), 0);
+  assert.equal(await editorValue(input), '下一条草稿');
+  assert.equal(state.created, 2);
+});
+
 test('writing suggestions preserve Tab, hand composition keys to the IME, and dismiss before the edit dialog', async t => {
   const { page, url } = await fixture(t);
   await page.goto(url); await login(page);
@@ -1745,7 +1821,7 @@ test('a rejected create keeps recovery edits through session expiry and confirms
   await page.locator('#notes').getByText('第一条已修改', { exact: true }).waitFor();
   assert.deepEqual(state.requests.findLast(({ method, path }) => method === 'POST' && path === '/notes').body.attachments, []);
   assert.equal(await editorValue(composer), '保留第二条草稿');
-  assert.equal(await page.evaluate(() => Object.values(localStorage).includes('保留第二条草稿')), true);
+  assert.equal((await page.evaluate(storedComposer)).content, '保留第二条草稿');
 
   await files.setInputFiles({ name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('keep') });
   await reject('这条不再提交');
@@ -1915,10 +1991,9 @@ test('search composition, menu keyboard, route focus and refresh protection pres
   await page.getByRole('button', { name: '继续编辑', exact: true }).click();
   assert.equal(state.session, true);
   assert.equal(await editorValue(page.locator('#content')), '刷新保护正文');
-  assert.deepEqual(await page.evaluate(() => ({
-    keys: Object.keys(localStorage).map(key => key.startsWith('moerise.draft:') ? 'draft' : key).sort(),
-    draft: Object.entries(localStorage).find(([key]) => key.startsWith('moerise.draft:'))?.[1],
-  })), { keys: ['draft', 'moerise.privacy.v1'], draft: '刷新保护正文' });
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)
+    .map(key => key.startsWith('moerise.draft:') ? 'draft' : key).sort()), ['draft', 'moerise.privacy.v1']);
+  assert.equal((await page.evaluate(storedComposer)).content, '刷新保护正文');
   assert.equal(await page.evaluate(() => sessionStorage.length), 0);
   assert.deepEqual(errors, []);
 });

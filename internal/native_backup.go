@@ -254,6 +254,22 @@ func installNativeBackup(settings Settings, staging string) error {
 	return nil
 }
 
+func checkpointRollbackState(state string) error {
+	db, err := openDB(state, false)
+	if err != nil {
+		return err
+	}
+	var busy, frames, checkpointed int
+	err = db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &checkpointed)
+	if err := errors.Join(err, db.Close()); err != nil {
+		return fmt.Errorf("checkpoint before rollback: %w", err)
+	}
+	if busy != 0 || frames != checkpointed {
+		return errors.New("cannot checkpoint the current state before rollback")
+	}
+	return nil
+}
+
 func replaceStateDatabase(state, replacement string, install func(string, string) error) (result error) {
 	staging, err := os.MkdirTemp(filepath.Dir(state), ".replaced-state-*")
 	if err != nil {

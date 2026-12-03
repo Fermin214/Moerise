@@ -72,6 +72,7 @@ func TestLegacyRollbackPreservesWALOnFailedReplacement(t *testing.T) {
 				if _, err := os.Stat(destination + "-wal"); !errors.Is(err, os.ErrNotExist) {
 					t.Error("WAL was not staged before replacement")
 				}
+				assertRollbackMarker(t, destination, true)
 				return replacementErr
 			})
 			if invalidSafety {
@@ -82,16 +83,16 @@ func TestLegacyRollbackPreservesWALOnFailedReplacement(t *testing.T) {
 				if !called || !errors.Is(err, replacementErr) {
 					t.Fatalf("expected replacement failure: %v", err)
 				}
-				assertRollbackMarker(t, result.SafetyPath)
+				assertRollbackMarker(t, result.SafetyPath, true)
 			}
-			assertRollbackMarker(t, state)
+			assertRollbackMarker(t, state, false)
 		})
 	}
 }
 
-func assertRollbackMarker(t *testing.T, path string) {
+func assertRollbackMarker(t *testing.T, path string, immutable bool) {
 	t.Helper()
-	db, err := openDBWithOptions(path, "FULL", true, false, 1)
+	db, err := openDBWithOptions(path, "FULL", true, immutable, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

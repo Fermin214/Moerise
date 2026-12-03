@@ -613,6 +613,9 @@ func rollback(settings Settings, backup, safety string, install func(string, str
 			}
 			result.SafetyPath = safetyPath
 		}
+		if err := checkpointRollbackState(statePath); err != nil {
+			return result, err
+		}
 	} else if !os.IsNotExist(statErr) {
 		return result, statErr
 	}
