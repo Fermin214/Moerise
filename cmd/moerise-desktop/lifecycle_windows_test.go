@@ -151,14 +151,14 @@ func verifyNativeDesktop(ctx context.Context, host *desktopHost, workspace, atta
 	}
 	if err := application.InvokeSyncWithError(func() error {
 		view := host.guard.current()
-		settings, err := view.GetSettings()
+		settings, err := view.settings()
 		if err != nil {
 			return err
 		}
 		defer settings.Vtbl.CallRelease(unsafe.Pointer(settings))
-		enabled, err := settings.GetAreDefaultScriptDialogsEnabled()
-		if err != nil || !enabled || host.guard.quiet {
-			return fmt.Errorf("dialogs after anchor: enabled=%t, quiet=%t, error=%v", enabled, host.guard.quiet, err)
+		enabled, err := webViewProperty[int32](unsafe.Pointer(settings), settings.Vtbl.GetAreDefaultScriptDialogsEnabled)
+		if err != nil || enabled == 0 || host.guard.quiet {
+			return fmt.Errorf("dialogs after anchor: enabled=%t, quiet=%t, error=%v", enabled != 0, host.guard.quiet, err)
 		}
 		return nil
 	}); err != nil {

@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	wv "github.com/wailsapp/go-webview2/pkg/webview2"
+	"github.com/wailsapp/wails/v3/pkg/w32"
 )
 
 type testChromiumController struct {
@@ -26,9 +26,9 @@ func (controller *testChromiumController) Close() {
 
 func TestGuardWaitsForReplacementController(t *testing.T) {
 	var navigations, sourceReads int
-	view := &wv.ICoreWebView2{Vtbl: &wv.ICoreWebView2Vtbl{
-		Navigate:  wv.NewComProc(func(_, _ uintptr) uintptr { navigations++; return 0 }),
-		GetSource: wv.NewComProc(func(_, _ uintptr) uintptr { sourceReads++; return 0x80004005 }),
+	view := &coreWebView{Vtbl: &coreWebViewVtbl{
+		Navigate:  w32.NewComProc(func(_, _ uintptr) uintptr { navigations++; return 0 }),
+		GetSource: w32.NewComProc(func(_, _ uintptr) uintptr { sourceReads++; return 0x80004005 }),
 	}}
 	first := &testChromiumController{}
 	replacement := &testChromiumController{}
@@ -64,16 +64,16 @@ func TestGuardWaitsForReplacementController(t *testing.T) {
 func TestGuardUnsubscribesBeforeClosing(t *testing.T) {
 	var registered uint64
 	var removed []uint64
-	add := wv.NewComProc(func(_, _ uintptr, token *uint64) uintptr {
+	add := w32.NewComProc(func(_, _ uintptr, token *uint64) uintptr {
 		registered++
 		*token = registered
 		return 0
 	})
-	remove := wv.NewComProc(func(_, token uintptr) uintptr {
+	remove := w32.NewComProc(func(_, token uintptr) uintptr {
 		removed = append(removed, uint64(token))
 		return 0
 	})
-	view := &wv.ICoreWebView2{Vtbl: &wv.ICoreWebView2Vtbl{
+	view := &coreWebView{Vtbl: &coreWebViewVtbl{
 		AddNavigationStarting: add, RemoveNavigationStarting: remove,
 		AddNavigationCompleted: add, RemoveNavigationCompleted: remove,
 		AddNewWindowRequested: add, RemoveNewWindowRequested: remove,

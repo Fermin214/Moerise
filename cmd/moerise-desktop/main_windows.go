@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -634,7 +635,7 @@ func (host *desktopHost) controlAction(message desktopMessage) {
 			if err != nil {
 				if view := host.guard.current(); view != nil {
 					payload, _ := json.Marshal(map[string]string{"type": "server-address-error", "message": err.Error()})
-					_ = view.PostWebMessageAsJson(string(payload))
+					_ = webViewSetString(unsafe.Pointer(view), view.Vtbl.PostWebMessageAsJSON, string(payload))
 				}
 				return
 			}
