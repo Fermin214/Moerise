@@ -167,10 +167,27 @@ test('dark Bough, English navigation and fixed document title across routes', as
   }
 });
 
-test('an older algorithm displays an upgrade message', async t => {
-  const { page } = await fixture(t, { data: { ...boughFixture(), algorithm: 'umap-balanced-v1' } });
-  await page.getByText('折枝版本不匹配，请将 Core 与客户端升级到相互兼容的版本。').waitFor();
+test('an initial load failure keeps retry at the top while the replacement request is pending', async t => {
+  const { page } = await fixture(t, { width: 390, height: 670, data: { ...boughFixture(), algorithm: 'umap-balanced-v1' } });
+  const status = page.locator('.map-status'), retry = page.getByRole('button', { name: '重试' });
+  await status.getByRole('alert').filter({ hasText: '折枝版本不匹配' }).waitFor();
   assert.equal(await page.locator('.bough-point').count(), 0);
+  const before = await status.boundingBox();
+  const { promise: response, resolve: release } = Promise.withResolvers();
+  const endpoint = '**/api/app/v1/map';
+  await page.route(endpoint, async route => {
+    await response;
+    await route.fulfill({ json: boughFixture() });
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(endpoint), retry.press('Enter')]);
+    await status.getByRole('status').filter({ hasText: '正在加载折枝' }).waitFor();
+    assert.equal(await field(page).getAttribute('aria-busy'), 'true');
+    assert.equal((await status.boundingBox()).y, before.y);
+    assert.equal(await retry.evaluate(button => button === document.activeElement), true);
+  } finally { release(); }
+  await ready(page);
+  await retry.waitFor({ state: 'hidden' });
 });
 
 test('a failed refresh on a narrow screen leaves the canvas tools and retry clickable', async t => {

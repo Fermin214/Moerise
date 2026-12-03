@@ -215,7 +215,7 @@ button.inline-tag:hover { text-decoration:underline; }
 .map-page { --bough-paper:var(--paper); --bough-label:rgba(46,50,48,.84); --bough-active:#b6402a; position:relative; display:grid; grid-template-columns:minmax(0,1fr); min-width:0; min-height:0; flex:1; }
 :root[data-theme="dark"] .map-page { --bough-label:rgba(222,218,208,.86); --bough-active:#efe3ce; }
 .map-status { position:absolute; left:16px; bottom:12px; z-index:5; display:grid; justify-items:start; max-width:min(32rem,calc(100% - 32px)); }
-.map-status:has(.error) { top:3.5rem; bottom:auto; }
+.map-status:has(.map-retry:not([hidden])) { top:3.5rem; bottom:auto; }
 .map-status > p { margin:0; background:var(--surface); border-radius:6px; padding:4px 8px; }
 .map-status .map-retry { min-height:44px; background:var(--surface); }
 .map-status .map-retry:hover { background:var(--hover); }
