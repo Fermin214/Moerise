@@ -11,9 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func nativeTestSettings(t *testing.T) Settings {
@@ -39,7 +41,7 @@ func TestNativeSetupAndPasswordRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	mode, err := os.Stat(app.Store.setupTokenPath())
-	if err != nil || mode.Mode().Perm() != 0600 {
+	if err != nil || (runtime.GOOS != "windows" && mode.Mode().Perm() != 0600) {
 		t.Fatalf("setup token permissions: %v %v", mode, err)
 	}
 	handler := NewClientAPI(app)
@@ -118,6 +120,71 @@ func TestNativeSetupAndPasswordRevocation(t *testing.T) {
 	defer reopened.Close()
 	if _, _, err := reopened.localSessions.Login(t.Context(), "local owner", "cli-secret"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStoreCloseCheckpointsStateWAL(t *testing.T) {
+	settings := testSettings(t)
+	root := t.TempDir()
+	settings.StateDir = filepath.Join(root, "笔记 state")
+	settings.IndexDir = filepath.Join(root, "笔记 index")
+	store := testStore(t, settings)
+	statePath := filepath.Join(settings.StateDir, "state.sqlite3")
+	reader, err := openDBWithOptions(statePath, "", true, false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var count int
+	if err := reader.QueryRow("SELECT count(*) FROM notes").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	first := writeTestNote(t, store, rawMemo("first", "第一条笔记"))
+	second := writeTestNote(t, store, rawMemo("second", "第二条笔记"))
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	copiedPath := filepath.Join(t.TempDir(), "state.sqlite3")
+	if err := copyFileAtomic(statePath, copiedPath); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := openDB(copiedPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copied.Close()
+	for _, note := range []storedNote{first, second} {
+		var content string
+		if err := copied.QueryRow("SELECT content FROM notes WHERE name = ?", note.Name).Scan(&content); err != nil || content != note.Content {
+			t.Fatalf("copied note %s: got %q, want %q (%v)", note.Name, content, note.Content, err)
+		}
+	}
+}
+
+func TestStoreCloseWithCheckedOutConnection(t *testing.T) {
+	store := testStore(t, testSettings(t))
+	conn, err := store.index.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	var closeErr error
+	t.Cleanup(func() {
+		conn.Close()
+		<-stopped
+	})
+	go func() {
+		closeErr = store.Close()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("store close waited for a checked-out connection")
 	}
 }
 
@@ -269,6 +336,27 @@ func TestNativeRestoreRejectsForeignBinding(t *testing.T) {
 		if err != nil || instance != attempt.manifest.InstanceID || author != attempt.manifest.User {
 			t.Fatalf("rejected restore changed the live binding: %q %q %v", instance, author, err)
 		}
+	}
+}
+
+func TestNativeRestoreSafetyPathOutsideState(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "State")
+	for _, target := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"same directory", state, false},
+		{"child", filepath.Join(state, "before-restore"), false},
+		{"sibling with common prefix", filepath.Join(root, "State-backup"), true},
+		{"case variant", filepath.Join(root, "state", "before-restore"), runtime.GOOS != "windows"},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			if err := checkSafetyPath(state, target.path); (err == nil) != target.want {
+				t.Fatalf("safety path %q: %v", target.path, err)
+			}
+		})
 	}
 }
 

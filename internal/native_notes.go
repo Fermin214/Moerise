@@ -235,14 +235,28 @@ func (s *Store) saveAttachmentBlob(data io.Reader, limit int64, expectedHash str
 		return key, size, nil
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
+		if exists, statErr := os.Lstat(target); statErr == nil && exists.Mode().IsRegular() && exists.Size() == size {
+			return key, size, nil
+		}
 		return "", 0, err
 	}
 	return key, size, nil
 }
 
 func (s *Store) collectAttachmentBlobs(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
 	s.attachmentMu.Lock()
 	defer s.attachmentMu.Unlock()
+	root, err := os.OpenRoot(s.attachmentDirectory())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, key := range keys {
 		if !validSourceHash(key) {
 			continue
@@ -254,7 +268,7 @@ func (s *Store) collectAttachmentBlobs(ctx context.Context, keys []string) error
 			return err
 		}
 		if !exists {
-			if err := os.Remove(filepath.Join(s.attachmentDirectory(), key)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := root.Remove(key); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}

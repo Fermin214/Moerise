@@ -9,7 +9,6 @@ import (
 	"mime"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -63,6 +62,8 @@ func (s nativeSource) Get(ctx context.Context, name string) (*Memo, error) {
 }
 
 func (s *Store) openNativeAttachment(ctx context.Context, name, parent string) (storedAttachment, *os.File, error) {
+	s.attachmentMu.RLock()
+	defer s.attachmentMu.RUnlock()
 	var file storedAttachment
 	var modified string
 	err := s.state.QueryRowContext(ctx, `SELECT a.name,a.filename,a.media_type,a.size_bytes,a.sha256,
@@ -82,7 +83,7 @@ func (s *Store) openNativeAttachment(ctx context.Context, name, parent string) (
 	if !validSourceHash(file.Key) {
 		return file, nil, errors.New("invalid attachment storage key")
 	}
-	content, err := os.Open(filepath.Join(s.attachmentDirectory(), file.Key))
+	content, err := os.OpenInRoot(s.attachmentDirectory(), file.Key)
 	return file, content, err
 }
 

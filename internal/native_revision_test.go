@@ -360,7 +360,11 @@ func TestNativeReviewReadCannotPublishAnOlderNote(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	indexPath := url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(api.Store.Settings.IndexDir, "index.sqlite3")), RawQuery: "mode=ro"}
+	indexPath, err := databaseFileURL(filepath.Join(api.Store.Settings.IndexDir, "index.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexPath.RawQuery = "mode=ro"
 	reviewIndex := sql.OpenDB(reviewIndexConnector{dbDriver, indexPath.String()})
 	reviewIndex.SetMaxOpenConns(1)
 	reviewIndex.SetMaxIdleConns(1)

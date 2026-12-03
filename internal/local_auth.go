@@ -140,7 +140,7 @@ func newLocalSessions(store *Store) (*localSessions, error) {
 	}
 	token, err := os.ReadFile(store.setupTokenPath())
 	if err == nil && strings.TrimSpace(string(token)) != "" {
-		if err := os.Chmod(store.setupTokenPath(), 0600); err != nil {
+		if err := restrictPrivateFile(store.setupTokenPath()); err != nil {
 			return nil, err
 		}
 		result.setupToken = strings.TrimSpace(string(token))
@@ -156,7 +156,7 @@ func newLocalSessions(store *Store) (*localSessions, error) {
 	if err := os.WriteFile(store.setupTokenPath(), []byte(result.setupToken+"\n"), 0600); err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(store.setupTokenPath(), 0600); err != nil {
+	if err := restrictPrivateFile(store.setupTokenPath()); err != nil {
 		return nil, err
 	}
 	return result, nil

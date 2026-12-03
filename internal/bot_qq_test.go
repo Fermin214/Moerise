@@ -56,7 +56,7 @@ func TestQQGatewayResumesCommittedInboxAndResetsInvalidSession(t *testing.T) {
 			event := func(seq int, name string, data any) {
 				write(map[string]any{"op": 0, "s": seq, "t": name, "d": data})
 			}
-			write(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 100}})
+			write(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 60000}})
 			var login struct {
 				Op   int `json:"op"`
 				Data struct {
@@ -83,6 +83,7 @@ func TestQQGatewayResumesCommittedInboxAndResetsInvalidSession(t *testing.T) {
 				event(1, "READY", map[string]any{"session_id": "original"})
 				event(2, "GROUP_AT_MESSAGE_CREATE", map[string]any{"id": "group"})
 				event(3, "C2C_MESSAGE_CREATE", direct)
+				write(map[string]any{"op": 1})
 				var heartbeat struct {
 					Op int
 					D  int

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -164,7 +165,7 @@ func backupSnapshot(settings Settings, db *sql.DB, output string) (Manifest, err
 	if _, err := db.Exec("VACUUM INTO ?", snapshot); err != nil {
 		return manifest, err
 	}
-	if err := os.Chmod(snapshot, 0600); err != nil {
+	if err := restrictPrivateFile(snapshot); err != nil {
 		return manifest, err
 	}
 	if err := verifySnapshot(settings, snapshot); err != nil {
@@ -398,7 +399,7 @@ func maybeAutoBackupState(db *sql.DB, settings Settings) error {
 	if _, err := db.Exec("VACUUM INTO ?", tempPath); err != nil {
 		return err
 	}
-	if err := os.Chmod(tempPath, 0600); err != nil {
+	if err := restrictPrivateFile(tempPath); err != nil {
 		return err
 	}
 	if err := checkDatabase(tempPath); err != nil {
@@ -424,7 +425,7 @@ func resolveRollbackBackup(settings Settings, backup string) (string, error) {
 		return entries[0].path, nil
 	}
 	candidate := backup
-	if !filepath.IsAbs(candidate) && !strings.ContainsRune(candidate, os.PathSeparator) {
+	if filepath.Base(candidate) == candidate {
 		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
 			candidate = filepath.Join(dir, candidate)
 		}
@@ -453,20 +454,29 @@ func maxMigrationKey(applied map[string]string) string {
 	return maxVersion
 }
 
+func restrictPrivateFile(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return os.Chmod(path, 0600)
+}
+
 func copyFileAtomic(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".partial-copy-*.sqlite3")
 	if err != nil {
-		return err
+		return errors.Join(err, in.Close())
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 	_, copyErr := io.Copy(tmp, in)
-	if err := errors.Join(copyErr, tmp.Chmod(0600), tmp.Sync(), tmp.Close()); err != nil {
+	if err := errors.Join(copyErr, in.Close(), tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	if err := restrictPrivateFile(tmpPath); err != nil {
 		return err
 	}
 	return os.Rename(tmpPath, dst)
@@ -484,7 +494,7 @@ func reserveRollbackSafetyCopy(settings Settings, liveState string) (string, err
 	if err == nil {
 		_, vacuumErr := db.Exec("VACUUM INTO ?", tmpPath)
 		closeErr := db.Close()
-		if errors.Join(vacuumErr, closeErr) == nil && os.Chmod(tmpPath, 0600) == nil {
+		if errors.Join(vacuumErr, closeErr) == nil && restrictPrivateFile(tmpPath) == nil {
 			if err := os.Rename(tmpPath, dest); err != nil {
 				return "", err
 			}
@@ -513,10 +523,10 @@ func Rollback(settings Settings, backup, safety string, options ...RestoreOption
 	knownMigration := maxMigrationKey(knownVersions)
 	if backup != "" {
 		info, err := os.Stat(backup)
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return result, err
 		}
-		if info.IsDir() {
+		if err == nil && info.IsDir() {
 			if safety == "" {
 				return result, errors.New("rollback of a backup directory requires --safety-backup")
 			}
@@ -615,15 +625,17 @@ func Rollback(settings Settings, backup, safety string, options ...RestoreOption
 	if err != nil {
 		return result, err
 	}
-	defer input.Close()
 	tmpFile, err := os.CreateTemp(settings.StateDir, "state.rollback-*.sqlite3")
 	if err != nil {
-		return result, err
+		return result, errors.Join(err, input.Close())
 	}
 	tempPath := tmpFile.Name()
 	defer removeDatabase(tempPath)
 	_, copyErr := io.Copy(tmpFile, input)
-	if err := errors.Join(copyErr, tmpFile.Chmod(0600), tmpFile.Sync(), tmpFile.Close()); err != nil {
+	if err := errors.Join(copyErr, input.Close(), tmpFile.Sync(), tmpFile.Close()); err != nil {
+		return result, err
+	}
+	if err := restrictPrivateFile(tempPath); err != nil {
 		return result, err
 	}
 	db, err := openDB(tempPath, false)
