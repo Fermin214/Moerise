@@ -10,7 +10,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/cache/restore@v4
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: sdk
       with:
         path: ${{ runner.temp }}/moerise-robolectric
@@ -42,7 +42,7 @@ runs:
           printf 'MOERISE_ROBOLECTRIC_REPO_URL=%s\n' "$SDK_REPO"
           printf 'MOERISE_ROBOLECTRIC_OFFLINE=true\n'
         } >> "$GITHUB_ENV"
-    - uses: actions/cache/save@v4
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.save == 'true' && steps.sdk.outputs.cache-hit != 'true'
       with:
         path: ${{ runner.temp }}/moerise-robolectric

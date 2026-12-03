@@ -228,8 +228,10 @@ class ScopeTest(unittest.TestCase):
             step, = (step for step in android_jobs[name]["steps"] if step.get("uses") == robolectric)
             self.assertEqual(step.get("with", {}).get("save", ""), writer)
         steps = workflow("actions/android-setup/action.yml")["runs"]["steps"]
-        restore, = (step for step in steps if step.get("uses") == "actions/cache/restore@v4")
-        save, = (step for step in steps if step.get("uses") == "actions/cache/save@v4")
+        restore, = (step for step in steps if step.get("uses", "").startswith("actions/cache/restore@"))
+        save, = (step for step in steps if step.get("uses", "").startswith("actions/cache/save@"))
+        self.assertRegex(restore["uses"], r"^actions/cache/restore@[0-9a-f]{40}$")
+        self.assertRegex(save["uses"], r"^actions/cache/save@[0-9a-f]{40}$")
         self.assertEqual(restore["id"], "gradle-cache")
         self.assertNotIn("/src/", restore["with"]["key"])
         self.assertTrue(restore["with"]["key"].startswith(restore["with"]["restore-keys"]))
