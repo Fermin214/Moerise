@@ -45,7 +45,8 @@ fun StarMapScreen(mobile: MobileController, strings: Strings,
 @Composable
 internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, enabled: Boolean, strings: Strings,
     onMenu: () -> Unit, timezone: String = "UTC", onTag: ((String) -> Unit)? = null) {
-    val state by controller.state.collectAsState()
+    val current by controller.state.collectAsState()
+    val state = if (current.waitingForFresh) current.copy(snapshot = null) else current
     val scope = rememberCoroutineScope()
     val mapFocus = remember { FocusRequester() }
     val dark = LocalMoeriseColors.current.dark
@@ -84,6 +85,7 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
     val closeReader: () -> Unit = { controller.closeReader(); mapFocus.requestFocus() }
     PlatformBackHandler(state.selected != null) { closeReader() }
     val message = when {
+        state.waitingForFresh -> null
         !enabled || state.status == "disabled" -> strings.text("折枝已关闭。", "Bough is disabled.")
         state.error != null -> mapError(state.error!!, strings)
         state.status == "empty" -> strings.text("还没有可显示的笔记。", "No notes to display yet.")
@@ -105,7 +107,7 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
                 onRefresh = controller::refresh, onDrawn = controller::drawn, onTouchStart = stopMotion)
         }
         val toolTint = MoeriseColors.Ink.copy(alpha = .48f)
-        if (enabled && state.status != "disabled") {
+        if (enabled && !state.waitingForFresh && state.status != "disabled") {
             Row(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp)) {
                 if (state.awayFromOverview(density)) {
                     LightIconButton(WebIcon.MapReset, strings.text("全图复位", "Reset view"), resetView,

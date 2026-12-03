@@ -191,8 +191,8 @@ private fun NoteCardScaffold(
     Column(modifier.fillMaxWidth()) {
         if (!first) HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 1.dp, color = MoeriseColors.Line)
         Column(Modifier.padding(top = if (first) 10.dp else 14.dp)) {
-            Box(Modifier.fillMaxWidth().testTag("note_card_body")) {
-                FoldableNoteBody(expanded, onExpand, strings) {
+            FoldableNoteBody(expanded, onExpand, strings,
+                body = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (presentation.body.isNotBlank()) MarkdownBody(presentation.body, note = note, core = core,
                             tags = presentation.inlineTags, onTag = onTag, originalContent = content, strings = strings,
@@ -201,23 +201,25 @@ private fun NoteCardScaffold(
                         stagedAttachments()
                         NoteTags(presentation.tags, onTag = onTag, plain = true)
                     }
+                },
+                colophon = { hasToggle ->
+                    val density = LocalDensity.current
+                    val scaledLineHeight = with(density) { 16.sp.toDp() }.coerceAtLeast(16.dp)
+                    val enlarged = density.fontScale > 1f
+                    val dateHeight = if (enlarged) Modifier.heightIn(min = scaledLineHeight) else Modifier.height(16.dp)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.Top) {
+                        Box(Modifier.weight(1f).padding(top = if (hasToggle) 0.dp else 10.dp).then(dateHeight)
+                            .testTag("note_card_date").semantics(mergeDescendants = true) {},
+                            contentAlignment = Alignment.CenterStart) {
+                            Text(date, modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp, fontFeatureSettings = "tnum",
+                                    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)),
+                                color = MoeriseColors.InkColophon, maxLines = if (enlarged) Int.MAX_VALUE else 1)
+                        }
+                        colophonActions((scaledLineHeight - 16.dp) / 2)
+                    }
                 }
-            }
-            val density = LocalDensity.current
-            val scaledLineHeight = with(density) { 16.sp.toDp() }.coerceAtLeast(16.dp)
-            val enlarged = density.fontScale > 1f
-            val dateHeight = if (enlarged) Modifier.heightIn(min = scaledLineHeight) else Modifier.height(16.dp)
-            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.Top) {
-                Box(Modifier.weight(1f).padding(top = 10.dp).then(dateHeight).testTag("note_card_date")
-                    .semantics(mergeDescendants = true) {},
-                    contentAlignment = Alignment.CenterStart) {
-                    Text(date, modifier = Modifier.fillMaxWidth(),
-                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp, fontFeatureSettings = "tnum",
-                        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)),
-                        color = MoeriseColors.InkColophon, maxLines = if (enlarged) Int.MAX_VALUE else 1)
-                }
-                colophonActions((scaledLineHeight - 16.dp) / 2)
-            }
+            )
             extraContent()
         }
     }
@@ -226,15 +228,18 @@ private fun NoteCardScaffold(
 @Composable
 private fun FoldableNoteBody(
     expanded: Boolean?, onExpand: (Boolean) -> Unit, strings: Strings, body: @Composable () -> Unit,
+    colophon: @Composable (hasToggle: Boolean) -> Unit,
 ) {
+    val bodyModifier = Modifier.fillMaxWidth().testTag("note_card_body")
     if (expanded == null) {
-        body()
+        Box(bodyModifier) { body() }
+        colophon(false)
         return
     }
     val lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
     SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
         val content = subcompose(FoldSlot.Body) {
-            Layout(content = { Box { body() } }, modifier = Modifier.clipToBounds()) { measurables, available ->
+            Layout(content = { Box { body() } }, modifier = bodyModifier.clipToBounds()) { measurables, available ->
                 val note = measurables.single().measure(available.copy(minHeight = 0, maxHeight = Constraints.Infinity))
                 val long = note.height > (lineHeight * 17).roundToPx()
                 val height = if (long && !expanded) (lineHeight * 11).roundToPx() else note.height
@@ -244,8 +249,8 @@ private fun FoldableNoteBody(
         val long = content[LongBody] == 0
         val shade = if (long && !expanded) subcompose(FoldSlot.Shade) {
             val paper = MoeriseColors.ScrollPaper
-            Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) { (lineHeight * 1.6f).toDp() }).testTag("note_fold_shade")
-                .background(Brush.verticalGradient(0f to paper.copy(alpha = 0f), .55f to paper.copy(alpha = .65f), .92f to paper, 1f to paper)))
+            Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) { (lineHeight * 2f).toDp() }).testTag("note_fold_shade")
+                .background(Brush.verticalGradient(0f to paper.copy(alpha = 0f), .5f to paper.copy(alpha = .68f), .84f to paper, 1f to paper)))
         }.single().measure(constraints.copy(minHeight = 0)) else null
         val toggle = if (long) subcompose(FoldSlot.Toggle) {
             val interactions = remember { MutableInteractionSource() }
@@ -253,22 +258,27 @@ private fun FoldableNoteBody(
             Box(Modifier.sizeIn(minHeight = 36.dp, minWidth = 44.dp).testTag("note_fold_toggle").clip(RoundedCornerShape(6.dp))
                 .background(if (pressed) MoeriseColors.AccentSurface else Color.Transparent)
                 .clickable(interactionSource = interactions, indication = null, role = Role.Button) { onExpand(!expanded) },
-                contentAlignment = Alignment.BottomStart) {
+                contentAlignment = Alignment.TopStart) {
                 Text(if (expanded) strings.text("收起", "Collapse") else strings.text("展开", "Expand"),
-                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).testTag("note_fold_label"),
-                    style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Accent)
+                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp).testTag("note_fold_label"),
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp,
+                        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)),
+                    color = MoeriseColors.Accent, maxLines = 1)
             }
         }.single().measure(constraints.copy(minWidth = 0, minHeight = 0)) else null
-        layout(content.width, content.height + (toggle?.height ?: 0)) {
+        val footer = subcompose(FoldSlot.Colophon) { colophon(long) }.single().measure(constraints.copy(minHeight = 0))
+        val footerTop = content.height + (toggle?.height ?: 0)
+        layout(content.width, footerTop + footer.height) {
             content.placeRelative(0, 0)
             shade?.placeRelative(0, content.height - shade.height)
             toggle?.placeRelative(0, content.height)
+            footer.placeRelative(0, footerTop)
         }
     }
 }
 
 private val LongBody = HorizontalAlignmentLine(::minOf)
-private enum class FoldSlot { Body, Shade, Toggle }
+private enum class FoldSlot { Body, Shade, Toggle, Colophon }
 
 data class NoteMenuAction(val label: String, val onClick: () -> Unit, val enabled: Boolean = true, val danger: Boolean = false,
     val tag: String? = null)

@@ -17,7 +17,7 @@ async function fixture(t, { colorScheme = 'light', width = 1360, height = 960, d
     tags: point.tags.map(tag => tag.replace(/^#/, '')),
     source_hash: point.source_hash, create_time: point.create_time, attachments: [] }));
   const sync = syncFixture();
-  const state = { map: data };
+  const state = { map: data, notes };
   const core = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost'), path = url.pathname;
     const json = (value, status = 200) => {
@@ -198,6 +198,59 @@ test('an initial load failure keeps retry at the top while the replacement reque
   } finally { release(); }
   await ready(page);
   await retry.waitFor({ state: 'hidden' });
+});
+
+test('a replica change holds the old Bough off the canvas until the 180 ms fallback', async t => {
+  const { page, state } = await fixture(t);
+  await ready(page);
+  await page.locator('nav.sidebar-nav a[href="/"]').click();
+  state.notes[0] = { ...state.notes[0], content: '同步后修改的笔记', source_hash: 'edited' };
+  await page.locator('#sync-trigger').click();
+  await page.locator('article[data-name="memos/n0"]').getByText(state.notes[0].content).waitFor();
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  const endpoint = '**/api/app/v1/map';
+  const { promise: response, resolve: release } = Promise.withResolvers();
+  const fresh = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
+  await page.route(endpoint, async route => {
+    await response;
+    await route.fulfill({ json: fresh });
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(endpoint), page.locator('nav.sidebar-nav a[href="/map"]').dispatchEvent('click')]);
+    assert.equal(await field(page).getAttribute('aria-busy'), 'true');
+    assert.equal(await page.locator('.map-status .sub').isVisible(), false);
+    await page.clock.runFor(175);
+    assert.equal(await field(page).getAttribute('data-rendered'), null);
+    await page.clock.runFor(40);
+    await ready(page);
+    assert.equal(await page.evaluate(() => history.state.mapView.frame), state.map.layout_frame);
+  } finally {
+    release();
+    await page.clock.resume();
+  }
+  await page.waitForFunction(frame => history.state.mapView.frame === frame, fresh.layout_frame);
+});
+
+test('reconnecting refreshes a Bough opened offline without leaving the page', async t => {
+  const { page, state } = await fixture(t, { width: 460 });
+  await ready(page);
+  const oldFrame = state.map.layout_frame;
+  state.map = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
+  await page.locator('nav.sidebar-nav a[href="/"]').dispatchEvent('click');
+  await page.waitForURL('**/');
+  const endpoint = '**/api/app/v1/map';
+  let reads = 0;
+  page.on('request', request => { if (request.url().endsWith('/api/app/v1/map')) reads++; });
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await page.locator('nav.sidebar-nav a[href="/map"]').dispatchEvent('click');
+  await ready(page);
+  assert.equal(await page.evaluate(() => history.state.mapView.frame), oldFrame);
+  assert.equal(reads, 0);
+  await Promise.all([page.waitForResponse(endpoint), page.context().setOffline(false)]);
+  await page.waitForFunction(frame => history.state.mapView.frame === frame, state.map.layout_frame);
+  assert.equal(reads, 1);
 });
 
 test('a failed refresh on a narrow screen leaves the canvas tools and retry clickable', async t => {

@@ -11,8 +11,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager.LayoutParams
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inspector.WindowInspector
 import android.widget.Magnifier
 import androidx.core.view.WindowCompat
@@ -94,6 +97,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.*
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -101,6 +105,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -169,6 +174,43 @@ class AndroidUiRegressionTest {
     @AfterTest
     fun closeHost() {
         if (::host.isInitialized) compose.runOnUiThread { host.pause().stop().destroy() }
+    }
+
+    @Test
+    fun openingTheSidebarPlacesCalendarDaysAtTheirSettledPositionOnTheFirstFrame() {
+        createHost()
+        val open = mutableStateOf(false)
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    Box(Modifier.fillMaxSize()) {
+                        if (open.value) {
+                            WebSidebar("home", strings, "Owner", SearchState(), "2026-11",
+                                {}, {}, {}, {}, {})
+                        }
+                    }
+                }
+            }
+        }
+        val day = compose.onNodeWithContentDescription("2026-11-01, 0 notes")
+        fun dayMounted() = compose.onAllNodesWithContentDescription("2026-11-01, 0 notes").fetchSemanticsNodes().isNotEmpty()
+        val weekday = compose.onNodeWithText("W")
+        fun gap() = day.getUnclippedBoundsInRoot().top - weekday.getUnclippedBoundsInRoot().bottom
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        try {
+            repeat(2) {
+                compose.runOnUiThread { open.value = true }
+                compose.mainClock.advanceTimeUntil(128) { dayMounted() }
+                val first = gap()
+                compose.mainClock.advanceTimeBy(500)
+                assertEquals(gap(), first)
+                compose.runOnUiThread { open.value = false }
+                compose.mainClock.advanceTimeUntil(128) { !dayMounted() }
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     @Test
@@ -425,9 +467,10 @@ class AndroidUiRegressionTest {
                 controller.visible(true)
                 host.get().setContent { MoeriseTheme { StarMapScreen(controller, client, true, strings, onMenu = {}) } }
             }
-            waitForMainCondition("refresh is waiting while the previous map is visible") {
+            waitForMainCondition("refresh is waiting with a cached map") {
                 refreshStarted.isCompleted && controller.state.value.view != null && controller.state.value.snapshot != null
             }
+            compose.runOnUiThread { shadowOf(Looper.getMainLooper()).idleFor(180, TimeUnit.MILLISECONDS) }
             compose.runOnIdle { controller.transform(1.5, panX = 55.0) }
             val reset = compose.onNodeWithTag("map_fit").assertIsDisplayed()
             val before = controller.state.value.view
@@ -2108,6 +2151,7 @@ class AndroidUiRegressionTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun longNoteFoldKeepsItsCallToActionTightToTheShortFeather() {
         createHost()
         val note = Note("instance", "memos/fold", (1..35).joinToString("\n\n") { "Paragraph $it" }, "NORMAL", "hash",
@@ -2136,10 +2180,13 @@ class AndroidUiRegressionTest {
             val caption = compose.onNodeWithTag("note_fold_label", useUnmergedTree = true).getUnclippedBoundsInRoot()
             val date = compose.onNodeWithTag("note_card_date").getUnclippedBoundsInRoot()
             val more = compose.onNodeWithTag("note_more_memos/fold").getUnclippedBoundsInRoot()
-            if (!largeDarkNarrow) assertTrue(shade.height in 37.dp..40.dp)
+            if (!largeDarkNarrow) assertTrue(shade.height in 47.dp..50.dp)
             assertEquals(shade.bottom, bounds.top)
             assertTrue(bounds.height >= 36.dp && bounds.width >= 44.dp)
-            assertTrue(date.top - caption.bottom in 10.dp..12.dp)
+            assertTrue(caption.top - shade.bottom in 4.dp..6.dp)
+            assertTrue(date.top - caption.bottom in 9.dp..14.dp, "$caption → $date")
+            assertTrue(caption.top - shade.bottom < date.top - caption.bottom)
+            assertTrue(bounds.bottom <= date.top)
             assertTrue(bounds.bottom <= more.top && bounds.right <= more.left)
             toggle.performClick()
             compose.onNodeWithTag("note_fold_shade").assertDoesNotExist()
@@ -2147,6 +2194,11 @@ class AndroidUiRegressionTest {
             val body = compose.onNodeWithTag("note_markdown").getUnclippedBoundsInRoot()
             val tag = compose.onNodeWithText("#tail").getUnclippedBoundsInRoot()
             assertEquals(6.dp, tag.top - body.bottom)
+            val collapse = toggle.getUnclippedBoundsInRoot()
+            val collapseLabel = compose.onNodeWithTag("note_fold_label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val expandedDate = compose.onNodeWithTag("note_card_date").getUnclippedBoundsInRoot()
+            assertTrue(tag.bottom <= collapse.top && collapse.bottom <= expandedDate.top)
+            assertTrue(collapseLabel.top - collapse.top < expandedDate.top - collapseLabel.bottom)
         }
     }
 
@@ -2470,7 +2522,7 @@ class AndroidUiRegressionTest {
         compose.waitUntil(10_000) { expand.isDisplayed() }
         val toggle = compose.onNodeWithTag("note_fold_toggle").getUnclippedBoundsInRoot()
         assertEquals(264.dp, toggle.top - body.getUnclippedBoundsInRoot().top)
-        assertEquals(toggle.bottom, body.getUnclippedBoundsInRoot().bottom)
+        assertEquals(toggle.top, body.getUnclippedBoundsInRoot().bottom)
         compose.onNodeWithTag("note_card_date").assertIsDisplayed()
         val actions = compose.onNodeWithTag("note_more_memos/long").assertIsDisplayed()
         assertTrue(body.getUnclippedBoundsInRoot().bottom <= actions.getUnclippedBoundsInRoot().top)
@@ -2547,7 +2599,7 @@ class AndroidUiRegressionTest {
             val image = compose.onNodeWithTag("decoded_attachment_image").getUnclippedBoundsInRoot()
             val bounds = body.getUnclippedBoundsInRoot()
             assertEquals(bounds.left, image.left)
-            assertTrue(body.getUnclippedBoundsInRoot().height in 299.dp..301.dp)
+            assertEquals(264.dp, bounds.height)
             expand.performClick()
             compose.onNodeWithText("#end").performScrollTo().assertIsDisplayed()
             assertTrue(body.getUnclippedBoundsInRoot().height > 400.dp)
@@ -3193,7 +3245,8 @@ class AndroidUiRegressionTest {
             repository.recordLocalNote(account, note)
             for (index in 1..12) {
                 val older = note.copy(createTime = "2026-11-25T10:00:00Z", tags = emptyList())
-                repository.recordLocalNote(account, older.copy(name = "memos/home-$index", content = "Home note $index"))
+                repository.recordLocalNote(account, older.copy(name = "memos/home-$index", content = "Home note $index",
+                    tags = if (index == 1) listOf("writer", "prewriting") else emptyList()))
                 repository.recordLocalNote(account, older.copy(name = "memos/archive-$index", content = "Archive note $index",
                     state = "ARCHIVED", tags = listOf("archive-only")))
             }
@@ -3342,15 +3395,43 @@ class AndroidUiRegressionTest {
             val queuedBody = (1..24).joinToString("\n\n") { "New note $it" }
             composer.performClick().assertIsFocused().performTextReplacement(queuedBody)
             composer.assertTextContains(queuedBody)
-            compose.onNodeWithTag("quick_save").assertIsEnabled()
-                .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
-            waitForMainCondition("the composer clears after the local commit") {
-                mobile.editor.state.value.let { it.draft?.content == "" || it.error != null }
+            val entrance = scope.async(start = CoroutineStart.UNDISPATCHED) { mobile.newTimelineKey.first { it != null } }
+            val queued = try {
+                compose.mainClock.autoAdvance = false
+                compose.onNodeWithTag("quick_save").assertIsEnabled()
+                    .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+                waitForMainCondition("the composer clears after the local commit") {
+                    mobile.editor.state.value.let { it.draft?.content == "" || it.error != null }
+                }
+                assertNull(mobile.editor.state.value.error)
+                val saved = runBlocking { repository.queuedNotes(account).single() }
+                assertEquals(queuedBody, saved.content)
+                val queuedKey = "queued:${saved.id}"
+                assertEquals(queuedKey, runBlocking { withTimeout(5_000) { entrance.await() } })
+                closed()
+                compose.mainClock.advanceTimeBy(48)
+                val card = compose.onNodeWithTag("queued_note_${saved.id}")
+                card.assertIsDisplayed()
+                assertEquals(queuedKey, mobile.newTimelineKey.value)
+                compose.runOnUiThread { mobile.search.change(SearchQuery(tags = setOf("writing"))) }
+                compose.mainClock.advanceTimeBy(32)
+                card.assertDoesNotExist()
+                assertNull(mobile.newTimelineKey.value)
+                compose.runOnUiThread { mobile.search.change(SearchQuery()) }
+                compose.mainClock.advanceTimeBy(32)
+                card.assertExists()
+                assertNull(mobile.newTimelineKey.value)
+                saved
+            } finally {
+                compose.mainClock.autoAdvance = true
             }
-            assertNull(mobile.editor.state.value.error)
-            val queued = runBlocking { repository.queuedNotes(account).single() }
-            assertEquals(queuedBody, queued.content)
-            closed()
+            openDrawer()
+            compose.onNodeWithTag("nav_archive").performScrollTo().performClick()
+            waitForTag("archive_timeline")
+            openDrawer()
+            compose.onNodeWithTag("nav_home").performScrollTo().performClick()
+            waitForTag("home_timeline")
+            assertNull(mobile.newTimelineKey.value)
             val queuedKey = "queued:${queued.id}"
             val timeline = compose.onNodeWithTag("home_timeline")
             timeline.performScrollToKey(queuedKey)
@@ -3390,6 +3471,38 @@ class AndroidUiRegressionTest {
             assertEquals("Floating draft", runBlocking { repository.restore(account).draft.content })
 
             openComposer()
+            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("#WRITING left #writ right")
+            composer.performSemanticsAction(SemanticsActions.SetSelection) { select ->
+                val cursor = "#WRITING left #writ".length
+                assertTrue(select(cursor, cursor, false))
+            }
+            waitForTag("writing_tags")
+            fun suggestion(tag: String) = compose.onNode(hasText("#$tag") and hasAnyAncestor(hasTestTag("writing_tags")))
+            suggestion("writing").assertDoesNotExist()
+            val prefixChip = suggestion("writer").getUnclippedBoundsInRoot()
+            val substringChip = suggestion("prewriting").getUnclippedBoundsInRoot()
+            val tags = compose.onNodeWithTag("writing_tags").getUnclippedBoundsInRoot()
+            assertTrue(prefixChip.left < substringChip.left)
+            assertTrue(prefixChip.height >= 32.dp)
+            assertTrue(compose.onNodeWithTag("quick_save").getUnclippedBoundsInRoot().top - tags.bottom >= 8.dp)
+
+            fun inputConnection(view: View): InputConnection? {
+                if (view.onCheckIsTextEditor()) return view.onCreateInputConnection(EditorInfo())
+                if (view is ViewGroup) return (0 until view.childCount).firstNotNullOfOrNull { inputConnection(view.getChildAt(it)) }
+                return null
+            }
+            val input = compose.runOnUiThread {
+                val window = requireNotNull(ShadowDialog.getLatestDialog()?.window)
+                requireNotNull(inputConnection(window.decorView))
+            }
+            compose.runOnUiThread { assertTrue(input.setComposingText("pin yin", 1)) }
+            composer.assertTextContains("#WRITING left #writpin yin right", substring = true)
+            suggestion("writer").assertIsDisplayed()
+            suggestion("prewriting").assertIsDisplayed()
+            suggestion("writing").assertDoesNotExist()
+            compose.runOnUiThread { assertTrue(input.finishComposingText()) }
+            compose.onNodeWithTag("writing_tags").assertDoesNotExist()
+
             composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("left #writ right")
             composer.performSemanticsAction(SemanticsActions.SetSelection) { select ->
                 assertTrue(select("left #wr".length, "left #wr".length, false))

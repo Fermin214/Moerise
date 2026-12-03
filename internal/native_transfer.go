@@ -341,6 +341,9 @@ func openImportPackage(filename, kind string, maxBytes int64) (*importPackage, f
 	result := &importPackage{format: kind, rawPath: filename, warnings: []string{}}
 	archive, err := zip.OpenReader(filename)
 	if err != nil {
+		if archive != nil {
+			_ = archive.Close()
+		}
 		if kind == "flomo" {
 			info, statErr := os.Stat(filename)
 			if statErr == nil && info.Size() <= maxTransferEntry {

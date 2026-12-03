@@ -106,12 +106,17 @@ Android 文件的版本管理规则见 [Android 开发](ANDROID.md#文件与产�
 | `settings.js`、`forms.js` | 按需加载的设置页、字段签名、修改状态与保存 |
 | `map.js`、`bough-scene.js` | 折枝视口、年份和主枝筛选、阅读卡与可见点语义。 |
 | `bough-ink.js` | 宣纸纹理、水墨印章、花蕾和枝梢绘制。 |
-| `map-star-cloud.js`、`map-density-worker.js`、`map-star-density.js` | 密度任务生命周期、Worker 与共享密度算法 |
 | `i18n.js`、`en.js` | 语言选择、消息绑定与英语翻译 |
 | `styles.css`、`tokens.css`、`interaction.css`、`shell.css`、`memos.css` | CSS 分层入口、视觉变量、共享交互、主界面与登录样式 |
 | `index.html`、`favicon.svg` | HTML 入口和站点图标 |
 | `web/build.mjs`、`web/assets.go` | 带内容摘要的静态构建、压缩资源、内嵌服务与缓存策略 |
 | `web/MEMOS-LICENSE` | Memos 衍生登录界面代码与样式的许可证 |
+
+### 历史命名
+
+- `stargazing` 及其派生的配置、接口和环境变量键对应折枝（Bough）。
+- `memos/<id>` 是兼容保留的笔记资源 ID 格式。
+- `StarMap*` 是兼容保留的 Android 折枝模块文件名。
 
 ---
 

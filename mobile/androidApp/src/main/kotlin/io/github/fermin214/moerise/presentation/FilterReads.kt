@@ -36,8 +36,11 @@ class FilterReads(
     internal fun cached(state: String, month: String): FilterPage? =
         cachedTags(state)?.let { tags -> cachedCalendar(month)?.let { FilterPage(tags, it) } }
 
-    internal suspend fun writingTags(owner: String): List<TagCount> =
-        if (account() == owner) tags("NORMAL").tags else emptyList()
+    internal suspend fun writingTags(owner: String): List<TagCount> {
+        if (account() != owner) return emptyList()
+        val result = observeRepository(owner).localWritingTags(owner)
+        return if (account() == owner) result else emptyList()
+    }
 
     internal suspend fun filters(state: String, month: String): FilterPage =
         FilterPage(tags(state), calendar(month))
@@ -51,6 +54,17 @@ class FilterReads(
     private suspend fun <T> read(filter: String, pages: MutableMap<ReadKey, T>, load: suspend NoteRepository.(ReadKey) -> T): T {
         val owner = account() ?: throw CancellationException()
         key(filter)?.let(pages::get)?.let { return it }
+        val repo = observeRepository(owner)
+        val key = key(filter) ?: throw CancellationException()
+        pages[key]?.let { return it }
+        val page = repo.load(key)
+        if (key != key(filter)) throw CancellationException()
+        if (pages.size >= 24) pages.remove(pages.keys.first())
+        pages[key] = page
+        return page
+    }
+
+    private suspend fun observeRepository(owner: String): NoteRepository {
         val repo = observedRepository ?: repository()
         if (account() != owner) throw CancellationException()
         if (observedRepository !== repo) {
@@ -64,12 +78,6 @@ class FilterReads(
                 }
             }
         }
-        val key = key(filter) ?: throw CancellationException()
-        pages[key]?.let { return it }
-        val page = repo.load(key)
-        if (key != key(filter)) throw CancellationException()
-        if (pages.size >= 24) pages.remove(pages.keys.first())
-        pages[key] = page
-        return page
+        return repo
     }
 }

@@ -42,7 +42,6 @@ internal class SettingsLists(val client: CoreClient) {
 
     suspend fun refreshNotes() = refresh(listOf(revisions, trash))
 
-    suspend fun refreshTrash() = refresh(listOf(trash))
 
     private suspend fun refresh(lists: List<SettingsList<*>>) = coroutineScope {
         lists.forEach { list ->

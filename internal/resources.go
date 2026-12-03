@@ -146,18 +146,3 @@ func ConfigureRuntime() RuntimeResources {
 func processCPUs() int {
 	return max(1, min(runtime.GOMAXPROCS(0), processResources.CPUs))
 }
-
-func sourcePageSize(configured int) int {
-	if configured > 0 {
-		return configured
-	}
-	budget := min(processResources.MemoryBytes, debug.SetMemoryLimit(-1))
-	switch {
-	case budget >= 128*mebibyte:
-		return 1000
-	case budget >= 64*mebibyte:
-		return 500
-	default:
-		return 100
-	}
-}

@@ -10,11 +10,9 @@ func (s *Store) wakeChannels() {
 }
 
 func (s *Store) wakeBackground() {
-	for _, wake := range []chan struct{}{s.syncWake, s.vectorWake} {
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
+	select {
+	case s.vectorWake <- struct{}{}:
+	default:
 	}
 	s.wakeChannels()
 }

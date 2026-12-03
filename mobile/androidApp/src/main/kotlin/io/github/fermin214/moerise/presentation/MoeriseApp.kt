@@ -224,7 +224,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     var initialListDrawn by remember(account) { mutableStateOf(false) }
     var savedEcho by remember(account, page) { mutableIntStateOf(0) }
     var echoVisible by remember(account, page) { mutableStateOf(false) }
-    var revealSaved by remember(account) { mutableStateOf<String?>(null) }
+    var revealSaved by remember(account, page) { mutableStateOf<String?>(null) }
     val latestUnfilteredHome by rememberUpdatedState(page == "home" && !filtered)
     val saveHaptic = rememberMoeriseHaptic()
     LaunchedEffect(account, page, savedEcho) {
@@ -304,8 +304,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     }
     LaunchedEffect(query.text, query.mode) { if (searchOpen) { delay(250); if (searchOpen) showFilter(query) } }
     LaunchedEffect(drawerVisible, account) { if (drawerVisible) mobile.recoverConnection() }
-    LaunchedEffect(drawerVisible, account, connection.connected, connection.needsLogin) {
+    LaunchedEffect(drawerVisible, account, connection.connected, connection.needsLogin, connection.profile?.stargazingEnabled) {
         if (drawerVisible) mobile.prefetchWalk()
+        mobile.prefetchBough(drawerVisible)
     }
     LaunchedEffect(drawerVisible, month, account, connection.connected, connection.needsLogin, sidebarTagState, timezone, filterRevision) {
         if (drawerVisible && account != null && !connection.needsLogin) {
@@ -315,7 +316,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     }
     LaunchedEffect(page, connection.connected) { mobile.page(page) }
     DisposableEffect(sidebar) { onDispose { sidebar.clear() } }
-    DisposableEffect(mobile) { onDispose { mobile.page(null) } }
+    DisposableEffect(mobile) { onDispose { mobile.prefetchBough(false); mobile.page(null) } }
     val modalBack = clearing || drawerVisible || searchOpen || conflictKey != null || writing
     PlatformBackHandler(!modalBack && page != "home") {
         mobile.flush()
@@ -419,10 +420,14 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             if (actions.name == remote.name && (actions.busy || actions.pendingAction || actions.error != null)) actions
                                             else homeNote.takeIf { it.name == remote.name } ?: NoteDetailState()
                                         } else NoteDetailState()
-                                        val recent = entry.key == newTimelineKey
-                                        Box(if (recent) Modifier.motionEnter(entry.key, distance = -18f, initialScale = .985f, spatial = true)
-                                            else Modifier.motionEnter(entry.key, initialScale = .992f,
-                                                distance = 0f, animateInitial = false)) {
+                                        val recent = !filtered && entry.key == newTimelineKey
+                                        val entrance = if (recent) {
+                                            val finish = { mobile.consumeNewTimelineKey(entry.key) }
+                                            DisposableEffect(mobile, entry.key) { onDispose(finish) }
+                                            Modifier.motionEnter(entry.key, distance = -18f, initialScale = .985f, spatial = true,
+                                                onFinished = finish)
+                                        } else Modifier
+                                        Box(entrance) {
                                         TimelineNoteCard(
                                             entry = entry,
                                             timezone = connection.profile!!.timezone,
@@ -547,7 +552,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                             onSave = {
                                 if (editorId == null) {
                                     val reveal = latestUnfilteredHome && homeScroll.firstVisibleItemIndex == 0
-                                    mobile.saveComposer { result ->
+                                    mobile.saveComposer(reveal = { reveal && latestUnfilteredHome }) { result ->
                                         if (result == SaveOutcome.COMMITTED) {
                                             saveHaptic()
                                             if (reveal && latestUnfilteredHome) revealSaved = mobile.newTimelineKey.value else savedEcho++
@@ -660,6 +665,23 @@ private fun NoteComposerSheet(state: EditorUiState, controller: EditorController
     }
 }
 
+private fun writingPrefix(
+    field: TextFieldValue, scanner: NoteTagScanner? = null, insertedMarker: Int?,
+): NoteTagSpan? {
+    if (!field.selection.collapsed || '#' !in field.text) return null
+    val cursor = field.selection.start
+    val composition = field.composition
+    if (composition != null && cursor in composition.min..composition.max) {
+        val normalized = field.text.replaceRange(composition.min, composition.max, "a")
+        return NoteTagScanner(normalized).prefixAt(composition.min + 1)?.let {
+            it.copy(end = it.end + composition.length - 1)
+        }
+    }
+    return (scanner ?: NoteTagScanner(field.text)).prefixAt(cursor)
+        ?: insertedMarker?.takeIf { it + 1 == cursor && field.text.getOrNull(it) == '#' }
+            ?.let { NoteTagSpan(it, cursor, "") }
+}
+
 @Composable
 internal fun ClearWritingOnStop(leaveWriting: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -761,11 +783,7 @@ private fun SheetEditor(
         markdownEditorTransformation(field.text, palette, activeLines, highlightSpans)
     }
     var insertedMarker by remember(draft.id) { mutableStateOf<Int?>(null) }
-    val prefix = if (focused && field.composition == null && field.selection.collapsed) {
-        val cursor = field.selection.start
-        scanner?.prefixAt(cursor) ?: insertedMarker?.takeIf { it + 1 == cursor && field.text.getOrNull(it) == '#' }
-            ?.let { NoteTagSpan(it, cursor, "") }
-    } else null
+    val prefix = if (focused) writingPrefix(field, scanner, insertedMarker) else null
     var tags by remember(draft.accountKey, filterRevision) { mutableStateOf<List<TagCount>>(emptyList()) }
     LaunchedEffect(draft.accountKey, prefix != null, filterRevision) {
         if (prefix != null) {
@@ -776,26 +794,42 @@ private fun SheetEditor(
             }
         }
     }
+    var frozenTags by remember(draft.id) { mutableStateOf<Pair<Int, List<TagCount>>?>(null) }
+    val matching = if (field.composition != null) {
+        frozenTags?.takeIf { it.first == prefix?.start }?.second.orEmpty()
+    } else remember(scanner, prefix, tags) {
+        if (prefix == null) emptyList() else {
+            val used = scanner?.spans().orEmpty().filter { it.start != prefix.start }.map { it.tag.lowercase() }.toSet()
+            val (starts, contains) = tags.filter {
+                it.tag.lowercase() !in used && it.tag.contains(prefix.tag, ignoreCase = true)
+            }.partition { it.tag.startsWith(prefix.tag, ignoreCase = true) }
+            (starts + contains).take(20)
+        }
+    }
     fun changeField(next: TextFieldValue) {
         val current = controller.state.value
         if (current.busy || current.draft?.id != draft.id) return
         if (next.text != current.draft.content && !controller.change(next.text)) return
+        if (next.composition == null) frozenTags = null
+        else {
+            if (field.composition == null) frozenTags = prefix?.start?.let { it to matching }
+            frozenTags?.let { (start, _) ->
+                if (writingPrefix(next, insertedMarker = insertedMarker)?.start != start) frozenTags = null
+            }
+        }
         if (next.text != field.text) insertedMarker = null
         field = next
     }
     val actionContent: @Composable () -> Unit = {
-        val currentPrefix = prefix
-        val matching = if (currentPrefix == null) emptyList() else tags.asSequence()
-            .filter { it.tag.startsWith(currentPrefix.tag, ignoreCase = true) }.take(20).toList()
         Column(Modifier.fillMaxWidth()) {
-            if (matching.isNotEmpty() && currentPrefix != null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .testTag("writing_tags"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (matching.isNotEmpty() && prefix != null) Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp)
+                .horizontalScroll(rememberScrollState()).testTag("writing_tags"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 matching.forEach { choice -> WebTag(choice.tag, {
-                    val next = field.text.getOrNull(currentPrefix.end)
+                    val next = field.text.getOrNull(prefix.end)
                     val text = "#${choice.tag}" + if (next?.isWhitespace() == true) "" else " "
-                    changeField(TextFieldValue(field.text.replaceRange(currentPrefix.start, currentPrefix.end, text),
-                        TextRange(currentPrefix.start + text.length + if (next == ' ') 1 else 0)))
-                }) }
+                    changeField(TextFieldValue(field.text.replaceRange(prefix.start, prefix.end, text),
+                        TextRange(prefix.start + text.length + if (next == ' ') 1 else 0)))
+                }, Modifier.heightIn(min = 32.dp)) }
             }
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { pick(draft) }, enabled = !state.busy && !state.importing && state.pending == null && draft.conflictJson == null,
@@ -850,7 +884,10 @@ private fun SheetEditor(
                             onCancel(); true
                         } else if (it.type == KeyEventType.KeyDown && it.key == Key.Enter &&
                             (it.isCtrlPressed || it.isMetaPressed) && canSave) { if (editorId != null) haptic(); onSave(); true } else false
-                    }.focusRequester(editorFocus).onFocusChanged { focused = it.isFocused }.semantics {
+                    }.focusRequester(editorFocus).onFocusChanged {
+                        focused = it.isFocused
+                        if (!focused) frozenTags = null
+                    }.semantics {
                         contentDescription = strings.text("写点什么", "Write a note")
                 },
                 readOnly = state.busy,

@@ -51,8 +51,10 @@ internal fun rememberMoeriseHaptic(): () -> Unit {
 internal fun Modifier.motionEnter(
     key: Any?, distance: Float = 8f, initialScale: Float = 1f, delayMillis: Long = 0,
     spatial: Boolean = false, animateInitial: Boolean = true, spec: FiniteAnimationSpec<Float>? = null,
+    onFinished: (() -> Unit)? = null,
 ): Modifier {
     val reduced = LocalReducedMotion.current
+    val finish by rememberUpdatedState(onFinished)
     val appeared = remember { mutableStateOf(false) }
     val progress = remember(key) { Animatable(if (animateInitial || appeared.value) 0f else 1f) }
     SideEffect { appeared.value = true }
@@ -64,6 +66,7 @@ internal fun Modifier.motionEnter(
             spatial -> MoeriseMotion.spatial()
             else -> MoeriseMotion.responsive()
         })
+        finish?.invoke()
     }
     return graphicsLayer {
         alpha = progress.value.coerceIn(0f, 1f)

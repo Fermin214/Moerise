@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { validMap } from '../src/map.js';
+import { stageMapFallback, validMap } from '../src/map.js';
 import { fitBounds, lodBucket, pointAppearance, transformMapView, visiblePoints } from '../src/bough-scene.js';
 import { boughFixture } from './bough-fixture.mjs';
+
+test('Bough draws clean and offline snapshots immediately, and delays a stale online snapshot for 180 ms', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cached = boughFixture();
+  const frames = [];
+  const show = map => frames.push(map);
+  assert.equal(stageMapFallback(cached, false, true, show).delayed, false);
+  assert.equal(stageMapFallback(cached, true, false, show).delayed, false);
+  assert.deepEqual(frames.splice(0), [cached, cached]);
+
+  const fresh = { ...cached, layout_version: 'fresh' };
+  const fast = stageMapFallback(cached, true, true, show);
+  t.mock.timers.tick(179);
+  assert.deepEqual(frames, []);
+  fast.finish();
+  show(fresh);
+  t.mock.timers.tick(1);
+  assert.deepEqual(frames.splice(0), [fresh]);
+
+  const slow = stageMapFallback(cached, true, true, show);
+  t.mock.timers.tick(180);
+  slow.finish();
+  assert.deepEqual(frames.splice(0), [cached]);
+
+  const failed = stageMapFallback(cached, true, true, show);
+  failed.finish(true);
+  t.mock.timers.tick(180);
+  assert.deepEqual(frames, [cached]);
+});
 
 test('Bough validates ready, empty and disabled snapshots and rejects mismatched geometry', () => {
   for (const status of ['ready', 'empty', 'disabled']) assert.ok(validMap(boughFixture(status)), status);
