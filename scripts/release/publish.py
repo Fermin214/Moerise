@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import urlencode
 
 ARCHES = ('amd64', 'arm64')
 
@@ -39,7 +40,7 @@ def linux_release(root, repo):
         refs.append(path.read_text().strip())
     if any(not re.fullmatch(re.escape(image) + r'@sha256:[0-9a-f]{64}', ref) for ref in refs):
         raise SystemExit(f'Invalid image digest for {image}')
-    return f'v{value}', files, {f'{image}:{value}': refs}, []
+    return f'v{value}', files, {f'{image}:{value}': refs}, None
 
 
 def previous_release_tag(sha, tag):
@@ -93,7 +94,7 @@ def android_release(root, sha):
         raise SystemExit('Android APK metadata does not match the signed package and source commit')
     if digest_file.read_text().split() != [digest, apk.name]:
         raise SystemExit('Android APK checksum file does not match the package')
-    return f'android-v{value}', [apk], {}, ['--notes-file', str(guide)]
+    return f'android-v{value}', [apk], {}, guide
 
 
 def release_package(root, repo, sha, component):
@@ -108,19 +109,27 @@ def release_package(root, repo, sha, component):
     return tag, files, images, notes
 
 
-def asset_digests(repo, release):
-    digests = {}
-    for asset in release['assets']:
-        digest = asset.get('digest')
-        if not digest:
-            endpoint = f"repos/{repo}/releases/assets/{asset['id']}"
-            with subprocess.Popen(['gh', 'api', '-H', 'Accept: application/octet-stream', endpoint],
-                                  stdout=subprocess.PIPE) as download:
-                digest = 'sha256:' + hashlib.file_digest(download.stdout, 'sha256').hexdigest()
-                if download.wait():
-                    raise SystemExit(f"Could not verify {asset['name']}")
-        digests[asset['name']] = digest
-    return digests
+def release_assets(release_path):
+    records = output('gh', 'api', '--paginate', f'{release_path}/assets', '--jq', '.[] | @json')
+    return {asset['name']: asset for asset in map(json.loads, records.splitlines())}
+
+
+def asset_digest(repo, asset):
+    if asset.get('state') == 'starter':
+        return None
+    if digest := asset.get('digest'):
+        return digest
+    endpoint = f"repos/{repo}/releases/assets/{asset['id']}"
+    with subprocess.Popen(['gh', 'api', '-H', 'Accept: application/octet-stream', endpoint],
+                          stdout=subprocess.PIPE) as download:
+        digest = 'sha256:' + hashlib.file_digest(download.stdout, 'sha256').hexdigest()
+        if download.wait():
+            raise SystemExit(f"Could not verify {asset['name']}")
+    return digest
+
+
+def asset_digests(repo, assets):
+    return {name: asset_digest(repo, asset) for name, asset in assets.items()}
 
 
 def tag_target(tag):
@@ -147,30 +156,46 @@ def prepare(repo, sha, tag, files):
             if resolved != sha:
                 raise SystemExit(f'Draft {tag} targets {draft_target}, expected {sha}')
     digests = {file.name: 'sha256:' + checksum(file) for file in files}
-    if release and not release['draft']:
-        if target != sha or asset_digests(repo, release) != digests:
+    assets = {}
+    if release:
+        release_path = f"{endpoint}/{release['id']}"
+        if release['draft']:
+            assets = release_assets(release_path)
+        elif target != sha or asset_digests(repo, release_assets(release_path)) != digests:
             raise SystemExit(f'{tag} is already published with different packages')
-    if release and {item['name'] for item in release['assets']} - digests.keys():
+    if assets.keys() - digests.keys():
         raise SystemExit(f'{tag} contains assets outside the verified release')
-    return release, digests
+    return release, digests, assets
 
 
-def upload(repo, sha, tag, files, notes, release, digests):
+def upload(repo, sha, tag, files, notes_file, release, digests, assets):
     android = tag.startswith('android-')
     endpoint = f'repos/{repo}/releases'
-    if not release:
+    created = release is None
+    if created:
         title = f'Moerise Android {tag.removeprefix("android-v")}' if android else f'Moerise {tag}'
-        create_notes = notes if notes else ['--notes', release_notes(repo, sha, tag)]
-        subprocess.run(['gh', 'release', 'create', tag, '--draft', '--target', sha, '--title', title, *create_notes], check=True)
-        release = json.loads(output('gh', 'api', '--paginate', endpoint, '--jq',
-                                    f'.[] | select(.tag_name == "{tag}" and .draft) | @json'))
+        body = ['-F', f'body=@{notes_file}'] if notes_file else ['-f', f'body={release_notes(repo, sha, tag)}']
+        release = json.loads(output('gh', 'api', '--method', 'POST', endpoint, '-F', 'draft=true',
+                                    '-f', f'tag_name={tag}', '-f', f'target_commitish={sha}',
+                                    '-f', f'name={title}', *body))
     release_path = f"{endpoint}/{release['id']}"
-    current = asset_digests(repo, release)
-    changed = [str(file) for file in files if current.get(file.name) != digests[file.name]]
-    if changed:
-        subprocess.run(['gh', 'release', 'upload', tag, '--clobber', *changed], check=True)
+    if created:
+        assets = release_assets(release_path)
+        if assets.keys() - digests.keys():
+            raise SystemExit(f'{tag} contains assets outside the verified release')
+    upload_url = release['upload_url'].split('{', 1)[0]
+    for file in files:
+        asset = assets.get(file.name)
+        if asset:
+            if asset_digest(repo, asset) == digests[file.name]:
+                continue
+            output('gh', 'api', '--method', 'DELETE', f"{endpoint}/assets/{asset['id']}")
+        query = urlencode({'name': file.name})
+        output('gh', 'api', '--method', 'POST', f'{upload_url}?{query}',
+               '-H', 'Content-Type: application/octet-stream', '--input', str(file), '--silent')
     confirmed = json.loads(output('gh', 'api', release_path))
-    if not confirmed['draft'] or confirmed['tag_name'] != tag or asset_digests(repo, confirmed) != digests:
+    if (not confirmed['draft'] or confirmed['tag_name'] != tag
+            or asset_digests(repo, release_assets(release_path)) != digests):
         raise SystemExit(f'Draft assets changed while preparing {tag}')
     return release_path, android
 
@@ -201,19 +226,18 @@ def main():
     repo = os.environ.get('GH_REPO') or os.environ.get('GITHUB_REPOSITORY')
     if not repo and (not args.verify_only or args.component != 'android'):
         parser.error('Set GH_REPO or GITHUB_REPOSITORY')
-    tag, files, images, notes = release_package(args.root, repo, args.sha, args.component)
-    if args.notes_file:
-        notes = ['--notes-file', str(args.notes_file)]
-    required = files + ([Path(notes[1])] if notes and notes[0] == '--notes-file' else [])
+    tag, files, images, notes_file = release_package(args.root, repo, args.sha, args.component)
+    notes_file = args.notes_file or notes_file
+    required = files + ([notes_file] if notes_file else [])
     if any(not path.is_file() or not path.stat().st_size for path in required):
         raise SystemExit(f'Incomplete release files for {tag}')
     if args.verify_only:
         return
-    release, digests = prepare(repo, args.sha, tag, files)
+    release, digests, assets = prepare(repo, args.sha, tag, files)
     print(f'{tag} from {args.sha}', flush=True)
     if args.dry_run or (release and not release['draft']):
         return
-    endpoint, android = upload(repo, args.sha, tag, files, notes, release, digests)
+    endpoint, android = upload(repo, args.sha, tag, files, notes_file, release, digests, assets)
     for image, refs in images.items():
         promote_image(image, refs)
     target = tag_target(tag)

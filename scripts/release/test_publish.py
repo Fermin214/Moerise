@@ -6,7 +6,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import publish
 from publish_source import release_sha
@@ -16,6 +16,10 @@ SHA = 'a' * 40
 REPO = 'owner/project'
 RUN = '123'
 ROOT = Path(__file__).resolve().parents[2]
+RELEASES = f'repos/{REPO}/releases'
+RELEASE_PATH = f'{RELEASES}/99'
+UPLOAD_URL = f'https://uploads.github.com/{RELEASE_PATH}/assets'
+LIST_ASSETS = call('gh', 'api', '--paginate', f'{RELEASE_PATH}/assets', '--jq', '.[] | @json')
 
 
 def write_android_artifact(root, sha, version='0.2.0'):
@@ -116,7 +120,7 @@ class PublishTests(unittest.TestCase):
         tag = 'android-v0.1.0'
         old = 'b' * 40
         for draft in (True, False):
-            release = json.dumps(dict(draft=draft, target_commitish=old, assets=[]))
+            release = json.dumps(dict(id=99, draft=draft, target_commitish=old, assets=[]))
             for tag_exists in (True, False):
                 tag_output = f'{old}\trefs/tags/{tag}' if tag_exists else ''
                 with self.subTest(draft=draft, tag_exists=tag_exists), self.assertRaises(SystemExit), \
@@ -132,7 +136,7 @@ class PublishTests(unittest.TestCase):
             metadata, _ = write_android_artifact(root, sha)
             with patch.dict('os.environ', GH_REPO=REPO), \
                     patch('sys.argv', ['publish.py', directory, sha, 'both', '--dry-run']), \
-                    patch.object(publish, 'prepare', return_value=(None, {})) as prepare:
+                    patch.object(publish, 'prepare', return_value=(None, {}, {})) as prepare:
                 write_linux_artifacts(root, '0.1.0')
                 with self.assertRaisesRegex(SystemExit, 'versions differ'):
                     publish.main()
@@ -159,12 +163,58 @@ class PublishTests(unittest.TestCase):
             f'完整提交对比：https://github.com/{REPO}/compare/v0.2.0...v0.3.0',
         )
 
-    def test_upload_creates_draft_with_generated_notes_instead_of_github_auto_notes(self):
-        draft = json.dumps(dict(id=99, draft=True, tag_name='v0.3.0', assets=[]))
-        with patch.object(publish, 'release_notes', return_value='- 变更说明'), \
-                patch.object(publish, 'output', side_effect=[draft, draft]), \
-                patch.object(publish.subprocess, 'run') as run:
-            publish.upload(REPO, SHA, 'v0.3.0', [], [], None, {})
-        command = run.call_args.args[0]
-        self.assertNotIn('--generate-notes', command)
-        self.assertEqual(command[-2:], ['--notes', '- 变更说明'])
+    def test_upload_uses_created_draft_when_tag_lookup_cannot_see_it(self):
+        tag = 'v0.3.0'
+        draft = json.dumps(dict(id=99, draft=True, tag_name=tag, upload_url=UPLOAD_URL + '{?name,label}'))
+        with TemporaryDirectory() as directory:
+            package = Path(directory) / 'moerise_0.3.0_linux_amd64.tar.gz'
+            package.write_bytes(b'package')
+            asset = json.dumps(dict(id=101, name=package.name, digest='sha256:' + publish.checksum(package)))
+            with patch.object(publish, 'release_notes', return_value='- 变更说明'), \
+                    patch.object(publish, 'output', side_effect=['', '', draft, '', asset, draft, asset]) as output:
+                release, digests, assets = publish.prepare(REPO, SHA, tag, [package])
+                self.assertIsNone(release)
+                self.assertEqual(
+                    publish.upload(REPO, SHA, tag, [package], None, release, digests, assets),
+                    (RELEASE_PATH, False),
+                )
+            self.assertEqual(output.call_args_list, [
+                call('gh', 'api', '--paginate', RELEASES, '--jq', f'.[] | select(.tag_name == "{tag}") | @json'),
+                call('git', 'ls-remote', '--tags', 'origin', f'refs/tags/{tag}', f'refs/tags/{tag}^{{}}'),
+                call('gh', 'api', '--method', 'POST', RELEASES, '-F', 'draft=true',
+                     '-f', f'tag_name={tag}', '-f', f'target_commitish={SHA}',
+                     '-f', f'name=Moerise {tag}', '-f', 'body=- 变更说明'),
+                LIST_ASSETS,
+                call('gh', 'api', '--method', 'POST', f'{UPLOAD_URL}?name={package.name}',
+                     '-H', 'Content-Type: application/octet-stream', '--input', str(package), '--silent'),
+                call('gh', 'api', RELEASE_PATH),
+                LIST_ASSETS,
+            ])
+
+    def test_resume_skips_matching_asset_and_replaces_mismatched_asset(self):
+        tag = 'v0.3.0'
+        draft = json.dumps(dict(id=99, draft=True, tag_name=tag, target_commitish=SHA,
+                                upload_url=UPLOAD_URL + '{?name,label}', assets=[]))
+        with TemporaryDirectory() as directory:
+            same, changed = (Path(directory) / f'moerise_0.3.0_linux_{arch}.tar.gz' for arch in publish.ARCHES)
+            same.write_bytes(b'unchanged')
+            changed.write_bytes(b'updated')
+            same_asset = dict(id=101, name=same.name, digest='sha256:' + publish.checksum(same))
+            old_asset = dict(id=102, name=changed.name, digest='sha256:' + '0' * 64)
+            new_asset = dict(id=103, name=changed.name, digest='sha256:' + publish.checksum(changed))
+            before = '\n'.join(map(json.dumps, (same_asset, old_asset)))
+            after = '\n'.join(map(json.dumps, (same_asset, new_asset)))
+            with patch.object(publish, 'output', side_effect=[draft, '', before, '', '', draft, after]) as output:
+                release, digests, assets = publish.prepare(REPO, SHA, tag, [same, changed])
+                self.assertEqual(
+                    publish.upload(REPO, SHA, tag, [same, changed], None, release, digests, assets),
+                    (RELEASE_PATH, False),
+                )
+            self.assertEqual(output.call_args_list[2:], [
+                LIST_ASSETS,
+                call('gh', 'api', '--method', 'DELETE', f'{RELEASES}/assets/102'),
+                call('gh', 'api', '--method', 'POST', f'{UPLOAD_URL}?name={changed.name}',
+                     '-H', 'Content-Type: application/octet-stream', '--input', str(changed), '--silent'),
+                call('gh', 'api', RELEASE_PATH),
+                LIST_ASSETS,
+            ])

@@ -26,13 +26,13 @@ jobs:
         run: |
           python3 -m pip install --disable-pip-version-check -r scripts/android/requirements.txt
           python3 -B scripts/android/ci-scope.test.py
-      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: go build -p 2 -o "$RUNNER_TEMP/moerise" .
         env:
           GOMAXPROCS: '2'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-fixture-core
           path: ${{ runner.temp }}/moerise
@@ -55,7 +55,7 @@ jobs:
           source scripts/android/environment.sh
           android_gradle --continue --write-verification-metadata sha256 :core:model:test :core:sync:test :core:markdown:test :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:exportReleaseDependencies
           python3 scripts/android/licenses.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && inputs.refresh_dependencies == true
         with:
           name: android-dependency-inventory
@@ -72,11 +72,11 @@ jobs:
         if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         timeout-minutes: 35
         run: bash scripts/android/check-variants.sh --console=plain --continue
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: moerise-android-debug
           path: mobile/androidApp/build/outputs/apk/debug/*.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: android-check-reports
@@ -111,7 +111,7 @@ jobs:
         run: >-
           bash scripts/android/check-variants.sh --console=plain
           ${{ github.event_name == 'workflow_dispatch' && '--continue' || '' }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && matrix.suite == 'release'
         with:
           name: android-variant-reports
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: "24"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: android-fixture-core
           path: ${{ runner.temp }}/fixture
@@ -141,7 +141,7 @@ jobs:
           node --test scripts/android/fixture-policy.test.mjs
           scripts/android/live-check.sh
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then scripts/android/stars-check.sh; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: android-api-reports
