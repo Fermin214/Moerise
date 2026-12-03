@@ -65,3 +65,11 @@ go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest cmd/moerise-desktop/
 ```
 
 导航拦截、导航结果和新窗口处理通过 Wails v3.1.0 窗口的 WebView2 COM 接口接入。升级 Wails 时，在 Windows 验证首启、外链、附件预览、下载和首导失败后的重试。
+
+在安装了 WebView2 Runtime 的交互式 Windows 桌面上，可从仓库根目录用 PowerShell 执行原生回归，检查工作区和附件预览的渲染器恢复、页内锚点、预览窗关闭和托盘退出。
+
+```powershell
+$env:MOERISE_TEST_WEBVIEW2 = "1"
+go test -p 2 -parallel 2 -run '^TestNativeDesktopLifecycle$' -count=1 -timeout=90s ./cmd/moerise-desktop
+Remove-Item Env:MOERISE_TEST_WEBVIEW2
+```

@@ -32,7 +32,8 @@ func TestGuardWaitsForReplacementController(t *testing.T) {
 	}}
 	first := &testChromiumController{}
 	replacement := &testChromiumController{}
-	active := webViewBinding{controller: first, view: view}
+	recoveryURL := "http://wails.localhost/starting"
+	active := webViewBinding{controller: first, view: view, recoveryURL: &recoveryURL}
 	guard := guardedWebView{lookup: func() webViewBinding { return active }, binding: active}
 	const origin = "https://notes.example"
 
@@ -40,7 +41,13 @@ func TestGuardWaitsForReplacementController(t *testing.T) {
 	if err := guard.navigate(origin, origin, false, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, binding := range []webViewBinding{{controller: replacement}, {controller: replacement, view: view}} {
+	if recoveryURL != origin {
+		t.Fatalf("Wails recovery URL = %q, want %q", recoveryURL, origin)
+	}
+	for _, binding := range []webViewBinding{
+		{controller: replacement, recoveryURL: &recoveryURL},
+		{controller: replacement, view: view, recoveryURL: &recoveryURL},
+	} {
 		active = binding
 		if source := guard.source(); source != "" {
 			t.Errorf("source from an unbound controller = %q", source)
@@ -83,8 +90,13 @@ func TestGuardUnsubscribesBeforeClosing(t *testing.T) {
 	if attached, err := guard.attach(); !attached || err != nil {
 		t.Fatalf("attach = %t, %v", attached, err)
 	}
-	guard.close()
-	guard.close()
+	guard.beginClose()
+	guard.beginClose()
+	if controller.closed || guard.current() != nil || !reflect.DeepEqual(removed, []uint64{1, 2, 3, 4}) {
+		t.Fatalf("controller unavailable to Wails during window close: closed = %t, removed = %v", controller.closed, removed)
+	}
+	guard.releaseController()
+	guard.releaseController()
 	if closeCount != 1 || guard.current() != nil || removedAtClose != 4 || !reflect.DeepEqual(removed, []uint64{1, 2, 3, 4}) {
 		t.Fatalf("close count = %d, tokens removed = %v, removed before close = %d", closeCount, removed, removedAtClose)
 	}

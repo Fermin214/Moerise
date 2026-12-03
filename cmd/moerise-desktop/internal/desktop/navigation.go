@@ -100,6 +100,16 @@ func SameOrigin(value, origin string) bool {
 	return actual != "" && actual == origin
 }
 
+func SameDocumentFragment(source, target string) bool {
+	if !strings.Contains(target, "#") {
+		return false
+	}
+	current, currentOrigin := WebURL(source)
+	destination, destinationOrigin := WebURL(target)
+	return current != nil && destination != nil && currentOrigin == destinationOrigin &&
+		current.RequestURI() == destination.RequestURI()
+}
+
 func AttachmentPreviewURL(value, origin string) bool {
 	parsed, actual := WebURL(value)
 	return parsed != nil && actual == origin && actual != ControlOrigin && attachmentContentPath.MatchString(parsed.EscapedPath())

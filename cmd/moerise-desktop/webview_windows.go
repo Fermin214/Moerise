@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -97,8 +98,9 @@ type chromiumController interface {
 }
 
 type webViewBinding struct {
-	controller chromiumController
-	view       *wv.ICoreWebView2
+	controller  chromiumController
+	view        *wv.ICoreWebView2
+	recoveryURL *string
 }
 
 func wailsWebView(window *application.WebviewWindow) webViewBinding {
@@ -110,8 +112,13 @@ func wailsWebView(window *application.WebviewWindow) webViewBinding {
 	if nativeWindow.Kind() != reflect.Pointer || nativeWindow.IsNil() {
 		return webViewBinding{}
 	}
-	chromium := nativeWindow.Elem().FieldByName("chromium")
+	native := nativeWindow.Elem()
+	chromium := native.FieldByName("chromium")
 	if chromium.Kind() != reflect.Pointer || chromium.IsNil() {
+		return webViewBinding{}
+	}
+	recoveryURL := native.FieldByName("lastNavigatedURL")
+	if !recoveryURL.IsValid() || recoveryURL.Type() != reflect.TypeFor[string]() || !recoveryURL.CanAddr() {
 		return webViewBinding{}
 	}
 	view := chromium.Elem().FieldByName("webview")
@@ -124,7 +131,7 @@ func wailsWebView(window *application.WebviewWindow) webViewBinding {
 	if !ok {
 		return webViewBinding{}
 	}
-	binding := webViewBinding{controller: controller}
+	binding := webViewBinding{controller: controller, recoveryURL: (*string)(recoveryURL.Addr().UnsafePointer())}
 	if controller.IsReady() {
 		binding.view = (*wv.ICoreWebView2)(view.UnsafePointer())
 	}
@@ -197,13 +204,21 @@ func (guard *guardedWebView) detach() {
 	}
 }
 
-func (guard *guardedWebView) close() {
-	if guard.closed || guard.lookup == nil {
+func (guard *guardedWebView) beginClose() {
+	if guard.closed {
 		return
 	}
 	guard.closed = true
 	guard.detach()
-	if controller := guard.lookup().controller; controller != nil {
+}
+
+func (guard *guardedWebView) releaseController() {
+	if guard.lookup == nil {
+		return
+	}
+	binding := guard.lookup()
+	guard.lookup = nil
+	if controller := binding.controller; controller != nil {
 		controller.Close()
 	}
 }
@@ -222,6 +237,9 @@ func (guard *guardedWebView) navigate(target, origin string, remote, quiet bool)
 	if view == nil {
 		return errWebViewUnavailable
 	}
+	if strings.Contains(target, "#") && desktop.SameDocumentFragment(guard.source(), target) {
+		return guard.navigateView(target)
+	}
 	if quiet != guard.quiet {
 		if err := setBrowserDialogs(view, !quiet); err != nil {
 			return err
@@ -233,11 +251,29 @@ func (guard *guardedWebView) navigate(target, origin string, remote, quiet bool)
 	guard.generation++
 	guard.target, guard.origin, guard.quiet, guard.navigating = target, origin, quiet, false
 	guard.firstRemote = desktop.NewFirstRemoteNavigation(remote)
-	if err := view.Navigate(target); err != nil {
+	if err := guard.navigateView(target); err != nil {
 		guard.target, guard.quiet = "", false
 		guard.firstRemote = desktop.FirstRemoteNavigation{}
 		if quiet && guard.current() == view {
 			return errors.Join(err, setBrowserDialogs(view, true))
+		}
+		return err
+	}
+	return nil
+}
+
+func (guard *guardedWebView) navigateView(target string) error {
+	view := guard.current()
+	if view == nil {
+		return errWebViewUnavailable
+	}
+	binding := guard.binding
+	recoveryURL := binding.recoveryURL
+	previous := *recoveryURL
+	*recoveryURL = target
+	if err := view.Navigate(target); err != nil {
+		if guard.binding == binding && guard.current() == view && *recoveryURL == target {
+			*recoveryURL = previous
 		}
 		return err
 	}
@@ -259,6 +295,9 @@ func (guard *guardedWebView) starting(view *wv.ICoreWebView2, args *wv.ICoreWebV
 		if guard.navigating {
 			guard.firstRemote.Begin(id)
 		}
+		return 0
+	}
+	if guard.origin == "" && uri == *guard.binding.recoveryURL && desktop.SameOrigin(uri, desktop.ControlOrigin) {
 		return 0
 	}
 	switch desktop.NavigationPolicy(uri, guard.origin) {
@@ -290,6 +329,13 @@ func (guard *guardedWebView) completed(view *wv.ICoreWebView2, args *wv.ICoreWeb
 		}
 	}
 	success, _ := args.GetIsSuccess()
+	if success {
+		source := guard.source()
+		if guard.current() == view && desktop.SameOrigin(source, guard.origin) &&
+			(!guard.previewOnly || desktop.AttachmentPreviewURL(source, guard.origin)) {
+			*guard.binding.recoveryURL = source
+		}
+	}
 	if idErr == nil && guard.firstRemote.Failed(id, success) && guard.onOffline != nil {
 		guard.onOffline()
 	} else if success && guard.onLoaded != nil {

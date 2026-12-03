@@ -93,6 +93,29 @@ func TestAttachmentPreviewURL(t *testing.T) {
 	}
 }
 
+func TestSameDocumentFragment(t *testing.T) {
+	const source = "https://notes.example/workspace?view=all#top"
+	for _, test := range []struct {
+		source string
+		target string
+		same   bool
+	}{
+		{source, "https://notes.example/workspace?view=all#bottom", true},
+		{source, "https://NOTES.example:443/workspace?view=all#", true},
+		{source, source, true},
+		{source, "https://notes.example/workspace?view=all", false},
+		{source, "https://notes.example/workspace?view=archived#top", false},
+		{source, "https://notes.example/other?view=all#top", false},
+		{source, "https://other.example/workspace?view=all#top", false},
+		{"https://notes.example", "https://notes.example/#top", true},
+		{"about:blank", "about:blank#top", false},
+	} {
+		if got := SameDocumentFragment(test.source, test.target); got != test.same {
+			t.Errorf("SameDocumentFragment(%q, %q) = %t, want %t", test.source, test.target, got, test.same)
+		}
+	}
+}
+
 func TestNavigationPolicy(t *testing.T) {
 	for _, item := range []struct {
 		input, origin string

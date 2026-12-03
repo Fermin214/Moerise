@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,27 +29,29 @@ import (
 const captureShortcut = "Ctrl+Alt+M"
 
 type desktopHost struct {
-	root        string
-	paths       moerise.DesktopPaths
-	app         *application.App
-	window      *application.WebviewWindow
-	guard       guardedWebView
-	preview     *attachmentPreview
-	settings    desktop.Settings
-	page        string
-	returnPage  string
-	leave       desktop.LeaveCheck
-	busy        bool
-	applying    bool
-	sourceReady func()
-	hotkey      *application.MenuItem
-	browser     *application.MenuItem
-	shortcut    bool
-	closing     atomic.Bool
-	ready       atomic.Bool
-	startup     sync.Once
-	coreMu      sync.Mutex
-	core        *localService
+	root         string
+	paths        moerise.DesktopPaths
+	app          *application.App
+	window       *application.WebviewWindow
+	guard        guardedWebView
+	preview      *attachmentPreview
+	settings     desktop.Settings
+	page         string
+	returnPage   string
+	leave        desktop.LeaveCheck
+	busy         bool
+	applying     bool
+	sourceReady  func()
+	hotkey       *application.MenuItem
+	browser      *application.MenuItem
+	shortcut     bool
+	closing      atomic.Bool
+	quitPending  bool
+	closingViews map[uintptr]*guardedWebView
+	ready        atomic.Bool
+	startup      sync.Once
+	coreMu       sync.Mutex
+	core         *localService
 }
 
 type attachmentPreview struct {
@@ -106,13 +109,8 @@ func runDesktop(instance *singleInstance) error {
 		},
 		Assets:            application.AssetOptions{Handler: http.HandlerFunc(desktopPage), DisableLogging: true},
 		RawMessageHandler: host.receiveMessage,
-		OnShutdown: func() {
-			host.shutdown()
-			if host.preview != nil {
-				host.preview.guard.close()
-			}
-			host.guard.close()
-		},
+		ShouldQuit:        host.shouldQuit,
+		OnShutdown:        host.shutdown,
 		ErrorHandler: func(err error) {
 			var fatal *application.FatalError
 			if errors.As(err, &fatal) {
@@ -135,12 +133,7 @@ func runDesktop(instance *singleInstance) error {
 		Windows:          application.WindowsWindow{Theme: application.SystemDefault},
 	})
 	host.guard.lookup = func() webViewBinding { return wailsWebView(host.window) }
-	host.window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-		if !host.closing.Load() {
-			event.Cancel()
-			host.window.Hide()
-		}
-	})
+	host.window.RegisterHook(events.Common.WindowClosing, host.mainWindowClosing)
 	host.window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(host.webViewReady)
 	})
@@ -263,9 +256,7 @@ func (host *desktopHost) setupTray() {
 		application.InvokeAsync(host.toggleShortcut)
 	})
 	menu.AddSeparator()
-	add(menu, "退出 Moerise", func() {
-		host.withLeaveCheck("退出 Moerise", func() { host.app.Quit() })
-	})
+	add(menu, "退出 Moerise", host.quitFromTray)
 	wake := func() { application.InvokeAsync(func() { host.activate(false) }) }
 	tray := host.app.SystemTray.New().SetIcon(desktopIcon()).SetMenu(menu).OnClick(wake).OnDoubleClick(wake)
 	tray.SetTooltip("Moerise")
@@ -530,8 +521,49 @@ func (host *desktopHost) shutdown() {
 	host.drainCore()
 }
 
-func (host *desktopHost) windowMessage(_ uintptr, msg uint32, wParam, _ uintptr) (uintptr, bool) {
+func (host *desktopHost) quitFromTray() {
+	host.withLeaveCheck("退出 Moerise", host.app.Quit)
+}
+
+func (host *desktopHost) shouldQuit() bool {
+	if !host.quitPending {
+		host.quitPending = true
+		host.shutdown()
+		host.closePreview()
+		host.beginWindowClose(host.window, &host.guard)
+		host.window.Close()
+	}
+	return len(host.closingViews) == 0
+}
+
+func (host *desktopHost) mainWindowClosing(event *application.WindowEvent) {
+	if !host.closing.Load() {
+		event.Cancel()
+		host.window.Hide()
+	}
+}
+
+func (host *desktopHost) beginWindowClose(window *application.WebviewWindow, guard *guardedWebView) {
+	if hwnd := uintptr(window.NativeWindow()); hwnd != 0 {
+		if host.closingViews == nil {
+			host.closingViews = make(map[uintptr]*guardedWebView)
+		}
+		host.closingViews[hwnd] = guard
+	}
+	guard.beginClose()
+}
+
+func (host *desktopHost) windowMessage(hwnd uintptr, msg uint32, wParam, _ uintptr) (uintptr, bool) {
 	switch msg {
+	case w32.WM_NCDESTROY:
+		if guard := host.closingViews[hwnd]; guard != nil {
+			guard.releaseController()
+			delete(host.closingViews, hwnd)
+			if host.quitPending && len(host.closingViews) == 0 {
+				go application.InvokeAsync(host.app.Quit)
+			}
+		}
+		return 0, false
 	case w32.WM_QUERYENDSESSION:
 		return 1, true
 	case w32.WM_ENDSESSION:
@@ -630,7 +662,7 @@ func (host *desktopHost) closePreview() {
 		return
 	}
 	host.preview = nil
-	preview.guard.close()
+	host.beginWindowClose(preview.window, &preview.guard)
 	preview.window.Close()
 }
 
@@ -642,6 +674,12 @@ func (host *desktopHost) queuePopup(target string) {
 		}
 		if desktop.AttachmentPreviewURL(target, origin) {
 			host.openPreview(target, origin)
+			return
+		}
+		if strings.Contains(target, "#") && desktop.SameDocumentFragment(host.guard.source(), target) {
+			if err := host.guard.navigateView(target); err != nil {
+				host.report(err)
+			}
 			return
 		}
 		host.withLeaveCheck("打开链接", func() {
@@ -656,7 +694,7 @@ func (host *desktopHost) queuePopup(target string) {
 
 func (host *desktopHost) openPreview(target, origin string) {
 	host.closePreview()
-	window := host.app.Window.NewWithOptions(application.WebviewWindowOptions{
+	window := application.NewWindow(application.WebviewWindowOptions{
 		Name: "preview", Title: "Moerise · 预览", URL: "/preview", Width: 880, Height: 680, Hidden: true,
 		Permissions: map[application.PermissionType]application.Permission{application.PermissionClipboardRead: application.PermissionDefault},
 		Windows:     application.WindowsWindow{Theme: application.SystemDefault},
@@ -688,10 +726,12 @@ func (host *desktopHost) openPreview(target, origin string) {
 	})
 	window.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
 		application.InvokeSync(func() {
-			preview.guard.close()
+			host.beginWindowClose(window, &preview.guard)
 			if host.preview == preview {
 				host.preview = nil
 			}
 		})
 	})
+	host.app.Window.Add(window)
+	window.Run()
 }
