@@ -75,6 +75,7 @@ func TestGuardUnsubscribesBeforeClosing(t *testing.T) {
 	})
 	view := &coreWebView{Vtbl: &coreWebViewVtbl{
 		AddNavigationStarting: add, RemoveNavigationStarting: remove,
+		AddContentLoading: add, RemoveContentLoading: remove,
 		AddNavigationCompleted: add, RemoveNavigationCompleted: remove,
 		AddNewWindowRequested: add, RemoveNewWindowRequested: remove,
 		AddScriptDialogOpening: add, RemoveScriptDialogOpening: remove,
@@ -91,14 +92,15 @@ func TestGuardUnsubscribesBeforeClosing(t *testing.T) {
 	if attached, err := guard.attach(); !attached || err != nil {
 		t.Fatalf("attach = %t, %v", attached, err)
 	}
+	expected := []uint64{1, 2, 3, 4, 5, 6}
 	guard.beginClose()
 	guard.beginClose()
-	if controller.closed || guard.current() != nil || !reflect.DeepEqual(removed, []uint64{1, 2, 3, 4, 5}) {
+	if controller.closed || guard.current() != nil || !reflect.DeepEqual(removed, expected) {
 		t.Fatalf("controller unavailable to Wails during window close: closed = %t, removed = %v", controller.closed, removed)
 	}
 	guard.releaseController()
 	guard.releaseController()
-	if closeCount != 1 || guard.current() != nil || removedAtClose != 5 || !reflect.DeepEqual(removed, []uint64{1, 2, 3, 4, 5}) {
+	if closeCount != 1 || guard.current() != nil || removedAtClose != len(expected) || !reflect.DeepEqual(removed, expected) {
 		t.Fatalf("close count = %d, tokens removed = %v, removed before close = %d", closeCount, removed, removedAtClose)
 	}
 }
