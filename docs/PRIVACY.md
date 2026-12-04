@@ -7,7 +7,7 @@
 维护者通过这些汇总计数了解功能使用情况、故障比例和等待时间分布。每批数据包含协议版本、平台、客户端版本、Core 版本、浏览器或系统大版本，以及按操作、结果、耗时档和触发来源分组的次数，无法可靠获取的值记为 `unknown`。完整字段定义见[版本 1 字段清单](../internal/telemetry/schema-v1.json)。
 
 ```json
-{"schema":1,"platform":"web","client_version":"0.5.2","core_version":"0.5.2","system_major":"unknown","rows":[{"operation":"save_ack","result":"success","duration":"lt1s","source":"user","count":2}]}
+{"schema":1,"platform":"web","client_version":"0.6.0","core_version":"0.6.0","system_major":"unknown","rows":[{"operation":"save_ack","result":"success","duration":"lt1s","source":"user","count":2}]}
 ```
 
 | 操作 | 计数口径 |

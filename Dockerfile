@@ -10,13 +10,13 @@ FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a
 
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download && go mod verify
 COPY main.go ./
 COPY internal ./internal
 COPY web/assets.go ./web/
 COPY --from=web /web/dist ./web/dist
 ARG PROJECT_TELEMETRY_RECEIVER
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X moerise/internal.telemetryReceiverURL=${PROJECT_TELEMETRY_RECEIVER}" -o /out/moerise . \
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w -X moerise/internal.telemetryReceiverURL=${PROJECT_TELEMETRY_RECEIVER}" -o /out/moerise . \
     && mkdir -p /out/data/state /out/data/index /out/backups /out/rootfs/tmp \
     && chmod 1777 /out/rootfs/tmp
 

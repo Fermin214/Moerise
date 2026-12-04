@@ -5,8 +5,10 @@ import { usage, resultOf } from './privacy.js';
 const pageSize = 20;
 const element = id => document.getElementById(id);
 
-export function createTimeline({ store, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle }) {
+export function createTimeline({ store, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle,
+  onEmbeddingDisabled }) {
   const path = location.pathname, values = filters(location.search);
+  const filtered = !!(values.query.trim() || values.tags.length || values.date);
   const enhanced = enhancedSearch(values), state = path === '/archived' ? 'ARCHIVED' : 'NORMAL';
   let limit = viewport.limit || pageSize;
   let ranked = new Map(), nextToken = '', status = '';
@@ -42,7 +44,7 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     hasMore = enhanced ? !!nextToken : items.length > limit;
     render(enhanced ? items : items.slice(0, limit), change.entering);
     setText(element('capability'), status); element('capability').hidden = !status;
-    element('empty').hidden = !!items.length || hasMore || (enhanced ? searching : !store.hydrated);
+    element('empty').hidden = !filtered || !!items.length || hasMore || (enhanced ? searching : !store.hydrated);
     for (const [name, top] of nearby) {
       const card = [...element('notes').children].find(node => node.dataset.name === name);
       if (card) { window.scrollBy(0, card.getBoundingClientRect().top - top); break; }
@@ -75,6 +77,10 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
         if (!silent) usage(`search_${values.mode}`, 'success', performance.now() - started);
         ranked = new Map();
       }
+      if (page.mode === 'keyword' && page.semantic.reason === 'EMBEDDING_DISABLED') {
+        onEmbeddingDisabled();
+        return;
+      }
       for (const note of page.notes) ranked.set(note.name, note);
       nextToken = typeof page.next_page_token === 'string' && (reset || page.next_page_token !== nextToken)
         ? page.next_page_token : '';
@@ -88,6 +94,10 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
         if (closed || active !== owner) return;
       }
       if (reset && !silent) usage(`search_${values.mode}`, resultOf(error), performance.now() - started);
+      if (error.code === 'EMBEDDING_DISABLED') {
+        onEmbeddingDisabled();
+        return;
+      }
       handleFailure(element('list-error'), error.code === 'SOURCE_CHANGED' ? { ...error, code: 'SEARCH_SOURCE_CHANGED' } : error);
       if (closed) return;
       restartSearch = reset || ['INVALID_PAGE_TOKEN', 'SOURCE_CHANGED'].includes(error.code);

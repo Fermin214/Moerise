@@ -30,6 +30,7 @@ type App struct {
 	Vector        *VectorIndexService
 	Notes         *NoteService
 	localSessions *localSessions
+	desktopLocal  bool
 	closers       []func()
 	closeOnce     sync.Once
 	serveMu       sync.Mutex
@@ -103,6 +104,7 @@ func openApp(settings Settings, desktop bool) (_ *App, result error) {
 	}
 	source := nativeSource{store}
 	a := newApp(settings, store, source)
+	a.desktopLocal = desktop
 	cleanup = append(cleanup, a.closers...)
 	settings = store.Settings
 	if settings.Embedding.Enabled {

@@ -128,7 +128,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   const status = node('div', 'map-status');
   const message = node('p', 'sub'), preview = node('div', 'map-preview');
   const reader = node('aside', 'map-reader');
-  const retry = button('ghost map-retry', l("重试"), () => load());
+  const retry = button('ghost action-link map-retry', l("重试"), () => load());
   field.id = 'map-field';
   field.tabIndex = 0;
   field.setAttribute('role', 'group');

@@ -59,7 +59,7 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   });
   const response = await page.goto(url);
   assert.match(response.headers()['content-security-policy'], /(?:^|;\s*)style-src 'self'(?:;|$)/);
-  await page.locator('#empty').waitFor({ state: 'visible' });
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   await page.getByRole('button', { name: '进入 Moerise' }).click();
   await page.locator('#content').fill('**升级前的编辑器**\n正文');
   assert.equal(await page.locator('#content .cm-md-strong').textContent(), '升级前的编辑器');

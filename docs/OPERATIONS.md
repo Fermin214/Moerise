@@ -90,7 +90,7 @@ docker compose logs --tail=100 moerise
 
 发行二进制内嵌 Web，启用 `web.enabled` 后由同一端口提供网页。源码构建依次运行 `npm --prefix web ci --omit=dev`、`npm --prefix web run build` 和 `go build .`。`--config` 优先于 `MOERISE_CONFIG_FILE`；二者省略时读取 `.local/config.json`。
 
-折枝随 Core 提供。已有实例使用「设置 → 检索与折枝」保存的值。
+折枝随 Core 提供。已有实例沿用「显示折枝」保存的值。Web 在「设置 → 通用」调整。
 
 ---
 

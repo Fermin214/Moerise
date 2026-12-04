@@ -103,6 +103,7 @@ export function observeFoldedBodies(list) {
 
 function foldBody(card, body, expandedNotes) {
   const preview = el('div', 'note-fold-body');
+  const caption = el('span');
   const toggle = button('', 'ghost note-fold-toggle', () => {
     const expanded = expandedNotes.has(card.dataset.name);
     const header = document.querySelector('.mobile-header');
@@ -116,13 +117,14 @@ function foldBody(card, body, expandedNotes) {
       window.scrollTo({ top, behavior: 'instant' });
     }
   });
+  toggle.append(caption);
   let long = false;
   function update() {
     const expanded = expandedNotes.has(card.dataset.name);
     preview.classList.toggle('note-fold-collapsed', long && !expanded);
     toggle.hidden = !long;
     toggle.setAttribute('aria-expanded', String(expanded));
-    setText(toggle, expanded ? l("收起") : l("展开"));
+    setText(caption, expanded ? l("收起") : l("展开"));
   }
   foldReaders.set(body, height => {
     if (!height || card.skipped) return;

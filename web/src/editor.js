@@ -98,11 +98,14 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
   const scan = markdownPreviewScanner(note);
   const scanWritingTags = writingTags && markdownPreviewScanner(undefined, true);
   const tagList = writingTags && host.ownerDocument.createElement('div');
+  const floating = tagList && typeof tagList.showPopover === 'function';
+  const listeners = tagList && new AbortController();
   let choices = [], focusedTag = 0, tagRange = null, dismissed = null;
   if (tagList) {
     tagList.id = `writing-tags-${++nextTagList}`;
     tagList.className = 'writing-tags';
     tagList.hidden = true;
+    if (floating) tagList.popover = 'manual';
     tagList.setAttribute('role', 'listbox');
     setAttr(tagList, 'aria-label', l("标签建议"));
     tagList.addEventListener('mousedown', event => event.preventDefault());
@@ -116,8 +119,42 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
   }
   function closeTags(view) {
     if (!tagList || tagList.hidden) return;
+    if (floating) tagList.hidePopover();
     tagList.hidden = true;
     view.contentDOM.removeAttribute('aria-activedescendant');
+  }
+  function positionTags(view) {
+    if (!tagList || tagList.hidden || composingNow(view)) return;
+    view.requestMeasure({
+      key: tagList,
+      read() {
+        if (tagList.hidden) return null;
+        const caret = view.coordsAtPos(view.state.selection.main.head, -1);
+        const editor = view.scrollDOM.getBoundingClientRect();
+        if (!caret || caret.bottom < editor.top || caret.top > editor.bottom) return null;
+        const viewport = window.visualViewport;
+        const top = (viewport?.offsetTop ?? 0) + 8, left = (viewport?.offsetLeft ?? 0) + 8;
+        const bottom = top + (viewport?.height ?? innerHeight) - 16;
+        const right = left + (viewport?.width ?? innerWidth) - 16;
+        if (caret.bottom < top || caret.top > bottom) return null;
+        const width = Math.min(tagList.offsetWidth, right - left);
+        const height = Math.min(tagList.scrollHeight + 2, 240);
+        const above = caret.top - top - 4, below = bottom - caret.bottom - 4;
+        const flip = below < height && above > below;
+        const maxHeight = Math.max(0, Math.min(height, flip ? above : below));
+        return { left: Math.max(left, Math.min(caret.left, right - width)), maxHeight,
+          top: flip ? caret.top - maxHeight - 4 : caret.bottom + 4 };
+      },
+      write(position) {
+        if (tagList.hidden) return;
+        tagList.style.visibility = position ? '' : 'hidden';
+        if (position) {
+          tagList.style.left = `${position.left}px`;
+          tagList.style.top = `${position.top}px`;
+          tagList.style.maxHeight = `${position.maxHeight}px`;
+        }
+      },
+    });
   }
   function selectTag(view, index) {
     focusedTag = index;
@@ -155,7 +192,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     const next = tagRange && matchWritingTags(writingTags(), tagRange);
     if (!next?.length) { closeTags(view); return; }
     if (!tagList.hidden && previous?.from === tagRange.from && next.length === choices.length &&
-        next.every((tag, index) => tag === choices[index])) return;
+        next.every((tag, index) => tag === choices[index])) { positionTags(view); return; }
     choices = next;
     tagList.replaceChildren(...choices.map((tag, index) => {
       const option = host.ownerDocument.createElement('button');
@@ -167,8 +204,13 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
       option.addEventListener('click', () => acceptTag(view, index));
       return option;
     }));
-    tagList.hidden = false;
+    if (tagList.hidden) {
+      tagList.style.visibility = 'hidden';
+      tagList.hidden = false;
+      if (floating) tagList.showPopover();
+    }
     selectTag(view, 0);
+    positionTags(view);
   }
   function dismissTags(view) {
     if (!tagList || tagList.hidden) return false;
@@ -276,7 +318,15 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
   };
   const view = new EditorView({ state: stateFor(initialValue), parent: host });
   host.addEventListener('keydown', delegateCompositionKey, { capture: true });
-  if (tagList) host.after(tagList);
+  if (tagList) {
+    host.after(tagList);
+    const reposition = event => { if (event.target !== tagList) positionTags(view); };
+    const options = { passive: true, signal: listeners.signal };
+    window.addEventListener('scroll', reposition, { ...options, capture: true });
+    window.addEventListener('resize', reposition, options);
+    window.visualViewport?.addEventListener('scroll', reposition, options);
+    window.visualViewport?.addEventListener('resize', reposition, options);
+  }
   host.classList.toggle('is-empty', !view.state.doc.length);
   const languageObserver = new MutationObserver(() => view.dispatch({ effects: language.reconfigure(localize()) }));
   languageObserver.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['lang'] });
@@ -297,6 +347,18 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
       view.dispatch({ effects: access.reconfigure(readAccess()) });
     },
     focus: () => view.focus(),
+    insertTag() {
+      if (!tagList || locked || composingNow(view)) return;
+      const { from, to, empty } = view.state.selection.main;
+      const active = empty && writingTagContext(view.state.doc.toString(), from, scanWritingTags);
+      dismissed = null;
+      view.focus();
+      if (active) { refreshTags(view); return; }
+      const before = view.state.doc.sliceString(Math.max(0, from - 1), from);
+      const insert = before && !/\s/u.test(before) ? ' #' : '#';
+      view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length },
+        userEvent: 'input.type', scrollIntoView: true });
+    },
     refreshTags: () => refreshTags(view),
     handleEscape: () => composingNow(view) || dismissTags(view),
     moveCursorToEnd: () => view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true }),
@@ -304,6 +366,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     destroy() {
       destroyed = true;
       languageObserver.disconnect();
+      listeners?.abort();
       host.removeEventListener('keydown', delegateCompositionKey, { capture: true });
       tagList?.remove();
       view.destroy();

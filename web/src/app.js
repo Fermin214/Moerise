@@ -35,7 +35,7 @@ function setLogoutCSRF(token) {
     else sessionStorage.removeItem(logoutKey);
   } catch {}
 }
-const shell = initShell(loadSidebar);
+const shell = initShell(loadSidebar, updateSearchModes);
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
 let composerDraftKey = null;
 const writingTags = () => store?.selectWritingTags() ?? [];
@@ -86,6 +86,7 @@ let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null, foregroundSy
 let epoch = 0, viewSequence = 0, composerReadSequence = 0;
 let identity = null, authBusy = false, readingFiles = false, store = null;
 let activeCreate = null, createRecovery = null, backgroundSync = null;
+let manualSync = false;
 const replicaIdleWaiters = new Map();
 let replicaIdleFrame = null;
 let loginAutofillTimer;
@@ -105,7 +106,7 @@ const client = createClient({
   generation: () => epoch, session: () => identity,
   onSession: value => {
     const timezoneChanged = identity.timezone !== value.timezone;
-    identity = value; updateStargazing();
+    identity = value; updateAccountName(); updateStargazing();
     if (timezoneChanged) {
       refreshServiceDay(true); month = sidebarDate().slice(0, 7) || serviceDay.slice(0, 7);
       loadSidebar();
@@ -116,6 +117,25 @@ const client = createClient({
 });
 const { request, sessionRequest } = client;
 let capabilitiesRequest;
+let searchModels, embeddingAvailable = null;
+function setEmbeddingAvailability(available) {
+  embeddingAvailable = available;
+  $('search-mode').hidden = available !== true;
+  if (useAvailableSearchMode() && timeline?.enhanced) reopenTimeline();
+}
+function updateSearchModes() {
+  if (!identity) return;
+  if (searchModels) return searchModels;
+  const pending = sessionRequest('/models').catch(() => null).then(models => {
+    if (searchModels !== pending) return;
+    searchModels = null;
+    const embedding = models?.embedding;
+    if (embedding?.enabled === false || embedding?.configured === false) setEmbeddingAvailability(false);
+    else if (embedding?.enabled === true && embedding.configured === true) setEmbeddingAvailability(true);
+  });
+  searchModels = pending;
+  return pending;
+}
 function readCapabilities(timeout) {
   if (!capabilitiesRequest) {
     const pending = request('/capabilities', { timeout }).catch(error => {
@@ -156,7 +176,7 @@ Object.defineProperties(window, {
       return composerEditor.isFocused();
     },
   },
-  __moeriseHasUnsavedChanges: { value: leaveGuard.hasChanges },
+  __moeriseHasUnsavedChanges: { value: () => leaveGuard.hasChanges() || sessionSettings?.hasPendingWrites() === true },
 });
 
 function showError(element, err) {
@@ -171,7 +191,11 @@ function invalidate() {
   syncStatus.reset();
   dismissSnackbar(); lastSyncAt = null;
   capabilitiesRequest = null;
+  searchModels = null;
+  embeddingAvailable = null;
+  $('search-mode').hidden = true;
   clearTimeout(focusSyncTimer); stopForegroundSync(); backgroundSync = null; store = null;
+  manualSync = false;
   cancelAnimationFrame(replicaIdleFrame); replicaIdleFrame = null;
   for (const release of replicaIdleWaiters.keys()) release();
   replicaIdleWaiters.clear();
@@ -350,6 +374,21 @@ function formatDate(value) {
   };
 }
 const isTimeline = () => location.pathname === '/' || location.pathname === '/archived';
+function useAvailableSearchMode() {
+  if (embeddingAvailable !== false) return false;
+  $('search-mode-keyword').checked = true;
+  lastTimeline.values.mode = 'keyword';
+  const { path, values } = sourceTimeline();
+  if (values.mode === 'keyword') return false;
+  const target = timelineURL(path, { ...values, mode: 'keyword' });
+  if (isTimeline()) router.replaceURL(target + location.hash);
+  else if (notePath.test(location.pathname)) {
+    const search = new URLSearchParams(location.search);
+    search.set('from', target);
+    router.replaceURL(`${location.pathname}?${search}${location.hash}`);
+  }
+  return isTimeline();
+}
 function sourceTimeline() {
   const detail = notePath.test(location.pathname);
   const source = detail ? safeFrom(new URLSearchParams(location.search).get('from')) : router.url;
@@ -429,13 +468,13 @@ async function enter(value, restored = false) {
     }
   }
   draftOwner = null;
-  store = createNoteStore({ request, onChange: replicaChanged });
+  store = createNoteStore({ request: sessionRequest, onChange: replicaChanged });
   $('auth').hidden = true;
   $('app').hidden = $('workspace').hidden = false;
   $('password').value = '';
   for (const update of authEyes) update(true);
   monitorLoginAutofill();
-  setText($('account-name'), identity.user.display_name?.trim() || identity.user.name.replace(/^users\//, ''));
+  updateAccountName();
   $('account').hidden = false;
   refreshServiceDay(); month = serviceDay.slice(0, 7);
   composerEditor.setValue(draft.content);
@@ -454,6 +493,11 @@ async function enter(value, restored = false) {
   }).catch(() => {});
   await opened;
   if (identity) for (const editor of editors.values()) editor.show();
+}
+function updateAccountName() {
+  const name = identity.user.display_name?.trim() || identity.username || identity.user.name.replace(/^users\//, '');
+  setText($('account-name'), name);
+  settingsPage?.updateAccount();
 }
 async function restore() {
   if (logoutCSRF) {
@@ -751,7 +795,7 @@ function renderNoteWriteState(note, card = visibleNoteCard(note.name)) {
   if (!err) return;
   const box = el('div', 'note-error'), message = el('p', 'error');
   message.setAttribute('role', 'alert'); showError(message, err); box.append(message);
-  if (operation) box.append(button(l("重试原提交"), 'ghost', () => performWrite(note)));
+  if (operation) box.append(button(l("重试原提交"), 'ghost action-link', () => performWrite(note)));
   box.append(button(l("刷新笔记"), 'ghost', async () => {
     if (operation?.editAttempt && err.code === 'SOURCE_CHANGED' && !(await leaveGuard.confirm(true))) return;
     if (card.isConnected) await refreshNote(note);
@@ -925,6 +969,8 @@ function startEdit(note) {
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions'), input = el('input', 'sr');
   input.type = 'file'; input.multiple = true; input.tabIndex = -1;
   const add = button('+', 'btn', () => input.click()); setAttr(add, 'aria-label', l("添加附件"));
+  const tag = button('', 'btn', () => editor?.insertTag()); setAttr(tag, 'aria-label', l("插入标签"));
+  tag.append($('insert-tag').firstElementChild.cloneNode(true));
   const cancel = button(l("取消"), 'ghost', requestClose);
   const save = el('button', 'save'); save.type = 'submit';
   const message = el('p', 'error'); message.hidden = true; message.setAttribute('role', 'alert');
@@ -947,6 +993,7 @@ function startEdit(note) {
     const busy = !!pendingWrites.get(note.name)?.busy;
     editor?.setReadOnly(model.locked || busy);
     add.disabled = input.disabled = model.locked || busy || reading;
+    tag.disabled = model.locked || busy;
     cancel.disabled = busy;
     refresh.disabled = busy;
     save.disabled = busy || reading || (!model.locked && !model.content.trim() && !model.attachments.length && !(note.attachments || []).some(item => !removed.has(item.name)));
@@ -1052,7 +1099,9 @@ function startEdit(note) {
     });
     showError(message, null); performWrite(note);
   });
-  bar.append(add, input, actions); actions.append(cancel, save);
+  const tools = el('div', 'composer-tools');
+  tools.append(add, tag, input);
+  bar.append(tools, actions); actions.append(cancel, save);
   form.append(text, retained, added, message, refresh, comparison, bar);
   context.show();
 }
@@ -1073,7 +1122,7 @@ async function routeModule(load, generation, sequence) {
   }
 }
 function getDiscovery(module) {
-  return discovery ||= module.createDiscovery({ request, sessionRequest, getIdentity: () => identity,
+  return discovery ||= module.createDiscovery({ request: sessionRequest, sessionRequest, getIdentity: () => identity,
     localToday, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated,
     async syncNotes(needsSync) {
       const current = store;
@@ -1083,6 +1132,22 @@ function getDiscovery(module) {
       return current === store && (!needsSync() || syncReplica({ immediate: true }));
     },
     discoveryCard, startFromNote, expire, onModelsChanged: () => discoveryPage?.updateModels() });
+}
+function reopenTimeline() {
+  timeline?.remember();
+  timeline?.destroy();
+  showError($('list-error'), null); $('list-retry').hidden = true;
+  const viewport = viewports.get(router.key) || history.state?.viewport || {};
+  viewports.delete(router.key); viewports.set(router.key, viewport);
+  if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
+  timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
+    render: renderList, showError, handleFailure, waitForReplicaIdle,
+    onEmbeddingDisabled() {
+      searchModels = null;
+      setEmbeddingAvailability(false);
+    },
+  });
+  return timeline.open();
 }
 async function showRoute({ focus = false } = {}) {
   if (!identity) return;
@@ -1113,7 +1178,9 @@ async function showRoute({ focus = false } = {}) {
   $('view-title').classList.toggle('sr', location.pathname === '/' || !!detail);
   if (location.pathname === '/' || detail) { setText($('view-title'), title); $('view-title').hidden = false; }
   if (focus) $('main').focus({ preventScroll: true });
+  useAvailableSearchMode();
   if ($('q').value !== sourceTimeline().values.query) $('q').value = sourceTimeline().values.query;
+  if ($('q').value.trim() && (!shell.isCompact() || focus)) shell.openSearch({ focus: false });
   $(`search-mode-${sourceTimeline().values.mode}`).checked = true;
   lastTimeline = sourceTimeline();
   if (sidebarDate()) month = sidebarDate().slice(0, 7);
@@ -1125,12 +1192,11 @@ async function showRoute({ focus = false } = {}) {
   if (isTimeline()) {
     if (location.pathname === '/archived') { $('view-title').hidden = false; setText($('view-title'), l("归档")); }
     renderFilters();
-    const viewport = viewports.get(router.key) || history.state?.viewport || {};
-    viewports.delete(router.key); viewports.set(router.key, viewport);
-    if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
-    timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
-      render: renderList, showError, handleFailure, waitForReplicaIdle });
-    await timeline.open();
+    if (sourceTimeline().values.mode !== 'keyword' && (embeddingAvailable === null || searchModels)) {
+      await updateSearchModes();
+      if (generation !== epoch || sequence !== viewSequence) return;
+    }
+    await reopenTimeline();
   } else if (detail) {
     const from = safeFrom(new URLSearchParams(location.search).get('from'));
     const label = pages.get(new URL(from, location.origin).pathname) || l("随笔");
@@ -1181,18 +1247,24 @@ async function showRoute({ focus = false } = {}) {
   } else if (location.pathname === '/settings') {
     setText($('view-title'), l("设置")); $('view-title').hidden = false;
     window.scrollTo(0, 0);
-    const account = settingsAccount = el('div', 'settings-account');
-    account.id = 'settings-account';
+    const account = settingsAccount = el('div', 'settings-data-group'); account.id = 'settings-account';
     const signOut = button(l("退出登录"), 'ghost settings-sign-out', logout); signOut.id = 'logout';
-    const owner = el('span', '', $('account-name').textContent); owner.id = 'android-owner';
-    account.append(owner, signOut);
+    signOut.hidden = identity.desktop_local === true;
+    account.append(signOut);
     $('workspace').append(account);
     const module = await routeModule(() => import('./settings.js'), generation, sequence);
     if (!module) return;
     settingsPage = sessionSettings ||= module.createSettingsPage({
-      sessionRequest, handleFailure, onDirtyChange: () => leaveGuard.update(),
+      sessionRequest, changePassword: client.changePassword, handleFailure, onDirtyChange: () => leaveGuard.update(),
       confirmDiscard: dirty => leaveGuard.confirm(dirty),
-      onPasswordChanged: () => expire({ code: 'PASSWORD_CHANGED' }),
+      getIdentity: () => identity,
+      onAccountChanged(value) {
+        identity = validIdentity(value);
+        updateAccountName();
+      },
+      onPasswordChanged(value) {
+        if (!value) expire({ code: 'PASSWORD_CHANGED' });
+      },
       sync: synchronize, lastSync: () => lastSyncAt,
       onNotesChanged() {
         const current = store;
@@ -1209,6 +1281,9 @@ async function showRoute({ focus = false } = {}) {
         if (body?.secrets.embedding_api_key || JSON.stringify(before.embedding) !== JSON.stringify(data.settings.embedding) ||
             JSON.stringify(previous.secrets.embedding_api_key) !== JSON.stringify(data.secrets.embedding_api_key)) {
           discovery?.settingsChanged();
+          searchModels = null;
+          setEmbeddingAvailability(data.settings.embedding.enabled === false ? false : null);
+          if (embeddingAvailable === false || !$('search-panel').hidden) updateSearchModes();
         }
         if (before.timezone !== data.settings.timezone) {
           refreshServiceDay(true);
@@ -1320,10 +1395,9 @@ function syncOnFocus() {
   }, 100);
 }
 async function synchronize() {
-  const trigger = $('sync-trigger');
-  if (!identity || trigger.disabled) return;
+  if (!identity || manualSync) return;
   const generation = epoch;
-  trigger.disabled = true;
+  manualSync = true;
   try {
     const synced = await syncReplica({ immediate: true });
     if (synced && generation === epoch) {
@@ -1331,12 +1405,12 @@ async function synchronize() {
       snackbar(l("已从 Core 刷新笔记。"));
     }
   } finally {
-    trigger.disabled = false;
+    if (generation === epoch) manualSync = false;
   }
 }
 
-$('sync-trigger').addEventListener('click', synchronize);
 $('add-attachment').addEventListener('click', () => $('attachment-input').click());
+$('insert-tag').addEventListener('click', () => composerEditor.insertTag());
 $('attachment-input').addEventListener('change', event => {
   const files = [...event.target.files]; event.target.value = '';
   readComposerFiles(files);
@@ -1487,7 +1561,7 @@ function renderCreateFailures() {
         if (await leaveGuard.confirm(true)) removeCreate(task);
       }));
     } else {
-      actions.append(button(l("重试原提交"), 'ghost', () => {
+      actions.append(button(l("重试原提交"), 'ghost action-link', () => {
         task.status = 'queued'; renderCreateFailures(); sendCreates();
       }));
     }

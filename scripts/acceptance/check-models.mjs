@@ -171,7 +171,7 @@ try {
   const field = path => page.locator(`[name="${path}"]`);
   const settingPage = async () => {
     await page.goto(`${url}/settings`);
-    await page.locator('#settings-tab-search').click();
+    await page.locator('#settings-tab-general').click();
   };
   const editor = page.locator('dialog.settings-edit');
   const edit = async (advanced = false) => {
@@ -197,7 +197,7 @@ try {
     await page.goto(`${url}/settings`); await page.locator('#username').fill(username); await page.locator('#password').fill(password);
     await page.locator('#login').click();
     await page.getByRole('button', { name: '进入 Moerise', exact: true }).click();
-    await page.locator('#settings-tab-search').click();
+    await page.locator('#settings-tab-general').click();
     await page.locator('#settings-embedding-status').filter({ hasText: '已关闭' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
     assert.equal((await models()).embedding.enabled, false);
@@ -301,7 +301,7 @@ try {
     assert.equal(browserModels.index_status, 'ready');
     await page.locator('#settings-embedding-status').filter({ hasText: 'embedding-b' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
-    await page.locator('#settings-panel-search progress').waitFor({ state: 'hidden' });
+    await page.locator('#settings-panel-general progress').waitFor({ state: 'hidden' });
     await page.screenshot({ path: resolve(root, 'models-desktop.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
