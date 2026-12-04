@@ -153,15 +153,139 @@ func postNativeMessage(host *desktopHost, message desktopMessage) error {
 	})
 }
 
+func sendNativeDevTools(guard *guardedWebView, method, params string, done func(string, error)) error {
+	return application.InvokeSyncWithError(func() error {
+		chromium, ok := guard.binding.controller.(interface {
+			CallDevTools(string, string, func(string, error)) error
+		})
+		if !ok || guard.current() == nil {
+			return errors.New("WebView2 DevTools unavailable")
+		}
+		return chromium.CallDevTools(method, params, done)
+	})
+}
+
+func readNativeDevTools(ctx context.Context, guard *guardedWebView, method, params string, result any) error {
+	reply := make(chan error, 1)
+	err := sendNativeDevTools(guard, method, params, func(raw string, err error) {
+		if err == nil && result != nil {
+			err = json.Unmarshal([]byte(raw), result)
+		}
+		reply <- err
+	})
+	if err == nil {
+		select {
+		case err = <-reply:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	return nil
+}
+
+type nativeDOMNode struct {
+	BackendNodeID int
+	NodeName      string
+	Attributes    []string
+	Children      []nativeDOMNode
+	ShadowRoots   []nativeDOMNode
+}
+
+func (node nativeDOMNode) hasAttribute(name, value string) bool {
+	for index := 0; index+1 < len(node.Attributes); index += 2 {
+		if node.Attributes[index] == name && node.Attributes[index+1] == value {
+			return true
+		}
+	}
+	return false
+}
+
+func (node nativeDOMNode) find(match func(nativeDOMNode) bool) *nativeDOMNode {
+	if match(node) {
+		return &node
+	}
+	for _, children := range [][]nativeDOMNode{node.Children, node.ShadowRoots} {
+		for _, child := range children {
+			if found := child.find(match); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+func findNativeCloseButton(ctx context.Context, guard *guardedWebView, choice string) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var document struct{ Root nativeDOMNode }
+		if err := readNativeDevTools(ctx, guard, "DOM.getDocument", `{"depth":-1,"pierce":true}`, &document); err != nil {
+			return 0, err
+		}
+		dialog := document.Root.find(func(node nativeDOMNode) bool {
+			return node.NodeName == "DIALOG" && node.hasAttribute("aria-labelledby", "close-title") && node.hasAttribute("open", "")
+		})
+		if dialog != nil {
+			button := dialog.find(func(node nativeDOMNode) bool {
+				return node.NodeName == "BUTTON" && node.hasAttribute("value", choice)
+			})
+			if button != nil {
+				return button.BackendNodeID, nil
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return 0, fmt.Errorf("open close dialog button %q: %w", choice, ctx.Err())
+		}
+	}
+}
+
+func clickNativeCloseButton(ctx context.Context, guard *guardedWebView, button int) error {
+	var bounds struct {
+		Model struct{ Border []float64 }
+	}
+	if err := readNativeDevTools(ctx, guard, "DOM.getBoxModel", fmt.Sprintf(`{"backendNodeId":%d}`, button), &bounds); err != nil {
+		return err
+	}
+	border := bounds.Model.Border
+	if len(border) != 8 {
+		return errors.New("close dialog button has no rendered bounds")
+	}
+	click := func(event string, buttons int) string {
+		return fmt.Sprintf(`{"type":%q,"x":%f,"y":%f,"button":"left","buttons":%d,"clickCount":1}`,
+			event, (border[0]+border[4])/2, (border[1]+border[5])/2, buttons)
+	}
+	if err := readNativeDevTools(ctx, guard, "Input.dispatchMouseEvent", click("mousePressed", 1), nil); err != nil {
+		return err
+	}
+	return sendNativeDevTools(guard, "Input.dispatchMouseEvent", click("mouseReleased", 0), func(string, error) {})
+}
+
 func chooseNativeClose(ctx context.Context, host *desktopHost, choice string) error {
-	if err := postNativeMessage(host, desktopMessage{Action: "window-close"}); err != nil {
+	if err := application.InvokeSyncWithError(func() error {
+		host.activate(false)
+		if !w32.PostMessage(uintptr(host.window.NativeWindow()), w32.WM_CLOSE, 0, 0) {
+			return errors.New("could not request native window close")
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if err := waitNativeDesktop(ctx, "native close choice", func() bool { return host.closeRequest != "" }); err != nil {
 		return err
 	}
-	requestID := application.InvokeSyncWithResult(func() string { return host.closeRequest })
+	button, err := findNativeCloseButton(ctx, &host.guard, choice)
+	if err != nil {
+		return err
+	}
 	if choice == desktop.CloseToQuit {
+		requestID := application.InvokeSyncWithResult(func() string { return host.closeRequest })
 		if err := postNativeMessage(host, desktopMessage{Action: "close-choice", RequestID: requestID + "-invalid", Choice: desktop.CloseToTray}); err != nil {
 			return err
 		}
@@ -178,7 +302,7 @@ func chooseNativeClose(ctx context.Context, host *desktopHost, choice string) er
 			return errors.New("incorrect close request ID was accepted")
 		}
 	}
-	return postNativeMessage(host, desktopMessage{Action: "close-choice", RequestID: requestID, Choice: choice})
+	return clickNativeCloseButton(ctx, &host.guard, button)
 }
 
 func verifyNativeMessageBridge(ctx context.Context, host *desktopHost, secure, local string) error {
@@ -208,25 +332,7 @@ func verifyNativeMessageBridge(ctx context.Context, host *desktopHost, secure, l
 	}); err != nil {
 		return err
 	}
-	set := make(chan error, 1)
-	err := application.InvokeSyncWithError(func() error {
-		chromium, ok := host.guard.binding.controller.(interface {
-			CallDevTools(string, string, func(string, error)) error
-		})
-		if !ok {
-			return errors.New("WebView2 DevTools unavailable")
-		}
-		return chromium.CallDevTools("Security.setIgnoreCertificateErrors", `{"ignore":true}`, func(_ string, err error) { set <- err })
-	})
-	if err != nil {
-		return err
-	}
-	select {
-	case err = <-set:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	if err != nil {
+	if err := readNativeDevTools(ctx, &host.guard, "Security.setIgnoreCertificateErrors", `{"ignore":true}`, nil); err != nil {
 		return err
 	}
 	for _, origin := range []string{secure, local} {

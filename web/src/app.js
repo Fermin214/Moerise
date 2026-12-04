@@ -117,6 +117,11 @@ const client = createClient({
 const { request, sessionRequest } = client;
 let capabilitiesRequest;
 let searchModels, embeddingAvailable = null;
+function setEmbeddingAvailability(available) {
+  embeddingAvailable = available;
+  $('search-mode').hidden = available !== true;
+  if (useAvailableSearchMode() && timeline?.enhanced) reopenTimeline();
+}
 function updateSearchModes() {
   if (!identity) return;
   if (searchModels) return searchModels;
@@ -124,10 +129,8 @@ function updateSearchModes() {
     if (searchModels !== pending) return;
     searchModels = null;
     const embedding = models?.embedding;
-    if (embedding?.enabled === false || embedding?.configured === false) embeddingAvailable = false;
-    else if (embedding?.enabled === true && embedding.configured === true) embeddingAvailable = true;
-    $('search-mode').hidden = embeddingAvailable !== true;
-    if (useAvailableSearchMode() && timeline?.enhanced) reopenTimeline();
+    if (embedding?.enabled === false || embedding?.configured === false) setEmbeddingAvailability(false);
+    else if (embedding?.enabled === true && embedding.configured === true) setEmbeddingAvailability(true);
   });
   searchModels = pending;
   return pending;
@@ -1143,7 +1146,12 @@ function reopenTimeline() {
   viewports.delete(router.key); viewports.set(router.key, viewport);
   if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
   timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
-    render: renderList, showError, handleFailure, waitForReplicaIdle });
+    render: renderList, showError, handleFailure, waitForReplicaIdle,
+    onEmbeddingDisabled() {
+      searchModels = null;
+      setEmbeddingAvailability(false);
+    },
+  });
   return timeline.open();
 }
 async function showRoute({ focus = false } = {}) {
@@ -1283,8 +1291,7 @@ async function showRoute({ focus = false } = {}) {
             JSON.stringify(previous.secrets.embedding_api_key) !== JSON.stringify(data.secrets.embedding_api_key)) {
           discovery?.settingsChanged();
           searchModels = null;
-          embeddingAvailable = data.settings.embedding.enabled === false ? false : null;
-          $('search-mode').hidden = true;
+          setEmbeddingAvailability(data.settings.embedding.enabled === false ? false : null);
           if (embeddingAvailable === false || !$('search-panel').hidden) updateSearchModes();
         }
         if (before.timezone !== data.settings.timezone) {

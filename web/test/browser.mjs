@@ -68,7 +68,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
   notes.get('n02').content += '\n\n[资料](/file/attachments/doc/document.pdf) ![原图](/file/attachments/pic/image.png)';
   notes.set('old', { ...notes.get('n00'), name: 'memos/old', state: 'ARCHIVED', content: '归档原文 #想法', source_hash: 'v-old' });
   const state = { notes, requests: [], unknownCreate: false, unknownPatch: false, unknownDelete: false, conflict: false, csrfRejected: false,
-    created: 0, session: false, instance: 'first', user: 'users/1', embedding: true, searchConfigured: true, searchChanged: false, searchDelay: 0 };
+    created: 0, session: false, instance: 'first', user: 'users/1', embeddingFailure: '', searchConfigured: true, searchChanged: false, searchDelay: 0 };
   const idempotency = new Map();
   const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
@@ -110,7 +110,8 @@ async function fixture(t, language = 'zh-CN', options = {}) {
       if (state.csrfRejected) { state.csrfRejected = false; error('CSRF_REJECTED', 403); return; }
     }
     if (path === '/search' && req.method === 'POST') {
-      if (!state.embedding && body.mode === 'semantic') { error('EMBEDDING_DISABLED', 503); return; }
+      const reason = state.searchConfigured ? state.embeddingFailure : 'EMBEDDING_DISABLED';
+      if (reason && body.mode === 'semantic') { error(reason, 503); return; }
       if (state.searchChanged && body.page_token) {
         state.searchChanged = false; error('SOURCE_CHANGED'); return;
       }
@@ -121,7 +122,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
         .sort((a, b) => b.name.localeCompare(a.name));
       const start = Number(body.page_token || 0);
       json({ notes: result.slice(start, start + 20), next_page_token: start + 20 < result.length ? String(start + 20) : '',
-        mode: state.embedding ? body.mode : 'keyword', semantic: { used: state.embedding, reason: state.embedding ? '' : 'EMBEDDING_DISABLED' } }); return;
+        mode: reason ? 'keyword' : body.mode, semantic: { used: !reason, reason } }); return;
     }
     if (path === '/reviews/daily' && req.method === 'GET') {
       json({ id: 'browser-daily', date: '2026-10-30', timezone: 'Asia/Hong_Kong',
@@ -1052,11 +1053,11 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   assert.deepEqual(combined.body.tags, ['灵感']);
   assert.equal(combined.body.date, '2026-10-29');
   assert.equal(combined.body.mode, 'semantic');
-  state.embedding = false;
+  state.embeddingFailure = 'INDEX_NOT_READY';
   await searchMode(page, 'hybrid').click();
   await page.locator('#capability', { hasText: '语义检索暂不可用' }).waitFor();
   await searchMode(page, 'semantic').click();
-  await page.locator('#list-error', { hasText: 'Embedding' }).waitFor();
+  await page.locator('#list-error', { hasText: '语义索引尚未就绪' }).waitFor();
   await searchMode(page, 'keyword').click();
   await page.locator('#q').fill('笔记 4');
   await page.locator('#q').press('Enter');
@@ -1081,7 +1082,7 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   await setUILanguage(page, 'zh-CN');
   await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
   await screenshot(page, 'search-mobile.png');
-  state.embedding = true;
+  state.embeddingFailure = '';
   await page.goto(`${url}/archived?query=归档&mode=semantic`);
   await page.locator('[data-name="memos/old"]').waitFor();
   assert.equal(state.requests.findLast(request => request.path === '/search').body.state, 'ARCHIVED');
@@ -1151,6 +1152,37 @@ test('disabled embeddings clear semantic modes from initial and historical searc
   assert.deepEqual([...new URL(page.url()).searchParams], [['query', '笔记 42'], ['tag', '灵感'], ['date', '2026-10-29']]);
   assert.equal(state.requests.filter(request => request.path === '/search').length, requests);
 });
+
+for (const mode of ['semantic', 'hybrid']) {
+  test(`an open search falls back to keywords after embeddings are disabled elsewhere (${mode})`, async t => {
+    const { page, state, url } = await fixture(t);
+    const params = { query: '笔记 4', tag: '灵感', date: '2026-10-29' };
+    await page.goto(`${url}/?${new URLSearchParams({ ...params, mode })}`);
+    await login(page);
+    await page.locator('#capability', { hasText: '搜索结果按相关度排列' }).waitFor();
+    assert.equal(await selectedMode(page), mode);
+    const query = page.locator('#q');
+    assert.equal(await query.isVisible(), true);
+    const start = state.requests.length;
+    state.searchConfigured = false;
+
+    const response = page.waitForResponse(value => value.url().endsWith('/search') &&
+      value.request().postDataJSON().query === '笔记 42');
+    await query.fill('笔记 42');
+    await query.press('Enter');
+    assert.equal((await response).status(), mode === 'semantic' ? 503 : 200);
+    await page.waitForURL(`${url}/?${new URLSearchParams({ ...params, query: '笔记 42' })}`);
+    await page.locator('#notes [data-name="memos/n42"]').waitFor();
+    assert.equal(await page.locator('#search-mode').isHidden(), true);
+    assert.equal(await query.isVisible(), true);
+    assert.equal(await page.locator('#list-error').isHidden(), true);
+    assert.equal(state.requests.slice(start).filter(request => request.path === '/models').length, 0);
+    const searches = state.requests.slice(start).filter(request => request.path === '/search');
+    assert.equal(searches.length, 1);
+    assert.deepEqual(searches[0].body, { query: '笔记 42', mode, tags: ['灵感'], date: '2026-10-29',
+      state: 'NORMAL', page_size: 20, page_token: '' });
+  });
+}
 
 test('the desktop host adds window controls and a server return on authentication pages', async t => {
   const { page, url } = await fixture(t);
@@ -3200,13 +3232,13 @@ test('English fallback, live language switching and stored preference preserve o
   await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
   assert.deepEqual(await note.locator('.note-content p').allTextContents(), renderedParagraphs);
   await page.route('**/api/app/v1/search', route => route.fulfill({ status: 503, json: {
-    error: { code: 'EMBEDDING_DISABLED', message: '敏感诊断 must not appear' },
+    error: { code: 'INDEX_NOT_READY', message: '敏感诊断 must not appear' },
   } }));
   await (await openSearch(page)).fill('test'); await searchMode(page, 'semantic').click();
-  await page.locator('#list-error').filter({ hasText: 'Enable embeddings in Settings' }).waitFor();
+  await page.locator('#list-error').filter({ hasText: 'The semantic index is not ready' }).waitFor();
   assert.doesNotMatch(await page.locator('#list-error').textContent(), /敏感诊断/);
   await setUILanguage(page, 'zh-CN');
-  assert.match(await page.locator('#list-error').textContent(), /请在设置中启用/);
+  assert.match(await page.locator('#list-error').textContent(), /语义索引尚未就绪/);
   page.once('dialog', prompt => prompt.accept());
   await page.reload(); await page.locator('#workspace').waitFor({ state: 'visible' });
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
