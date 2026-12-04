@@ -110,15 +110,24 @@ def write_archive(build, version, env):
     return target
 
 
+def linker_flags(receiver, *, gui=False):
+    flags = ['-H=windowsgui'] if gui else []
+    if receiver:
+        flags.extend(('-X', f'moerise/internal.telemetryReceiverURL={receiver}'))
+    return ' '.join(flags)
+
+
 def build_package():
     env = dict(os.environ, GOOS='windows', GOARCH='amd64', CGO_ENABLED='0')
     version = json.loads((ROOT / 'web/package.json').read_text(encoding='utf-8'))['version']
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, encoding='utf-8').strip()
     build = ROOT / 'build'
     build.mkdir(exist_ok=True)
-    go_command('build', '-tags=production', '-trimpath', '-ldflags=-H=windowsgui',
+    receiver = env.get('PROJECT_TELEMETRY_RECEIVER')
+    go_command('build', '-tags=production', '-trimpath', f'-ldflags={linker_flags(receiver, gui=True)}',
                '-o', str(build / BINARIES[0]), './cmd/moerise-desktop', env=env)
-    go_command('build', '-trimpath', '-o', str(build / BINARIES[1]), '.', env=env)
+    go_command('build', '-trimpath', f'-ldflags={linker_flags(receiver)}',
+               '-o', str(build / BINARIES[1]), '.', env=env)
     target = write_archive(build, version, env)
     with TemporaryDirectory() as temporary, zipfile.ZipFile(target) as archive:
         check_archive(archive)

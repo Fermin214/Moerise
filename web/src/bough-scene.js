@@ -134,7 +134,7 @@ function inkTree(context, data, assets, palette, focusYear, activeGroup, bucket,
 }
 
 export function createBoughScene(canvas) {
-  const context = canvas.getContext('2d', { alpha: false });
+  const context = canvas.getContext('2d');
   const inkLayer = document.createElement('canvas');
   const ink = inkLayer.getContext('2d');
   let cacheKey = '', painted;

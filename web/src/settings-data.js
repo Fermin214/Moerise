@@ -20,6 +20,7 @@ const conflicts = {
 export function createDataModal(title, options, onDismiss = () => {}) {
   const controller = new AbortController();
   const modal = createModal({ parent: options.root, className: 'card settings-edit', label: title,
+    canClose: options.canClose,
     onClose() { controller.abort(); onDismiss(); options.onClose(); } });
   const status = el('p', 'sub'); status.setAttribute('role', 'status');
   const error = el('p', 'error'); error.setAttribute('role', 'alert'); error.hidden = true;
@@ -62,27 +63,64 @@ function passwordField(id, name, title, autocomplete) {
 }
 
 export function openPasswordDialog(options) {
-  const title = l("修改密码");
-  const { modal, body, error, fail, request, close } = createDataModal(title, options);
+  const first = options.identity.desktop_local === true && options.identity.password_configured === false;
+  const title = first ? l("设置访问密码") : l("修改密码");
+  let saving = false;
+  const { modal, body, error, fail, controller, close } = createDataModal(title, { ...options, canClose: () => !saving });
   const form = el('form', 'paper-form-stack');
   form.method = 'post'; form.action = '/api/app/v1/account/password';
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
-  const save = el('button', 'save', l("修改密码")); save.type = 'submit';
+  const save = el('button', 'save', title); save.type = 'submit';
   actions.append(close, save);
-  form.append(passwordField('account-current-password', 'current_password', l("当前密码"), 'current-password'),
-    passwordField('account-new-password', 'new_password', l("新密码"), 'new-password'), actions);
+  if (!first) form.append(passwordField('account-current-password', 'current_password', l("当前密码"), 'current-password'));
+  form.append(passwordField('account-new-password', 'new_password', l("新密码"), 'new-password'), actions);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (save.disabled) return;
-    save.disabled = true; error.hidden = true;
+    saving = save.disabled = close.disabled = true; error.hidden = true;
+    options.onDirtyChange();
     try {
-      await request('/account/password', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
-      form.reset(); modal.close(); options.onPasswordChanged();
+      const identity = await options.changePassword(Object.fromEntries(new FormData(form)), controller);
+      form.reset(); modal.close(true); options.onPasswordChanged(identity);
     } catch (err) { fail(err); }
-    finally { save.disabled = false; }
+    finally { saving = save.disabled = close.disabled = false; options.onDirtyChange(); }
   });
   body.append(form); modal.show();
-  return modal;
+  return { ...modal, hasChanges: () => saving };
+}
+
+export function openAccountDialog(options) {
+  const title = l("修改名称");
+  let saving = false;
+  const { modal, body, error, fail, request, close } = createDataModal(title, { ...options, canClose: () => !saving });
+  const form = el('form', 'paper-form-stack');
+  const names = { username: options.identity.username ?? options.identity.user.name,
+    display_name: options.identity.user.display_name || options.identity.username || options.identity.user.name };
+  for (const [name, text] of [['username', l("用户名")], ['display_name', l("显示名称")]]) {
+    const field = el('div', 'paper-field'), label = el('label', '', text), input = el('input');
+    label.htmlFor = input.id = `account-${name}`;
+    input.name = name; input.value = names[name]; input.required = true; input.maxLength = 256;
+    input.autocomplete = name === 'username' ? 'username' : 'nickname';
+    field.append(label, input); form.append(field);
+  }
+  const actions = el('div', 'settings-inline-actions settings-edit-actions');
+  const save = el('button', 'save', l("保存")); save.type = 'submit';
+  actions.append(close, save); form.append(actions);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (saving) return;
+    const patch = Object.fromEntries([...new FormData(form)].filter(([name, value]) => value.trim() !== names[name]));
+    if (!Object.keys(patch).length) { modal.close(); return; }
+    saving = save.disabled = close.disabled = true; error.hidden = true;
+    options.onDirtyChange();
+    try {
+      const identity = await request('/account', { method: 'PATCH', body: patch });
+      modal.close(true); options.onAccountChanged(identity);
+    } catch (err) { fail(err); }
+    finally { saving = save.disabled = close.disabled = false; options.onDirtyChange(); }
+  });
+  body.append(form); modal.show();
+  return { ...modal, hasChanges: () => saving };
 }
 
 export function openDataDialog(options) {

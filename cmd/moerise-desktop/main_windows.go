@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 )
 
 const captureShortcut = "Ctrl+Alt+M"
+const desktopWebMessage = 0x8000 + 0x4d
 
 type desktopHost struct {
 	root         string
@@ -44,8 +46,12 @@ type desktopHost struct {
 	applying     bool
 	sourceReady  func()
 	hotkey       *application.MenuItem
+	closeMenu    map[string]*application.MenuItem
+	closeRequest string
+	webMessages  []func()
 	browser      *application.MenuItem
 	shortcut     bool
+	dark         *bool
 	closing      atomic.Bool
 	quitPending  bool
 	closingViews map[uintptr]*guardedWebView
@@ -108,10 +114,9 @@ func runDesktop(instance *singleInstance) error {
 			WndClass: desktopWindowClass, WndProcInterceptor: host.windowMessage,
 			DisableQuitOnLastWindowClosed: true, WebviewUserDataPath: paths.WebView,
 		},
-		Assets:            application.AssetOptions{Handler: http.HandlerFunc(desktopPage), DisableLogging: true},
-		RawMessageHandler: host.receiveMessage,
-		ShouldQuit:        host.shouldQuit,
-		OnShutdown:        host.shutdown,
+		Assets:     application.AssetOptions{Handler: http.HandlerFunc(desktopPage), DisableLogging: true},
+		ShouldQuit: host.shouldQuit,
+		OnShutdown: host.shutdown,
 		ErrorHandler: func(err error) {
 			var fatal *application.FatalError
 			if errors.As(err, &fatal) {
@@ -129,11 +134,14 @@ func runDesktop(instance *singleInstance) error {
 	host.window = host.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "main", Title: "Moerise", URL: startingPage,
 		Width: 1100, Height: 780, MinWidth: 560, MinHeight: 420,
-		BackgroundColour: application.NewRGB(247, 246, 242),
+		Frameless:        true,
+		BackgroundColour: windowPaper(w32.IsSystemCurrentlyDarkMode()),
 		Permissions:      map[application.PermissionType]application.Permission{application.PermissionClipboardRead: application.PermissionDefault},
-		Windows:          application.WindowsWindow{Theme: application.SystemDefault},
+		Windows:          application.WindowsWindow{Theme: application.SystemDefault, WebView2CompositionHosting: true},
 	})
 	host.guard.lookup = func() webViewBinding { return wailsWebView(host.window) }
+	watchWindowBounds(host.window, &host.guard)
+	host.guard.onMessage = func(source, raw string) { host.queueMessage(host.window, &host.guard, source, raw) }
 	host.window.RegisterHook(events.Common.WindowClosing, host.mainWindowClosing)
 	host.window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(host.webViewReady)
@@ -150,7 +158,8 @@ func runDesktop(instance *singleInstance) error {
 		generation := host.guard.generation
 		go application.InvokeAsync(func() {
 			if !host.closing.Load() && host.guard.generation == generation && host.guard.current() != nil {
-				host.window.ExecJS(titleThemeJS)
+				host.closeRequest = ""
+				runWindowScript(&host.guard, chromeScript(host.window, host.page == "" && host.settings.Mode == desktop.RemoteMode))
 			}
 		})
 	}
@@ -224,6 +233,7 @@ func (host *desktopHost) webViewReady() {
 		return
 	}
 	host.settings = settings
+	host.updateCloseMenu()
 	if !settings.DisableHotkey {
 		if err := host.setShortcut(true); err != nil {
 			host.report(fmt.Errorf("无法启用 %s：%w", captureShortcut, err))
@@ -243,9 +253,18 @@ func (host *desktopHost) setupTray() {
 		return menu.Add(title).OnClick(func(*application.Context) { application.InvokeAsync(action) })
 	}
 	add(menu, "打开 Moerise", func() { host.activate(false) })
-	switchSource := menu.AddSubmenu("切换资料源")
-	add(switchSource, "本机模式", host.useLocal)
-	add(switchSource, "连接已有服务器", host.chooseServer)
+	switchSource := menu.AddSubmenu("切换使用方式")
+	add(switchSource, "本机使用", host.useLocal)
+	add(switchSource, "连接服务器", host.chooseServer)
+	closeMenu := menu.AddSubmenu("关闭窗口时")
+	host.closeMenu = make(map[string]*application.MenuItem)
+	for _, choice := range []struct{ action, label string }{
+		{"", "每次询问"}, {desktop.CloseToTray, "最小化到托盘"}, {desktop.CloseToQuit, "直接退出"},
+	} {
+		host.closeMenu[choice.action] = closeMenu.AddRadio(choice.label, choice.action == "").OnClick(func(*application.Context) {
+			application.InvokeAsync(func() { host.saveCloseAction(choice.action) })
+		})
+	}
 	host.browser = add(menu, "在浏览器中打开", host.openBrowser)
 	host.browser.SetEnabled(false)
 	add(menu, "打开数据目录", func() {
@@ -278,7 +297,7 @@ func (host *desktopHost) activate(capture bool) {
 	host.window.Show()
 	host.window.Focus()
 	if capture && host.page == "" && !host.busy && host.guard.current() != nil {
-		host.window.ExecJS(focusComposerJS)
+		runWindowScript(&host.guard, focusComposerJS)
 	}
 }
 
@@ -321,7 +340,7 @@ func (host *desktopHost) report(err error) {
 
 func (host *desktopHost) showPage(path string, confirmed bool) {
 	query := url.Values{}
-	if path == "/server" && host.settings.RemoteOrigin != "" {
+	if (path == "/server" || path == "/choose" || path == "/offline") && host.settings.RemoteOrigin != "" {
 		query.Set("origin", host.settings.RemoteOrigin)
 	}
 	target := (&url.URL{Scheme: "http", Host: "wails.localhost", Path: path, RawQuery: query.Encode()}).String()
@@ -337,7 +356,7 @@ func (host *desktopHost) chooseServer() {
 		host.activate(false)
 		return
 	}
-	host.withLeaveCheck("切换资料源", func() {
+	host.withLeaveCheck("切换使用方式", func() {
 		host.returnPage = host.page
 		host.showPage("/server", host.page == "")
 		host.activate(false)
@@ -349,8 +368,9 @@ func (host *desktopHost) useLocal() {
 		host.activate(false)
 		return
 	}
-	host.withLeaveCheck("切换资料源", func() {
-		next := desktop.Settings{Mode: desktop.LocalMode, DisableHotkey: host.settings.DisableHotkey}
+	host.withLeaveCheck("切换使用方式", func() {
+		next := host.settings
+		next.Mode = desktop.LocalMode
 		host.applySource(next, true, host.page == "", false)
 		host.activate(false)
 	})
@@ -376,7 +396,7 @@ func (host *desktopHost) withLeaveCheck(action string, proceed func()) {
 		confirm := host.leave.NeedsConfirmation(ctx, origin, func(id string) {
 			application.InvokeAsync(func() {
 				if canLeave() {
-					host.window.ExecJS(fmt.Sprintf(checkLeaveJS, id))
+					runWindowScript(&host.guard, fmt.Sprintf(checkLeaveJS, id))
 				}
 			})
 		})
@@ -388,7 +408,7 @@ func (host *desktopHost) withLeaveCheck(action string, proceed func()) {
 			if confirm {
 				host.activate(false)
 				dialog := host.app.Dialog.Question().AttachToWindow(host.window).SetTitle(action)
-				dialog.SetMessage("可能有未保存的草稿、附件或正在提交的修改。")
+				dialog.SetMessage("当前有未保存的草稿、附件或正在提交的修改。")
 				dialog.AddButton("继续编辑").SetAsDefault().SetAsCancel()
 				dialog.AddButton(action).OnClick(func() { accepted = true })
 				dialog.Show()
@@ -540,7 +560,46 @@ func (host *desktopHost) shouldQuit() bool {
 func (host *desktopHost) mainWindowClosing(event *application.WindowEvent) {
 	if !host.closing.Load() {
 		event.Cancel()
+		application.InvokeAsync(host.requestClose)
+	}
+}
+
+func (host *desktopHost) updateCloseMenu() {
+	for action, item := range host.closeMenu {
+		item.SetChecked(action == host.settings.CloseAction)
+	}
+}
+
+func (host *desktopHost) saveCloseAction(action string) {
+	defer host.updateCloseMenu()
+	if !host.ready.Load() || host.busy || host.closing.Load() || action == host.settings.CloseAction {
+		return
+	}
+	next := host.settings
+	next.CloseAction = action
+	if err := desktop.SaveSettings(host.paths.DesktopConfig, next); err != nil {
+		host.report(err)
+		return
+	}
+	host.settings = next
+}
+
+func (host *desktopHost) requestClose() {
+	if !host.ready.Load() || host.busy || host.closing.Load() || host.guard.current() == nil {
+		return
+	}
+	switch host.settings.CloseAction {
+	case desktop.CloseToTray:
 		host.window.Hide()
+	case desktop.CloseToQuit:
+		host.quitFromTray()
+	default:
+		host.activate(false)
+		if host.closeRequest == "" {
+			host.closeRequest = rand.Text()
+		}
+		script := chromeScript(host.window, host.page == "" && host.settings.Mode == desktop.RemoteMode)
+		runWindowScript(&host.guard, script+fmt.Sprintf(`window.__moeriseChooseClose?.(%q, %t)`, host.closeRequest, host.shortcut))
 	}
 }
 
@@ -556,6 +615,13 @@ func (host *desktopHost) beginWindowClose(window *application.WebviewWindow, gua
 
 func (host *desktopHost) windowMessage(hwnd uintptr, msg uint32, wParam, _ uintptr) (uintptr, bool) {
 	switch msg {
+	case desktopWebMessage:
+		pending := host.webMessages
+		host.webMessages = nil
+		for _, run := range pending {
+			run()
+		}
+		return 0, true
 	case w32.WM_NCDESTROY:
 		if guard := host.closingViews[hwnd]; guard != nil {
 			guard.releaseController()
@@ -584,39 +650,93 @@ type desktopMessage struct {
 	RequestID string `json:"requestId"`
 	Dirty     *bool  `json:"dirty"`
 	Dark      *bool  `json:"dark"`
+	Choice    string `json:"choice"`
+	Remember  bool   `json:"remember"`
 }
 
-func (host *desktopHost) receiveMessage(window application.Window, raw string, source *application.OriginInfo) {
-	if source == nil || source.Origin == "" || source.Origin != source.TopOrigin || len(raw) > 4096 {
-		return
-	}
+func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *guardedWebView, source, raw string) {
 	var message desktopMessage
 	if json.Unmarshal([]byte(raw), &message) != nil {
 		return
 	}
-	application.InvokeAsync(func() {
-		if host.closing.Load() || window != host.window {
+	hwnd := uintptr(window.NativeWindow())
+	if hwnd == 0 {
+		return
+	}
+	generation, binding := guard.generation, guard.binding
+	host.webMessages = append(host.webMessages, func() {
+		if host.closing.Load() || guard.generation != generation || guard.binding != binding ||
+			!desktop.SameWebDocument(source, guard.source()) {
 			return
 		}
-		current := host.guard.source()
-		if current != source.TopOrigin || host.guard.current() == nil {
+		parsed, origin := desktop.WebURL(source)
+		control := origin == desktop.ControlOrigin && window == host.window && parsed.Path == host.page
+		workspace := origin == guard.origin && origin != desktop.ControlOrigin
+		if !control && !workspace {
 			return
 		}
-		if message.Action == "leave" && message.Dirty != nil && desktop.SameOrigin(current, host.guard.origin) {
-			host.leave.Receive(message.RequestID, host.guard.origin, *message.Dirty)
-			return
-		}
-		if message.Action == "theme" && message.Dark != nil {
-			if desktop.SameOrigin(current, desktop.ControlOrigin) || desktop.SameOrigin(current, host.guard.origin) {
-				setTitleTheme(host.window, *message.Dark)
+		if message.Action == "theme" {
+			if message.Dark != nil {
+				setTitleTheme(window, *message.Dark)
+				if window == host.window {
+					host.dark = message.Dark
+					if host.preview != nil {
+						runWindowScript(&host.preview.guard, fmt.Sprintf(`window.__moerisePreviewTheme?.(%t)`, *message.Dark))
+					}
+				}
 			}
 			return
 		}
-		parsed, origin := desktop.WebURL(current)
-		if !host.busy && origin == desktop.ControlOrigin && parsed.Path == host.page {
+		if message.Action == "leave" && workspace && window == host.window && message.Dirty != nil {
+			host.leave.Receive(message.RequestID, origin, *message.Dirty)
+		} else if window != host.window || !host.busy {
+			host.windowAction(window, message, workspace)
+		}
+		if control && !host.busy {
 			host.controlAction(message)
 		}
 	})
+	w32.PostMessage(hwnd, desktopWebMessage, 0, 0)
+}
+
+func (host *desktopHost) windowAction(window *application.WebviewWindow, message desktopMessage, workspace bool) {
+	switch message.Action {
+	case "window-minimize":
+		window.Minimise()
+	case "window-maximize":
+		window.ToggleMaximise()
+	case "window-drag":
+		startWindowDrag(window)
+	case "window-close":
+		if window == host.window {
+			host.requestClose()
+		} else if host.preview != nil && window == host.preview.window {
+			host.closePreview()
+		}
+	case "close-choice":
+		if window != host.window || message.RequestID == "" || message.RequestID != host.closeRequest {
+			return
+		}
+		host.closeRequest = ""
+		if message.Choice != desktop.CloseToTray && message.Choice != desktop.CloseToQuit {
+			return
+		}
+		if message.Remember {
+			host.saveCloseAction(message.Choice)
+		}
+		if message.Choice == desktop.CloseToTray {
+			host.window.Hide()
+		} else {
+			host.quitFromTray()
+		}
+	case "change-server":
+		if window == host.window && workspace && host.page == "" && host.settings.Mode == desktop.RemoteMode {
+			host.withLeaveCheck("更换服务器", func() {
+				host.returnPage = "/choose"
+				host.showPage("/server", true)
+			})
+		}
+	}
 }
 
 func (host *desktopHost) controlAction(message desktopMessage) {
@@ -626,11 +746,11 @@ func (host *desktopHost) controlAction(message desktopMessage) {
 			host.useLocal()
 		}
 	case "server":
-		if host.page == "/choose" || host.page == "/offline" {
+		if host.page == "/offline" {
 			host.chooseServer()
 		}
 	case "connect":
-		if host.page == "/server" {
+		if host.page == "/server" || host.page == "/choose" {
 			origin, err := desktop.ValidateRemoteOrigin(message.Origin)
 			if err != nil {
 				if view := host.guard.current(); view != nil {
@@ -639,7 +759,8 @@ func (host *desktopHost) controlAction(message desktopMessage) {
 				}
 				return
 			}
-			next := desktop.Settings{Mode: desktop.RemoteMode, RemoteOrigin: origin, DisableHotkey: host.settings.DisableHotkey}
+			next := host.settings
+			next.Mode, next.RemoteOrigin = desktop.RemoteMode, origin
 			host.applySource(next, true, false, true)
 		}
 	case "retry":
@@ -697,12 +818,26 @@ func (host *desktopHost) openPreview(target, origin string) {
 	host.closePreview()
 	window := application.NewWindow(application.WebviewWindowOptions{
 		Name: "preview", Title: "Moerise · 预览", URL: "/preview", Width: 880, Height: 680, Hidden: true,
+		Frameless: true, BackgroundColour: windowPaper(w32.IsSystemCurrentlyDarkMode()),
 		Permissions: map[application.PermissionType]application.Permission{application.PermissionClipboardRead: application.PermissionDefault},
-		Windows:     application.WindowsWindow{Theme: application.SystemDefault},
+		Windows:     application.WindowsWindow{Theme: application.SystemDefault, WebView2CompositionHosting: true},
 	})
 	preview := &attachmentPreview{window: window}
+	watchWindowBounds(window, &preview.guard)
 	preview.guard.lookup = func() webViewBinding { return wailsWebView(window) }
 	preview.guard.previewOnly = true
+	preview.guard.onLoaded = func() {
+		go application.InvokeAsync(func() {
+			if host.preview == preview && !host.closing.Load() && preview.guard.current() != nil {
+				script := chromeScript(window, false)
+				if host.dark != nil {
+					script += fmt.Sprintf(`window.__moerisePreviewTheme?.(%t)`, *host.dark)
+				}
+				runWindowScript(&preview.guard, script)
+			}
+		})
+	}
+	preview.guard.onMessage = func(source, raw string) { host.queueMessage(window, &preview.guard, source, raw) }
 	host.preview = preview
 	window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(func() {

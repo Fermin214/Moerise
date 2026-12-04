@@ -6,16 +6,17 @@
 
 ## 首次打开
 
-- **在本机直接使用**。直接进入随笔工作区，初次打开会出现隐私统计欢迎页，统计默认关闭。关闭欢迎页即可开始写作。
-- **连接已有 Moerise 服务器**。输入 HTTPS Origin，例如 `https://notes.example.com`，然后使用该实例的账号登录。笔记保存在服务器，桌面应用只维护此模式所需的桌面配置和 WebView2 浏览器资料。
+- **本机使用**。笔记保存在这台电脑，随笔工作区可离线使用。首次打开的隐私统计欢迎页默认关闭统计。
+- **连接服务器**。在开场页展开地址输入，填写 HTTPS 源地址，例如 `https://notes.example.com`，然后登录或认领实例。登录页和认领页左上角的「更换服务器」会返回地址面板并预填原地址。
 
-Moerise 记住上次选择。在系统托盘打开「切换资料源」可改用另一种模式或更换服务器。本机数据在切换后继续保存在数据目录。服务器首次加载失败时可重试、更换地址或切回本机。写作过程中断网时，工作区留在原页，恢复网络后可继续提交。
+Moerise 记住上次的使用方式和服务器地址。在系统托盘打开「切换使用方式」可改用另一种方式或更换服务器。本机数据在切换后继续保存在数据目录。服务器首次加载失败时可重试、更换地址或切回本机。写作过程中断网时，工作区留在原页，恢复网络后可继续提交。
 
 ## 快捷键与托盘
 
 - 在其他软件中按 `Ctrl+Alt+M`，可唤起 Moerise 并聚焦写作框。托盘「启用 Ctrl+Alt+M 快捷键」控制开关。
-- 关闭主窗口会隐藏到托盘。本机模式的 Core 继续运行，Android 仍可同步。单击或双击托盘图标可恢复窗口。
-- 「在浏览器中打开」会打开所选资料源。本机模式使用一次性引导链接进入工作区，远程模式沿用系统浏览器自身的登录会话。
+- 主窗口和附件预览窗的顶部可拖动，双击空白处可切换最大化和还原。Windows 11 提供原生阴影、圆角与边缘缩放。
+- 首次关闭主窗口时可选「最小化到托盘」或「直接退出」，并可勾选「记住我的选择」。托盘「关闭窗口时」可随时修改。隐藏到托盘后，本机 Core 继续运行，Android 仍可同步。单击或双击托盘图标可恢复窗口。
+- 「在浏览器中打开」会打开所选工作区。本机模式使用一次性引导链接，远程模式沿用系统浏览器自身的登录会话。
 - 从托盘选择「退出 Moerise」会关闭本机服务。存在未保存草稿、已选附件或在途提交时，应用会询问是否继续编辑。
 
 ## 数据目录、备份与恢复
@@ -24,7 +25,7 @@ Moerise 记住上次选择。在系统托盘打开「切换资料源」可改用
 
 | 文件或目录 | 内容 |
 | --- | --- |
-| `desktop.json` | 资料源、远程地址和快捷键开关 |
+| `desktop.json` | 使用方式、服务器地址、快捷键开关和关闭窗口选项 |
 | `config.json` | 本机 Core 的地址、密钥和数据路径 |
 | `state\` | 权威笔记数据库、附件和迁移快照 |
 | `index\` | 可重建的检索索引 |
@@ -42,9 +43,15 @@ moerise-cli.exe restore --config "%LOCALAPPDATA%\Moerise\config.json" --source "
 
 ## 让 Android 连接本机模式
 
-1. 在 Windows 托盘退出 Moerise。运行 `moerise-cli.exe reset-password --config "%LOCALAPPDATA%\Moerise\config.json" --username owner`，为本机账号设定手机登录用的密码。重置密码会撤销此前的登录会话。
+1. 在「设置 → 通用 → 账号」点选名称，可修改登录用户名和显示名称。新建的本机账号用「设置访问密码」首次设密，随后用「修改密码」并提供当前密码。设密或改密后，本机回环窗口自动续签会话，其他设备需要重新登录。
 2. 保留 `config.json` 中现有的 `web.public_origin` 回环地址。使用 Cloudflare Tunnel、HTTPS 反向代理或 Tailscale Serve，将 HTTPS 入口代理到该回环地址。代理保留外部请求的 `Host`，并传入单个 `X-Forwarded-Proto: https`。
-3. 将手机要访问的 HTTPS Origin 加入 `config.json` 的 `web.extra_origins`，例如 `["https://notes.example.com"]`。重新打开桌面版，切到本机模式，在 Android 中填写该 HTTPS 地址并以 `owner` 登录。
+3. 将手机要访问的 HTTPS Origin 加入 `config.json` 的 `web.extra_origins`，例如 `["https://notes.example.com"]`。重新打开桌面版，切到本机模式，在 Android 中填写该 HTTPS 地址和设置里的登录用户名及密码。默认用户名为 `owner`。
+
+从旧版桌面预演包升级时，已有的本机账号保留密码，并显示「修改密码」。如果旧版自动生成了随机密码，或已忘记当前密码，请从托盘退出 Moerise，在解压目录的命令提示符中执行以下命令并按提示输入新密码。
+
+```bat
+moerise-cli.exe reset-password --config "%LOCALAPPDATA%\Moerise\config.json"
+```
 
 Android 通常只允许一个 VPN 应用处于活动状态。已有 VPN 必须保持连接时，可使用 Cloudflare Tunnel 的公网 HTTPS 主机名或有可信证书的公网 HTTPS 反向代理，手机通过普通 HTTPS 访问。使用 Tailscale Serve 的私有地址时，手机需要使用 Tailscale 作为当前活动 VPN。
 
@@ -64,9 +71,9 @@ python -B scripts/release/windows_package.py
 go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest cmd/moerise-desktop/resources/Moerise.manifest -ico cmd/moerise-desktop/resources/Moerise.ico -o cmd/moerise-desktop/resources_windows_amd64.syso
 ```
 
-导航拦截、导航结果和新窗口处理通过 Wails v3.1.0 窗口的 WebView2 COM 接口接入。升级 Wails 时，在 Windows 验证首启、外链、附件预览、下载和首导失败后的重试。
+导航、新窗口和宿主消息通过 WebView2 COM 事件接入。更新 Wails 或 WebView2 后，核对开场页、本机回环和 HTTPS 工作区的离开检查、主题和窗口控件，以及外链、附件预览、下载和首次加载失败后的重试。
 
-在安装了 WebView2 Runtime 的交互式 Windows 桌面上，可从仓库根目录用 PowerShell 执行原生回归，检查工作区和附件预览的渲染器恢复、页内锚点、预览窗关闭和托盘退出。
+在安装了 WebView2 Runtime 的交互式 Windows 桌面上，可从仓库根目录用 PowerShell 执行原生回归，检查控制页、本机回环和 HTTPS 页面的主题消息、未登录时更换服务器、脏稿取消离开、关闭窗口时隐藏到托盘或退出，以及页面和预览窗的渲染器恢复。
 
 ```powershell
 $env:MOERISE_TEST_WEBVIEW2 = "1"

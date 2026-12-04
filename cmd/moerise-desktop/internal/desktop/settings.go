@@ -10,30 +10,36 @@ import (
 type SourceMode string
 
 const (
-	LocalMode  SourceMode = "local"
-	RemoteMode SourceMode = "remote"
+	LocalMode   SourceMode = "local"
+	RemoteMode  SourceMode = "remote"
+	CloseToTray            = "tray"
+	CloseToQuit            = "quit"
 )
 
 type Settings struct {
 	Mode          SourceMode `json:"mode"`
 	RemoteOrigin  string     `json:"remote_origin,omitempty"`
 	DisableHotkey bool       `json:"disable_hotkey,omitempty"`
+	CloseAction   string     `json:"close_action,omitempty"`
 }
 
 func (settings Settings) validated() (Settings, error) {
 	switch settings.Mode {
-	case "", LocalMode:
-		if settings.RemoteOrigin != "" {
-			return Settings{}, errors.New("服务器地址只能用于远程模式")
-		}
-	case RemoteMode:
+	case "", LocalMode, RemoteMode:
+	default:
+		return Settings{}, errors.New("使用方式无效")
+	}
+	if settings.RemoteOrigin != "" || settings.Mode == RemoteMode {
 		origin, err := ValidateRemoteOrigin(settings.RemoteOrigin)
 		if err != nil {
 			return Settings{}, err
 		}
 		settings.RemoteOrigin = origin
+	}
+	switch settings.CloseAction {
+	case "", CloseToTray, CloseToQuit:
 	default:
-		return Settings{}, errors.New("资料源模式无效")
+		return Settings{}, errors.New("关闭窗口的选项无效")
 	}
 	return settings, nil
 }

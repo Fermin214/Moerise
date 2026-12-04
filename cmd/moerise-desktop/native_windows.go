@@ -143,9 +143,25 @@ func setTitleTheme(window *application.WebviewWindow, dark bool) {
 	if dark {
 		enabled = 1
 	}
+	window.SetBackgroundColour(windowPaper(dark))
 	hwnd := uintptr(window.NativeWindow())
 	if hwnd != 0 {
 		dwmSetWindowAttribute.Call(hwnd, 20, uintptr(unsafe.Pointer(&enabled)), unsafe.Sizeof(enabled))
+	}
+}
+
+func windowPaper(dark bool) application.RGBA {
+	if dark {
+		return application.NewRGB(22, 22, 20)
+	}
+	return application.NewRGB(247, 246, 242)
+}
+
+func startWindowDrag(window *application.WebviewWindow) {
+	hwnd := uintptr(window.NativeWindow())
+	if x, y, ok := w32.GetCursorPos(); hwnd != 0 && ok && w32.GetAsyncKeyState(w32.VK_LBUTTON)&0x8000 != 0 {
+		w32.ReleaseCapture()
+		w32.PostMessage(hwnd, w32.WM_NCLBUTTONDOWN, w32.HTCAPTION, uintptr(uint16(x))|uintptr(uint16(y))<<16)
 	}
 }
 

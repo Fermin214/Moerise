@@ -13,7 +13,7 @@ func TestDesktopSettings(t *testing.T) {
 	if settings, err := LoadSettings(path); err != nil || settings != (Settings{}) {
 		t.Fatalf("first start = %+v, %v", settings, err)
 	}
-	remote := Settings{Mode: RemoteMode, RemoteOrigin: "https://NOTES.example.org:443/", DisableHotkey: true}
+	remote := Settings{Mode: RemoteMode, RemoteOrigin: "https://NOTES.example.org:443/", DisableHotkey: true, CloseAction: CloseToTray}
 	if err := SaveSettings(path, remote); err != nil {
 		t.Fatal(err)
 	}
@@ -31,14 +31,14 @@ func TestDesktopSettings(t *testing.T) {
 	if settings, err := LoadSettings(path); err != nil || settings != remote {
 		t.Fatalf("invalid edit replaced settings: %+v, %v", settings, err)
 	}
-	local := Settings{Mode: LocalMode, DisableHotkey: true}
+	local := Settings{Mode: LocalMode, RemoteOrigin: remote.RemoteOrigin, DisableHotkey: true, CloseAction: CloseToQuit}
 	if err := SaveSettings(path, local); err != nil {
 		t.Fatal(err)
 	}
 	if settings, err := LoadSettings(path); err != nil || settings != local {
 		t.Fatalf("local = %+v, %v", settings, err)
 	}
-	for _, raw := range []string{`null`, `{"mode":"unknown"}`, `{"mode":"remote"}`, `["local"]`, `{"mode":`} {
+	for _, raw := range []string{`null`, `{"mode":"unknown"}`, `{"mode":"remote"}`, `["local"]`, `{"mode":`, `{"mode":"local","close_action":"unknown"}`} {
 		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -178,13 +178,13 @@ func TestLeaveCheck(t *testing.T) {
 	var missedID string
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if !check.NeedsConfirmation(ctx, origin, func(id string) {
+	if check.NeedsConfirmation(ctx, origin, func(id string) {
 		missedID = id
-		if !check.NeedsConfirmation(ctx, origin, func(string) { t.Fatal("sent a concurrent request") }) {
-			t.Fatal("concurrent request bypassed confirmation")
+		if check.NeedsConfirmation(ctx, origin, func(string) { t.Fatal("sent a concurrent request") }) {
+			t.Fatal("concurrent request requested confirmation")
 		}
 		cancel()
 	}) || check.Receive(missedID, origin, false) {
-		t.Fatal("missing or late reply bypassed confirmation")
+		t.Fatal("missing or late reply requested confirmation")
 	}
 }

@@ -24,6 +24,8 @@ jobs:
       - run: npm --prefix web ci --omit=dev
       - run: npm --prefix web run build
       - uses: ./.github/actions/windows-package
+        env:
+          PROJECT_TELEMETRY_RECEIVER: ${{ vars.PROJECT_TELEMETRY_RECEIVER }}
         with:
           artifact: windows-amd64
           retention: "90"

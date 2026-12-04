@@ -212,7 +212,8 @@ func TestDesktopBootstrapUsesBoundLoopbackAndOneTimeCode(t *testing.T) {
 	defer session.Body.Close()
 	var identity SessionIdentity
 	if err := json.NewDecoder(session.Body).Decode(&identity); err != nil || session.StatusCode != 200 ||
-		identity.User.DisplayName != "owner" || identity.CSRFToken == "" {
+		identity.User.DisplayName != "owner" || identity.Username != "owner" || identity.CSRFToken == "" ||
+		!identity.DesktopLocal || identity.PasswordConfigured == nil || *identity.PasswordConfigured {
 		t.Fatalf("desktop session: %s %v", session.Status, err)
 	}
 	if replay := call(wrapped, nil); replay.Code != 403 {
@@ -254,6 +255,122 @@ func TestDesktopBootstrapUsesBoundLoopbackAndOneTimeCode(t *testing.T) {
 	if err != nil || !bytes.Contains(log, []byte("service started")) || !bytes.Contains(log, []byte("service stopped")) ||
 		bytes.Contains(log, []byte(desktopBootstrapPath)) {
 		t.Fatalf("invalid desktop lifecycle log: %v", err)
+	}
+}
+
+func TestDesktopAccountNamesAndPasswordRenewal(t *testing.T) {
+	core, err := OpenDesktopCore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(core.Close)
+	api := NewClientAPI(core.App)
+	raw, identity, err := core.App.localSessions.bootstrapSession(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path, body, session, csrf string, headers map[string]string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, core.Origin+"/api/app/v1"+path, strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:37100"
+		request.AddCookie(&http.Cookie{Name: api.cookieName(), Value: session})
+		request.Header.Set("Origin", core.Origin)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-CSRF-Token", csrf)
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, request)
+		return response
+	}
+	for _, test := range []struct {
+		body, csrf string
+		status     int
+	}{
+		{`{"username":"new"}`, "", 403},
+		{`{"display_name":"\n笔记"}`, identity.CSRFToken, 422},
+		{`{"username":" "}`, identity.CSRFToken, 422},
+		{`{}`, identity.CSRFToken, 422},
+	} {
+		if got := call(http.MethodPatch, "/account", test.body, raw, test.csrf, nil); got.Code != test.status {
+			t.Fatalf("account validation = %d %s", got.Code, got.Body)
+		}
+	}
+	renamed := readRevisionResponse[SessionIdentity](t, call(http.MethodPatch, "/account",
+		`{"username":" NewOwner ","display_name":"纸上记"}`, raw, identity.CSRFToken, nil), 200)
+	if renamed.Username != "newowner" || renamed.User.DisplayName != "纸上记" || renamed.User.Name != identity.User.Name ||
+		renamed.PasswordConfigured == nil || *renamed.PasswordConfigured {
+		t.Fatalf("renamed identity = %+v", renamed)
+	}
+	const changePath = "/account/password"
+	const first = `{"new_password":"new passphrase"}`
+	proxied := call(http.MethodPost, changePath, first, raw, identity.CSRFToken, map[string]string{"Via": "proxy"})
+	if proxied.Code != 403 {
+		t.Fatalf("proxied request bypassed current password: %d %s", proxied.Code, proxied.Body)
+	}
+	api = NewClientAPI(core.App)
+	response := call(http.MethodPost, changePath, first, raw, identity.CSRFToken, nil)
+	renewed := readRevisionResponse[SessionIdentity](t, response, 200)
+	cookies := response.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Value == raw || renewed.CSRFToken == identity.CSRFToken ||
+		!renewed.DesktopLocal || renewed.PasswordConfigured == nil || !*renewed.PasswordConfigured ||
+		renewed.User != renamed.User {
+		t.Fatalf("renewed identity = %+v, cookies = %d", renewed, len(cookies))
+	}
+	if old := call(http.MethodGet, "/session", "", raw, "", nil); old.Code != 401 {
+		t.Fatalf("old session still active: %d", old.Code)
+	}
+	newRaw := cookies[0].Value
+	session := readRevisionResponse[SessionIdentity](t, call(http.MethodGet, "/session", "", newRaw, "", nil), 200)
+	if session.CSRFToken != renewed.CSRFToken || session.Username != "newowner" {
+		t.Fatalf("renewed session = %+v", session)
+	}
+	if bad := call(http.MethodPost, changePath, first, newRaw, renewed.CSRFToken, nil); bad.Code != 403 {
+		t.Fatalf("second password update accepted omission: %d", bad.Code)
+	}
+	second := call(http.MethodPost, changePath, `{"current_password":"new passphrase","new_password":"second passphrase"}`, newRaw, renewed.CSRFToken, nil)
+	readRevisionResponse[SessionIdentity](t, second, 200)
+	if _, login, err := core.App.localSessions.Login(t.Context(), "newowner", "second passphrase"); err != nil || login.User != renamed.User {
+		t.Fatalf("renamed login = %+v, %v", login, err)
+	}
+}
+
+func TestDesktopPasswordMigrationPreservesLegacyAccount(t *testing.T) {
+	root := t.TempDir()
+	core, err := OpenDesktopCore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.App.Store.resetLocalPassword(t.Context(), "legacy passphrase"); err != nil {
+		core.Close()
+		t.Fatal(err)
+	}
+	_, oldHash, err := core.App.localSessions.account(t.Context())
+	if err != nil {
+		core.Close()
+		t.Fatal(err)
+	}
+	_, err = core.App.Store.state.Exec(`UPDATE local_accounts SET display_name='旧名 · 笔记',created_at='';
+		ALTER TABLE local_accounts DROP COLUMN password_configured;
+		DELETE FROM schema_migrations WHERE version='014';`)
+	core.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, err = OpenDesktopCore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(core.Close)
+	account, hash, err := core.App.localSessions.account(t.Context())
+	var created string
+	dateErr := core.App.Store.state.QueryRow(`SELECT created_at FROM local_accounts`).Scan(&created)
+	if err != nil || dateErr != nil || !account.passwordConfigured || account.Username != "owner" ||
+		account.User.DisplayName != "旧名 · 笔记" || created != "" || hash != oldHash {
+		t.Fatalf("legacy account changed: %+v %q %v %v", account, created, err, dateErr)
+	}
+	if _, _, err := core.App.localSessions.Login(t.Context(), "owner", "legacy passphrase"); err != nil {
+		t.Fatal(err)
 	}
 }
 

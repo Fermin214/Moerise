@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 import publish
 from publish_source import release_sha
-from windows_package import ARTIFACT, BINARIES, PACKAGE_FILES, archive_name
+from windows_package import ARTIFACT, BINARIES, PACKAGE_FILES, archive_name, linker_flags
 
 
 SHA = 'a' * 40
@@ -77,6 +77,16 @@ def verify_release(root, sha, component):
         [sys.executable, '-B', str(ROOT / 'scripts/release/publish.py'), str(root), sha, component, '--verify-only'],
         cwd=ROOT, env=dict(os.environ, GH_REPO=REPO), capture_output=True, text=True,
     )
+
+
+class WindowsPackageTests(unittest.TestCase):
+    def test_telemetry_linker_flags_keep_the_gui_subsystem(self):
+        receiver = 'https://telemetry.example/receive'
+        telemetry = f'-X moerise/internal.telemetryReceiverURL={receiver}'
+        self.assertEqual(linker_flags(receiver, gui=True), f'-H=windowsgui {telemetry}')
+        self.assertEqual(linker_flags(receiver), telemetry)
+        self.assertEqual(linker_flags('', gui=True), '-H=windowsgui')
+        self.assertEqual(linker_flags(None), '')
 
 
 class PublishTests(unittest.TestCase):

@@ -28,11 +28,27 @@ type coreWebViewVtbl struct {
 	_                         [4]w32.ComProc
 	AddScriptDialogOpening    w32.ComProc
 	RemoveScriptDialogOpening w32.ComProc
-	_                         [9]w32.ComProc
+	_                         [6]w32.ComProc
+	ExecuteScript             w32.ComProc
+	_                         [2]w32.ComProc
 	PostWebMessageAsJSON      w32.ComProc
-	_                         [11]w32.ComProc
+	_                         w32.ComProc
+	AddWebMessageReceived     w32.ComProc
+	RemoveWebMessageReceived  w32.ComProc
+	_                         [8]w32.ComProc
 	AddNewWindowRequested     w32.ComProc
 	RemoveNewWindowRequested  w32.ComProc
+}
+
+type webMessageArgs struct {
+	Vtbl *webMessageVtbl
+}
+
+type webMessageVtbl struct {
+	w32.IUnknownVtbl
+	GetSource                w32.ComProc
+	_                        w32.ComProc
+	TryGetWebMessageAsString w32.ComProc
 }
 
 func webViewSetString(object unsafe.Pointer, setter w32.ComProc, value string) error {

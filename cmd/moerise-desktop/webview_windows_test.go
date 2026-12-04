@@ -78,6 +78,7 @@ func TestGuardUnsubscribesBeforeClosing(t *testing.T) {
 		AddNavigationCompleted: add, RemoveNavigationCompleted: remove,
 		AddNewWindowRequested: add, RemoveNewWindowRequested: remove,
 		AddScriptDialogOpening: add, RemoveScriptDialogOpening: remove,
+		AddWebMessageReceived: add, RemoveWebMessageReceived: remove,
 	}}
 	var closeCount, removedAtClose int
 	controller := &testChromiumController{onClose: func() {
@@ -92,12 +93,12 @@ func TestGuardUnsubscribesBeforeClosing(t *testing.T) {
 	}
 	guard.beginClose()
 	guard.beginClose()
-	if controller.closed || guard.current() != nil || !reflect.DeepEqual(removed, []uint64{1, 2, 3, 4}) {
+	if controller.closed || guard.current() != nil || !reflect.DeepEqual(removed, []uint64{1, 2, 3, 4, 5}) {
 		t.Fatalf("controller unavailable to Wails during window close: closed = %t, removed = %v", controller.closed, removed)
 	}
 	guard.releaseController()
 	guard.releaseController()
-	if closeCount != 1 || guard.current() != nil || removedAtClose != 4 || !reflect.DeepEqual(removed, []uint64{1, 2, 3, 4}) {
+	if closeCount != 1 || guard.current() != nil || removedAtClose != 5 || !reflect.DeepEqual(removed, []uint64{1, 2, 3, 4, 5}) {
 		t.Fatalf("close count = %d, tokens removed = %v, removed before close = %d", closeCount, removed, removedAtClose)
 	}
 }

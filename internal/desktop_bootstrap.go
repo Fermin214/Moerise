@@ -65,7 +65,7 @@ func (s *Store) initializeDesktopAccount(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.claimLocalAccount(ctx, accountSetup{Username: "owner", Password: secret})
+	return s.createLocalAccount(ctx, accountSetup{Username: "owner", Password: secret}, false)
 }
 
 func (d *DesktopCore) BootstrapURL() (string, error) {

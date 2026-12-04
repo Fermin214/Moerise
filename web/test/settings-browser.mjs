@@ -230,7 +230,7 @@ const secretButton = (page, label, name = '清除') => dialog(page).locator('.pa
 const confirmation = (page, text) => page.locator('.snackbar').getByText(text, { exact: true }).waitFor();
 
 async function beginOfflineLogout(page) {
-  await page.locator('#empty').waitFor();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   await page.context().setOffline(true);
   await page.locator('#account-settings').click();
   await page.locator('#logout').click();
@@ -302,6 +302,7 @@ test('settings request failure leaves the account and logout usable', async t =>
   await login(page, url);
   await page.locator('#settings-page').getByRole('alert').waitFor();
   await page.locator('#settings-account').getByText('设置测试').waitFor();
+  assert.equal(await page.locator('#android-owner').isDisabled(), true);
   await page.locator('#logout').click();
   await page.locator('#login-form').waitFor();
   assert.equal(state.sessions.size, 0);
@@ -328,8 +329,8 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   const logout = page.locator('#settings-account #logout');
   assert.equal(await logout.evaluate(node => node.closest('.settings-data-group').querySelector('h3').textContent === '账号' &&
     node.getBoundingClientRect().right === node.parentElement.getBoundingClientRect().right), true);
-  await tab(page, 'search');
   const model = page.locator('#settings-embedding-status');
+  assert.deepEqual(await tabs(page).getByRole('tab').allTextContents(), ['通用', '回顾与推送', '隐私']);
   assert.equal(await model.innerText(), 'qwen3.7-text-embedding');
   assert.equal(await model.evaluate(node => node.scrollWidth === node.clientWidth &&
     getComputedStyle(node).whiteSpace === 'nowrap'), true);
@@ -354,6 +355,97 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   assert.equal(await page.locator('#settings-rebuild-map').count(), 0);
 });
 
+test('desktop account can change names and set its first access password without signing out', async t => {
+  const { page, state, url } = await fixture(t);
+  const settingsRead = Promise.withResolvers(), passwordReply = Promise.withResolvers(), passwordWrite = Promise.withResolvers();
+  state.hold = settingsRead.promise;
+  t.after(() => { settingsRead.resolve(); passwordReply.resolve(); });
+  const local = { user: { name: 'users/1', display_name: '原名' }, username: 'owner',
+    csrf_token: ['csrf-settings', '1'].join('-'), timezone: 'Asia/Hong_Kong', desktop_local: true, password_configured: false };
+  await page.addInitScript(() => {
+    window.addEventListener('moerisesync', () => { window.initialSyncCompleted = true; }, { once: true });
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const data = await json.call(this);
+      if (this.status === 401 && new URL(this.url).pathname.endsWith('/sync/notes')) {
+        setTimeout(() => { window.oldSyncRejectionRead = true; });
+      }
+      return data;
+    };
+  });
+  await page.route('**/api/app/v1/session', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: local });
+  });
+  await page.route('**/api/app/v1/account', route => {
+    assert.equal(route.request().method(), 'PATCH');
+    assert.deepEqual(route.request().postDataJSON(), { username: 'new-owner', display_name: '纸上笔记' });
+    local.username = 'new-owner'; local.user.display_name = '纸上笔记';
+    return route.fulfill({ json: local });
+  });
+  await page.route('**/api/app/v1/account/password', async route => {
+    assert.deepEqual(route.request().postDataJSON(), { new_password: 'first passphrase' });
+    assert.equal(route.request().headers()['x-csrf-token'], local.csrf_token);
+    state.sessions.delete('1');
+    local.password_configured = true; local.csrf_token = 'renewed-token';
+    state.sessions.set('2', local.csrf_token);
+    passwordWrite.resolve();
+    await passwordReply.promise;
+    return route.fulfill({ headers: { 'Set-Cookie': 'settings-session=2; HttpOnly; SameSite=Lax; Path=/' }, json: local });
+  });
+  await login(page, url);
+  assert.equal(await page.locator('#logout').isHidden(), true);
+  const owner = page.locator('#android-owner');
+  await owner.waitFor();
+  assert.equal(await owner.isDisabled(), true);
+  await owner.evaluate(button => button.click());
+  assert.equal(await dialog(page).count(), 0);
+  settingsRead.resolve(); state.hold = null;
+  await owner.click();
+  await dialog(page).getByLabel('用户名', { exact: true }).fill('new-owner');
+  await dialog(page).getByLabel('显示名称', { exact: true }).fill('纸上笔记');
+  await save(page);
+  await page.locator('#android-owner', { hasText: '纸上笔记' }).waitFor();
+  assert.equal(await page.locator('#account-name').innerText(), '纸上笔记');
+  await edit(page, '设置访问密码');
+  assert.equal(await dialog(page).getByLabel('当前密码', { exact: true }).count(), 0);
+  await dialog(page).getByLabel('新密码', { exact: true }).fill('first passphrase');
+  await page.waitForFunction(() => window.initialSyncCompleted);
+  await save(page);
+  await passwordWrite.promise;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => window.oldSyncRejectionRead);
+  assert.equal(await page.locator('#auth').isHidden(), true);
+  const renewedSync = page.waitForResponse(response => response.url().includes('/sync/notes?') && response.ok());
+  passwordReply.resolve();
+  assert.equal((await renewedSync).request().headers()['x-csrf-token'], 'renewed-token');
+  await dialog(page).waitFor({ state: 'hidden' });
+  await edit(page, '修改密码');
+  assert.equal(await dialog(page).getByLabel('当前密码', { exact: true }).isVisible(), true);
+  assert.equal(await page.locator('#auth').isHidden(), true);
+});
+
+test('the desktop leave check protects queued settings after returning to the timeline', async t => {
+  const { page, state, url } = await fixture(t);
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  await login(page, url);
+  await tabs(page).waitFor();
+  state.hold = gate.promise;
+  const first = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
+  await settingsField(page, 'stargazing.enabled').uncheck();
+  await first;
+  await chooseTimezone(page, 'UTC');
+  await page.locator('nav a[href="/"]').click();
+  await page.locator('#settings-page').waitFor({ state: 'detached' });
+  assert.equal(state.patches.length, 1);
+  assert.equal(await page.evaluate(() => window.__moeriseHasUnsavedChanges()), true);
+  gate.resolve(); state.hold = null;
+  await page.waitForFunction(() => window.__moeriseHasUnsavedChanges() === false);
+  assert.deepEqual(state.patches.map(patch => patch.settings), [{ stargazing: { enabled: false } }, { timezone: 'UTC' }]);
+});
+
 test('settings editors separate fields with space and retain a single control underline', async t => {
   const { page, url } = await fixture(t);
   await login(page, url);
@@ -361,7 +453,7 @@ test('settings editors separate fields with space and retain a single control un
   const rule = page.locator('#settings-panel-review .settings-entry').first();
   assert.equal(await rule.evaluate(node => getComputedStyle(node).borderBottomWidth), '1px');
   for (const title of ['每日回顾', 'QQ 私聊', 'Telegram', '飞书应用机器人', '飞书群 Webhook', '推送时段', '向量模型']) {
-    if (title === '向量模型') await tab(page, 'search');
+    if (title === '向量模型') await tab(page, 'general');
     await edit(page, title);
     const form = dialog(page).locator('.settings-edit-form');
     await form.waitFor();
@@ -444,7 +536,7 @@ for (const language of ['zh-CN', 'en-US']) for (const mobile of [false, true]) {
   test(`stargazing is atomic and independent of embeddings (${language}, ${mobile ? 'mobile' : 'desktop'})`, async t => {
     const { page, state, url, errors } = await fixture(t, { language, mobile });
     await login(page, url);
-    await tab(page, 'search');
+    await tab(page, 'general');
     const saved = language === 'zh-CN' ? '设置已保存。' : 'Settings saved.';
     const link = page.locator('nav a[href="/map"]');
     const embedding = structuredClone(state.value.settings.embedding);
@@ -456,7 +548,7 @@ for (const language of ['zh-CN', 'en-US']) for (const mobile of [false, true]) {
     await page.goto(`${url}/map`);
     await page.locator('#capability').filter({ hasText: language === 'zh-CN' ? '折枝已关闭。' : 'Bough is disabled.' }).waitFor();
     assert.equal(state.mapReads, 0);
-    await page.goto(`${url}/settings`); await tab(page, 'search');
+    await page.goto(`${url}/settings`); await tab(page, 'general');
     await settingsField(page, 'stargazing.enabled').check();
     await confirmation(page, saved);
     assert.equal(await link.evaluate(node => node.hidden), false);
@@ -488,7 +580,7 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
     [1, { timezone: 'UTC' }], [2, { review: { count: 5, include_archived: true } }],
     [3, { notifications: { times: ['09:00', '18:00'] } }],
   ]);
-  await tab(page, 'search');
+  await tab(page, 'general');
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
   const submitting = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
@@ -506,20 +598,20 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
 test('disabled embeddings skip settings polling after session preheat and tab changes', async t => {
   const { page, state, url } = await fixture(t);
   await page.clock.install();
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
   await page.locator('#settings-embedding-status').getByText('已关闭').waitFor();
-  await tab(page, 'general'); await tab(page, 'search');
+  await tab(page, 'privacy'); await tab(page, 'general');
   await page.clock.fastForward(10_001);
   assert.equal(state.modelReads, 1);
   assert.equal(await page.locator('#settings-index-status').isVisible(), false);
-  assert.equal(await page.locator('#settings-panel-search progress').isVisible(), false);
+  assert.equal(await page.locator('#settings-panel-general progress').isVisible(), false);
   const recheck = page.waitForResponse('**/api/app/v1/models');
   await page.locator('nav a[href="/walk"]').click();
   await page.getByText('请在设置中启用 Embedding，再开始漫步。').waitFor();
   await recheck;
   assert.equal(state.modelReads, 2);
   await page.getByRole('link', { name: '打开设置' }).click();
-  await tab(page, 'search'); await edit(page, '向量模型');
+  await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();
   await credential(page, 'Embedding API Key').fill('walk-key');
   state.index = 'ready';
@@ -536,16 +628,16 @@ test('index status stays silent until needed and stops reading after recovery', 
   state.holdModels = gate.promise;
   t.after(() => gate.resolve());
   await page.clock.install();
-  await login(page, url); await tab(page, 'search');
+  await login(page, url); await page.locator('#settings-embedding-status').waitFor();
   const status = page.locator('#settings-index-status');
-  const progress = page.locator('#settings-panel-search progress');
+  const progress = page.locator('#settings-panel-general progress');
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
   const initial = page.waitForResponse('**/api/app/v1/models');
   gate.resolve();
   await (await initial).finished();
   await page.clock.fastForward(10_001);
-  await tab(page, 'general'); await tab(page, 'search');
+  await tab(page, 'privacy'); await tab(page, 'general');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   const readyReads = state.modelReads;
   await page.clock.fastForward(10_001);
@@ -553,9 +645,9 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
 
-  const reopenSearch = async () => { await page.reload(); await tab(page, 'search'); };
+  const reopenSettings = async () => { await page.reload(); await page.locator('#settings-embedding-status').waitFor(); };
   state.index = 'waiting';
-  await reopenSearch();
+  await reopenSettings();
   await status.filter({ hasText: '等待同步或构建' }).waitFor();
   assert.equal(await progress.isVisible(), false);
 
@@ -575,7 +667,7 @@ test('index status stays silent until needed and stops reading after recovery', 
 
   state.modelError = 'SOURCE_UNAVAILABLE';
   const failed = page.waitForResponse(response => response.url().endsWith('/models') && response.status() === 503);
-  await reopenSearch();
+  await reopenSettings();
   await (await failed).finished();
   await progress.waitFor({ state: 'hidden' });
   assert.equal(await status.isVisible(), true);
@@ -583,7 +675,7 @@ test('index status stays silent until needed and stops reading after recovery', 
 
   state.modelError = null;
   state.index = 'ready';
-  await reopenSearch();
+  await reopenSettings();
   await status.waitFor({ state: 'hidden' });
   assert.equal(await status.textContent(), '');
   assert.equal(await progress.isVisible(), false);
@@ -592,7 +684,7 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(state.modelReads, recoveredReads);
 
   state.index = 'building';
-  await reopenSearch();
+  await reopenSettings();
   await status.filter({ hasText: '构建中' }).waitFor();
   const inFlight = Promise.withResolvers();
   state.holdModels = inFlight.promise;
@@ -620,7 +712,7 @@ test('reopening settings reads index failures at the same settings version', asy
   state.value.settings.embedding.enabled = true;
   state.index = 'waiting';
   await page.clock.install();
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
   const status = page.locator('#settings-index-status');
   await status.filter({ hasText: '等待同步或构建' }).waitFor();
   state.index = 'ready';
@@ -635,14 +727,13 @@ test('reopening settings reads index failures at the same settings version', asy
   const models = await (await reentry).json();
   assert.equal(models.version, version);
   assert.equal(models.index_status, 'unavailable');
-  await tab(page, 'search');
   await status.filter({ hasText: '构建失败' }).waitFor();
-  assert.equal(await page.locator('#settings-panel-search progress').isVisible(), true);
+  assert.equal(await page.locator('#settings-panel-general progress').isVisible(), true);
 });
 
 test('embedding tests a frozen candidate, preserves an edited draft and disables with a cleared key', async t => {
   const { page, state, url, errors } = await fixture(t, { mobile: true });
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();
   await settingsField(page, 'embedding.protocol').selectOption('openai-compatible');
   await settingsField(page, 'embedding.base_url').fill('https://embedding.example/v1');
@@ -688,7 +779,7 @@ test('settings use private credential fields and report connection checks where 
   const { page, state, url } = await fixture(t, { mobile: true });
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
   state.value.secrets.embedding_api_key.configured = state.value.secrets.webhook_app_secret.configured = true;
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   const editor = dialog(page), key = credential(page, 'Embedding API Key');
   const check = editor.getByRole('button', { name: '检查 Embedding 连接' });
   const feedback = editor.locator('.settings-connection-check').getByRole('status');
@@ -752,7 +843,7 @@ test('Embedding connection results belong to the saved settings version', async 
   const { page, state, url } = await fixture(t);
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
   state.index = 'waiting';
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
   await page.locator('#settings-index-status').filter({ hasText: '等待同步或构建' }).waitFor();
   await edit(page, '向量模型');
   const editor = dialog(page);
@@ -951,13 +1042,13 @@ test('settings management uses primary fills, password visibility and compact ro
 test('leaving settings during a read discards the old response', async t => {
   const { page, state, url, errors } = await fixture(t);
   await login(page, url, '/');
-  await page.locator('#empty').waitFor();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
   const reading = page.waitForRequest('**/api/app/v1/settings');
   await page.locator('#account-settings').click(); await reading;
   await page.locator('nav a[href="/"]').click(); release(); state.hold = null;
-  await page.locator('#empty').waitFor();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   assert.equal(await page.locator('#settings-page').count(), 0);
   await page.locator('#account-settings').click(); await tabs(page).waitFor();
   assert.deepEqual(errors, []);
@@ -967,7 +1058,8 @@ test('a queued push disable completes after navigating away from settings', asyn
   const { page, state, url } = await fixture(t);
   state.value.settings.channel.kind = 'telegram';
   state.value.settings.notifications.enabled = true;
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
+  await tab(page, 'general');
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
   const first = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
@@ -1009,7 +1101,7 @@ test('an in-flight model PATCH locks the draft until the saved baseline is avail
   const { page, state, url } = await fixture(t);
   state.value.settings.embedding.enabled = true;
   state.value.secrets.embedding_api_key.configured = true;
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   const original = state.value.settings.embedding.model;
   await settingsField(page, 'embedding.model').fill('new-model');
   let release;
@@ -1080,7 +1172,7 @@ test('time zone search rejects Local before writing, permits IANA aliases, and k
 
 test('manual refresh waits for a successful notes read and safely handles navigation and expiry', async t => {
   const { page, state, url, errors } = await fixture(t);
-  await login(page, url, '/'); await page.locator('#empty').waitFor();
+  await login(page, url, '/'); await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   state.notesFail = 503;
   const trigger = page.locator('#sync-trigger');
   await trigger.click();
@@ -1096,7 +1188,7 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   await page.locator('nav a[href="/"]').click();
   await page.locator('#settings-page').waitFor({ state: 'detached' });
   release(); state.holdNotes = null;
-  await page.locator('#empty').waitFor();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   await page.locator('#account-settings').click();
   state.notesFail = 401;
   await sync.click();
@@ -1108,7 +1200,7 @@ test('reloading settings after an Embedding origin change requires explicit conf
   const { page, state, url } = await fixture(t);
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://first.example/v1' });
   state.value.secrets.embedding_api_key.configured = true;
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   await credential(page, 'Embedding API Key').fill('draft-credential');
   await settingsField(page, 'embedding.model').fill('draft-model');
   state.value.version++;
@@ -1138,7 +1230,7 @@ test('editing the Embedding origin requires confirmation before sending a replac
   const { page, state, url } = await fixture(t);
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://first.example/v1' });
   state.value.secrets.embedding_api_key.configured = true;
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   const editor = dialog(page);
   const baseURL = 'https://second.example:8443/v2';
   await settingsField(page, 'embedding.base_url').fill(baseURL);
@@ -1179,7 +1271,7 @@ test('request timeout leaves settings reload, candidate checks and PATCH retries
   await settingsPage.getByText(/请求超时/).waitFor();
   release(); state.hold = null;
   await settingsPage.getByRole('button', { name: '重新加载设置' }).click();
-  await tab(page, 'search'); await edit(page, '向量模型');
+  await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();
   await settingsField(page, 'embedding.base_url').fill('https://embedding.example/v1');
   await credential(page, 'Embedding API Key').fill('draft-credential');
@@ -1335,7 +1427,8 @@ test('import keeps committing after the dialog closes and updates the replica', 
 test('saving a queued stargazing disable immediately removes the already open map', async t => {
   const { page, state, url, errors } = await fixture(t);
   state.mapData = boughFixture();
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
+  await tab(page, 'general');
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
   const pending = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));

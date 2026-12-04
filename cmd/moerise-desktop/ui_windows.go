@@ -4,12 +4,20 @@ package main
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 //go:embed ui/* resources/Moerise.ico
 var desktopAssets embed.FS
+
+//go:embed ui/chrome.js
+var windowChromeJS string
 
 const startingPage = "/starting"
 
@@ -18,7 +26,7 @@ func desktopPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -27,6 +35,8 @@ func desktopPage(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, desktopAssets, "ui/desktop.html")
 	case "/desktop.css", "/desktop.js":
 		http.ServeFileFS(w, r, desktopAssets, "ui"+r.URL.Path)
+	case "/Moerise.ico":
+		http.ServeFileFS(w, r, desktopAssets, "resources/Moerise.ico")
 	default:
 		http.NotFound(w, r)
 	}
@@ -44,31 +54,29 @@ const focusComposerJS = `(() => {
 
 const checkLeaveJS = `(() => {
 	const requestId = %q;
-	let dirty;
-	try {
-		if (typeof window.__moeriseHasUnsavedChanges === 'function') {
-			dirty = Boolean(window.__moeriseHasUnsavedChanges());
-		} else {
-			const event = new Event('beforeunload', { cancelable: true });
-			dirty = !window.dispatchEvent(event) || event.defaultPrevented;
-		}
-	} catch {
-		dirty = true;
-	}
+	const auth = document.getElementById('auth');
+	const dirty = (!auth || auth.hidden) && window.__moeriseHasUnsavedChanges?.() === true;
 	window.chrome.webview.postMessage(JSON.stringify({ action: 'leave', requestId, dirty }));
 })()`
 
-const titleThemeJS = `(() => {
-	if (window.__moeriseTitleTheme) return;
-	window.__moeriseTitleTheme = true;
-	const scheme = matchMedia('(prefers-color-scheme: dark)');
-	const root = document.documentElement;
-	const publish = () => {
-		const theme = root.dataset.theme;
-		const dark = theme === 'dark' || (theme !== 'light' && scheme.matches);
-		window.chrome.webview.postMessage(JSON.stringify({ action: 'theme', dark }));
-	};
-	new MutationObserver(publish).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-	scheme.addEventListener('change', publish);
-	publish();
-})()`
+func chromeScript(window *application.WebviewWindow, remote bool) string {
+	return fmt.Sprintf("%s(%t, %t);", windowChromeJS, remote, window.IsMaximised())
+}
+
+func watchWindowBounds(window *application.WebviewWindow, guard *guardedWebView) {
+	for _, event := range []events.WindowEventType{events.Windows.WindowMaximise, events.Windows.WindowUnMaximise, events.Windows.WindowRestore} {
+		window.OnWindowEvent(event, func(*application.WindowEvent) {
+			application.InvokeAsync(func() {
+				if guard.current() != nil {
+					runWindowScript(guard, fmt.Sprintf(`window.__moeriseWindowMaximized?.(%t)`, window.IsMaximised()))
+				}
+			})
+		})
+	}
+}
+
+func runWindowScript(guard *guardedWebView, script string) {
+	if err := guard.execJS(script); err != nil {
+		slog.Warn("执行 Windows 窗口脚本", "error", err)
+	}
+}

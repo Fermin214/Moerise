@@ -5,7 +5,7 @@ import { createModal } from './modal.js';
 import { passwordVisibility } from './forms.js';
 import { privacySettings } from './privacy.js';
 import { snackbar } from './snackbar.js';
-import { openDataDialog, openPasswordDialog, openTrashDialog } from './settings-data.js';
+import { openAccountDialog, openDataDialog, openPasswordDialog, openTrashDialog } from './settings-data.js';
 import { openTokensDialog, openRevisionsDialog } from './settings-ai.js';
 
 const fields = {
@@ -155,9 +155,9 @@ function checksCandidate(snapshot, body, target) {
     body.secrets[primary]?.action !== 'clear' && snapshot.secrets[primary]?.configured;
 }
 
-export function createSettingsPage({ sessionRequest, handleFailure, onSaved = () => {}, onDirtyChange = () => {},
+export function createSettingsPage({ sessionRequest, changePassword, handleFailure, onSaved = () => {}, onDirtyChange = () => {},
   confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null,
-  onNotesChanged = () => {}, onPasswordChanged = () => {} }) {
+  getIdentity, onNotesChanged = () => {}, onPasswordChanged = () => {}, onAccountChanged = () => {} }) {
   let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
   let dataDialog;
   const firstPages = new Map();
@@ -169,7 +169,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   let tabs = new Map(), panels = new Map(), summaries = new Map();
   const retrying = new Set();
   const session = new AbortController();
-  const hasChanges = () => editor?.hasChanges() ?? false;
+  const hasChanges = () => !!(editor?.hasChanges() || dataDialog?.hasChanges?.());
 
   async function requestWhile(owner, path, options) {
     const controller = new AbortController();
@@ -302,8 +302,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const tab = tabs.get(id);
     if (focus) tab.focus({ preventScroll: true });
     tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    if (previous === 'review' || id === 'review') stopPoll();
-    else if (id !== 'search') { clearTimeout(timer); timer = null; }
+    if (previous !== id) stopPoll();
     refresh();
   }
 
@@ -316,6 +315,18 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     parent.append(entry);
     summaries.set(info, text);
     return info;
+  }
+
+  const passwordAction = () => getIdentity()?.desktop_local && getIdentity().password_configured === false
+    ? l("设置访问密码") : l("修改密码");
+
+  function openData(open) {
+    if (dataDialog) return;
+    dataDialog = open({ root, sessionRequest, changePassword, identity: getIdentity(), onClose: () => { dataDialog = null; },
+      onDirtyChange, onAccountChanged, onPasswordChanged(value) {
+        onPasswordChanged(value);
+        if (value && form) setText(form.querySelector('#settings-password > span'), passwordAction());
+      }, onDataChanged: onNotesChanged, firstPages, handleFailure });
   }
 
   function chooseTimezone(trigger) {
@@ -769,10 +780,10 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   }
 
   async function refresh() {
-    if (!form || !verified || pending || reloading || conflict || poll || document.hidden) return;
-    const readModels = currentTab !== 'review';
+    if (!form || !verified || pending || reloading || conflict || poll || document.hidden || currentTab === 'privacy') return;
+    const readModels = currentTab === 'general';
     if (readModels && (!snapshot.settings.embedding.enabled ||
-        modelsVersion === snapshot.version && (currentTab !== 'search' || !retryIndexStatus()))) return;
+        modelsVersion === snapshot.version && !retryIndexStatus())) return;
     clearTimeout(timer);
     const request = poll = new AbortController();
     let delivering = false;
@@ -821,7 +832,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     } finally {
       if (poll === request) {
         poll = null; request.abort();
-        if (!conflict && !document.hidden && (delivering || currentTab === 'search' && indexUpdating())) {
+        if (!conflict && !document.hidden && (delivering || currentTab === 'general' && indexUpdating())) {
           timer = setTimeout(refresh, 5000);
         }
       }
@@ -868,11 +879,6 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const data = el('div', 'settings-data-group');
     data.append(el('h3', '', l("同步与数据")));
     general.append(data);
-    const openData = open => {
-      if (dataDialog) return;
-      dataDialog = open({ root, sessionRequest, onClose: () => { dataDialog = null; },
-        onPasswordChanged, onDataChanged: onNotesChanged, firstPages, handleFailure });
-    };
     const syncButton = button(l("立即同步"), 'ghost settings-text-action settings-sync', async () => {
       const page = lifecycle;
       syncButton.disabled = true;
@@ -891,11 +897,13 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     summary(ai, l("访问令牌"), () => '', () => openData(openTokensDialog));
     summary(ai, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
     const accountGroup = account.parentElement;
-    summary(accountGroup, l("修改密码"), () => '', () => openData(openPasswordDialog));
+    const passwordEntry = summary(accountGroup, passwordAction(), () => '', () => openData(openPasswordDialog));
+    passwordEntry.closest('button').id = 'settings-password';
     accountGroup.append(account);
     general.append(accountGroup);
 
-    const search = section('search', l("检索与折枝"));
+    const search = el('div', 'settings-data-group');
+    general.insertBefore(search, data);
     const embeddingStatus = summary(search, l("向量模型"), () => snapshot.settings.embedding.enabled ?
       snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
     embeddingStatus.id = 'settings-embedding-status';
@@ -953,6 +961,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     };
     refreshView();
     root.replaceChildren(form);
+    account.querySelector('#android-owner').disabled = false;
     selectTab(currentTab);
   }
 
@@ -1038,5 +1047,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     },
     dispose() { disposed = true; session.abort(); this.destroy(); },
     hasChanges,
+    hasPendingWrites: () => pending > 0,
+    editAccount: () => openData(openAccountDialog),
   };
 }

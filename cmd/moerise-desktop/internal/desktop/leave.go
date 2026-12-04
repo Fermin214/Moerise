@@ -22,7 +22,7 @@ func (check *LeaveCheck) NeedsConfirmation(ctx context.Context, origin string, s
 	check.mu.Lock()
 	if check.reply != nil {
 		check.mu.Unlock()
-		return true
+		return false
 	}
 	check.id, check.origin, check.reply = id, origin, reply
 	check.mu.Unlock()
@@ -34,9 +34,14 @@ func (check *LeaveCheck) NeedsConfirmation(ctx context.Context, origin string, s
 	send(id)
 	select {
 	case dirty := <-reply:
-		return dirty || ctx.Err() != nil
+		return dirty
 	case <-ctx.Done():
-		return true
+		select {
+		case dirty := <-reply:
+			return dirty
+		default:
+			return false
+		}
 	}
 }
 

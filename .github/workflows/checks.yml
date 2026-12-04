@@ -108,6 +108,8 @@ jobs:
         run: go build -trimpath -o build/moerise .
       - uses: ./.github/actions/windows-package
         if: matrix.suite == 'windows'
+        env:
+          PROJECT_TELEMETRY_RECEIVER: ${{ vars.PROJECT_TELEMETRY_RECEIVER }}
         with:
           artifact: windows-preview-amd64
           retention: "14"

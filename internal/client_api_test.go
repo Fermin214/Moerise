@@ -100,6 +100,23 @@ func TestOpenAPIOperationIDsAreUnique(t *testing.T) {
 	}
 }
 
+func TestServerPasswordRequiresCurrentPassword(t *testing.T) {
+	api, _, _ := nativeMCPFixture(t)
+	account := claimRevisionTestOwner(t, api.App)
+	owner := revisionOwnerClient(t, api.App, account)
+	if _, err := api.Store.state.Exec(`UPDATE local_accounts SET password_configured=0`); err != nil {
+		t.Fatal(err)
+	}
+	identity := readRevisionResponse[SessionIdentity](t, owner(http.MethodGet, "/session", "", ""), 200)
+	if identity.DesktopLocal || identity.PasswordConfigured != nil {
+		t.Fatalf("server exposed desktop session fields: %+v", identity)
+	}
+	response := owner(http.MethodPost, "/account/password", "", `{"new_password":"new passphrase"}`)
+	if response.Code != 403 {
+		t.Fatalf("server allowed omission of the current password: %d %s", response.Code, response.Body)
+	}
+}
+
 func TestClientNotificationRecoveryUsesBoundSession(t *testing.T) {
 	api, fixture := clientFixture(t)
 	rawID, identity, err := api.app.localSessions.Login(t.Context(), "owner", "correct")

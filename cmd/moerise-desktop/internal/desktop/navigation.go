@@ -101,9 +101,10 @@ func SameOrigin(value, origin string) bool {
 }
 
 func SameDocumentFragment(source, target string) bool {
-	if !strings.Contains(target, "#") {
-		return false
-	}
+	return strings.Contains(target, "#") && SameWebDocument(source, target)
+}
+
+func SameWebDocument(source, target string) bool {
 	current, currentOrigin := WebURL(source)
 	destination, destinationOrigin := WebURL(target)
 	return current != nil && destination != nil && currentOrigin == destinationOrigin &&

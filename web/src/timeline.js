@@ -7,6 +7,7 @@ const element = id => document.getElementById(id);
 
 export function createTimeline({ store, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle }) {
   const path = location.pathname, values = filters(location.search);
+  const filtered = !!(values.query.trim() || values.tags.length || values.date);
   const enhanced = enhancedSearch(values), state = path === '/archived' ? 'ARCHIVED' : 'NORMAL';
   let limit = viewport.limit || pageSize;
   let ranked = new Map(), nextToken = '', status = '';
@@ -42,7 +43,7 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     hasMore = enhanced ? !!nextToken : items.length > limit;
     render(enhanced ? items : items.slice(0, limit), change.entering);
     setText(element('capability'), status); element('capability').hidden = !status;
-    element('empty').hidden = !!items.length || hasMore || (enhanced ? searching : !store.hydrated);
+    element('empty').hidden = !filtered || !!items.length || hasMore || (enhanced ? searching : !store.hydrated);
     for (const [name, top] of nearby) {
       const card = [...element('notes').children].find(node => node.dataset.name === name);
       if (card) { window.scrollBy(0, card.getBoundingClientRect().top - top); break; }

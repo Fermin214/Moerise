@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { returningBrowser, setUILanguage, syncFixture } from './browser-helpers.mjs';
@@ -78,14 +79,15 @@ const reader = page => page.locator('.map-reader');
 const ready = page => page.locator('#map-field[data-rendered="true"]').waitFor();
 
 async function assertPaperEdges(page) {
-  const { expected, corners } = await page.locator('.map-canvas').evaluate(canvas => {
+  const { expected, corners, alpha } = await page.locator('.map-canvas').evaluate(canvas => {
     const paper = getComputedStyle(canvas).getPropertyValue('--paper').trim().slice(1);
     const expected = [0, 2, 4].map(offset => parseInt(paper.slice(offset, offset + 2), 16));
     const context = canvas.getContext('2d');
     const corners = [[0, 0], [canvas.width - 1, 0], [0, canvas.height - 1], [canvas.width - 1, canvas.height - 1]]
       .map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data).slice(0, 3));
-    return { expected, corners };
+    return { expected, corners, alpha: context.getContextAttributes().alpha };
   });
+  assert.equal(alpha, true);
   for (const corner of corners) assert.deepEqual(corner, expected);
 }
 
@@ -175,6 +177,34 @@ test('dark Bough, English navigation and fixed document title across routes', as
     await page.locator('main[aria-label]').waitFor();
     assert.equal(await page.title(), 'Moerise', path);
   }
+});
+
+test('desktop Bough keeps its reader and fullscreen canvas below the window controls', async t => {
+  const { page, state } = await fixture(t, { width: 1440, height: 900 });
+  const source = await readFile(new URL('../../cmd/moerise-desktop/ui/chrome.js', import.meta.url), 'utf8');
+  await page.evaluate(() => {
+    window.chrome ??= {};
+    window.chrome.webview = { postMessage() {} };
+  });
+  await page.evaluate(`${source}(false, false)`);
+  await ready(page);
+  const controls = page.locator('moerise-window'), toggle = page.getByRole('button', { name: '全屏预览' });
+  await page.locator('body > moerise-window').waitFor();
+  const blossom = await screenPosition(page, state.map.points[0]);
+  await page.mouse.click(blossom.x, blossom.y);
+  await reader(page).waitFor();
+  assert.ok((await reader(page).boundingBox()).y >= 36);
+  await toggle.click();
+  await page.locator('.map-page:fullscreen > moerise-window').waitFor();
+  const bounds = await controls.boundingBox();
+  assert.ok((await field(page).boundingBox()).y >= bounds.y + bounds.height);
+  assert.ok((await reader(page).boundingBox()).y >= bounds.y + bounds.height);
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  await page.mouse.click(bounds.x + 69, bounds.y + 16);
+  await page.locator('body > moerise-window').waitFor();
+  assert.equal(await page.evaluate(() => document.fullscreenElement), null);
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  assert.ok((await reader(page).boundingBox()).y >= 36);
 });
 
 test('an initial load failure keeps retry at the top while the replacement request is pending', async t => {

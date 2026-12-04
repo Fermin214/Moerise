@@ -1,9 +1,10 @@
-export function initShell(onOpenNavigation) {
+export function initShell(onOpenNavigation, onOpenSearch) {
   const app = document.getElementById('app'), main = document.getElementById('main');
   const sidebar = document.getElementById('sidebar'), dialog = document.getElementById('navigation-dialog');
   const header = document.getElementById('mobile-header'), menu = document.getElementById('navigation-toggle');
   const close = document.getElementById('navigation-close'), search = document.getElementById('search-panel');
   const searchToggle = document.getElementById('search-toggle'), query = document.getElementById('q');
+  const toolbar = header.querySelector('.mobile-toolbar'), sidebarHeading = sidebar.querySelector('.sidebar-heading');
   const sidebarBody = sidebar.querySelector('.sidebar-body'), account = document.getElementById('account');
   const searchHome = document.createComment('search');
   search.before(searchHome);
@@ -44,15 +45,24 @@ export function initShell(onOpenNavigation) {
     menu.setAttribute('aria-expanded', 'false');
     document.documentElement.classList.remove('navigation-open');
   }
+  function setSearch(open) {
+    const changed = searchOpen !== open;
+    searchOpen = open;
+    search.hidden = !open;
+    searchToggle.setAttribute('aria-expanded', String(open));
+    if (open && changed) onOpenSearch();
+  }
   function closeSearch({ focus = false } = {}) {
     const focused = search.contains(document.activeElement);
-    searchOpen = false;
-    search.hidden = compact.matches;
-    searchToggle.setAttribute('aria-expanded', String(!compact.matches));
-    if (focused && compact.matches) {
-      if (focus) searchToggle.focus({ preventScroll: true });
-      else document.activeElement.blur();
-    }
+    if (focus) searchToggle.focus({ preventScroll: true });
+    else if (focused) document.activeElement.blur();
+    setSearch(false);
+  }
+  function openSearch({ focus = true } = {}) {
+    if (app.hidden || searchToggle.hidden) return;
+    closeNavigation();
+    setSearch(true);
+    if (focus) query.focus({ preventScroll: true });
   }
   function openNavigation() {
     if (!compact.matches || app.hidden || dialog.open) return;
@@ -69,15 +79,14 @@ export function initShell(onOpenNavigation) {
     closeNavigation();
     if (compact.matches) {
       header.append(search);
+      toolbar.append(searchToggle);
       dialog.append(sidebar);
-      searchOpen = main.dataset.page !== 'map' && (searchOpen || editingSearch);
-      search.hidden = !searchOpen;
     } else {
       app.insertBefore(sidebar, main);
+      sidebarHeading.append(searchToggle);
       searchHome.after(search);
-      search.hidden = false;
     }
-    searchToggle.setAttribute('aria-expanded', String(!search.hidden));
+    setSearch(main.dataset.page !== 'map' && (searchOpen || editingSearch || (!compact.matches && !!query.value.trim())));
     revealAccount();
     if (editingSearch && !search.hidden) focused.focus({ preventScroll: true });
   }
@@ -90,16 +99,19 @@ export function initShell(onOpenNavigation) {
   });
   searchToggle.addEventListener('click', () => {
     if (searchOpen) closeSearch({ focus: true });
-    else {
-      searchOpen = true; search.hidden = false;
-      searchToggle.setAttribute('aria-expanded', 'true');
-      query.focus({ preventScroll: true });
-    }
+    else openSearch();
   });
   document.getElementById('search-close').addEventListener('click', () => closeSearch({ focus: true }));
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !dialog.open && compact.matches && searchOpen) {
-      event.preventDefault(); closeSearch({ focus: true });
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open]')) return;
+    if (event.key === 'Escape' && searchOpen && (search.contains(event.target) || event.target === searchToggle)) {
+      event.preventDefault();
+      if (!query.value.trim()) closeSearch({ focus: true });
+    } else if (!app.hidden && !searchToggle.hidden && !event.altKey && !event.shiftKey &&
+      (((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') ||
+        (event.key === '/' && !event.ctrlKey && !event.metaKey &&
+          !event.target.closest?.('input, textarea, select, [contenteditable]')))) {
+      event.preventDefault(); openSearch();
     }
   });
   document.addEventListener('touchstart', event => {
@@ -137,7 +149,8 @@ export function initShell(onOpenNavigation) {
   }).observe(header);
   layout();
   return {
-    closeNavigation, closeSearch,
+    closeNavigation, closeSearch, openSearch,
+    isCompact: () => compact.matches,
     reset() { closeNavigation(); closeSearch(); revealAccount(); },
   };
 }

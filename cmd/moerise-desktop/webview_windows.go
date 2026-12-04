@@ -39,6 +39,7 @@ func init() {
 	registerWebViewEvent[navigationCompletedArgs]("{D33A35BF-1C49-4F98-93AB-006E0533FE1C}")
 	registerWebViewEvent[newWindowRequestedArgs]("{D4C185FE-C81C-4989-97AF-2D3FA7AB5651}")
 	registerWebViewEvent[scriptDialogOpeningArgs]("{EF381BF9-AFA8-4E37-91C4-8AC48524BDFB}")
+	registerWebViewEvent[webMessageArgs]("{57213F19-00E6-49FA-8E07-898EA01ECBD2}")
 }
 
 type webViewSubscription struct {
@@ -156,6 +157,7 @@ type guardedWebView struct {
 	onOffline     func()
 	onLoaded      func()
 	onPopup       func(string)
+	onMessage     func(string, string)
 }
 
 func (guard *guardedWebView) current() *coreWebView {
@@ -186,11 +188,27 @@ func (guard *guardedWebView) attach() (bool, error) {
 		bindWebViewEvent(guard, table.AddNavigationCompleted, table.RemoveNavigationCompleted, guard.completed),
 		bindWebViewEvent(guard, table.AddNewWindowRequested, table.RemoveNewWindowRequested, guard.popup),
 		bindWebViewEvent(guard, table.AddScriptDialogOpening, table.RemoveScriptDialogOpening, guard.scriptDialog),
+		bindWebViewEvent(guard, table.AddWebMessageReceived, table.RemoveWebMessageReceived, guard.messageReceived),
 	); err != nil {
 		guard.detach()
 		return false, err
 	}
 	return true, nil
+}
+
+func (guard *guardedWebView) messageReceived(view *coreWebView, args *webMessageArgs) uintptr {
+	if guard.current() != view || guard.onMessage == nil {
+		return 0
+	}
+	source, err := webViewString(unsafe.Pointer(args), args.Vtbl.GetSource)
+	if err != nil || !desktop.SameWebDocument(source, guard.source()) {
+		return 0
+	}
+	raw, err := webViewString(unsafe.Pointer(args), args.Vtbl.TryGetWebMessageAsString)
+	if err == nil && len(raw) <= 4096 {
+		guard.onMessage(source, raw)
+	}
+	return 0
 }
 
 func (guard *guardedWebView) detach() {
@@ -384,4 +402,20 @@ func (guard *guardedWebView) source() string {
 	}
 	source, _ := webViewString(unsafe.Pointer(view), view.Vtbl.GetSource)
 	return source
+}
+
+func (guard *guardedWebView) execJS(script string) error {
+	view := guard.current()
+	if view == nil {
+		return errWebViewUnavailable
+	}
+	text, err := windows.UTF16PtrFromString(script)
+	if err != nil {
+		return err
+	}
+	result, _, _ := view.Vtbl.ExecuteScript.Call(uintptr(unsafe.Pointer(view)), uintptr(unsafe.Pointer(text)), 0)
+	if result != 0 {
+		return syscall.Errno(result)
+	}
+	return nil
 }

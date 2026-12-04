@@ -5,7 +5,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { text as readRequestText } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createWebServer } from './fixture-server.mjs';
@@ -13,6 +13,11 @@ import { createWebServer } from './fixture-server.mjs';
 const editField = '.cm-content';
 const searchMode = (page, mode) => page.locator(`#search-mode label[for="search-mode-${mode}"]`);
 const selectedMode = page => page.locator('#search-mode input:checked').inputValue();
+async function openSearch(page) {
+  const field = page.locator('#q');
+  if (await field.isHidden()) await page.locator('#search-toggle').click();
+  return field;
+}
 const storedComposer = () => {
   const entry = Object.entries(localStorage).find(([key]) => key.startsWith('moerise.draft:'));
   if (!entry) return null;
@@ -63,7 +68,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
   notes.get('n02').content += '\n\n[资料](/file/attachments/doc/document.pdf) ![原图](/file/attachments/pic/image.png)';
   notes.set('old', { ...notes.get('n00'), name: 'memos/old', state: 'ARCHIVED', content: '归档原文 #想法', source_hash: 'v-old' });
   const state = { notes, requests: [], unknownCreate: false, unknownPatch: false, unknownDelete: false, conflict: false, csrfRejected: false,
-    created: 0, session: false, instance: 'first', user: 'users/1', embedding: true, searchChanged: false, searchDelay: 0 };
+    created: 0, session: false, instance: 'first', user: 'users/1', embedding: true, searchConfigured: true, searchChanged: false, searchDelay: 0 };
   const idempotency = new Map();
   const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
@@ -88,7 +93,8 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     }
     if (!state.session || !req.headers.cookie?.includes('session=webtest')) { error('SESSION_UNAUTHORIZED', 401); return; }
     if (path === '/capabilities') { json({ version: '0.5.0', telemetry: { schema: 1, allowed: !!state.telemetry } }); return; }
-    if (path === '/models') { json({ embedding: { enabled: false } }); return; }
+    if (path === '/models') { json({ embedding: { enabled: state.searchConfigured, configured: state.searchConfigured } }); return; }
+    if (path === '/walks/start') { json({ mode: 'random', path: [], exhausted: true, warnings: [] }); return; }
     if (path === '/sync/notes') {
       const snapshot = sync(url.searchParams, notes.values(), state.syncGeneration);
       await state.holdSync;
@@ -655,8 +661,11 @@ test('long timeline notes fold by height and collapse beneath the mobile sticky 
     const text = document.createRange(); text.selectNodeContents(button);
     const bounds = button.getBoundingClientRect();
     const bodyEnd = button.previousElementSibling.getBoundingClientRect().bottom;
-    return [bounds.top - bodyEnd, bounds.height >= 36, bounds.width >= 44, text.getBoundingClientRect().top - bodyEnd <= 8];
-  }), [0, true, true, true]);
+    const range = text.getBoundingClientRect();
+    return [bounds.top - bodyEnd, bounds.height >= 36, bounds.width >= 44,
+      Math.abs(bounds.y + bounds.height / 2 - range.y - range.height / 2) < 1,
+      Math.abs(bounds.x + bounds.width / 2 - range.x - range.width / 2) < 1];
+  }), [0, true, true, true, true]);
   assert.equal(await preview.locator('.attachment-list a').count(), 4);
   assert.equal(await preview.locator('.note-tags').count(), 1);
   const colophon = card.locator(':scope > .note-colophon');
@@ -1004,8 +1013,11 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   await page.goto(url);
   await login(page);
   await page.locator('[data-name="memos/n00"]').waitFor();
+  assert.equal(await page.locator('#q').isHidden(), true);
   assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('q')).borderTopColor ===
     getComputedStyle(document.getElementById('composer')).borderTopColor), true);
+  await page.keyboard.press('Control+k');
+  await searchMode(page, 'keyword').waitFor();
   assert.equal(await selectedMode(page), 'keyword');
   assert.equal(state.requests.some(request => request.path === '/search'), false);
   await page.locator('#q').fill('园艺联想');
@@ -1075,7 +1087,7 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   assert.equal(state.requests.findLast(request => request.path === '/search').body.state, 'ARCHIVED');
   state.searchDelay = 250;
   const delayed = page.waitForRequest(request => request.url().endsWith('/search'));
-  await page.locator('#search-toggle').click();
+  await openSearch(page);
   await page.locator('#q').fill('迟到的查询');
   await page.locator('#q').press('Enter');
   await delayed;
@@ -1085,6 +1097,98 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   await page.waitForTimeout(350);
   assert.equal(await page.locator('[data-name="memos/old"]').count(), 0);
   assert.deepEqual(errors, []);
+});
+
+test('empty timelines stay quiet and search hides unavailable modes', async t => {
+  const { page, state, url } = await fixture(t);
+  state.notes.clear();
+  state.searchConfigured = false;
+  await page.goto(url); await login(page);
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#empty').isHidden(), true);
+  await page.locator('nav a[href="/archived"]').click();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#empty').isHidden(), true);
+  await page.keyboard.press('/');
+  const query = page.locator('#q');
+  await query.and(page.locator(':focus')).waitFor();
+  assert.equal(await page.locator('#search-mode').isHidden(), true);
+  await query.fill('找不到'); await query.press('Enter');
+  await page.locator('#empty').waitFor();
+  await query.fill(''); await query.press('Enter'); await query.press('Escape');
+  assert.equal(await query.isHidden(), true);
+  assert.equal(await page.locator('#empty').isHidden(), true);
+});
+
+test('disabled embeddings clear semantic modes from initial and historical searches', async t => {
+  const { page, state, url } = await fixture(t);
+  const params = { query: '笔记 4', tag: '灵感', date: '2026-10-29' };
+  const keyword = new URLSearchParams(params).toString();
+  state.searchConfigured = false;
+  await page.goto(`${url}/?${new URLSearchParams({ ...params, mode: 'semantic' })}`);
+  await login(page);
+  await page.waitForURL(`${url}/?${keyword}`);
+  await page.locator('#notes [data-name="memos/n40"]').waitFor();
+  assert.equal(state.requests.some(request => request.path === '/search'), false);
+
+  state.searchConfigured = true;
+  await page.locator('#search-toggle').click();
+  await openSearch(page);
+  await searchMode(page, 'semantic').click();
+  await page.waitForURL(value => value.searchParams.get('mode') === 'semantic');
+  await page.locator('#notes[aria-busy="false"]').waitFor();
+  await page.locator('nav a[href="/archived"]').click();
+  state.searchConfigured = false;
+  await page.locator('#search-toggle').click();
+  await openSearch(page);
+  await page.locator('#search-mode').waitFor({ state: 'hidden' });
+  const requests = state.requests.filter(request => request.path === '/search').length;
+  await page.goBack();
+  await page.waitForURL(`${url}/?${keyword}`);
+  await page.locator('#q').fill('笔记 42');
+  await page.locator('#q').press('Enter');
+  await page.locator('#notes [data-name="memos/n42"]').waitFor();
+  assert.deepEqual([...new URL(page.url()).searchParams], [['query', '笔记 42'], ['tag', '灵感'], ['date', '2026-10-29']]);
+  assert.equal(state.requests.filter(request => request.path === '/search').length, requests);
+});
+
+test('the desktop host adds window controls and a server return on authentication pages', async t => {
+  const { page, url } = await fixture(t);
+  const source = await readFile(new URL('../../cmd/moerise-desktop/ui/chrome.js', import.meta.url), 'utf8');
+  await page.goto(url);
+  await page.locator('#login-form').waitFor();
+  const change = page.locator('#change-server');
+  assert.equal(await change.isHidden(), true);
+  assert.equal(await page.locator('moerise-window').count(), 0);
+  await page.evaluate(() => {
+    window.desktopMessages = [];
+    window.chrome ??= {};
+    window.chrome.webview = { postMessage: raw => window.desktopMessages.push(JSON.parse(raw)) };
+  });
+  await page.evaluate(`${source}(true, false)`);
+  await change.waitFor();
+  const controls = await page.locator('moerise-window').boundingBox();
+  const language = await page.locator('#auth .language-select').boundingBox();
+  assert.equal(controls.width, 138);
+  assert.equal(controls.height, 32);
+  assert.ok(language.y >= controls.y + controls.height);
+  await change.click();
+  await page.mouse.dblclick(controls.x / 2, controls.y + 16);
+  await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
+  assert.deepEqual(await page.evaluate(() => window.desktopMessages.map(message => message.action)),
+    ['theme', 'change-server', 'window-maximize', 'window-close']);
+  await login(page);
+  assert.equal(await change.isHidden(), true);
+  await menu(page, 'n00', '编辑');
+  await page.locator('form.editor').waitFor();
+  await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
+  assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), 'window-close');
+  await page.evaluate(() => window.__moeriseChooseClose('close-test', true));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'close-choice');
+  assert.deepEqual(await page.evaluate(() => window.desktopMessages.at(-1)), {
+    action: 'close-choice', requestId: 'close-test', choice: 'tray', remember: false,
+  });
 });
 
 test('filtered hybrid results follow local edits and restart pagination after a replica reset', async t => {
@@ -1238,12 +1342,13 @@ test('timeline colophons align with full touch targets below both tagged and unt
       const more = card.querySelector('.note-colophon .more').getBoundingClientRect();
       const hit = button.getBoundingClientRect();
       const body = button.previousElementSibling.getBoundingClientRect();
-      return { bodyGap: printed(button).top - body.bottom, dateGap: printed(date).top - printed(button).bottom,
+      const text = printed(button);
+      return { centered: Math.abs((text.top + text.bottom - hit.top - hit.bottom) / 2) < 1,
+        bodyGap: text.top - body.bottom, dateGap: printed(date).top - text.bottom,
         height: hit.height, width: hit.width,
         separate: body.bottom <= hit.top && hit.bottom <= dateHit.top && hit.bottom <= more.top && hit.right <= more.left };
     });
-    assert.ok(layout.bodyGap >= 4 && layout.bodyGap <= 8 && layout.bodyGap < layout.dateGap, JSON.stringify(layout));
-    assert.ok(layout.dateGap >= 9 && layout.dateGap <= 15, JSON.stringify(layout));
+    assert.ok(layout.centered && layout.bodyGap >= 8 && layout.dateGap >= 8, JSON.stringify(layout));
     assert.ok(layout.separate && layout.height >= 36 && layout.width >= 44, JSON.stringify(layout));
     return toggle;
   };
@@ -1394,8 +1499,8 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   assert.equal(await search.inputValue(), '笔记 4');
   assert.equal(await selectedMode(page), 'hybrid');
   await page.keyboard.press('Escape');
-  assert.equal(await search.isVisible(), false);
-  assert.equal(await page.locator('#search-toggle').evaluate(node => node === document.activeElement), true);
+  assert.equal(await search.isVisible(), true);
+  await page.getByRole('button', { name: '收起搜索', exact: true }).tap();
 
   const client = await context.newCDPSession(page);
   const swipe = async (from, to) => {
@@ -1648,12 +1753,20 @@ test('writing suggestions preserve Tab, hand composition keys to the IME, and di
   await page.locator('[data-name="memos/n00"]').waitFor();
   const input = page.locator('#content');
   const found = page.locator('#composer .writing-tags');
+  await replaceEditorText(input, '正文');
+  await page.locator('#insert-tag').click();
+  assert.equal(await editorValue(input), '正文 #');
+  await found.waitFor();
+  await page.locator('#insert-tag').click();
+  assert.equal(await editorValue(input), '正文 #');
   await replaceEditorText(input, '中文，#');
   await found.waitFor();
   assert.deepEqual(await found.getByRole('option').allTextContents(), ['#想法', '#灵感']);
-  assert.ok(await page.locator('#save').evaluate((save, list) =>
-    save.getBoundingClientRect().top - document.getElementById(list).getBoundingClientRect().bottom >= 10,
-  await found.getAttribute('id')));
+  assert.equal(await found.evaluate(node => getComputedStyle(node).position), 'fixed');
+  assert.ok(await found.evaluate(node => {
+    const caret = getSelection().getRangeAt(0).getBoundingClientRect(), menu = node.getBoundingClientRect();
+    return Math.abs(menu.x - caret.right) < 2 && Math.abs(menu.top - caret.bottom) < 8;
+  }));
   await input.press('Tab');
   assert.equal(await page.locator('#add-attachment').evaluate(node => node === document.activeElement), true);
   await found.waitFor({ state: 'hidden' });
@@ -1676,6 +1789,7 @@ test('writing suggestions preserve Tab, hand composition keys to the IME, and di
   assert.equal(await editorValue(input), '中间，#想法：后文');
   assert.equal(await found.isHidden(), true);
   await replaceEditorText(input, '#想法，#');
+  await found.waitFor();
   assert.deepEqual(await found.getByRole('option').allTextContents(), ['#灵感']);
   await replaceEditorText(input, '`#想`');
   await input.press('ArrowLeft');
@@ -1686,6 +1800,10 @@ test('writing suggestions preserve Tab, hand composition keys to the IME, and di
   await menu(page, 'n00', '编辑');
   const editor = page.locator('form.editor[data-name="memos/n00"]');
   const field = editor.locator(editField), tags = editor.locator('.writing-tags');
+  await replaceEditorText(field, '内容');
+  await editor.getByRole('button', { name: '插入标签' }).click();
+  assert.equal(await editorValue(field), '内容 #');
+  await tags.waitFor();
   await replaceEditorText(field, '正文，#想');
   await tags.waitFor();
   await field.press('Escape');
@@ -1953,7 +2071,7 @@ test('a conflicting write stays visible during another write and after its succe
 test('search composition, menu keyboard, route focus and refresh protection preserve input', async t => {
   const { page, state, url, errors } = await fixture(t);
   await page.goto(url); await login(page);
-  const query = page.locator('#q');
+  const query = await openSearch(page);
   await query.focus();
   await query.evaluate(node => {
     node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
@@ -2100,6 +2218,7 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   await page.waitForFunction(() => window.scrollY > 100);
   await page.locator('a[href="/review"]').click();
   await page.locator('.review-positions').waitFor();
+  await openSearch(page);
   await page.locator('#q').fill('笔记 4');
   await page.locator('#q').press('Enter');
   await page.waitForFunction(() => location.pathname === '/' && new URL(location.href).searchParams.get('query') === '笔记 4');
@@ -2224,7 +2343,7 @@ test('late list and file reads cannot restore private data or overwrite a newer 
     await route.fulfill({ json: { notes: [state.notes.get('n00')], next_page_token: '',
       mode: 'semantic', semantic: { used: true, reason: '' } } }).catch(() => {});
   });
-  await page.locator('#q').fill('slow');
+  await (await openSearch(page)).fill('slow');
   await searchMode(page, 'semantic').click();
   await hasRequest;
   await page.locator('a[href="/archived"]').click();
@@ -2643,7 +2762,7 @@ test('idle replica checks wait thirty seconds and stop for writing, visibility a
   await composer.focus();
   await replaceEditorText(composer, '');
   await withoutSync();
-  const query = page.locator('#q');
+  const query = await openSearch(page);
   await query.focus();
   await withoutSync();
   assert.equal(await query.evaluate(node => node === document.activeElement), true);
@@ -2742,7 +2861,7 @@ test('a silent response leaves an in-use card and its menu focused until the int
     assert.equal(await action.evaluate(node => node === document.activeElement), true);
     assert.equal(await card.getAttribute('data-source-hash'), original.source_hash);
     await action.press('Escape');
-    await page.locator('#q').focus();
+    await (await openSearch(page)).focus();
     await page.locator('#q').blur();
     await card.getByText('菜单关闭后更新', { exact: true }).waitFor();
   } finally { release.resolve(); }
@@ -2802,7 +2921,7 @@ test('a silent generation reset reruns ranked search without counting another se
   await page.waitForFunction(() => !!JSON.parse(localStorage.getItem('moerise.aggregate.v1'))?.owner);
   const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('moerise.aggregate.v1')).rows
     .filter(row => row.operation === 'search_hybrid').reduce((total, row) => total + row.count, 0));
-  await page.locator('#q').fill('跨代检索');
+  await (await openSearch(page)).fill('跨代检索');
   await searchMode(page, 'hybrid').click();
   await page.locator('#notes[aria-busy="false"] [data-name="memos/n46"]').waitFor();
   assert.equal(await count(), 1);
@@ -3083,7 +3202,7 @@ test('English fallback, live language switching and stored preference preserve o
   await page.route('**/api/app/v1/search', route => route.fulfill({ status: 503, json: {
     error: { code: 'EMBEDDING_DISABLED', message: '敏感诊断 must not appear' },
   } }));
-  await page.locator('#q').fill('test'); await searchMode(page, 'semantic').click();
+  await (await openSearch(page)).fill('test'); await searchMode(page, 'semantic').click();
   await page.locator('#list-error').filter({ hasText: 'Enable embeddings in Settings' }).waitFor();
   assert.doesNotMatch(await page.locator('#list-error').textContent(), /敏感诊断/);
   await setUILanguage(page, 'zh-CN');

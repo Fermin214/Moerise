@@ -13,7 +13,7 @@
 
 ## 开关与快照
 
-新装默认开启「设置 → 检索与折枝 → 显示折枝」。部署可用 `MOERISE_STARGAZING_ENABLED` 初始化，升级沿用 `product_settings` 已保存的布尔值。旧设置缺少 `stargazing.enabled` 时开启。关闭即隐藏入口，向量模型、语义搜索和漫步仍可用。
+新装默认开启折枝。Web 在「设置 → 通用 → 显示折枝」调整。部署可用 `MOERISE_STARGAZING_ENABLED` 初始化，升级沿用 `product_settings` 已保存的布尔值。旧设置缺少 `stargazing.enabled` 时开启。关闭即隐藏入口，向量模型、语义搜索和漫步仍可用。
 
 本人会话使用 `GET /api/app/v1/map` 获取 `bough-v1`。Core 从 `index.sqlite3` 的同一个只读事务取投影修订、向量代次和正常笔记。内存快照随投影修订、向量代次或修订、时区、自然日及手动刷新失效。归档与删除后，下次读取即移除该点。笔记变更若没有改变主枝集合，客户端按 `layout_frame` 保留镜头。
 
