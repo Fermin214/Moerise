@@ -1,5 +1,5 @@
 import { el, button } from './dom.js';
-import { l, setText } from './i18n.js';
+import { l, setAttr, setText } from './i18n.js';
 import { createModal } from './modal.js';
 import { errorMessage } from './errors.js';
 import { passwordVisibility } from './forms.js';
@@ -89,38 +89,88 @@ export function openPasswordDialog(options) {
   return { ...modal, hasChanges: () => saving };
 }
 
-export function openAccountDialog(options) {
-  const title = l("修改名称");
+export function accountNames(identity) {
+  const username = identity.username || identity.user.name.replace(/^users\//, '');
+  return { username, display_name: identity.user.display_name?.trim() || username };
+}
+
+export function openAccountDialog(options, name, title) {
   let saving = false;
   const { modal, body, error, fail, request, close } = createDataModal(title, { ...options, canClose: () => !saving });
   const form = el('form', 'paper-form-stack');
-  const names = { username: options.identity.username ?? options.identity.user.name,
-    display_name: options.identity.user.display_name || options.identity.username || options.identity.user.name };
-  for (const [name, text] of [['username', l("用户名")], ['display_name', l("显示名称")]]) {
-    const field = el('div', 'paper-field'), label = el('label', '', text), input = el('input');
-    label.htmlFor = input.id = `account-${name}`;
-    input.name = name; input.value = names[name]; input.required = true; input.maxLength = 256;
-    input.autocomplete = name === 'username' ? 'username' : 'nickname';
-    field.append(label, input); form.append(field);
-  }
+  const original = accountNames(options.identity)[name];
+  const field = el('div', 'paper-field'), label = el('label', '', title), input = el('input');
+  label.htmlFor = input.id = `account-${name}`;
+  input.name = name; input.value = original; input.required = true; input.maxLength = 256;
+  input.autocomplete = name === 'username' ? 'username' : 'nickname';
+  field.append(label, input); form.append(field);
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   const save = el('button', 'save', l("保存")); save.type = 'submit';
   actions.append(close, save); form.append(actions);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (saving) return;
-    const patch = Object.fromEntries([...new FormData(form)].filter(([name, value]) => value.trim() !== names[name]));
-    if (!Object.keys(patch).length) { modal.close(); return; }
+    if (input.value.trim() === original) { modal.close(); return; }
     saving = save.disabled = close.disabled = true; error.hidden = true;
     options.onDirtyChange();
     try {
-      const identity = await request('/account', { method: 'PATCH', body: patch });
+      const identity = await request('/account', { method: 'PATCH', body: { [name]: input.value } });
       modal.close(true); options.onAccountChanged(identity);
     } catch (err) { fail(err); }
     finally { saving = save.disabled = close.disabled = false; options.onDirtyChange(); }
   });
   body.append(form); modal.show();
   return { ...modal, hasChanges: () => saving };
+}
+
+export function openMobileGuide(options, setPassword) {
+  const title = l("手机连接指引");
+  const modal = createModal({ parent: options.root, className: 'card settings-edit settings-mobile-guide',
+    label: title, onClose: options.onClose });
+  const credentials = el('dl'), status = el('p', 'sub');
+  status.setAttribute('role', 'status');
+  function detail(label, value, action) {
+    const row = el('div'), description = el('dd');
+    description.append(el('span', 'sub', value));
+    if (action) description.append(action);
+    row.append(el('dt', '', label), description);
+    credentials.append(row);
+  }
+  function copy(label, value) {
+    const action = button(l("复制"), `${ghost} action-link`, async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        setText(status, l("已复制"));
+      } catch { setText(status, l("复制失败")); }
+    });
+    setAttr(action, 'aria-label', label);
+    return action;
+  }
+  const { username } = accountNames(options.identity);
+  const origin = window.location.origin;
+  const unset = options.identity.password_configured === false;
+  detail(l("登录名"), username, copy(l("复制登录名"), username));
+  detail(l("访问密码"), unset ? l("未设置") : l("已设置"), unset ? button(l("设置访问密码"), `${ghost} action-link`, () => {
+    modal.close();
+    setPassword();
+  }) : null);
+  detail(l("本机服务地址"), origin, copy(l("复制本机服务地址"), origin));
+  const steps = el('ol', 'sub');
+  for (const step of [
+    l("设置访问密码。"),
+    l("用 Cloudflare Tunnel 或 Tailscale Serve 将本机地址映射为 HTTPS，把 HTTPS 地址加入数据目录 config.json 的 web.extra_origins，然后重启 Moerise。"),
+    l("在 Android 客户端输入 HTTPS 地址、登录名和密码。"),
+  ]) steps.append(el('li', '', step));
+  const docs = el('a', 'dlink action-link', l("完整连接说明"));
+  docs.href = 'https://github.com/Fermin214/Moerise/blob/5e4898b8f68b8e116c43e742b72395f87f68a74c/docs/WINDOWS.md#让-android-连接本机模式';
+  docs.target = '_blank'; docs.rel = 'noopener noreferrer';
+  const actions = el('div', 'settings-inline-actions settings-edit-actions');
+  const close = button(l("关闭"), ghost, () => modal.close());
+  close.autofocus = true;
+  actions.append(docs, close);
+  modal.dialog.append(el('h2', '', title), credentials, status, steps, actions);
+  modal.show();
+  return modal;
 }
 
 export function openDataDialog(options) {
@@ -130,7 +180,7 @@ export function openDataDialog(options) {
       method: 'POST', body: { preview_id: previewID },
     }).catch(() => {});
   });
-  const exportLink = el('a', 'ghost settings-text-action', l("导出 ZIP"));
+  const exportLink = el('a', 'ghost settings-text-action action-link', l("导出 ZIP"));
   exportLink.href = '/api/app/v1/export'; exportLink.download = 'moerise-notes.zip';
   const form = el('form', 'paper-form-stack');
   const field = el('div', 'paper-field');

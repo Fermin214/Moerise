@@ -36,6 +36,7 @@ func registerWebViewEvent[Args any](iid string) {
 
 func init() {
 	registerWebViewEvent[navigationStartingArgs]("{9ADBE429-F36D-432B-9DDC-F8881FBD76E3}")
+	registerWebViewEvent[contentLoadingArgs]("{364471E7-F2BE-4910-BDBA-D72077D51C4B}")
 	registerWebViewEvent[navigationCompletedArgs]("{D33A35BF-1C49-4F98-93AB-006E0533FE1C}")
 	registerWebViewEvent[newWindowRequestedArgs]("{D4C185FE-C81C-4989-97AF-2D3FA7AB5651}")
 	registerWebViewEvent[scriptDialogOpeningArgs]("{EF381BF9-AFA8-4E37-91C4-8AC48524BDFB}")
@@ -143,6 +144,7 @@ var errWebViewUnavailable = errors.New("WebView2 尚未就绪")
 
 type guardedWebView struct {
 	lookup        func() webViewBinding
+	chrome        windowChromeState
 	binding       webViewBinding
 	subscriptions []webViewSubscription
 	closed        bool
@@ -155,6 +157,7 @@ type guardedWebView struct {
 	quiet         bool
 	firstRemote   desktop.FirstRemoteNavigation
 	onOffline     func()
+	onDocument    func()
 	onLoaded      func()
 	onPopup       func(string)
 	onMessage     func(string, string)
@@ -185,6 +188,7 @@ func (guard *guardedWebView) attach() (bool, error) {
 	table := binding.view.Vtbl
 	if err := errors.Join(
 		bindWebViewEvent(guard, table.AddNavigationStarting, table.RemoveNavigationStarting, guard.starting),
+		bindWebViewEvent(guard, table.AddContentLoading, table.RemoveContentLoading, guard.contentLoading),
 		bindWebViewEvent(guard, table.AddNavigationCompleted, table.RemoveNavigationCompleted, guard.completed),
 		bindWebViewEvent(guard, table.AddNewWindowRequested, table.RemoveNewWindowRequested, guard.popup),
 		bindWebViewEvent(guard, table.AddScriptDialogOpening, table.RemoveScriptDialogOpening, guard.scriptDialog),
@@ -331,6 +335,13 @@ func (guard *guardedWebView) starting(view *coreWebView, args *navigationStartin
 		}
 	}
 	_ = webViewFlag(unsafe.Pointer(args), args.Vtbl.PutCancel, true)
+	return 0
+}
+
+func (guard *guardedWebView) contentLoading(view *coreWebView, _ *contentLoadingArgs) uintptr {
+	if guard.onDocument != nil && guard.current() == view {
+		guard.onDocument()
+	}
 	return 0
 }
 

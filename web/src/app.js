@@ -86,6 +86,7 @@ let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null, foregroundSy
 let epoch = 0, viewSequence = 0, composerReadSequence = 0;
 let identity = null, authBusy = false, readingFiles = false, store = null;
 let activeCreate = null, createRecovery = null, backgroundSync = null;
+let manualSync = false;
 const replicaIdleWaiters = new Map();
 let replicaIdleFrame = null;
 let loginAutofillTimer;
@@ -194,6 +195,7 @@ function invalidate() {
   embeddingAvailable = null;
   $('search-mode').hidden = true;
   clearTimeout(focusSyncTimer); stopForegroundSync(); backgroundSync = null; store = null;
+  manualSync = false;
   cancelAnimationFrame(replicaIdleFrame); replicaIdleFrame = null;
   for (const release of replicaIdleWaiters.keys()) release();
   replicaIdleWaiters.clear();
@@ -294,8 +296,6 @@ function authControls({ busy = false, login = true, setup = false } = {}) {
   $('auth').setAttribute('aria-busy', String(busy));
   $('login-form').hidden = !login || setup;
   $('setup-form').hidden = !setup;
-  $('change-server').hidden = !login && !setup;
-  $('change-server').disabled = busy;
   for (const input of $('setup-form').elements) input.disabled = busy;
   $('retry-logout').hidden = !logoutCSRF || busy;
   for (const id of ['username', 'password']) $(id).disabled = busy;
@@ -303,11 +303,6 @@ function authControls({ busy = false, login = true, setup = false } = {}) {
   for (const update of authEyes) update();
   monitorLoginAutofill();
 }
-$('change-server').addEventListener('click', () => {
-  if (document.documentElement.dataset.desktopRemote === '1') {
-    window.chrome?.webview?.postMessage(JSON.stringify({ action: 'change-server' }));
-  }
-});
 function expire(err, resume = true) {
   disconnectPrivacy(true);
   leaveGuard.cancel(); router.cancel();
@@ -502,7 +497,7 @@ async function enter(value, restored = false) {
 function updateAccountName() {
   const name = identity.user.display_name?.trim() || identity.username || identity.user.name.replace(/^users\//, '');
   setText($('account-name'), name);
-  if (settingsAccount) setText(settingsAccount.querySelector('#android-owner'), name);
+  settingsPage?.updateAccount();
 }
 async function restore() {
   if (logoutCSRF) {
@@ -800,7 +795,7 @@ function renderNoteWriteState(note, card = visibleNoteCard(note.name)) {
   if (!err) return;
   const box = el('div', 'note-error'), message = el('p', 'error');
   message.setAttribute('role', 'alert'); showError(message, err); box.append(message);
-  if (operation) box.append(button(l("重试原提交"), 'ghost', () => performWrite(note)));
+  if (operation) box.append(button(l("重试原提交"), 'ghost action-link', () => performWrite(note)));
   box.append(button(l("刷新笔记"), 'ghost', async () => {
     if (operation?.editAttempt && err.code === 'SOURCE_CHANGED' && !(await leaveGuard.confirm(true))) return;
     if (card.isConnected) await refreshNote(note);
@@ -1252,14 +1247,10 @@ async function showRoute({ focus = false } = {}) {
   } else if (location.pathname === '/settings') {
     setText($('view-title'), l("设置")); $('view-title').hidden = false;
     window.scrollTo(0, 0);
-    const account = settingsAccount = el('div', 'settings-account');
-    account.id = 'settings-account';
+    const account = settingsAccount = el('div', 'settings-data-group'); account.id = 'settings-account';
     const signOut = button(l("退出登录"), 'ghost settings-sign-out', logout); signOut.id = 'logout';
-    const owner = button($('account-name').textContent, 'ghost settings-owner', () => settingsPage?.editAccount());
-    owner.id = 'android-owner'; owner.disabled = true;
-    setAttr(owner, 'title', l("修改名称"));
     signOut.hidden = identity.desktop_local === true;
-    account.append(owner, signOut);
+    account.append(signOut);
     $('workspace').append(account);
     const module = await routeModule(() => import('./settings.js'), generation, sequence);
     if (!module) return;
@@ -1404,10 +1395,9 @@ function syncOnFocus() {
   }, 100);
 }
 async function synchronize() {
-  const trigger = $('sync-trigger');
-  if (!identity || trigger.disabled) return;
+  if (!identity || manualSync) return;
   const generation = epoch;
-  trigger.disabled = true;
+  manualSync = true;
   try {
     const synced = await syncReplica({ immediate: true });
     if (synced && generation === epoch) {
@@ -1415,11 +1405,10 @@ async function synchronize() {
       snackbar(l("已从 Core 刷新笔记。"));
     }
   } finally {
-    trigger.disabled = false;
+    if (generation === epoch) manualSync = false;
   }
 }
 
-$('sync-trigger').addEventListener('click', synchronize);
 $('add-attachment').addEventListener('click', () => $('attachment-input').click());
 $('insert-tag').addEventListener('click', () => composerEditor.insertTag());
 $('attachment-input').addEventListener('change', event => {
@@ -1572,7 +1561,7 @@ function renderCreateFailures() {
         if (await leaveGuard.confirm(true)) removeCreate(task);
       }));
     } else {
-      actions.append(button(l("重试原提交"), 'ghost', () => {
+      actions.append(button(l("重试原提交"), 'ghost action-link', () => {
         task.status = 'queued'; renderCreateFailures(); sendCreates();
       }));
     }

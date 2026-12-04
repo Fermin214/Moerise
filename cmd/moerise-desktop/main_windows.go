@@ -30,6 +30,7 @@ import (
 
 const captureShortcut = "Ctrl+Alt+M"
 const desktopWebMessage = 0x8000 + 0x4d
+const desktopBoundsMessage = desktopWebMessage + 1
 
 type desktopHost struct {
 	root         string
@@ -140,7 +141,6 @@ func runDesktop(instance *singleInstance) error {
 		Windows:          application.WindowsWindow{Theme: application.SystemDefault, WebView2CompositionHosting: true},
 	})
 	host.guard.lookup = func() webViewBinding { return wailsWebView(host.window) }
-	watchWindowBounds(host.window, &host.guard)
 	host.guard.onMessage = func(source, raw string) { host.queueMessage(host.window, &host.guard, source, raw) }
 	host.window.RegisterHook(events.Common.WindowClosing, host.mainWindowClosing)
 	host.window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
@@ -154,15 +154,7 @@ func runDesktop(instance *singleInstance) error {
 			}
 		})
 	}
-	host.guard.onLoaded = func() {
-		generation := host.guard.generation
-		go application.InvokeAsync(func() {
-			if !host.closing.Load() && host.guard.generation == generation && host.guard.current() != nil {
-				host.closeRequest = ""
-				runWindowScript(&host.guard, chromeScript(host.window, host.page == "" && host.settings.Mode == desktop.RemoteMode))
-			}
-		})
-	}
+	host.bindChrome()
 	host.guard.onPopup = host.queuePopup
 	host.setupTray()
 	watching := make(chan struct{})
@@ -193,6 +185,20 @@ func runDesktop(instance *singleInstance) error {
 		return err
 	}
 	return nil
+}
+
+func (host *desktopHost) bindChrome() {
+	host.guard.onDocument = func() { host.closeRequest = "" }
+	host.guard.onLoaded = host.mountChrome
+}
+
+func (host *desktopHost) mountChrome() {
+	generation := host.guard.generation
+	go application.InvokeAsync(func() {
+		if !host.closing.Load() && host.guard.generation == generation && host.guard.current() != nil {
+			runWindowScript(&host.guard, mountWindowChrome(host.window, &host.guard, host.page == "" && host.settings.Mode == desktop.RemoteMode))
+		}
+	})
 }
 
 func (host *desktopHost) webViewReady() {
@@ -598,8 +604,8 @@ func (host *desktopHost) requestClose() {
 		if host.closeRequest == "" {
 			host.closeRequest = rand.Text()
 		}
-		script := chromeScript(host.window, host.page == "" && host.settings.Mode == desktop.RemoteMode)
-		runWindowScript(&host.guard, script+fmt.Sprintf(`window.__moeriseChooseClose?.(%q, %t)`, host.closeRequest, host.shortcut))
+		script := mountWindowChrome(host.window, &host.guard, host.page == "" && host.settings.Mode == desktop.RemoteMode)
+		runWindowScript(&host.guard, script+fmt.Sprintf(`window.__moeriseChooseClose?.(%q)`, host.closeRequest))
 	}
 }
 
@@ -615,6 +621,26 @@ func (host *desktopHost) beginWindowClose(window *application.WebviewWindow, gua
 
 func (host *desktopHost) windowMessage(hwnd uintptr, msg uint32, wParam, _ uintptr) (uintptr, bool) {
 	switch msg {
+	case w32.WM_SIZE, desktopBoundsMessage:
+		var guard *guardedWebView
+		if host.window != nil && hwnd == uintptr(host.window.NativeWindow()) {
+			guard = &host.guard
+		} else if host.preview != nil && hwnd == uintptr(host.preview.window.NativeWindow()) {
+			guard = &host.preview.guard
+		}
+		if guard == nil || guard.closed {
+			return 0, false
+		}
+		if msg == w32.WM_SIZE {
+			guard.chrome.resize(wParam, func() { w32.PostMessage(hwnd, desktopBoundsMessage, 0, 0) })
+			return 0, false
+		}
+		guard.chrome.flush(func(maximized bool) {
+			if guard.current() != nil {
+				runWindowScript(guard, fmt.Sprintf(`window.__moeriseWindowMaximized?.(%t)`, maximized))
+			}
+		})
+		return 0, true
 	case desktopWebMessage:
 		pending := host.webMessages
 		host.webMessages = nil
@@ -823,13 +849,12 @@ func (host *desktopHost) openPreview(target, origin string) {
 		Windows:     application.WindowsWindow{Theme: application.SystemDefault, WebView2CompositionHosting: true},
 	})
 	preview := &attachmentPreview{window: window}
-	watchWindowBounds(window, &preview.guard)
 	preview.guard.lookup = func() webViewBinding { return wailsWebView(window) }
 	preview.guard.previewOnly = true
 	preview.guard.onLoaded = func() {
 		go application.InvokeAsync(func() {
 			if host.preview == preview && !host.closing.Load() && preview.guard.current() != nil {
-				script := chromeScript(window, false)
+				script := mountWindowChrome(window, &preview.guard, false)
 				if host.dark != nil {
 					script += fmt.Sprintf(`window.__moerisePreviewTheme?.(%t)`, *host.dark)
 				}

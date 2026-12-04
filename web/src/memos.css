@@ -8,7 +8,6 @@
   padding: calc(64px + env(safe-area-inset-top)) 16px calc(64px + env(safe-area-inset-bottom));
   background: var(--scroll-paper);
   color: var(--ink);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
   font-size:var(--t3);
   line-height: 24px;
 }

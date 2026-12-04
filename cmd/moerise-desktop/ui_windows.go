@@ -10,7 +10,7 @@ import (
 	"net/http"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/w32"
 )
 
 //go:embed ui/* resources/Moerise.ico
@@ -35,6 +35,11 @@ func desktopPage(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, desktopAssets, "ui/desktop.html")
 	case "/desktop.css", "/desktop.js":
 		http.ServeFileFS(w, r, desktopAssets, "ui"+r.URL.Path)
+	case "/window-chrome.js":
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		if r.Method == http.MethodGet {
+			_, _ = fmt.Fprintf(w, "%s(false, false);", windowChromeJS)
+		}
 	case "/Moerise.ico":
 		http.ServeFileFS(w, r, desktopAssets, "resources/Moerise.ico")
 	default:
@@ -59,20 +64,34 @@ const checkLeaveJS = `(() => {
 	window.chrome.webview.postMessage(JSON.stringify({ action: 'leave', requestId, dirty }));
 })()`
 
-func chromeScript(window *application.WebviewWindow, remote bool) string {
-	return fmt.Sprintf("%s(%t, %t);", windowChromeJS, remote, window.IsMaximised())
+func mountWindowChrome(window *application.WebviewWindow, guard *guardedWebView, remote bool) string {
+	guard.chrome.maximized = window.IsMaximised()
+	return fmt.Sprintf("%s(%t, %t);", windowChromeJS, remote, guard.chrome.maximized)
 }
 
-func watchWindowBounds(window *application.WebviewWindow, guard *guardedWebView) {
-	for _, event := range []events.WindowEventType{events.Windows.WindowMaximise, events.Windows.WindowUnMaximise, events.Windows.WindowRestore} {
-		window.OnWindowEvent(event, func(*application.WindowEvent) {
-			application.InvokeAsync(func() {
-				if guard.current() != nil {
-					runWindowScript(guard, fmt.Sprintf(`window.__moeriseWindowMaximized?.(%t)`, window.IsMaximised()))
-				}
-			})
-		})
+type windowChromeState struct {
+	maximized bool
+	pending   bool
+}
+
+func (state *windowChromeState) resize(size uintptr, enqueue func()) {
+	if size != w32.SIZE_MAXIMIZED && size != w32.SIZE_RESTORED {
+		return
 	}
+	maximized := size == w32.SIZE_MAXIMIZED
+	if state.maximized == maximized {
+		return
+	}
+	state.maximized = maximized
+	if !state.pending {
+		state.pending = true
+		enqueue()
+	}
+}
+
+func (state *windowChromeState) flush(sync func(bool)) {
+	state.pending = false
+	sync(state.maximized)
 }
 
 func runWindowScript(guard *guardedWebView, script string) {

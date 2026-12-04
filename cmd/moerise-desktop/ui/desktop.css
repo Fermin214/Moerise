@@ -6,7 +6,8 @@
   --contrast: #fff;
   --rule: #77756d;
   --error: #9e3431;
-  font: 1rem/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --weight-heading: 600;
+  font: .9375rem/1.6 'PingFang SC','Noto Sans SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
   background: var(--paper);
   color: var(--ink);
 }
@@ -19,6 +20,7 @@
     --contrast: #161614;
     --rule: #a6a198;
     --error: #ffaaa2;
+    --weight-heading: 500;
   }
 }
 
@@ -33,7 +35,7 @@ body {
 }
 
 main { inline-size: min(100%, 28rem); }
-h1 { margin: 0 0 28px; font-size: 1.375rem; font-weight: 600; }
+h1 { margin: 0 0 28px; font-size: 1.25rem; font-weight: var(--weight-heading); }
 #welcome h1 { display: flex; justify-content: center; align-items: center; gap: 12px; }
 .choices:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .choices .card {
@@ -42,7 +44,7 @@ h1 { margin: 0 0 28px; font-size: 1.375rem; font-weight: 600; }
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 .choices .card:hover { border-color: var(--accent); background: color-mix(in srgb, var(--ink) 4%, var(--paper)); }
-.card strong { font-weight: 600; }
+.card strong { font-weight: var(--weight-heading); }
 .card span { font-size: .8125rem; opacity: .78; }
 .address { max-inline-size: 24rem; margin-inline: auto; animation: reveal 240ms cubic-bezier(.22, 1, .36, 1); }
 @keyframes reveal { from { opacity: 0; transform: translateY(4px); } }

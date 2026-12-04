@@ -179,6 +179,24 @@ test('dark Bough, English navigation and fixed document title across routes', as
   }
 });
 
+test('the desktop calendar and timeline link stay fixed when Bough hides search', async t => {
+  const { page } = await fixture(t);
+  await ready(page);
+  await page.locator('#calendar-title').waitFor();
+  const coordinates = () => page.evaluate(() => ['#calendar-title', 'nav.sidebar-nav a[href="/"]'].map(selector =>
+    document.querySelector(selector).getBoundingClientRect().y));
+  const nav = page.locator('nav.sidebar-nav');
+  const map = await coordinates();
+  assert.equal(await page.locator('#search-toggle').isHidden(), true);
+  await nav.locator('a[href="/"]').click();
+  await page.locator('#search-toggle').waitFor();
+  assert.deepEqual(await coordinates(), map);
+  await nav.locator('a[href="/map"]').click();
+  await field(page).waitFor();
+  assert.equal(await page.locator('#search-toggle').isHidden(), true);
+  assert.deepEqual(await coordinates(), map);
+});
+
 test('desktop Bough keeps its reader and fullscreen canvas below the window controls', async t => {
   const { page, state } = await fixture(t, { width: 1440, height: 900 });
   const source = await readFile(new URL('../../cmd/moerise-desktop/ui/chrome.js', import.meta.url), 'utf8');
@@ -235,7 +253,7 @@ test('a replica change holds the old Bough off the canvas until the 180 ms fallb
   await ready(page);
   await page.locator('nav.sidebar-nav a[href="/"]').click();
   state.notes[0] = { ...state.notes[0], content: '同步后修改的笔记', source_hash: 'edited' };
-  await page.locator('#sync-trigger').click();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.locator('article[data-name="memos/n0"]').getByText(state.notes[0].content).waitFor();
   await page.clock.install();
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));

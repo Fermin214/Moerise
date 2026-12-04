@@ -22,7 +22,9 @@ type coreWebViewVtbl struct {
 	_                         w32.ComProc
 	AddNavigationStarting     w32.ComProc
 	RemoveNavigationStarting  w32.ComProc
-	_                         [6]w32.ComProc
+	AddContentLoading         w32.ComProc
+	RemoveContentLoading      w32.ComProc
+	_                         [4]w32.ComProc
 	AddNavigationCompleted    w32.ComProc
 	RemoveNavigationCompleted w32.ComProc
 	_                         [4]w32.ComProc
@@ -99,6 +101,10 @@ type navigationStartingVtbl struct {
 
 type navigationCompletedArgs struct {
 	Vtbl *navigationCompletedVtbl
+}
+
+type contentLoadingArgs struct {
+	Vtbl *w32.IUnknownVtbl
 }
 
 type navigationCompletedVtbl struct {

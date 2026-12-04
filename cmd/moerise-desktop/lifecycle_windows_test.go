@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -51,7 +53,7 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 		workspaceLoads.Add(1)
 		response.Header().Set("Content-Type", "text/html")
 		response.Header().Set("Cache-Control", "no-store")
-		fmt.Fprint(response, `<p id="anchor">Workspace</p><p id="auth" hidden>Sign in</p><script>window.__moeriseHasUnsavedChanges=()=>false</script>`)
+		fmt.Fprint(response, `<div id="app"><p id="anchor">Workspace</p></div><section id="auth" class="memos-auth" hidden><form id="login-form">Sign in</form></section><script>window.__moeriseHasUnsavedChanges=()=>false</script>`)
 	})
 	mux.HandleFunc(attachmentPath, func(response http.ResponseWriter, _ *http.Request) {
 		attachmentLoads.Add(1)
@@ -64,6 +66,30 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 	secure := httptest.NewTLSServer(mux)
 	t.Cleanup(secure.Close)
 
+	controlPage, err := desktopAssets.ReadFile("ui/desktop.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdLoad := make(chan struct{})
+	releaseLoad := sync.OnceFunc(func() { close(holdLoad) })
+	t.Cleanup(releaseLoad)
+	defer releaseLoad()
+	assets := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.RequestURI() {
+		case startingPage + "?hold=1":
+			response.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(response, strings.Replace(string(controlPage), "/desktop.js", "/held-desktop.js", 1))
+		case "/held-desktop.js":
+			select {
+			case <-holdLoad:
+				http.ServeFileFS(response, request, desktopAssets, "ui/desktop.js")
+			case <-request.Context().Done():
+			}
+		default:
+			desktopPage(response, request)
+		}
+	})
+
 	host := &desktopHost{page: startingPage}
 	host.app = application.New(application.Options{
 		Name: "Moerise WebView2 regression",
@@ -72,7 +98,7 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 			WebviewUserDataPath:           t.TempDir(),
 			WndProcInterceptor:            host.windowMessage,
 		},
-		Assets:     application.AssetOptions{Handler: http.HandlerFunc(desktopPage), DisableLogging: true},
+		Assets:     application.AssetOptions{Handler: assets, DisableLogging: true},
 		ShouldQuit: host.shouldQuit,
 		OnShutdown: host.shutdown,
 	})
@@ -106,7 +132,11 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 		select {
 		case err := <-started:
 			if err == nil {
-				err = verifyNativeMessageBridge(ctx, host, secure.URL, server.URL)
+				err = verifyControlPageChrome(ctx, host)
+			}
+			if err == nil {
+				application.InvokeSync(host.bindChrome)
+				err = verifyNativeMessageBridge(ctx, host, secure.URL, server.URL, releaseLoad)
 			}
 			if err == nil {
 				err = verifyNativeDesktop(ctx, host, server.URL+workspacePath, server.URL+attachmentPath, server.URL, &workspaceLoads, &attachmentLoads)
@@ -217,7 +247,7 @@ func (node nativeDOMNode) find(match func(nativeDOMNode) bool) *nativeDOMNode {
 	return nil
 }
 
-func findNativeCloseButton(ctx context.Context, guard *guardedWebView, choice string) (int, error) {
+func findNativeNode(ctx context.Context, guard *guardedWebView, description string, match func(nativeDOMNode) bool) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
@@ -227,35 +257,35 @@ func findNativeCloseButton(ctx context.Context, guard *guardedWebView, choice st
 		if err := readNativeDevTools(ctx, guard, "DOM.getDocument", `{"depth":-1,"pierce":true}`, &document); err != nil {
 			return 0, err
 		}
-		dialog := document.Root.find(func(node nativeDOMNode) bool {
-			return node.NodeName == "DIALOG" && node.hasAttribute("aria-labelledby", "close-title") && node.hasAttribute("open", "")
-		})
-		if dialog != nil {
-			button := dialog.find(func(node nativeDOMNode) bool {
-				return node.NodeName == "BUTTON" && node.hasAttribute("value", choice)
-			})
-			if button != nil {
-				return button.BackendNodeID, nil
-			}
+		if node := document.Root.find(match); node != nil {
+			return node.BackendNodeID, nil
 		}
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			return 0, fmt.Errorf("open close dialog button %q: %w", choice, ctx.Err())
+			return 0, fmt.Errorf("find %s: %w", description, ctx.Err())
 		}
 	}
 }
 
-func clickNativeCloseButton(ctx context.Context, guard *guardedWebView, button int) error {
+func nativeButtonBounds(ctx context.Context, guard *guardedWebView, button int) ([]float64, error) {
 	var bounds struct {
 		Model struct{ Border []float64 }
 	}
 	if err := readNativeDevTools(ctx, guard, "DOM.getBoxModel", fmt.Sprintf(`{"backendNodeId":%d}`, button), &bounds); err != nil {
-		return err
+		return nil, err
 	}
 	border := bounds.Model.Border
 	if len(border) != 8 {
-		return errors.New("close dialog button has no rendered bounds")
+		return nil, errors.New("button has no rendered bounds")
+	}
+	return border, nil
+}
+
+func clickNativeButton(ctx context.Context, guard *guardedWebView, button int) error {
+	border, err := nativeButtonBounds(ctx, guard, button)
+	if err != nil {
+		return err
 	}
 	click := func(event string, buttons int) string {
 		return fmt.Sprintf(`{"type":%q,"x":%f,"y":%f,"button":"left","buttons":%d,"clickCount":1}`,
@@ -280,7 +310,9 @@ func chooseNativeClose(ctx context.Context, host *desktopHost, choice string) er
 	if err := waitNativeDesktop(ctx, "native close choice", func() bool { return host.closeRequest != "" }); err != nil {
 		return err
 	}
-	button, err := findNativeCloseButton(ctx, &host.guard, choice)
+	button, err := findNativeNode(ctx, &host.guard, "close button "+choice, func(node nativeDOMNode) bool {
+		return node.NodeName == "BUTTON" && node.hasAttribute("value", choice)
+	})
 	if err != nil {
 		return err
 	}
@@ -302,10 +334,99 @@ func chooseNativeClose(ctx context.Context, host *desktopHost, choice string) er
 			return errors.New("incorrect close request ID was accepted")
 		}
 	}
-	return clickNativeCloseButton(ctx, &host.guard, button)
+	return clickNativeButton(ctx, &host.guard, button)
 }
 
-func verifyNativeMessageBridge(ctx context.Context, host *desktopHost, secure, local string) error {
+func verifyControlPageChrome(ctx context.Context, host *desktopHost) error {
+	for _, page := range []string{"/choose", "/offline", startingPage} {
+		application.InvokeSync(func() { host.showPage(page, false) })
+		if err := waitNativeDesktop(ctx, page, func() bool {
+			return host.guard.source() == desktop.ControlOrigin+page
+		}); err != nil {
+			return err
+		}
+		for _, label := range []string{"最小化", "最大化", "关闭"} {
+			button, err := findNativeNode(ctx, &host.guard, page+" "+label, func(node nativeDOMNode) bool {
+				return node.NodeName == "BUTTON" && node.hasAttribute("aria-label", label)
+			})
+			if err != nil {
+				return err
+			}
+			bounds, err := nativeButtonBounds(ctx, &host.guard, button)
+			if err != nil {
+				return err
+			}
+			if bounds[2]-bounds[0] != 46 || bounds[5]-bounds[1] != 32 {
+				return fmt.Errorf("%s %s bounds = %v", page, label, bounds)
+			}
+		}
+	}
+	return nil
+}
+
+func verifyCloseWhileLoading(ctx context.Context, host *desktopHost, releaseLoad func()) error {
+	target := desktop.ControlOrigin + startingPage + "?hold=1"
+	if err := application.InvokeSyncWithError(func() error {
+		host.activate(false)
+		return host.guard.navigate(target, "", false, false)
+	}); err != nil {
+		return err
+	}
+	if err := waitNativeDesktop(ctx, target, func() bool { return host.guard.source() == target }); err != nil {
+		return err
+	}
+	button, err := findNativeNode(ctx, &host.guard, "window close while loading", func(node nativeDOMNode) bool {
+		return node.NodeName == "BUTTON" && node.hasAttribute("aria-label", "关闭")
+	})
+	if err != nil {
+		return err
+	}
+	if err := clickNativeButton(ctx, &host.guard, button); err != nil {
+		return err
+	}
+	tray, err := findNativeNode(ctx, &host.guard, "tray choice while loading", func(node nativeDOMNode) bool {
+		return node.NodeName == "BUTTON" && node.hasAttribute("value", desktop.CloseToTray)
+	})
+	if err != nil {
+		return err
+	}
+	requestID := application.InvokeSyncWithResult(func() string {
+		if !host.guard.navigating {
+			return ""
+		}
+		return host.closeRequest
+	})
+	if requestID == "" {
+		return errors.New("close dialog did not open before navigation completed")
+	}
+	if err := readNativeDevTools(ctx, &host.guard, "Runtime.evaluate", `{"expression":"window.closeTestMounted = new Promise(resolve => { const update = window.__moeriseWindowMaximized; window.__moeriseWindowMaximized = value => { update(value); resolve(true); }; })"}`, nil); err != nil {
+		return err
+	}
+	releaseLoad()
+	if err := waitNativeDesktop(ctx, "navigation completed after close dialog", func() bool { return !host.guard.navigating }); err != nil {
+		return err
+	}
+	var mount struct {
+		Result struct{ Value bool }
+	}
+	if err := readNativeDevTools(ctx, &host.guard, "Runtime.evaluate", `{"expression":"window.closeTestMounted","awaitPromise":true}`, &mount); err != nil {
+		return err
+	}
+	if !mount.Result.Value {
+		return errors.New("window chrome was not mounted after navigation completed")
+	}
+	if !application.InvokeSyncWithResult(func() bool { return host.closeRequest == requestID }) {
+		return errors.New("navigation completion discarded the pending close request")
+	}
+	if err := clickNativeButton(ctx, &host.guard, tray); err != nil {
+		return err
+	}
+	return waitNativeDesktop(ctx, "minimized to tray after first-frame close", func() bool {
+		return !host.window.IsVisible() && host.closeRequest == ""
+	})
+}
+
+func verifyNativeMessageBridge(ctx context.Context, host *desktopHost, secure, local string, releaseLoad func()) error {
 	probeTheme := func(target string) error {
 		if err := waitNativeDesktop(ctx, "message source "+target, func() bool {
 			return host.guard.current() != nil && host.guard.source() == target &&
@@ -324,12 +445,7 @@ func verifyNativeMessageBridge(ctx context.Context, host *desktopHost, secure, l
 	if err := probeTheme(desktop.ControlOrigin + startingPage); err != nil {
 		return err
 	}
-	if err := chooseNativeClose(ctx, host, desktop.CloseToTray); err != nil {
-		return err
-	}
-	if err := waitNativeDesktop(ctx, "minimized to tray", func() bool {
-		return !host.window.IsVisible() && host.closeRequest == ""
-	}); err != nil {
+	if err := verifyCloseWhileLoading(ctx, host, releaseLoad); err != nil {
 		return err
 	}
 	if err := readNativeDevTools(ctx, &host.guard, "Security.setIgnoreCertificateErrors", `{"ignore":true}`, nil); err != nil {
@@ -377,7 +493,7 @@ func verifyNativeLeave(ctx context.Context, host *desktopHost, target, origin st
 	}
 
 	if err := application.InvokeSyncWithError(func() error {
-		return host.guard.execJS(`document.getElementById('auth').hidden = false`)
+		return host.guard.execJS(`document.getElementById('app').hidden = true; document.getElementById('auth').hidden = false`)
 	}); err != nil {
 		return err
 	}
@@ -389,13 +505,33 @@ func verifyNativeLeave(ctx context.Context, host *desktopHost, target, origin st
 	if dirty || leaveContext.Err() != nil {
 		return errors.New("signed-out workspace did not return a clean leave response")
 	}
-	if err := postNativeMessage(host, desktopMessage{Action: "change-server"}); err != nil {
+	application.InvokeSync(func() { host.activate(false) })
+	button, err := findNativeNode(ctx, &host.guard, "server return", func(node nativeDOMNode) bool {
+		return node.NodeName == "BUTTON" && node.hasAttribute("id", "desktop-change-server")
+	})
+	if err != nil {
+		return err
+	}
+	if err := clickNativeButton(ctx, &host.guard, button); err != nil {
 		return err
 	}
 	server := desktop.ControlOrigin + "/server?" + url.Values{"origin": {origin}}.Encode()
-	return waitNativeDesktop(ctx, "signed-out server change", func() bool {
+	if err := waitNativeDesktop(ctx, "signed-out server change", func() bool {
 		return !host.busy && host.page == "/server" && host.guard.source() == server
-	})
+	}); err != nil {
+		return err
+	}
+	var prefill struct {
+		Result struct{ Value string }
+	}
+	if err := readNativeDevTools(ctx, &host.guard, "Runtime.evaluate",
+		`{"expression":"(async () => { if (document.readyState !== 'complete') await new Promise(resolve => addEventListener('load', resolve, { once: true })); return document.getElementById('origin').value; })()","awaitPromise":true,"returnByValue":true}`, &prefill); err != nil {
+		return err
+	}
+	if prefill.Result.Value != origin {
+		return fmt.Errorf("prefilled server address = %q, want %q", prefill.Result.Value, origin)
+	}
+	return nil
 }
 
 func cancelNativeLeaveDialog(ctx context.Context, owner w32.HWND) error {

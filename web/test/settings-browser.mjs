@@ -35,6 +35,7 @@ function settings() {
 
 async function fixture(t, { language = 'zh-CN', mobile = false, returning = true } = {}) {
   const state = { value: settings(), sessions: new Map(), sessionRequests: [], sessionReadUnavailable: false,
+    account: { user: { name: 'users/1', display_name: '设置测试' } },
     gets: 0, patches: [], checks: [], telemetry: false, batches: [],
     index: 'disabled', modelReads: 0, modelError: null, holdModels: null,
     mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
@@ -69,7 +70,7 @@ async function fixture(t, { language = 'zh-CN', mobile = false, returning = true
       }
       if (!csrf) { error('SESSION_UNAUTHORIZED', 401); return; }
       if (req.method === 'GET' && state.sessionReadUnavailable) { error('SOURCE_UNAVAILABLE', 503); return; }
-      json({ user: { name: 'users/1', display_name: '设置测试' }, timezone: state.value.settings.timezone,
+      json({ ...state.account, timezone: state.value.settings.timezone,
         stargazing_enabled: state.value.settings.stargazing.enabled, csrf_token: csrf });
       return;
     }
@@ -302,7 +303,7 @@ test('settings request failure leaves the account and logout usable', async t =>
   await login(page, url);
   await page.locator('#settings-page').getByRole('alert').waitFor();
   await page.locator('#settings-account').getByText('设置测试').waitFor();
-  assert.equal(await page.locator('#android-owner').isDisabled(), true);
+  assert.equal(await page.locator('[data-account-name="display_name"]').isDisabled(), true);
   await page.locator('#logout').click();
   await page.locator('#login-form').waitFor();
   assert.equal(state.sessions.size, 0);
@@ -322,6 +323,14 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   }
   const timezone = timezoneRow(page);
   await timezone.waitFor();
+  const choiceStyles = await page.locator('#settings-language, #settings-theme, #settings-timezone .sub').evaluateAll(nodes =>
+    nodes.map(node => {
+      const { fontFamily, fontSize, color } = getComputedStyle(node);
+      return [fontFamily, fontSize, color];
+    }));
+  assert.deepEqual(choiceStyles, Array(3).fill(choiceStyles[0]));
+  assert.equal(choiceStyles[0][1], '13px');
+  assert.equal(await page.getByRole('button', { name: '手机连接指引' }).count(), 0);
   for (const control of [timezone, page.locator('#settings-account #logout'), page.getByRole('button', { name: '立即同步' })]) {
     assert.equal(await control.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
   }
@@ -380,8 +389,13 @@ test('desktop account can change names and set its first access password without
   });
   await page.route('**/api/app/v1/account', route => {
     assert.equal(route.request().method(), 'PATCH');
-    assert.deepEqual(route.request().postDataJSON(), { username: 'new-owner', display_name: '纸上笔记' });
-    local.username = 'new-owner'; local.user.display_name = '纸上笔记';
+    if (local.user.display_name === '原名') {
+      assert.deepEqual(route.request().postDataJSON(), { display_name: '纸上笔记' });
+      local.user.display_name = '纸上笔记';
+    } else {
+      assert.deepEqual(route.request().postDataJSON(), { username: 'new-owner' });
+      local.username = 'new-owner';
+    }
     return route.fulfill({ json: local });
   });
   await page.route('**/api/app/v1/account/password', async route => {
@@ -396,19 +410,39 @@ test('desktop account can change names and set its first access password without
   });
   await login(page, url);
   assert.equal(await page.locator('#logout').isHidden(), true);
-  const owner = page.locator('#android-owner');
-  await owner.waitFor();
-  assert.equal(await owner.isDisabled(), true);
-  await owner.evaluate(button => button.click());
+  const displayName = page.locator('[data-account-name="display_name"]');
+  const signInName = page.locator('[data-account-name="username"]');
+  await displayName.waitFor();
+  assert.equal(await displayName.isDisabled(), true);
+  await displayName.evaluate(button => button.click());
   assert.equal(await dialog(page).count(), 0);
   settingsRead.resolve(); state.hold = null;
-  await owner.click();
-  await dialog(page).getByLabel('用户名', { exact: true }).fill('new-owner');
+  await displayName.click();
+  assert.equal(await dialog(page).locator('input').count(), 1);
   await dialog(page).getByLabel('显示名称', { exact: true }).fill('纸上笔记');
   await save(page);
-  await page.locator('#android-owner', { hasText: '纸上笔记' }).waitFor();
+  await displayName.getByText('纸上笔记').waitFor();
   assert.equal(await page.locator('#account-name').innerText(), '纸上笔记');
-  await edit(page, '设置访问密码');
+  assert.equal(await signInName.locator('.sub').innerText(), 'owner');
+  await signInName.click();
+  assert.equal(await dialog(page).locator('input').count(), 1);
+  await dialog(page).getByLabel('登录名', { exact: true }).fill('new-owner');
+  await save(page);
+  await signInName.getByText('new-owner').waitFor();
+  assert.equal(await displayName.locator('.sub').innerText(), '纸上笔记');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
+  await edit(page, '手机连接指引');
+  const guide = page.getByRole('dialog', { name: '手机连接指引' });
+  await guide.waitFor();
+  assert.equal(await guide.locator('ol li').count(), 3);
+  await guide.getByRole('link', { name: '完整连接说明' }).waitFor();
+  await guide.getByRole('button', { name: '复制登录名' }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'new-owner');
+  await guide.getByRole('button', { name: '复制本机服务地址' }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), new URL(url).origin);
+  await guide.getByText('未设置', { exact: true }).waitFor();
+  await guide.getByRole('button', { name: '设置访问密码' }).click();
+  assert.equal(await guide.count(), 0);
   assert.equal(await dialog(page).getByLabel('当前密码', { exact: true }).count(), 0);
   await dialog(page).getByLabel('新密码', { exact: true }).fill('first passphrase');
   await page.waitForFunction(() => window.initialSyncCompleted);
@@ -421,6 +455,10 @@ test('desktop account can change names and set its first access password without
   passwordReply.resolve();
   assert.equal((await renewedSync).request().headers()['x-csrf-token'], 'renewed-token');
   await dialog(page).waitFor({ state: 'hidden' });
+  await edit(page, '手机连接指引');
+  await guide.getByText('已设置', { exact: true }).waitFor();
+  assert.equal(await guide.getByRole('button', { name: '设置访问密码' }).count(), 0);
+  await guide.getByRole('button', { name: '关闭' }).click();
   await edit(page, '修改密码');
   assert.equal(await dialog(page).getByLabel('当前密码', { exact: true }).isVisible(), true);
   assert.equal(await page.locator('#auth').isHidden(), true);
@@ -561,10 +599,20 @@ for (const language of ['zh-CN', 'en-US']) for (const mobile of [false, true]) {
 
 test('atomic saves advance versions, restore CSRF and keep daily settings in their own commits', async t => {
   const { page, state, url } = await fixture(t);
+  state.account.username = 'owner';
   await login(page, url);
+  const displayName = page.locator('[data-account-name="display_name"]');
+  const signInName = page.locator('[data-account-name="username"]');
+  await displayName.getByText('设置测试', { exact: true }).waitFor();
+  await signInName.getByText('owner', { exact: true }).waitFor();
+  state.account.user.display_name = '纸上设置';
+  state.account.username = 'renamed-owner';
   state.csrf = true;
   await chooseTimezone(page, 'UTC');
   await confirmation(page, '设置已保存。');
+  assert.equal(await page.locator('#account-name').textContent(), '纸上设置');
+  assert.equal(await displayName.locator('.sub').textContent(), '纸上设置');
+  assert.equal(await signInName.locator('.sub').textContent(), 'renamed-owner');
   assert.equal(await dialog(page).count(), 0);
   await tab(page, 'review');
   assert.equal(await settingsField(page, 'notifications.enabled').isDisabled(), true);
@@ -951,6 +999,13 @@ test('local language and privacy stay local and diagnostics can still be edited 
   const welcome = page.getByRole('dialog', { name: '欢迎使用 Moerise' });
   const welcomeSwitch = welcome.getByRole('switch');
   const capsule = node => node.offsetWidth / node.offsetHeight > 1.4;
+  const linkStyle = node => {
+    const style = getComputedStyle(node);
+    return [style.textDecorationLine, style.fontSize, style.fontFamily === getComputedStyle(document.body).fontFamily];
+  };
+  for (const action of [welcome.getByRole('link', { name: '反馈问题' }), welcome.getByRole('button', { name: '查看统计说明' })]) {
+    assert.deepEqual(await action.evaluate(linkStyle), ['underline', '15px', true]);
+  }
   assert.equal(await welcomeSwitch.isChecked(), false);
   assert.equal(await welcomeSwitch.evaluate(capsule), true);
   await page.keyboard.press('Escape');
@@ -962,15 +1017,15 @@ test('local language and privacy stay local and diagnostics can still be edited 
   assert.equal(state.patches.length, 0);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
   await page.context().setOffline(true);
-  await page.getByRole('button', { name: 'Preview diagnostic summary' }).click();
+  assert.deepEqual(await page.getByRole('link', { name: 'Give feedback' }).evaluate(linkStyle), ['underline', '15px', true]);
+  await page.getByRole('button', { name: 'View diagnostic summary' }).click();
   const preview = page.getByRole('dialog', { name: 'Diagnostic summary' });
   assert.doesNotMatch(await preview.locator('textarea').inputValue(), /users\/1|https?:\/\//);
   await preview.getByRole('textbox').fill('{"platform":"web"}');
   await preview.getByRole('button', { name: 'Copy diagnostic summary' }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '{"platform":"web"}');
   await preview.getByRole('button', { name: 'Close' }).click();
-  await page.getByRole('button', { name: 'Copy diagnostic summary' }).click();
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /"platform"/);
+  assert.equal(await page.getByRole('button', { name: 'Copy diagnostic summary' }).count(), 0);
   assert.equal(state.patches.length, 0);
   assert.equal(state.batches.length, 0);
 });
@@ -1174,12 +1229,10 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   const { page, state, url, errors } = await fixture(t);
   await login(page, url, '/'); await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   state.notesFail = 503;
-  const trigger = page.locator('#sync-trigger');
-  await trigger.click();
-  await page.locator('#list-error').waitFor();
-  assert.equal(await page.locator('#sync-status').getAttribute('data-sync'), 'failure');
   await page.locator('#account-settings').click();
   const sync = page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' });
+  await sync.click();
+  await page.locator('#sync-status[data-sync="failure"]').waitFor();
   state.notesFail = null;
   let release;
   state.holdNotes = new Promise(resolve => { release = resolve; });

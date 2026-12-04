@@ -94,6 +94,11 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     if (!state.session || !req.headers.cookie?.includes('session=webtest')) { error('SESSION_UNAUTHORIZED', 401); return; }
     if (path === '/capabilities') { json({ version: '0.5.0', telemetry: { schema: 1, allowed: !!state.telemetry } }); return; }
     if (path === '/models') { json({ embedding: { enabled: state.searchConfigured, configured: state.searchConfigured } }); return; }
+    if (path === '/settings') {
+      json({ version: 1, settings: { timezone: 'Asia/Hong_Kong', channel: { kind: 'none' },
+        embedding: { enabled: false }, review: {}, stargazing: { enabled: true }, notifications: { enabled: false, times: [] } }, secrets: {} });
+      return;
+    }
     if (path === '/walks/start') { json({ mode: 'random', path: [], exhausted: true, warnings: [] }); return; }
     if (path === '/sync/notes') {
       const snapshot = sync(url.searchParams, notes.values(), state.syncGeneration);
@@ -655,17 +660,17 @@ test('long timeline notes fold by height and collapse beneath the mobile sticky 
   assert.deepEqual(await preview.evaluate(element => {
     const style = getComputedStyle(element), shade = getComputedStyle(element, '::after');
     const line = Number.parseFloat(style.lineHeight), fade = Number.parseFloat(shade.height);
-    return [element.offsetHeight, line * 11, Math.abs(fade - line * 2) < 0.5,
-      shade.backgroundImage.includes('84%')];
-  }), [264, 264, true, true]);
+    return [element.offsetHeight, line * 11, Math.abs(fade - line) < 0.5];
+  }), [264, 264, true]);
   assert.deepEqual(await expand.evaluate(button => {
-    const text = document.createRange(); text.selectNodeContents(button);
+    const text = document.createRange(); text.selectNodeContents(button.firstElementChild);
     const bounds = button.getBoundingClientRect();
+    const hover = button.firstElementChild.getBoundingClientRect();
     const bodyEnd = button.previousElementSibling.getBoundingClientRect().bottom;
     const range = text.getBoundingClientRect();
     return [bounds.top - bodyEnd, bounds.height >= 36, bounds.width >= 44,
-      Math.abs(bounds.y + bounds.height / 2 - range.y - range.height / 2) < 1,
-      Math.abs(bounds.x + bounds.width / 2 - range.x - range.width / 2) < 1];
+      Math.abs(hover.y + hover.height / 2 - range.y - range.height / 2) < 1,
+      Math.abs(hover.x + hover.width / 2 - range.x - range.width / 2) < 1];
   }), [0, true, true, true, true]);
   assert.equal(await preview.locator('.attachment-list a').count(), 4);
   assert.equal(await preview.locator('.note-tags').count(), 1);
@@ -986,9 +991,7 @@ test('large tag lists share sidebar scrolling and reveal account controls on upw
       assert.equal(await page.locator('#tags button').last().evaluate(node => node === document.activeElement), true);
       const focusedTag = await page.locator('#tags button').last().boundingBox();
       assert.ok(focusedTag.y + focusedTag.height <= (await page.locator('#account').boundingBox()).y);
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Tab');
-      assert.equal(await page.locator('#sync-trigger').evaluate(node => node === document.activeElement), true);
+      assert.equal(await page.locator('#account :is(button,a)').count(), 1);
 
       await page.locator('#tags button').last().focus();
       await page.keyboard.press('Control+Home');
@@ -1184,43 +1187,164 @@ for (const mode of ['semantic', 'hybrid']) {
   });
 }
 
-test('the desktop host adds window controls and a server return on authentication pages', async t => {
-  const { page, url } = await fixture(t);
+function installDesktopProbe() {
+  window.desktopMessages = [];
+  window.chrome ??= {};
+  window.chrome.webview = { postMessage: raw => window.desktopMessages.push(JSON.parse(raw)), addEventListener() {} };
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (options) {
+    const shadow = attach.call(this, options);
+    if (this.localName === 'moerise-window') {
+      window.desktopShadow = shadow;
+      Element.prototype.attachShadow = attach;
+    }
+    return shadow;
+  };
+}
+
+async function injectDesktopChrome(page, remote) {
   const source = await readFile(new URL('../../cmd/moerise-desktop/ui/chrome.js', import.meta.url), 'utf8');
-  await page.goto(url);
-  await page.locator('#login-form').waitFor();
-  const change = page.locator('#change-server');
-  assert.equal(await change.isHidden(), true);
-  assert.equal(await page.locator('moerise-window').count(), 0);
-  await page.evaluate(() => {
-    window.desktopMessages = [];
-    window.chrome ??= {};
-    window.chrome.webview = { postMessage: raw => window.desktopMessages.push(JSON.parse(raw)) };
+  await page.evaluate(installDesktopProbe);
+  await page.evaluate(`${source}(${remote}, false)`);
+}
+
+async function clickDesktopServerReturn(page, caption = '← 更换服务器') {
+  const change = await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll('#change-server'), ...window.desktopShadow.querySelectorAll('#desktop-change-server')];
+    const [button] = buttons;
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return { count: buttons.length, caption: button.textContent, x: x + width / 2, y: y + height / 2 };
   });
-  await page.evaluate(`${source}(true, false)`);
-  await change.waitFor();
+  assert.equal(change.count, 1);
+  assert.equal(change.caption, caption);
+  await page.mouse.click(change.x, change.y);
+  assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), 'change-server');
+}
+
+async function assertDesktopLanguageClearance(page) {
   const controls = await page.locator('moerise-window').boundingBox();
-  const language = await page.locator('#auth .language-select').boundingBox();
+  const language = page.locator('#auth .language-select');
+  const bounds = await language.boundingBox();
   assert.equal(controls.width, 138);
   assert.equal(controls.height, 32);
-  assert.ok(language.y >= controls.y + controls.height);
-  await change.click();
+  assert.ok(bounds.y >= controls.y + controls.height || bounds.x + bounds.width <= controls.x, JSON.stringify({ bounds, controls }));
+  await language.click();
+  assert.equal(await language.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  return controls;
+}
+
+test('the desktop host adds one server return to the 0.6.0 login and removes it in the workspace', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url);
+  await page.locator('#login-form').waitFor();
+  assert.equal(await page.locator('#change-server, moerise-window').count(), 0);
+  await injectDesktopChrome(page, true);
+  const controls = await assertDesktopLanguageClearance(page);
+  await clickDesktopServerReturn(page);
   await page.mouse.dblclick(controls.x / 2, controls.y + 16);
   await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
   assert.deepEqual(await page.evaluate(() => window.desktopMessages.map(message => message.action)),
     ['theme', 'change-server', 'window-maximize', 'window-close']);
   await login(page);
-  assert.equal(await change.isHidden(), true);
+  await page.waitForFunction(() => !window.desktopShadow.querySelector('#desktop-change-server'));
+  await page.context().setOffline(true);
+  const syncStatus = page.getByRole('img', { name: '离线' });
+  await syncStatus.waitFor();
+  assert.ok((await syncStatus.boundingBox()).y >= controls.y + controls.height);
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 560, height: viewport.height });
+  await page.waitForFunction(() => {
+    const status = document.querySelector('#sync-status');
+    const bounds = status.getBoundingClientRect();
+    const header = document.querySelector('#mobile-header').getBoundingClientRect();
+    if (bounds.top < header.bottom) return false;
+    status.style.pointerEvents = 'auto';
+    try {
+      return status.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+    } finally {
+      status.style.removeProperty('pointer-events');
+    }
+  });
+  await page.setViewportSize(viewport);
+  await page.context().setOffline(false);
   await menu(page, 'n00', '编辑');
   await page.locator('form.editor').waitFor();
   await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
   assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), 'window-close');
-  await page.evaluate(() => window.__moeriseChooseClose('close-test', true));
+  await page.evaluate(() => window.__moeriseChooseClose('close-test'));
+  assert.equal(await page.evaluate(() => window.desktopShadow.querySelector('button[value="tray"]').textContent), '最小化到托盘');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'close-choice');
   assert.deepEqual(await page.evaluate(() => window.desktopMessages.at(-1)), {
     action: 'close-choice', requestId: 'close-test', choice: 'tray', remember: false,
   });
+});
+
+test('the desktop host clears the caption area on 0.5.2 login and claim pages', async t => {
+  const { page } = await fixture(t);
+  const html = await readFile(new URL('./fixtures/windows-login-v052.html', import.meta.url), 'utf8');
+  for (const colorScheme of ['light', 'dark']) {
+    for (const width of [1100, 560]) {
+      await page.setViewportSize({ width, height: 600 });
+      await page.emulateMedia({ colorScheme });
+      await page.goto('about:blank');
+      await page.setContent(html);
+      assert.equal((await page.locator('#auth .language-select').boundingBox()).y, 16);
+      await injectDesktopChrome(page, true);
+      await assertDesktopLanguageClearance(page);
+      await clickDesktopServerReturn(page);
+      await page.evaluate(() => {
+        document.getElementById('login-form').hidden = true;
+        document.getElementById('setup-form').hidden = false;
+        document.documentElement.lang = 'en';
+      });
+      await assertDesktopLanguageClearance(page);
+      await clickDesktopServerReturn(page, '← Change server');
+      assert.equal(await page.locator('moerise-window').getAttribute('dark'), colorScheme === 'dark' ? '' : null);
+    }
+  }
+  await page.goto('about:blank');
+  await page.setContent(html);
+  await injectDesktopChrome(page, false);
+  await assertDesktopLanguageClearance(page);
+  assert.equal(await page.evaluate(() => window.desktopShadow.querySelector('#desktop-change-server')), null);
+});
+
+test('the local chooser and offline page render live window controls with their first actions', async t => {
+  const { page, url, errors } = await fixture(t);
+  const assets = new URL('../../cmd/moerise-desktop/ui/', import.meta.url);
+  const [html, css, chrome, app] = await Promise.all(['desktop.html', 'desktop.css', 'chrome.js', 'desktop.js']
+    .map(name => readFile(new URL(name, assets), 'utf8')));
+  await page.addInitScript(installDesktopProbe);
+  await page.route('**/desktop.css', route => route.fulfill({ contentType: 'text/css', body: css }));
+  await page.route('**/window-chrome.js', route => route.fulfill({ contentType: 'text/javascript', body: `${chrome}(false, false);` }));
+  await page.route(/\/(choose|offline)$/, route => route.fulfill({ contentType: 'text/html', body: html, headers: {
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'",
+  } }));
+  for (const [path, action] of [['choose', 'local'], ['offline', 'retry']]) {
+    const appResponse = Promise.withResolvers();
+    t.after(() => appResponse.resolve());
+    await page.route('**/desktop.js', async route => {
+      await appResponse.promise;
+      await route.fulfill({ contentType: 'text/javascript', body: app });
+    }, { times: 1 });
+    await page.goto(`${url}/${path}`, { waitUntil: 'commit' });
+    const control = page.locator('moerise-window');
+    await control.waitFor();
+    const bounds = await control.boundingBox();
+    assert.deepEqual([bounds.width, bounds.height], [138, 32]);
+    assert.deepEqual(await page.evaluate(() => [...window.desktopShadow.querySelectorAll('.controls button')].map(button =>
+      [button.getAttribute('aria-label'), button.offsetWidth, button.offsetHeight])), [
+      ['最小化', 46, 32], ['最大化', 46, 32], ['关闭', 46, 32],
+    ]);
+    await page.mouse.click(bounds.x + 23, bounds.y + 16);
+    assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), 'window-minimize');
+    appResponse.resolve();
+    await page.getByRole('button', { name: path === 'choose' ? /本机使用/ : '重试连接' }).click();
+    assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), action);
+  }
+  assert.deepEqual(errors, []);
 });
 
 test('filtered hybrid results follow local edits and restart pagination after a replica reset', async t => {
@@ -1262,7 +1386,7 @@ test('filtered hybrid results follow local edits and restart pagination after a 
     state.syncGeneration = 'restored-backup';
     const [restarted] = await Promise.all([
       page.waitForRequest(request => request.url().endsWith('/search') && !request.postDataJSON().page_token, { timeout: 10_000 }),
-      page.locator('#sync-trigger').click(),
+      page.evaluate(() => window.dispatchEvent(new Event('focus'))),
     ]);
     assert.deepEqual(restarted.postDataJSON().tags, ['灵感']);
     await page.locator('#notes').getByText(restored.content, { exact: true }).waitFor();
@@ -1335,6 +1459,9 @@ test('timeline colophons align with full touch targets below both tagged and unt
   state.notes.get('n02').content = Array.from({ length: 24 }, (_, index) => `长笔记 ${index}`).join('\n\n') + '\n\n#末尾';
   state.notes.get('n02').tags = ['末尾'];
   state.notes.get('n02').attachments = [];
+  state.notes.get('n03').content = Array.from({ length: 24 }, (_, index) =>
+    `${index + 1}. 第 ${index + 1} 项记录，包含可见的正文与标点。`).join('\n');
+  state.notes.get('n03').tags = [];
   await page.goto(url); await login(page);
   for (const [id, tagged] of [['n00', true], ['n01', false]]) {
     const layout = await page.locator(`article[data-name="memos/${id}"]`).evaluate(node => {
@@ -1360,9 +1487,10 @@ test('timeline colophons align with full touch targets below both tagged and unt
     assert.ok(Math.abs(layout.icon) <= 1, JSON.stringify(layout));
   }
   const folded = page.locator('article[data-name="memos/n02"]');
-  const checkFold = async caption => {
-    const toggle = folded.getByRole('button', { name: caption, exact: true });
+  const checkFold = async (card, caption) => {
+    const toggle = card.getByRole('button', { name: caption, exact: true });
     await toggle.waitFor();
+    await toggle.hover();
     const layout = await toggle.evaluate(button => {
       const card = button.closest('article');
       const date = card.querySelector('.note-colophon time');
@@ -1374,24 +1502,61 @@ test('timeline colophons align with full touch targets below both tagged and unt
       const more = card.querySelector('.note-colophon .more').getBoundingClientRect();
       const hit = button.getBoundingClientRect();
       const body = button.previousElementSibling.getBoundingClientRect();
-      const text = printed(button);
-      return { centered: Math.abs((text.top + text.bottom - hit.top - hit.bottom) / 2) < 1,
+      const caption = button.firstElementChild;
+      const hover = caption.getBoundingClientRect();
+      const text = printed(caption);
+      const style = getComputedStyle(button);
+      const reference = card.querySelector('.note-content');
+      const compare = getComputedStyle(reference);
+      return {
+        centered: Math.abs((text.top + text.bottom - hover.top - hover.bottom) / 2) < 1 &&
+          Math.abs((text.left + text.right - hover.left - hover.right) / 2) < 1,
+        hoverBackground: getComputedStyle(caption).backgroundColor,
+        aligned: Math.abs(text.left - reference.getBoundingClientRect().left) < 1 &&
+          Math.abs(text.left - printed(date).left) < 1,
+        type: [parseFloat(style.fontSize), parseFloat(getComputedStyle(date).fontSize), style.letterSpacing,
+          parseFloat(style.fontSize) * parseFloat(compare.getPropertyValue('--body-ls'))],
         bodyGap: text.top - body.bottom, dateGap: printed(date).top - text.bottom,
         height: hit.height, width: hit.width,
         separate: body.bottom <= hit.top && hit.bottom <= dateHit.top && hit.bottom <= more.top && hit.right <= more.left };
     });
-    assert.ok(layout.centered && layout.bodyGap >= 8 && layout.dateGap >= 8, JSON.stringify(layout));
+    assert.ok(layout.centered && layout.aligned && layout.bodyGap >= 0 && layout.bodyGap <= 7, JSON.stringify(layout));
+    assert.notEqual(layout.hoverBackground, 'rgba(0, 0, 0, 0)');
     assert.ok(layout.separate && layout.height >= 36 && layout.width >= 44, JSON.stringify(layout));
-    return toggle;
+    return { toggle, layout };
   };
+  for (const card of [folded, page.locator('article[data-name="memos/n03"]')]) {
+    const { layout } = await checkFold(card, '展开');
+    const [font, dateFont, spacing, expectedSpacing] = layout.type;
+    assert.ok(font >= 14 && font === dateFont && Math.abs(parseFloat(spacing) - expectedSpacing) < .01, JSON.stringify(layout));
+    const preview = card.locator('.note-fold-collapsed');
+    const png = await preview.screenshot({ scale: 'css' });
+    const fadedTail = await page.evaluate(async screenshot => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(screenshot), char => char.charCodeAt(0))]));
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      for (let row = image.height - 1; row >= 0; row--) {
+        const paper = (row * image.width + image.width - 1) * 4;
+        for (let column = 0; column < image.width - 1; column++) {
+          const pixel = (row * image.width + column) * 4;
+          if (Math.abs(data[pixel + 1] - data[paper + 1]) >= 24) return image.height - 1 - row;
+        }
+      }
+      return image.height;
+    }, png.toString('base64'));
+    const gap = fadedTail + layout.bodyGap;
+    assert.ok(gap <= 16 && gap < layout.dateGap, JSON.stringify({ gap, fadedTail, ...layout }));
+  }
   for (const largeDarkNarrow of [false, true]) {
     if (largeDarkNarrow) {
       await page.setViewportSize({ width: 360, height: 880 });
       await page.emulateMedia({ colorScheme: 'dark' });
       await page.evaluate(() => { document.documentElement.style.fontSize = '24px'; });
     }
-    await (await checkFold('展开')).click();
-    const collapse = await checkFold('收起');
+    await (await checkFold(folded, '展开')).toggle.click();
+    const { toggle: collapse } = await checkFold(folded, '收起');
     const tagGap = await folded.evaluate(node =>
       node.querySelector('.note-tags').getBoundingClientRect().top - node.querySelector('.note-content').getBoundingClientRect().bottom);
     assert.equal(tagGap, 6);
@@ -1585,7 +1750,7 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
 
   await toggle.tap();
   state.session = false;
-  await page.locator('#sync-trigger').tap();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.locator('#login-form').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#navigation-dialog').isVisible(), false);
   assert.notEqual(await page.evaluate(() => getComputedStyle(document.documentElement).overflow), 'hidden');
@@ -1593,7 +1758,7 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   assert.deepEqual(errors, []);
 });
 
-test('mobile sync conflict has one cloud status and a distinct sidebar action', async t => {
+test('mobile sync conflict has one cloud status and no sidebar refresh button', async t => {
   const { page, state, url } = await fixture(t, 'zh-CN', {
     viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
   });
@@ -1609,13 +1774,8 @@ test('mobile sync conflict has one cloud status and a distinct sidebar action', 
   await page.getByRole('button', { name: '放弃修改' }).click();
   const conflict = page.getByRole('img', { name: '同步冲突' });
   await conflict.waitFor();
-  const statusPath = await conflict.locator('path').getAttribute('d');
-
   await page.locator('#navigation-toggle').tap();
-  const action = page.locator('#sync-trigger');
-  await action.waitFor();
-  assert.notEqual(await action.locator('path').getAttribute('d'), statusPath);
-  assert.equal(await action.locator('svg').getAttribute('aria-hidden'), 'true');
+  assert.equal(await page.locator('#account :is(button,a)').count(), 1);
   assert.equal(await page.locator('#sync-status[data-sync="conflict"]').count(), 1);
   assert.equal(await conflict.locator('.sync-dot').count(), 0);
   assert.equal(await conflict.evaluate(node => getComputedStyle(node).color), 'rgb(180, 35, 24)');
@@ -2528,7 +2688,7 @@ test('leaving an in-flight edit preserves refreshed content and protects the ori
   await page.getByRole('button', { name: '放弃修改' }).click();
   await page.waitForURL(`${url}/`);
   await editor.waitFor({ state: 'detached' });
-  await page.locator('#sync-trigger').click();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   const savedContent = card.locator('.note-content', { hasText: '返回后重试原稿' });
   await savedContent.waitFor();
   const refreshedCard = await card.elementHandle();
@@ -2904,9 +3064,9 @@ test('quiet success clears the read warning and a manual join reports the shared
   await page.clock.install();
   await page.goto(url); await login(page);
   await page.locator('#notes [data-name="memos/n00"]').waitFor();
-  const trigger = page.locator('#sync-trigger'), status = page.locator('#sync-status');
+  const status = page.locator('#sync-status');
   state.syncError = 503;
-  await trigger.click();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await status.waitFor();
   assert.equal(await status.getAttribute('data-sync'), 'failure');
   await page.locator('#list-error').waitFor();
@@ -2915,6 +3075,9 @@ test('quiet success clears the read warning and a manual join reports the shared
   await page.clock.fastForward(30_100);
   await status.waitFor({ state: 'hidden' });
   await page.locator('#list-error').waitFor({ state: 'hidden' });
+  await page.locator('#account-settings').click();
+  const trigger = page.getByRole('button', { name: '立即同步' });
+  await trigger.waitFor();
 
   const captured = Promise.withResolvers(), release = Promise.withResolvers();
   await page.route('**/api/app/v1/sync/notes?*', async route => {
@@ -2932,6 +3095,7 @@ test('quiet success clears the read warning and a manual join reports the shared
     await trigger.click();
     assert.equal(await trigger.isDisabled(), true);
     assert.equal(reads(), before + 1);
+    await page.locator('nav a[href="/"]').click();
     release.resolve();
     await status.waitFor();
     assert.equal(await status.getAttribute('data-sync'), 'failure');
@@ -3091,7 +3255,7 @@ test('an old note refresh cannot clear the draft and warning after another uncon
   assert.equal(patches[1].headers['idempotency-key'], patches[0].headers['idempotency-key']);
 });
 
-test('manual sync verifies an unconfirmed deletion after its card leaves the timeline', async t => {
+test('foreground sync verifies an unconfirmed deletion after its card leaves the timeline', async t => {
   const { page, state, url } = await fixture(t);
   await page.goto(url); await login(page);
   const card = page.locator('article[data-name="memos/n00"]');
@@ -3107,9 +3271,10 @@ test('manual sync verifies an unconfirmed deletion after its card leaves the tim
   await page.locator('#content').fill(content); await page.locator('#save').click();
   const retryCreate = page.locator('#create-failures').getByRole('button', { name: '重试原提交' });
   await retryCreate.waitFor();
-  await page.locator('#sync-trigger').click();
+  const syncRead = page.waitForResponse(response => response.url().includes('/sync/notes?') && response.ok());
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await syncRead;
   await card.waitFor({ state: 'detached' });
-  await page.locator('#sync-trigger:enabled').waitFor();
   assert.equal(await warning.isVisible(), true);
   assert.equal(await editorValue(page.locator('#content')), '');
   await retryCreate.click();
@@ -3125,7 +3290,7 @@ test('retrying a failed manual sync from the timeline clears only the sync warni
   const endpoint = '**/api/app/v1/sync/notes?*';
   const unavailable = route => route.fulfill({ status: 503, json: { error: { code: 'UPSTREAM_UNAVAILABLE' } } });
   await page.route(endpoint, unavailable);
-  await page.locator('#sync-trigger').click();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.locator('#sync-status[data-sync="failure"]').waitFor();
   state.unknownCreate = true;
   await page.locator('#content').fill('同步重试期间的待确认写入');

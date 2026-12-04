@@ -38,7 +38,7 @@
 .writing-tags { position:fixed; inset:auto; z-index:12; display:flex; flex-direction:column; width:max-content; min-width:min(10rem,calc(100vw - 16px)); max-width:min(22rem,calc(100vw - 16px)); max-height:240px; overflow:auto; overscroll-behavior:contain; margin:0; padding:4px; border:1px solid var(--line); border-radius:10px; background:var(--sheet-surface); box-shadow:var(--shadow-reader); }
 .writing-tags[hidden] { display:none; }
 .writing-tags button { flex:none; text-align:start; min-block-size:32px; border:0; border-radius:6px; padding:4px 10px; background:transparent; color:var(--muted); font:inherit; font-size:var(--t4); overflow-wrap:anywhere; cursor:pointer; }
-.writing-tags button:is([aria-selected="true"],:hover) { background:var(--selected-wash); color:var(--ink); }
+.writing-tags button:is([aria-selected="true"],:hover) { background:var(--surface-muted); color:var(--ink); }
 #composer.is-drop-target,.note-edit-dialog .composer.is-drop-target { outline:1px solid var(--accent); outline-offset:2px; background:color-mix(in srgb,var(--accent) 5%,var(--paper)); }
 @media (min-width:961px) {
   .composer { --writing-font-size:1rem; --writing-line-height:1.68; }
