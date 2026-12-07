@@ -6,6 +6,7 @@ export function sessionOwner(value) {
 
 export function createClient({ generation, session, onSession, onOwnerChange }) {
   const controllers = new Set();
+  let passwordChange = null, passwordRevision = 0;
   const stale = expected => {
     if (expected !== generation()) throw new DOMException('Stale request', 'AbortError');
   };
@@ -56,7 +57,9 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
   }
   async function renewCSRF() {
     const owner = sessionOwner(session());
+    const revision = passwordRevision;
     const value = validIdentity(await request('/session'));
+    if (revision !== passwordRevision) return session().csrf_token;
     if (!owner || owner !== sessionOwner(value)) {
       onOwnerChange();
       throw new DOMException('Session changed', 'AbortError');
@@ -64,7 +67,7 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
     onSession(value);
     return value.csrf_token;
   }
-  async function sessionRequest(path, options = {}) {
+  async function sendSessionRequest(path, options) {
     const expected = generation();
     const headers = { ...options.headers, 'X-CSRF-Token': session()?.csrf_token };
     try { return await request(path, { ...options, headers }); }
@@ -76,9 +79,42 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
       return request(path, { ...options, headers: { ...headers, 'X-CSRF-Token': token } });
     }
   }
+  async function sessionRequest(path, options = {}) {
+    const expected = generation(), revision = passwordRevision;
+    try {
+      return await sendSessionRequest(path, options);
+    } catch (err) {
+      if (err.status !== 401) throw err;
+      await passwordChange?.catch(() => {});
+      stale(expected);
+      options.controller?.signal.throwIfAborted();
+      if (revision === passwordRevision) throw err;
+      if (!options.method || options.method === 'GET') return sendSessionRequest(path, options);
+      throw Object.assign(new Error('Session renewed'), { code: 'SESSION_RENEWED' });
+    }
+  }
+  function changePassword(body, controller) {
+    const options = { method: 'POST', body, controller };
+    if (!session()?.desktop_local) return sessionRequest('/account/password', options);
+    const expected = generation();
+    passwordChange = sendSessionRequest('/account/password', options).then(data => {
+      stale(expected);
+      const value = validIdentity(data);
+      passwordRevision++;
+      onSession(value);
+      return value;
+    }).finally(() => {
+      if (expected === generation()) passwordChange = null;
+    });
+    return passwordChange;
+  }
   return {
-    request, sessionRequest, renewCSRF,
-    cancel() { for (const controller of controllers) controller.abort(); controllers.clear(); },
+    request, sessionRequest, changePassword, renewCSRF,
+    cancel() {
+      passwordChange = null;
+      for (const controller of controllers) controller.abort();
+      controllers.clear();
+    },
   };
 }
 

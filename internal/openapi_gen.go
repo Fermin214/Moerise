@@ -189,6 +189,7 @@ func buildOpenAPISchemas() map[string]json.RawMessage {
 		"ClientSession":             schemaFrom[SessionIdentity](),
 		"ClientSetup":               schemaFrom[accountSetup](),
 		"ClientPasswordUpdate":      schemaFrom[changePasswordRequest](),
+		"ClientAccountUpdate":       schemaFrom[updateAccountRequest](),
 		"ClientTrashPage":           schemaFrom[trashPage](),
 		"APITokenList":              schemaFrom[apiTokenList](),
 		"CreateAPIToken":            schemaFrom[createAPITokenRequest](),
@@ -344,6 +345,8 @@ func buildOpenAPISpec() []byte {
 		"additionalProperties": false,
 	})
 	appWrite := []openAPIParam{headerParam("Origin", true), headerParam("X-CSRF-Token", true)}
+	passwordResponses := stdResponses("200", "#/components/schemas/ClientSession", "401", "403", "404", "415", "422", "429", "500", "503")
+	passwordResponses["204"] = descResp("Password changed, sign in again")
 	trashWrite := append([]openAPIParam{pathParam("memo_id")}, appWrite...)
 	exportResponse := stdResponses("200", "", "401", "403", "404", "500", "503")
 	exportResponse["200"] = schemaResp("ZIP archive", "application/zip", map[string]any{"type": "string", "format": "binary"})
@@ -388,7 +391,8 @@ func buildOpenAPISpec() []byte {
 		}},
 		{"POST", "/api/app/v1/session", "client_login", publicSec, []openAPIParam{headerParam("Origin", true)}, "#/components/schemas/ClientLogin", stdResponses("200", "#/components/schemas/ClientSession", "401", "403", "404", "409", "415", "422", "429", "500", "501", "503")},
 		{"POST", "/api/app/v1/setup", "client_setup", publicSec, appWrite[:1], "#/components/schemas/ClientSetup", stdResponses("204", "", "403", "404", "415", "422", "500")},
-		{"POST", "/api/app/v1/account/password", "client_change_password", appSec, appWrite, "#/components/schemas/ClientPasswordUpdate", stdResponses("204", "", "401", "403", "404", "415", "422", "429", "500", "503")},
+		{"PATCH", "/api/app/v1/account", "client_update_account", appSec, appWrite, "#/components/schemas/ClientAccountUpdate", stdResponses("200", "#/components/schemas/ClientSession", "401", "403", "404", "415", "422", "500", "503")},
+		{"POST", "/api/app/v1/account/password", "client_change_password", appSec, appWrite, "#/components/schemas/ClientPasswordUpdate", passwordResponses},
 		{"GET", "/api/app/v1/export", "client_export_notes", appSec, nil, "", exportResponse},
 		{"POST", "/api/app/v1/import/preview", "client_import_preview", appSec, append([]openAPIParam{queryParam("format", "string", "auto")}, appWrite...), "archive", stdResponses("200", "#/components/schemas/ClientImportSummary", "401", "403", "404", "413", "422", "500", "503")},
 		{"POST", "/api/app/v1/import/commit", "client_import_commit", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("200", "#/components/schemas/ClientImportSummary", "401", "403", "404", "413", "415", "422", "500", "503")},

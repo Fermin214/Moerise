@@ -226,7 +226,7 @@ class WritingSyncTest {
         val pending = DraftEntity("edit", account, "new", 1, targetName = second.name)
         val unrelated = pending.copy(id = "create", targetName = null)
         val entries = filteredTimelineEntries(listOf(first, second), listOf(unrelated, pending), mapOf(second.name to "stable"))
-        assertEquals(listOf(TimelineEntry.Remote(first), TimelineEntry.Local(pending, "stable")), entries)
+        assertEquals(listOf(TimelineEntry.Remote(first), TimelineEntry.Local(pending, "stable", second)), entries)
         val oldQueue = SyncUiState(notes = listOf(unrelated, pending))
         val visible = oldQueue.notesFor("$origin\u0000instance\u0000users/other")
         assertEquals(listOf(TimelineEntry.Remote(second)), filteredTimelineEntries(listOf(second), visible, emptyMap()))
@@ -1044,6 +1044,80 @@ class WritingSyncTest {
             client.close()
             db.close()
             folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun connectedSaveStartsWithTheWriteAndOfflineActionsResumeFromRoom() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-sync-offline-actions").toFile()
+        val path = folder.resolve("data.sqlite3").absolutePath
+        var db = testDatabase(path)
+        var repo = NoteRepository(db)
+        val dispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val note = Note("instance", "memos/created", "saved #instant", "NORMAL", "hash", tags = listOf("instant"))
+        val toDelete = note.copy(name = "memos/delete", sourceHash = "delete-hash")
+        val archived = note.copy(state = "ARCHIVED", sourceHash = "archive-hash")
+        val server = MockWebServer().apply {
+            this.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val endpoint = request.requestUrl!!.encodedPath.substringAfter("/api/app/v1")
+                    requests += "${request.method} $endpoint"
+                    return when (endpoint) {
+                        "/session" -> MockResponse().setBody(identity)
+                        "/notes" -> MockResponse().setBody(CoreJson.encodeToString(note))
+                        "/notes/created" -> MockResponse().setBody(CoreJson.encodeToString(archived))
+                        "/notes/delete" -> MockResponse().setResponseCode(404).setBody("""{"error":{"code":"SOURCE_NOT_FOUND"}}""")
+                        "/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(
+                            SyncNotesResponse("delta", nextCursor = "cursor", syncGeneration = "generation")))
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            start()
+        }
+        val serverOrigin = server.url("/").toString().removeSuffix("/")
+        val key = "$serverOrigin\u0000instance\u0000users/owner"
+        val session = withContext(dispatcher) { SessionController(selectedSecrets(serverOrigin), true, scope) }
+        try {
+            db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
+            val lock = Mutex()
+            val queue = NoteWriteQueue({ repo }, lock, { emptyList() }, { key })
+            val state = NoteStateActions({ repo }, { key }, { session.core }, scope, onNotice = { code, _ -> error(code) }, onRefresh = {})
+            val deletes = NoteDeleteActions({ repo }, { key }, { error(it) }, { _, _ -> })
+            val sync = SyncController(session, { repo }, queue, scope, {}, initialForeground = false, draftLock = lock,
+                checkConnection = { session.checkConnection() }, reconcileActions = { owner, client -> state.reconcile(owner); deletes.reconcile(owner, client) })
+            withTimeout(10_000) { session.state.first { it.connected } }
+            val first = repo.restore(key).draft
+            repo.submit(first.copy(content = note.content, revision = 1))
+            requests.clear()
+            assertTrue(withContext(dispatcher) { sync.synchronizeOnce(SyncTrigger.ENQUEUED) })
+            assertEquals(listOf("POST /notes", "GET /sync/notes"), requests.toList())
+            requests.clear()
+            repo.changeQueuedState(key, note, "ARCHIVED", "undo")
+            repo.undoQueuedState(key, note.name, "undo")
+            assertFalse(repo.hasUnsettledActions(key))
+            assertEquals(note, repo.effectiveNote(key, note.name))
+            assertTrue(requests.isEmpty())
+            repo.changeQueuedState(key, note, "ARCHIVED", "archive")
+            repo.recordLocalNote(key, toDelete)
+            repo.queueDeletion(key, toDelete)
+            assertEquals(2, repo.localRemovalCounts(key).queued)
+            db.close()
+            db = testDatabase(path)
+            repo = NoteRepository(db)
+            assertTrue(repo.hasUnsettledActions(key))
+            assertTrue(repo.localNotesPage(key, "NORMAL", 20, 0).first.isEmpty())
+            assertTrue(withContext(dispatcher) { sync.synchronizeOnce(SyncTrigger.NETWORK_RECOVERED) })
+            assertEquals(listOf("GET /session", "PATCH /notes/created", "DELETE /notes/delete", "GET /sync/notes"), requests.toList())
+            assertEquals(archived, repo.localNote(key, note.name))
+            assertNull(repo.localNote(key, toDelete.name))
+            assertFalse(repo.hasUnsettledActions(key))
+        } finally {
+            withContext(dispatcher) { session.close() }
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            server.shutdown(); db.close(); dispatcher.close(); folder.deleteRecursively()
         }
     }
 

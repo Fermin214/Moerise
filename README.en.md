@@ -1,16 +1,16 @@
 # Moerise
 
-Moerise · A single-user, self-hosted note system built on local SQLite, with an embedded bilingual web UI and an offline-first native Android app.
+Moerise is a paper-inspired app for quick notes. Write and sync across Web, Android, and Windows, then revisit older notes in Daily Review and Bough. Windows works offline with no setup or connects to a self-hosted server. Android saves notes offline and syncs when you reconnect.
 
 [简体中文](README.md) · [Getting Started](docs/GETTING-STARTED.md) · [Operations](docs/OPERATIONS.md) · [API Documentation](docs/API-V1.md) · [Contributing](CONTRIBUTING.md)
 
 ## Features
 
-- **Write and read on Web and Android**: The web app keeps an in-memory replica for paging, filtering, and reading, and lets you keep writing right after submitting a note. Android stores drafts and queued writes locally for offline capture and filtering, then syncs when back online. Both clients support Markdown, `#tags`, and attachments.
-- **Full-text and semantic search**: Core runs keyword search on SQLite FTS5 with pre-tokenized Chinese text. Configuring an OpenAI-compatible or Alibaba Cloud Bailian embedding provider adds semantic search and hybrid ranking with Reciprocal Rank Fusion (RRF).
+- **Write and read across devices**: All three clients support Markdown, `#tags`, and attachments. Web and Windows keep a note replica for paging, filtering, and reading during the session. Android stores drafts and queued notes on the device.
 - **Daily Review**: Randomly samples older notes using a configurable minimum age and recent-repeat filter, generating a fixed daily plan distributed across scheduled time slots. No unread badges or streaks. Supports scheduled delivery to private QQ chats, Telegram, Feishu app chats, and Feishu group webhooks.
 - **Walk**: Starts from a chosen or random note and steps through older notes via vector similarity and controlled random sampling, skipping notes already visited on the same path. Offline, Android samples randomly from local unarchived notes.
 - **Bough** displays every active note on an ink-painted plum tree. Focus by year or branch, pan and zoom, and open notes from blossoms. Core builds the layout and uses existing embeddings to enrich Echoes when available. See the [Bough guide](docs/STARGAZING.md).
+- **Full-text and semantic search**: Search by keyword, or configure an embedding provider to use semantic and hybrid search.
 - **Private chat bot capture**: Send notes directly to a QQ, Telegram, or Feishu app bot, and query the day's review in private chat.
 - **Read-only REST and scoped MCP**: `/api/ext/v1` offers read-only queries, while `/mcp` provides search and topic exploration plus separately scoped tools to create, organize, and edit notes. Create or revoke tokens, inspect AI changes, and roll them back in either client; see the [Moerise Skill](skills/moerise/SKILL.md).
 - **Dual local SQLite storage**: `state.sqlite3` holds note bodies, attachment metadata, account state, settings, and review plans, with attachment files stored alongside it. After each commit, Core refreshes the rebuildable index in `index.sqlite3`.
@@ -23,6 +23,7 @@ Writing, reading, keyword search, daily reviews, and Bough work without external
 flowchart LR
     Web["Web browser"] -->|"Embedded pages / same-origin session API"| Core["Moerise Core"]
     Android["Android app"] -->|"HTTPS / session API and delta sync"| Core
+    Windows["Windows desktop app"] -->|"Local loopback / remote HTTPS"| Core
     Clients["External REST / MCP clients"] -->|"Scoped bearer token"| Core
     Bots["QQ / Telegram / Feishu bots"] <-->|"Private note capture and review"| Core
 

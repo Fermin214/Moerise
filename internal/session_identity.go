@@ -21,17 +21,21 @@ type SessionUser struct {
 }
 
 type SessionIdentity struct {
-	InstanceID        string      `json:"instance_id"`
-	User              SessionUser `json:"user"`
-	Timezone          string      `json:"timezone"`
-	ExpiresAt         time.Time   `json:"expires_at"`
-	CSRFToken         string      `json:"csrf_token"`
-	StargazingEnabled bool        `json:"stargazing_enabled"`
+	InstanceID         string      `json:"instance_id"`
+	User               SessionUser `json:"user"`
+	Timezone           string      `json:"timezone"`
+	ExpiresAt          time.Time   `json:"expires_at"`
+	CSRFToken          string      `json:"csrf_token"`
+	StargazingEnabled  bool        `json:"stargazing_enabled"`
+	Username           string      `json:"username"`
+	DesktopLocal       bool        `json:"desktop_local,omitempty"`
+	PasswordConfigured *bool       `json:"password_configured,omitempty"`
 
-	sessionHash string
-	binding     string
-	revision    int64
-	authEpoch   uint64
+	sessionHash        string
+	binding            string
+	revision           int64
+	authEpoch          uint64
+	passwordConfigured bool
 }
 
 type sessionRequest struct {

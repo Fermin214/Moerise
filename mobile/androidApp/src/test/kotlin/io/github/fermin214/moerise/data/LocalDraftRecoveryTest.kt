@@ -646,6 +646,7 @@ class LocalDraftRecoveryTest {
                 MobileController(session, { repository }, scope, clearFiles = { clearAttachmentCache(context) }, initialForeground = false)
             }
             suspend fun ready() {
+                withTimeout(10_000) { session.state.first { it.profile?.accountKey == key && !it.loading } }
                 withTimeout(10_000) { mobile.editor.state.first { it.accountKey == key && it.draft != null } }
             }
             suspend fun signedOut() {

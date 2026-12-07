@@ -83,13 +83,14 @@ go test -race ./...
 
 ### 3. Windows Core 构建与单元测试
 
-在仓库根目录用 PowerShell 执行。构建产物为 `build/moerise.exe`，可运行 `.\build\moerise.exe version` 查看版本。
+在仓库根目录用 PowerShell 执行。命令行产物为 `build/moerise-cli.exe`，可运行 `.\build\moerise-cli.exe version` 查看版本。桌面应用 `Moerise.exe` 的构建与打包见 [Windows 桌面指南](WINDOWS.md)。
 
 ```powershell
 npm --prefix web ci --omit=dev
 npm --prefix web run build
 $env:CGO_ENABLED = '0'
-go build -trimpath -o build/moerise.exe .
+go build -trimpath -o build/moerise-cli.exe .
+.\build\moerise-cli.exe version
 go vet ./...
 go test -count=1 ./...
 ```
@@ -197,10 +198,10 @@ python3 scripts/performance/evaluate-search.py --config .local/config.json --cre
 
 PR 按改动范围运行 Linux 发布预演。AMD64 和 ARM64 各自构建安装包和 Core 镜像，并验证镜像启动与服务探测。AMD64 还验证单容器 Compose 部署。手动运行 `Android release` 使用临时密钥，验证 APK 构建、签名、16 KiB 对齐和发布附件。
 
-合并后，`Main CI` 并行运行两个 Linux 架构任务和一个 Android 任务。Linux 任务保存安装包和镜像摘要。Android 任务使用生产密钥签名，校验产物的签名证书与 `v0.5.0` 正式 APK 一致、`versionCode` 严格高于该包，并保存 APK、校验和及构建附件。发布前用该次运行的正式签名 APK 完成[发版前真机检查](android/RELEASE-CHECKLIST.md)。
+Go 检查的 `go-suites (windows)` 从解压目录运行 CLI 冒烟，并上传 `windows-preview-amd64` 供真机验收。合并后，`Main CI` 并行构建 Linux AMD64、Linux ARM64、Windows AMD64 和签名 APK。Linux 任务保存安装包和镜像摘要。Windows 任务将正式 ZIP 和校验元数据上传到 `windows-amd64`。Android 任务使用生产密钥签名，校验产物的签名证书与 `v0.5.0` 正式 APK 一致、`versionCode` 严格高于该包，并保存 APK、校验和及构建附件。发布前用该次运行的正式签名 APK 完成[发版前真机检查](android/RELEASE-CHECKLIST.md)。
 
 准备联合发版时，通过一个 PR 对齐 Core、Web 和 Android 的版本号，同时更新 OpenAPI、npm 锁文件、Compose 和 `.env.example` 中的版本。Core 与 Web 的版本以 `internal/config.go` 和 `web/package.json` 为准。Android 在 `mobile/androidApp/build.gradle.kts` 中更新 `versionName` 并递增 `versionCode`。
 
-在 Actions 启动 `Publish release`，填写发布提交对应的成功 `Main CI` 运行 ID。默认的 `both` 先核对两个平台的版本，再用同一次运行的产物发布一个 `v<版本>` Release。公开附件为 Linux AMD64 和 ARM64 安装包及签名 APK。APK 的校验和、构建元数据、许可归档、安装说明和混淆映射保存在 `Main CI` 的 `android-release` 产物中，供发布前核验。同版本 Core 镜像使用该次运行记录的摘要。
+在 Actions 启动 `Publish release`，填写发布提交对应的成功 `Main CI` 运行 ID。默认的 `both` 核对同一次运行的产物及版本，发布一个 `v<版本>` Release。公开附件包括 Linux AMD64 和 ARM64 安装包、`moerise_<版本>_windows_amd64.zip` 和签名 APK。APK 的校验和、构建元数据、许可归档、安装说明和混淆映射保存在 `Main CI` 的 `android-release` 产物中，供发布前核验。同版本 Core 镜像使用该次运行记录的摘要。
 
-单独发布 Core/Web 时选择 `core-web`，标签为 `v<版本>`。单独发布 Android 时选择 `android`，标签为 `android-v<版本>`，公开附件为签名 APK。标签已指向其他提交或已公开的同标签附件不同，工作流会终止。工作流产物保留 90 天，或以仓库设置允许的期限为准。
+单独发布 Core/Web 时选择 `core-web`，标签为 `v<版本>`，公开附件包括 Linux 安装包和 Windows ZIP。单独发布 Android 时选择 `android`，标签为 `android-v<版本>`，公开附件为签名 APK。标签已指向其他提交或已公开的同标签附件不同，工作流会终止。正式构建产物保留 90 天，或以仓库设置允许的期限为准。

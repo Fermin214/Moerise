@@ -139,8 +139,15 @@ export async function connectPrivacy(identity, request, editorReadyAt, readCapab
   window.dispatchEvent(new Event('moeriseprivacy'));
 }
 function issues() {
-  const link = el('a', 'dlink', l("反馈问题"));
+  const link = el('a', 'dlink settings-description-link', l("反馈问题"));
   link.href = 'https://github.com/Fermin214/Moerise/issues'; link.target = '_blank'; link.rel = 'noopener noreferrer';
+  return link;
+}
+function issuesRow() {
+  const link = issues();
+  link.className = 'row settings-row settings-entry';
+  const title = el('span', '', l("反馈问题"));
+  link.replaceChildren(title, el('span', 'settings-value'));
   return link;
 }
 function toggle(onChange) {
@@ -165,41 +172,43 @@ function preview() {
     try { await navigator.clipboard.writeText(area.value); snackbar(l("已复制")); }
     catch { area.focus(); area.select(); }
   });
-  modal.dialog.append(el('h2', '', l("诊断摘要")), el('p', '', l("公开 GitHub Issue 的内容会被其他人看到。请先检查，可删减后复制。")),
-    area, copy, issues(), button(l("关闭"), 'ghost', () => modal.close()));
+  const actions = el('div', 'dialog-actions'), links = el('div', 'privacy-links');
+  links.append(issues());
+  actions.append(links, button(l("关闭"), 'ghost', () => modal.close()), copy);
+  modal.dialog.append(el('h2', '', l("诊断摘要")), el('p', '', l("复制前可删减敏感信息。")),
+    area, actions);
   modal.show();
 }
 function showWelcome() {
   const modal = welcome = createModal({ parent: document.body, className: 'card privacy-dialog', label: l("欢迎使用 Moerise"),
     onClose: () => { if (!choice()) choose(false); welcome = null; } });
   const { label, control } = toggle();
-  const details = button(l("查看统计说明"), 'dlink', () => {
+  const details = button(l("查看统计说明"), 'dlink settings-description-link', () => {
     const info = createModal({ parent: document.body, className: 'card privacy-dialog', label: l("统计说明") });
     info.dialog.append(el('h2', '', l("统计说明"))); information(info.dialog);
-    info.dialog.append(button(l("关闭"), 'ghost', () => info.close())); info.show();
+    const actions = el('div', 'dialog-actions');
+    actions.append(button(l("关闭"), 'ghost', () => info.close()));
+    info.dialog.append(actions); info.show();
   });
   const enter = button(l("进入 Moerise"), 'save', () => { choose(control.checked); prepareBatch(); modal.close(); });
-  modal.dialog.append(el('h2', '', l("欢迎使用 Moerise")), el('p', '', l("Moerise 还在持续完善中，欢迎反馈问题和建议。")),
-    label, el('p', 'sub', explanation));
+  modal.dialog.append(el('h2', '', l("欢迎使用 Moerise")), label, el('p', 'sub', explanation));
   if (!allowed) modal.dialog.append(el('p', 'sub', l("此实例无法发送统计。")));
   const links = el('div', 'privacy-links'); links.append(issues(), details);
-  modal.dialog.append(enter, links); modal.show(); enter.focus();
+  const actions = el('div', 'dialog-actions'); actions.append(links, enter);
+  modal.dialog.append(actions); modal.show(); enter.focus();
 }
-export function privacySettings(parent) {
+export function privacySettings(parent, entryRow) {
   const { label, control } = toggle(on => { choose(on); prepareBatch(); });
+  label.classList.add('row', 'settings-row');
   const unavailable = el('p', 'sub', l("此实例无法发送统计。"));
   function update() {
     control.checked = allowed && choice() === 'on'; control.disabled = !allowed; unavailable.hidden = allowed;
   }
   window.addEventListener('moeriseprivacy', update); update();
-  parent.append(label, unavailable, el('p', '', explanation)); information(parent);
-  const links = el('div', 'privacy-links');
-  links.append(button(l("预览诊断摘要"), 'ghost', preview), button(l("复制诊断摘要"), 'ghost', async () => {
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(diagnostic && Date.now() - Date.parse(diagnostic.time) < day ? diagnostic : metadata(), null, 2));
-      snackbar(l("已复制"));
-    } catch { preview(); }
-  }), issues()); parent.append(links);
+  parent.append(label, unavailable,
+    el('p', 'sub settings-privacy-copy', l("仅发送按日汇总的使用与故障计数（保留 30 天），不含笔记与搜索内容。")));
+  entryRow(parent, l("查看诊断摘要"), preview);
+  parent.append(issuesRow());
   return () => window.removeEventListener('moeriseprivacy', update);
 }
 if (typeof window !== 'undefined') {

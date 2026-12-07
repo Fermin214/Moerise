@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { returningBrowser, setUILanguage, syncFixture } from './browser-helpers.mjs';
@@ -78,14 +79,15 @@ const reader = page => page.locator('.map-reader');
 const ready = page => page.locator('#map-field[data-rendered="true"]').waitFor();
 
 async function assertPaperEdges(page) {
-  const { expected, corners } = await page.locator('.map-canvas').evaluate(canvas => {
+  const { expected, corners, alpha } = await page.locator('.map-canvas').evaluate(canvas => {
     const paper = getComputedStyle(canvas).getPropertyValue('--paper').trim().slice(1);
     const expected = [0, 2, 4].map(offset => parseInt(paper.slice(offset, offset + 2), 16));
     const context = canvas.getContext('2d');
     const corners = [[0, 0], [canvas.width - 1, 0], [0, canvas.height - 1], [canvas.width - 1, canvas.height - 1]]
       .map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data).slice(0, 3));
-    return { expected, corners };
+    return { expected, corners, alpha: context.getContextAttributes().alpha };
   });
+  assert.equal(alpha, true);
   for (const corner of corners) assert.deepEqual(corner, expected);
 }
 
@@ -177,6 +179,52 @@ test('dark Bough, English navigation and fixed document title across routes', as
   }
 });
 
+test('the desktop calendar and timeline link stay fixed when Bough hides search', async t => {
+  const { page } = await fixture(t);
+  await ready(page);
+  await page.locator('#calendar-title').waitFor();
+  const coordinates = () => page.evaluate(() => ['#calendar-title', 'nav.sidebar-nav a[href="/"]'].map(selector =>
+    document.querySelector(selector).getBoundingClientRect().y));
+  const nav = page.locator('nav.sidebar-nav');
+  const map = await coordinates();
+  assert.equal(await page.locator('#search-toggle').isHidden(), true);
+  await nav.locator('a[href="/"]').click();
+  await page.locator('#search-toggle').waitFor();
+  assert.deepEqual(await coordinates(), map);
+  await nav.locator('a[href="/map"]').click();
+  await field(page).waitFor();
+  assert.equal(await page.locator('#search-toggle').isHidden(), true);
+  assert.deepEqual(await coordinates(), map);
+});
+
+test('desktop Bough keeps its reader and fullscreen canvas below the window controls', async t => {
+  const { page, state } = await fixture(t, { width: 1440, height: 900 });
+  const source = await readFile(new URL('../../cmd/moerise-desktop/ui/chrome.js', import.meta.url), 'utf8');
+  await page.evaluate(() => {
+    window.chrome ??= {};
+    window.chrome.webview = { postMessage() {} };
+  });
+  await page.evaluate(`${source}(false, false)`);
+  await ready(page);
+  const controls = page.locator('moerise-window'), toggle = page.getByRole('button', { name: '全屏预览' });
+  await page.locator('body > moerise-window').waitFor();
+  const blossom = await screenPosition(page, state.map.points[0]);
+  await page.mouse.click(blossom.x, blossom.y);
+  await reader(page).waitFor();
+  assert.ok((await reader(page).boundingBox()).y >= 36);
+  await toggle.click();
+  await page.locator('.map-page:fullscreen > moerise-window').waitFor();
+  const bounds = await controls.boundingBox();
+  assert.ok((await field(page).boundingBox()).y >= bounds.y + bounds.height);
+  assert.ok((await reader(page).boundingBox()).y >= bounds.y + bounds.height);
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  await page.mouse.click(bounds.x + 69, bounds.y + 16);
+  await page.locator('body > moerise-window').waitFor();
+  assert.equal(await page.evaluate(() => document.fullscreenElement), null);
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  assert.ok((await reader(page).boundingBox()).y >= 36);
+});
+
 test('an initial load failure keeps retry at the top while the replacement request is pending', async t => {
   const { page } = await fixture(t, { width: 390, height: 670, data: { ...boughFixture(), algorithm: 'umap-balanced-v1' } });
   const status = page.locator('.map-status'), retry = page.getByRole('button', { name: '重试' });
@@ -200,15 +248,14 @@ test('an initial load failure keeps retry at the top while the replacement reque
   await retry.waitFor({ state: 'hidden' });
 });
 
-test('a replica change holds the old Bough off the canvas until the 180 ms fallback', async t => {
+test('a stale Bough snapshot draws immediately after a replica change', async t => {
   const { page, state } = await fixture(t);
   await ready(page);
+  await page.evaluate(() => { window.requestIdleCallback = () => 1; });
   await page.locator('nav.sidebar-nav a[href="/"]').click();
   state.notes[0] = { ...state.notes[0], content: '同步后修改的笔记', source_hash: 'edited' };
-  await page.locator('#sync-trigger').click();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.locator('article[data-name="memos/n0"]').getByText(state.notes[0].content).waitFor();
-  await page.clock.install();
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   const endpoint = '**/api/app/v1/map';
   const { promise: response, resolve: release } = Promise.withResolvers();
   const fresh = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
@@ -218,18 +265,50 @@ test('a replica change holds the old Bough off the canvas until the 180 ms fallb
   }, { times: 1 });
   try {
     await Promise.all([page.waitForRequest(endpoint), page.locator('nav.sidebar-nav a[href="/map"]').dispatchEvent('click')]);
-    assert.equal(await field(page).getAttribute('aria-busy'), 'true');
+    assert.equal(await field(page).getAttribute('aria-busy'), 'false');
     assert.equal(await page.locator('.map-status .sub').isVisible(), false);
-    await page.clock.runFor(175);
-    assert.equal(await field(page).getAttribute('data-rendered'), null);
-    await page.clock.runFor(40);
-    await ready(page);
+    assert.equal(await field(page).getAttribute('data-rendered'), 'true');
     assert.equal(await page.evaluate(() => history.state.mapView.frame), state.map.layout_frame);
   } finally {
     release();
-    await page.clock.resume();
   }
   await page.waitForFunction(frame => history.state.mapView.frame === frame, fresh.layout_frame);
+});
+
+test('an idle refresh after a replica change supplies the next Bough first frame', async t => {
+  const { page, state } = await fixture(t);
+  await ready(page);
+  await page.locator('nav.sidebar-nav a[href="/"]').click();
+  const note = page.locator('article[data-name="memos/n0"]');
+  await note.waitFor();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  const endpoint = '**/api/app/v1/map';
+  const fresh = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
+  const warmed = page.waitForResponse(async response => response.url().endsWith('/api/app/v1/map') &&
+    response.ok() && (await response.json()).layout_frame === fresh.layout_frame);
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    const response = await route.fetch();
+    state.map = fresh;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  state.notes[0] = { ...state.notes[0], content: '后台刷新后的笔记', source_hash: 'edited-in-background' };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await note.getByText(state.notes[0].content).waitFor();
+  await (await warmed).finished();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  const gate = Promise.withResolvers();
+  await page.route(endpoint, async route => {
+    await gate.promise;
+    await route.fulfill({ json: fresh });
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(endpoint), page.locator('nav.sidebar-nav a[href="/map"]').dispatchEvent('click')]);
+    assert.equal(await field(page).getAttribute('aria-busy'), 'false');
+    assert.equal(await field(page).getAttribute('data-rendered'), 'true');
+    assert.equal(await page.evaluate(() => history.state.mapView.frame), fresh.layout_frame);
+  } finally {
+    gate.resolve();
+  }
 });
 
 test('reconnecting refreshes a Bough opened offline without leaving the page', async t => {

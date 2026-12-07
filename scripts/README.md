@@ -4,6 +4,10 @@
 
 ---
 
+## 界面截图核查
+
+构建 Web 后运行 `node scripts/ui-review-shots.mjs`。脚本使用本机 Playwright 和隔离夹具渲染窗口、主页、设置、折枝、弹窗及真实悬停和展开状态，将 PNG 写入 `.local/tmp/ui-review/`。逐张用图像查看工具核对位置、配色、截断和控件覆盖，修复后复截，再清理该目录。
+
 ## 一、联合验收
 
 `acceptance/` 将 Core、Web 与浏览器串起来，验证跨服务行为。需要 Docker Engine、Go 1.27+ 和 Node.js 24+。`check-compose.mjs` 在构建镜像前检查 Docker Compose 2.24.4+ 和 Python 3（命令为 `python3`，含标准库 `zipfile`）。浏览器验收另需安装 Playwright 浏览器。

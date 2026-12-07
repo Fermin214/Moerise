@@ -38,9 +38,7 @@
   --shadow-reader:0 -8px 32px rgb(31 30 28 / .08);
   --navigation-scrim:rgb(31 30 28 / .08);
   --scrim:rgb(31 30 28 / .32);
-  --scrollbar-thumb:rgb(104 100 94 / .18);
-  --scrollbar-thumb-active:rgb(104 100 94 / .34);
-  --scrollbar-thumb-hover:rgb(104 100 94 / .4);
+  --scrollbar-thumb:rgb(104 100 94 / .20);
   --weight-heading:600;
   --weight-strong:600;
   --body-lh:1.6;
@@ -95,8 +93,6 @@
   --shadow-float:0 8px 24px rgb(10 10 9 / .3);
   --shadow-reader:0 -8px 32px rgb(10 10 9 / .3);
   --scrollbar-thumb:rgb(166 162 153 / .24);
-  --scrollbar-thumb-active:rgb(166 162 153 / .4);
-  --scrollbar-thumb-hover:rgb(166 162 153 / .52);
   --weight-heading:500;
   --weight-strong:500;
   --body-lh:1.62;

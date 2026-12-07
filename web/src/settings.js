@@ -1,11 +1,12 @@
 import { el, button, icon } from './dom.js';
 import { l, setText, setAttr, resolveText, languagePreference, setLanguage, locale } from './i18n.js';
 import { setTheme, themePreference } from './theme.js';
+import { createPaperPicker, closePaperPicker } from './picker.js';
 import { createModal } from './modal.js';
 import { passwordVisibility } from './forms.js';
 import { privacySettings } from './privacy.js';
 import { snackbar } from './snackbar.js';
-import { openDataDialog, openPasswordDialog, openTrashDialog } from './settings-data.js';
+import { accountNames, openAccountDialog, openDataDialog, openMobileGuide, openPasswordDialog, openTrashDialog } from './settings-data.js';
 import { openTokensDialog, openRevisionsDialog } from './settings-ai.js';
 
 const fields = {
@@ -84,23 +85,22 @@ export function buildSettingsPatch(snapshot, draft, operations = {}) {
   return { version: snapshot.version, settings, secrets };
 }
 
-function select(options) {
-  const control = el('select');
-  for (const [value, text] of options) {
-    const option = el('option', '', text); option.value = value; control.append(option);
-  }
-  return control;
-}
-
 function row(parent, label, control, hint = '') {
   const wrapper = el('div', 'row settings-row'), title = el('div', 'settings-label');
-  const associated = control.id && control.matches('input, select, textarea');
+  const associated = control.id && control.matches('input, textarea, .paper-picker');
   const caption = el(associated ? 'label' : 'span', '', label);
   if (associated) caption.htmlFor = control.id;
   title.append(caption);
   if (hint) title.append(el('span', 'sub', hint));
   wrapper.append(title, control); parent.append(wrapper);
-  if (control.tagName === 'SELECT') wrapper.classList.add('settings-choice');
+  if (control.matches('.paper-picker')) {
+    wrapper.classList.add('settings-choice');
+    wrapper.addEventListener('click', event => {
+      if (!event.target.closest('button, label, [role=listbox]') && !control.disabled) {
+        control.focus(); control.click();
+      }
+    });
+  }
   return wrapper;
 }
 
@@ -155,21 +155,22 @@ function checksCandidate(snapshot, body, target) {
     body.secrets[primary]?.action !== 'clear' && snapshot.secrets[primary]?.configured;
 }
 
-export function createSettingsPage({ sessionRequest, handleFailure, onSaved = () => {}, onDirtyChange = () => {},
+export function createSettingsPage({ sessionRequest, changePassword, handleFailure, onSaved = () => {}, onDirtyChange = () => {},
   confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null,
-  onNotesChanged = () => {}, onPasswordChanged = () => {} }) {
+  getIdentity, onNotesChanged = () => {}, onPasswordChanged = () => {}, onAccountChanged = () => {} }) {
   let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
-  let dataDialog;
+  let dataDialog, advancedSettings, historySection;
   const firstPages = new Map();
   let modelsVersion, modelsStatus;
   const modelsReadFailed = Symbol();
   let currentTab = 'general', queue = Promise.resolve(), pending = 0, conflict = false, reloading = null, disposed = false;
-  let verified = false;
+  let pendingDestination;
+  let verified = false, validating = false;
   let refreshView = () => {};
   let tabs = new Map(), panels = new Map(), summaries = new Map();
   const retrying = new Set();
   const session = new AbortController();
-  const hasChanges = () => editor?.hasChanges() ?? false;
+  const hasChanges = () => !!(editor?.hasChanges() || dataDialog?.hasChanges?.());
 
   async function requestWhile(owner, path, options) {
     const controller = new AbortController();
@@ -237,6 +238,8 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const page = lifecycle;
     const owner = valid ? page : session;
     const active = () => !disposed && (!valid || !page.signal.aborted && valid());
+    const channel = intent.draft.channel;
+    if (channel?.kind !== undefined) pendingDestination = channel;
     pending++; stopPoll();
     const task = async () => {
       try {
@@ -282,6 +285,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         else if (page.signal.aborted) snackbar(l("设置保存失败，请重试。"));
         else failure(node, err);
       } finally {
+        if (pendingDestination === channel) pendingDestination = undefined;
         pending--;
         if (!pending && form && !disposed) { refreshView(); refresh(); }
       }
@@ -292,6 +296,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
 
   function selectTab(id, focus = false) {
     const previous = currentTab;
+    if (previous !== id) closePaperPicker();
     currentTab = id;
     for (const [key, tab] of tabs) {
       tab.classList.toggle('on', key === id);
@@ -302,20 +307,50 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const tab = tabs.get(id);
     if (focus) tab.focus({ preventScroll: true });
     tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    if (previous === 'review' || id === 'review') stopPoll();
-    else if (id !== 'search') { clearTimeout(timer); timer = null; }
+    if (previous !== id) stopPoll();
     refresh();
   }
 
-  function summary(parent, title, text, edit) {
+  function entryRow(parent, title, edit) {
     const info = el('span', 'sub');
     const entry = button('', 'row settings-row settings-entry', edit);
     const value = el('span', 'settings-value');
     value.append(info);
     entry.append(el('span', '', title), value);
     parent.append(entry);
+    return entry;
+  }
+
+  function summary(parent, title, text, edit) {
+    const info = entryRow(parent, title, edit).querySelector('.sub');
     summaries.set(info, text);
     return info;
+  }
+
+  function disclosure(parent, title) {
+    const details = el('details', 'settings-advanced');
+    const summary = el('summary', '', title);
+    summary.append(icon('M6 9l6 6 6-6'));
+    details.append(summary);
+    parent.append(details);
+    return details;
+  }
+
+  const passwordAction = () => getIdentity()?.desktop_local === true && getIdentity().password_configured === false
+    ? l("设置访问密码") : l("修改密码");
+
+  function openData(open) {
+    if (dataDialog) return;
+    dataDialog = open({ root, sessionRequest, changePassword, identity: getIdentity(), onClose: () => { dataDialog = null; },
+      onDirtyChange, onAccountChanged, onPasswordChanged, onDataChanged: onNotesChanged, firstPages, handleFailure });
+  }
+
+  function updateAccount() {
+    if (!account) return;
+    const entry = account.querySelector('#settings-account-names');
+    entry.disabled = !verified;
+    setText(entry.querySelector('.sub'), accountNames(getIdentity()).display_name);
+    setText(account.querySelector('#settings-password > span'), passwordAction());
   }
 
   function chooseTimezone(trigger) {
@@ -397,7 +432,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       const original = fieldValue(snapshot.settings, keys);
       const id = `settings-${path.replaceAll('.', '-')}`;
       const input = type === 'checkbox' ? switchInput(id, original === true) :
-        options ? select(options) : el(type === 'textarea' ? 'textarea' : 'input');
+        options ? createPaperPicker(options, { align: 'start' }) : el(type === 'textarea' ? 'textarea' : 'input');
       input.id = id; input.name = path;
       if (!options && input.tagName === 'INPUT') input.type = type;
       if (type !== 'checkbox') input.value = original ?? '';
@@ -525,7 +560,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         await commit({ draft, operations }, {
           target, node: error, deferred, valid: () => editor?.modal === modal && revision === stamp,
           lock: () => {
-            locked = [...container.querySelectorAll('input, select, textarea, button')].filter(control => !control.disabled);
+            locked = [...container.querySelectorAll('input:not([type=hidden]), textarea, button')].filter(control => !control.disabled);
             for (const control of locked) control.disabled = true;
           },
           saved: () => modal.close(true),
@@ -574,11 +609,9 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
       field('embedding.base_url', l("API 地址"), { type: 'url' });
       field('embedding.model', l("模型名称"));
       secret('embedding_api_key');
-      const advanced = el('details', 'settings-advanced');
-      const summary = el('summary', '', l("高级参数"));
-      summary.append(icon('M6 9l6 6 6-6'));
+      const advanced = disclosure(container, l("高级参数"));
       const advancedFields = el('div', 'paper-form-stack');
-      advanced.append(summary, advancedFields);
+      advanced.append(advancedFields);
       for (const [key, label, min, max, step] of [
         ['dimensions', l("向量维度"), 1, 16384], ['timeout_seconds', l("请求超时（秒）"), 1, 120, 'any'],
         ['max_concurrency', l("并发数"), 1, 8], ['max_retries', l("重试次数"), 0, 3], ['batch_size', l("批量大小"), 1, 20],
@@ -711,13 +744,12 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         trigger.addEventListener('change', update); onRebase.push(update); update();
       }
       if (target === 'qq') {
-        container.append(el('p', 'sub', l("支持随时私聊速记与查回顾。")));
         field('channel.qq_app_id', 'QQ AppID').inputMode = 'numeric';
         secret('qq_app_secret');
       } else if (target === 'telegram') {
         secret('bot_token');
         field('channel.destination', l("Telegram 接收会话"), {
-          hint: l("留空使用本人私聊（支持随时速记与查回顾），也可填写群或频道的 Chat ID。"),
+          hint: l("留空使用本人私聊，也可填写群或频道的 Chat ID。"),
         });
       } else if (target === 'feishu-app') {
         const mode = field('channel.feishu_mode', l("接收方式"), { options: [['websocket', l("长连接")], ['callback', l("公网回调")]] });
@@ -741,6 +773,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
 
   function showHistory(items) {
     const rows = items || [];
+    historySection.hidden = !rows.length && !snapshot.settings.notifications.enabled;
     history.replaceChildren();
     if (!rows.length) history.append(el('p', 'sub', l("暂无发送记录")));
     for (const item of rows) {
@@ -769,10 +802,10 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
   }
 
   async function refresh() {
-    if (!form || !verified || pending || reloading || conflict || poll || document.hidden) return;
-    const readModels = currentTab !== 'review';
+    if (!form || !verified || validating || pending || reloading || conflict || poll || document.hidden || currentTab === 'privacy') return;
+    const readModels = currentTab === 'general';
     if (readModels && (!snapshot.settings.embedding.enabled ||
-        modelsVersion === snapshot.version && (currentTab !== 'search' || !retryIndexStatus()))) return;
+        modelsVersion === snapshot.version && !retryIndexStatus())) return;
     clearTimeout(timer);
     const request = poll = new AbortController();
     let delivering = false;
@@ -788,6 +821,7 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
           building: l("语义索引构建中"), unavailable: l("语义索引构建失败，等待重试") };
         const generation = data.vector_index?.building;
         const showProgress = generation && ['building', 'unavailable'].includes(modelsStatus);
+        advancedSettings.open = true;
         indexText.hidden = false;
         indexProgress.hidden = !showProgress;
         if (showProgress) {
@@ -816,16 +850,56 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         modelsVersion = snapshot.version;
         modelsStatus = modelsReadFailed;
         hideIndexStatus();
+        advancedSettings.open = true;
       }
       failure(readModels ? indexText : pageError, err);
     } finally {
       if (poll === request) {
         poll = null; request.abort();
-        if (!conflict && !document.hidden && (delivering || currentTab === 'search' && indexUpdating())) {
+        if (!conflict && !document.hidden && (delivering || currentTab === 'general' && indexUpdating())) {
           timer = setTimeout(refresh, 5000);
         }
       }
     }
+  }
+
+  function mountDesktopSettings() {
+    let group, mode, closeAction, shortcut, state;
+    const refreshDesktop = () => {
+      const desktop = window.__moeriseDesktop;
+      const next = desktop?.getState();
+      if (!next) return;
+      state = next;
+      if (!group) {
+        group = el('section', 'settings-data-group settings-desktop');
+        group.append(el('h3', '', l("桌面应用")));
+        mode = createPaperPicker([
+          ['local', l("本机使用")], ['remote', l("连接服务器")],
+        ], { display: () => state.mode === 'local' ? l("本机使用") : new URL(state.remoteOrigin).hostname,
+          onSelect: value => {
+            mode.value = state.mode;
+            if (value === 'local') desktop.useLocal();
+            else desktop.chooseServer();
+          },
+        });
+        mode.id = 'settings-desktop-mode';
+        closeAction = createPaperPicker([['', l("每次询问")], ['tray', l("最小化到托盘")], ['quit', l("直接退出")]]);
+        closeAction.id = 'settings-desktop-close';
+        closeAction.addEventListener('change', () => desktop.setCloseAction(closeAction.value));
+        shortcut = switchInput('settings-desktop-shortcut', state.shortcutEnabled);
+        shortcut.addEventListener('change', () => desktop.setShortcut(shortcut.checked));
+        row(group, l("使用方式"), mode);
+        row(group, l("关闭窗口时"), closeAction);
+        row(group, l("全局快捷键 Ctrl+Alt+M"), shortcut);
+        entryRow(group, l("打开数据目录"), () => desktop.openDataDir());
+        account.after(group);
+      }
+      mode.value = state.mode;
+      closeAction.value = state.closeAction;
+      shortcut.checked = state.shortcutEnabled;
+    };
+    window.addEventListener('moerisedesktopstate', refreshDesktop, { signal: lifecycle.signal });
+    refreshDesktop();
   }
 
   function render() {
@@ -855,24 +929,37 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     form.append(pageError, reload);
 
     const general = section('general', l("通用"));
-    const language = select([['auto', l("跟随浏览器")], ['zh-CN', '简体中文'], ['en', 'English']]);
-    language.id = 'settings-language'; language.dataset.language = ''; language.value = languagePreference();
+    const language = createPaperPicker([['auto', l("跟随浏览器")], ['zh-CN', '简体中文'], ['en', 'English']]);
+    language.id = 'settings-language'; language.dataset.language = ''; language.dataset.languageAuto = ''; language.value = languagePreference();
     language.addEventListener('change', () => setLanguage(language.value, { persist: true }));
-    row(general, l("语言"), language);
-    const theme = select([['auto', l("跟随系统")], ['light', l("浅色")], ['dark', l("深色")]]);
+    const theme = createPaperPicker([['auto', l("跟随系统")], ['light', l("浅色")], ['dark', l("深色")]]);
     theme.id = 'settings-theme'; theme.value = themePreference();
     theme.addEventListener('change', () => setTheme(theme.value, { persist: true }));
     row(general, l("外观"), theme);
-    const timezone = summary(general, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
-    const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
+    row(general, l("语言"), language);
+    const stargazing = switchInput('settings-stargazing-enabled', snapshot.settings.stargazing.enabled);
+    stargazing.name = 'stargazing.enabled';
+    stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
+    row(general, l("显示折枝"), stargazing);
+    general.append(account);
+    mountDesktopSettings();
+
     const data = el('div', 'settings-data-group');
-    data.append(el('h3', '', l("同步与数据")));
+    summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
+    summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
     general.append(data);
-    const openData = open => {
-      if (dataDialog) return;
-      dataDialog = open({ root, sessionRequest, onClose: () => { dataDialog = null; },
-        onPasswordChanged, onDataChanged: onNotesChanged, firstPages, handleFailure });
-    };
+
+    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
+    indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
+    general.append(indexText, indexProgress);
+    advancedSettings = disclosure(general, l("高级设置"));
+    const embeddingStatus = summary(advancedSettings, l("向量模型"), () => snapshot.settings.embedding.enabled ?
+      snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
+    embeddingStatus.id = 'settings-embedding-status';
+    summary(advancedSettings, l("访问令牌"), () => '', () => openData(openTokensDialog));
+    summary(advancedSettings, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
+    const timezone = summary(advancedSettings, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
+    const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
     const syncButton = button(l("立即同步"), 'ghost settings-text-action settings-sync', async () => {
       const page = lifecycle;
       syncButton.disabled = true;
@@ -880,71 +967,98 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         if (!page.signal.aborted) syncButton.disabled = false;
       }
     });
-    const synced = statusAction(data, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
+    const synced = statusAction(advancedSettings, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
     summaries.set(synced, () => lastSync() ? new Date(lastSync()).toLocaleString() : l("尚未同步"));
     window.addEventListener('moerisesync', () => { if (synced.isConnected) setText(synced, summaries.get(synced)()); }, { signal: lifecycle.signal });
-    summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
-    summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
-    const ai = el('div', 'settings-data-group');
-    ai.append(el('h3', '', l("数据与 AI")));
-    general.append(ai);
-    summary(ai, l("访问令牌"), () => '', () => openData(openTokensDialog));
-    summary(ai, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
-    const accountGroup = account.parentElement;
-    summary(accountGroup, l("修改密码"), () => '', () => openData(openPasswordDialog));
-    accountGroup.append(account);
-    general.append(accountGroup);
-
-    const search = section('search', l("检索与折枝"));
-    const embeddingStatus = summary(search, l("向量模型"), () => snapshot.settings.embedding.enabled ?
-      snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
-    embeddingStatus.id = 'settings-embedding-status';
-    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
-    indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
-    search.append(indexText, indexProgress);
-    const stargazing = switchInput('settings-stargazing-enabled', snapshot.settings.stargazing.enabled);
-    stargazing.name = 'stargazing.enabled';
-    stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
-    row(search, l("显示折枝"), stargazing);
-
     const review = section('review', l("回顾与推送"));
     summary(review, l("每日回顾"), () => l("{0} 条", { 0: snapshot.settings.review.count }), editReview);
     const enabled = switchInput('settings-notifications-enabled', snapshot.settings.notifications.enabled);
     enabled.name = 'notifications.enabled';
-    enabled.addEventListener('change', () => commit({ draft: { notifications: { enabled: enabled.checked } } }));
     row(review, l("开启回顾推送"), enabled);
-    const destination = select(destinations); destination.id = 'settings-channel-kind'; destination.name = 'channel.kind';
-    destination.addEventListener('change', () => commit({ draft: { channel: { kind: destination.value } } }));
-    row(review, l("定时回顾发往"), destination);
-    const destinationHint = el('p', 'sub settings-hint'); review.append(destinationHint);
-    summary(review, l("推送时段"), () => () => snapshot.settings.notifications.times.join(locale() === 'en' ? ", " : "、"), editTimes);
-    review.append(el('h3', '', l("消息渠道")));
-    const telegramLink = el('a', 'dlink', l("打开机器人")); telegramLink.target = '_blank'; telegramLink.rel = 'noreferrer';
+    const guidance = el('p', 'sub settings-hint');
+    guidance.setAttribute('role', 'status'); guidance.hidden = true;
+    review.append(guidance);
+    const schedule = el('div'); review.append(schedule);
+    const destination = createPaperPicker(destinations);
+    destination.id = 'settings-channel-kind'; destination.name = 'channel.kind';
+    row(schedule, l("定时回顾发往"), destination);
+    const destinationHint = el('p', 'sub settings-hint'); schedule.append(destinationHint);
+    summary(schedule, l("推送时段"), () => () => snapshot.settings.notifications.times.join(locale() === 'en' ? ", " : "、"), editTimes);
+    const channelGroup = disclosure(review, l("消息渠道"));
+    channelGroup.classList.add('settings-channels');
+    const telegramLink = el('a', 'dlink settings-description-link', l("打开机器人"));
+    telegramLink.target = '_blank'; telegramLink.rel = 'noreferrer';
     for (const [kind, [label, secret]] of Object.entries(channels)) {
-      summary(review, label, () => {
+      summary(channelGroup, label, () => {
         const { state, detail, peer } = snapshot.channel_status?.[kind] || {};
         return [resolveText(connectionLabels[state] || (snapshot.secrets[secret]?.configured ? l("已配置") : l("未配置"))),
           resolveText(connectionLabels[detail] || detail), peer].filter(Boolean).join('，');
       }, () => editChannel(kind));
-      if (kind === 'telegram') review.append(telegramLink);
+      if (kind === 'telegram') channelGroup.append(telegramLink);
     }
-    history = el('div');
-    review.append(el('h3', '', l("最近发送记录")), history);
-    unbindPrivacy = privacySettings(section('privacy', l("隐私")));
+    history = el('div'); historySection = el('section', 'settings-deliveries');
+    historySection.append(el('h3', '', l("最近发送记录")), history); review.append(historySection);
+    showHistory([]);
+    const available = () => Object.keys(channels).filter(kind => snapshot.secrets[channels[kind][1]]?.configured);
+    let pickingDestination = false, previousChannelActivity = false, previousOptions, needsChannel = false;
+    function clearChannelGuidance() {
+      pickingDestination = needsChannel = false;
+      guidance.hidden = true;
+    }
+    enabled.addEventListener('change', () => {
+      const configured = available();
+      const kind = configured.includes(destination.value) ? destination.value : configured.length === 1 ? configured[0] : '';
+      if (!enabled.checked || kind) {
+        clearChannelGuidance();
+        const draft = { notifications: { enabled: enabled.checked } };
+        if (enabled.checked) draft.channel = { kind };
+        commit({ draft });
+      } else {
+        enabled.checked = false;
+        pickingDestination = configured.length > 0;
+        needsChannel = !pickingDestination;
+        setText(guidance, pickingDestination ? l("请先选择发往渠道") : l("请先配置任一消息渠道"));
+        guidance.hidden = false;
+        if (pickingDestination) destination.focus();
+        else {
+          channelGroup.open = true;
+          channelGroup.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    });
+    destination.addEventListener('change', () => {
+      const kind = destination.value;
+      const draft = { channel: { kind } };
+      if (pickingDestination && kind !== 'none') draft.notifications = { enabled: true };
+      clearChannelGuidance();
+      commit({ draft });
+    });
+    unbindPrivacy = privacySettings(section('privacy', l("隐私")), entryRow);
 
     refreshView = () => {
-      const value = snapshot.settings, kind = value.channel.kind;
+      const value = snapshot.settings, kind = pendingDestination?.kind ?? value.channel.kind;
       const readOnly = !verified || !!reloading || conflict;
       timezoneEntry.disabled = stargazing.disabled = destination.disabled = readOnly;
       embeddingStatus.closest('button').disabled = readOnly;
       review.querySelectorAll('.settings-entry').forEach(entry => { entry.disabled = readOnly; });
       stargazing.checked = value.stargazing.enabled;
-      enabled.checked = value.notifications.enabled; enabled.disabled = readOnly || kind === 'none';
-      destination.value = kind;
+      enabled.checked = value.notifications.enabled; enabled.disabled = readOnly;
+      const configured = available();
+      const channelActivity = configured.length > 0 || Object.values(snapshot.channel_status || {}).some(status =>
+        status?.detail || status?.state && status.state !== 'disabled');
+      if (channelActivity && !previousChannelActivity) channelGroup.open = true;
+      previousChannelActivity = channelActivity;
+      if (configured.length && needsChannel) { needsChannel = false; guidance.hidden = true; }
+      schedule.hidden = !configured.length && !value.notifications.enabled;
+      historySection.hidden = !history.querySelector('.row') && !value.notifications.enabled;
+      const options = destinations.filter(([key]) => key === 'none' || key === kind || configured.includes(key));
+      const optionsKey = options.map(([key]) => key).join(',');
+      if (optionsKey !== previousOptions) { destination.setOptions(options); previousOptions = optionsKey; }
+      if (destination.value !== kind) destination.value = kind;
       const peer = (kind === 'telegram' ? value.channel.destination : kind === 'feishu-app' ? value.channel.user_open_id : '') ||
         snapshot.channel_status?.[kind]?.peer;
-      setText(destinationHint, kind === 'none' ? l("请先选择定时推送渠道。") : peer ? l("接收会话：{0}", { 0: peer }) :
-        kind !== 'feishu-webhook' ? l("等待建立私聊") : '');
+      destinationHint.hidden = kind === 'none' || kind === 'feishu-webhook' && !peer;
+      setText(destinationHint, peer ? l("接收会话：{0}", { 0: peer }) : kind !== 'feishu-webhook' ? l("等待建立私聊") : '');
       const link = snapshot.channel_status?.telegram?.link || '';
       telegramLink.hidden = !/^https:\/\/t\.me\/[a-z\d_]+(?:\?start=[a-z\d_-]{1,64})?$/i.test(link);
       if (telegramLink.hidden) telegramLink.removeAttribute('href');
@@ -956,6 +1070,38 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     selectTab(currentTab);
   }
 
+  async function readSettings(owner, options) {
+    const data = await requestWhile(owner, '/settings', options), value = data?.settings;
+    if (!Number.isSafeInteger(data?.version) || !value?.channel || !value.embedding || !value.review ||
+        typeof value.stargazing?.enabled !== 'boolean' || typeof value.notifications?.enabled !== 'boolean' ||
+        !Array.isArray(value.notifications.times) || !data.secrets) {
+      throw invalid(l("服务返回的设置不完整，请重新加载。"));
+    }
+    return data;
+  }
+
+  async function revalidate(owner) {
+    const previous = snapshot;
+    try {
+      const data = await readSettings(owner, { priority: 'low' });
+      if (owner.signal.aborted || pending || reloading || conflict || snapshot !== previous || data.version < snapshot.version) return;
+      if (data.version !== previous.version && hasChanges()) { markConflict(); refreshView(); return; }
+      snapshot = data;
+      if (data.version !== previous.version) {
+        stopPoll(); resetIndexStatus(); onSaved(data, previous);
+        editor?.rebase();
+      }
+      refreshView();
+    } catch (err) {
+      if (!owner.signal.aborted && err.status === 401) handleFailure(pageError, err);
+    } finally {
+      if (!owner.signal.aborted) {
+        validating = false;
+        refresh();
+      }
+    }
+  }
+
   async function reloadSettings() {
     if (pending || reloading) return;
     const owner = lifecycle;
@@ -963,17 +1109,14 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
     const triggers = [reload, editor?.reload].filter(Boolean);
     for (const trigger of triggers) trigger.disabled = true;
     stopPoll();
+    const loading = setTimeout(() => {
+      if (!snapshot && !owner.signal.aborted && !form) root.prepend(el('p', 'sub settings-loading', l("正在加载设置…")));
+    }, 250);
     if (snapshot && !form) render();
     refreshView();
     try {
-      const data = await requestWhile(owner, '/settings');
+      const data = await readSettings(owner);
       if (owner.signal.aborted) return;
-      const value = data?.settings;
-      if (!Number.isSafeInteger(data?.version) || !value?.channel || !value.embedding || !value.review ||
-          typeof value.stargazing?.enabled !== 'boolean' || typeof value.notifications?.enabled !== 'boolean' ||
-          !Array.isArray(value.notifications.times) || !data.secrets) {
-        throw invalid(l("服务返回的设置不完整，请重新加载。"));
-      }
       const previous = snapshot;
       if (previous && data.version < previous.version) {
         verified = true;
@@ -991,7 +1134,6 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
           editor.error.hidden = editor.reload.hidden = true;
           editor.save.disabled = false;
         }
-        refreshView(); refresh();
       }
     } catch (err) {
       if (owner.signal.aborted) return;
@@ -1000,43 +1142,61 @@ export function createSettingsPage({ sessionRequest, handleFailure, onSaved = ()
         pageError = el('p', 'error sub');
         pageError.setAttribute('role', 'alert');
         reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
-        root.replaceChildren(pageError, reload, account.parentElement);
+        root.replaceChildren(pageError, reload, account);
       }
       reload.hidden = false;
       failure(editor?.error || pageError, err);
     } finally {
+      clearTimeout(loading);
       if (reloading === owner) {
         reloading = null;
         for (const trigger of triggers) trigger.disabled = false;
-        if (!owner.signal.aborted) { refreshView(); refresh(); }
+        if (!owner.signal.aborted) { updateAccount(); refreshView(); refresh(); }
       }
     }
   }
   return {
+    updateAccount,
+    async preheat(owner) {
+      if (snapshot) return;
+      const data = await readSettings(owner, { priority: 'low' });
+      if (!disposed && !owner.signal.aborted && !snapshot) snapshot = data;
+    },
+    hasSnapshot: () => !!snapshot,
     async mount(container, accountSection) {
       const owner = lifecycle = new AbortController();
       currentTab = 'general';
-      verified = false;
-      account = accountSection;
+      verified = !!snapshot && !conflict;
+      validating = verified;
       root = el('div', 'settings-page'); root.id = 'settings-page';
-      const accountGroup = el('div', 'settings-data-group');
-      accountGroup.append(el('h3', '', l("账号")), account);
-      if (!snapshot) root.append(el('p', 'sub', l("正在加载设置…")));
-      root.append(accountGroup); container.append(root);
+      account = accountSection;
+      const signOut = account.querySelector('#logout');
+      account.replaceChildren();
+      entryRow(account, l("账号"), () => openData(openAccountDialog)).id = 'settings-account-names';
+      entryRow(account, passwordAction(), () => openData(openPasswordDialog)).id = 'settings-password';
+      if (getIdentity().desktop_local === true) {
+        entryRow(account, l("手机连接指引"), () => openData(options =>
+          openMobileGuide(options, () => openData(openPasswordDialog))));
+      }
+      account.append(signOut);
+      updateAccount();
+      root.append(account); container.append(root);
       if (snapshot) render();
       document.addEventListener('visibilitychange', () => document.hidden ? stopPoll() : refresh(), { signal: lifecycle.signal });
       if (pending) await queue;
-      if (!owner.signal.aborted) return reloadSettings();
+      if (!owner.signal.aborted) return verified ? revalidate(owner) : reloadSettings();
     },
     destroy() {
       lifecycle?.abort(); reloading = null; stopPoll(); editor?.modal.destroy(); timezonePicker?.destroy(); unbindPrivacy?.();
       resetIndexStatus();
       dataDialog?.destroy();
       root?.remove(); root = form = pageError = reload = history = indexText = indexProgress = unbindPrivacy = account = null;
+      advancedSettings = historySection = null;
       tabs.clear(); panels.clear(); summaries.clear();
       refreshView = () => {};
     },
     dispose() { disposed = true; session.abort(); this.destroy(); },
     hasChanges,
+    hasPendingWrites: () => pending > 0,
   };
 }

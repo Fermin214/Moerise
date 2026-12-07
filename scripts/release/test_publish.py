@@ -7,9 +7,11 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import call, patch
+from zipfile import ZipFile
 
 import publish
 from publish_source import release_sha
+from windows_package import ARTIFACT, BINARIES, PACKAGE_FILES, archive_name, linker_flags
 
 
 SHA = 'a' * 40
@@ -49,11 +51,42 @@ def write_linux_artifacts(root, version='0.2.0'):
         (artifact / f'core-{arch}.txt').write_text(f'ghcr.io/{REPO}@sha256:' + 'a' * 64)
 
 
+def source_web_version(sha):
+    return json.loads(publish.output('git', '-C', str(ROOT), 'show', f'{sha}:web/package.json'))['version']
+
+
+def write_windows_artifact(root, sha, version):
+    folder = root / ARTIFACT
+    folder.mkdir(exist_ok=True)
+    archive = folder / archive_name(version)
+    metadata = archive.with_suffix('.zip.json')
+    with ZipFile(archive, 'w') as zipped:
+        for binary in BINARIES:
+            zipped.writestr(binary, f'MZ {binary}')
+        for file in PACKAGE_FILES:
+            zipped.writestr(file, file if file != 'THIRD-PARTY-NOTICES.txt' else
+                           'github.com/wailsapp/wails/v3 v3.1.0\n'
+                           'github.com/wailsapp/go-webview2\n@codemirror/view')
+    metadata.write_text(json.dumps(dict(commit=sha, version=version, archive=archive.name,
+                                        sha256=publish.checksum(archive))))
+    return archive, metadata
+
+
 def verify_release(root, sha, component):
     return subprocess.run(
         [sys.executable, '-B', str(ROOT / 'scripts/release/publish.py'), str(root), sha, component, '--verify-only'],
         cwd=ROOT, env=dict(os.environ, GH_REPO=REPO), capture_output=True, text=True,
     )
+
+
+class WindowsPackageTests(unittest.TestCase):
+    def test_telemetry_linker_flags_keep_the_gui_subsystem(self):
+        receiver = 'https://telemetry.example/receive'
+        telemetry = f'-X moerise/internal.telemetryReceiverURL={receiver}'
+        self.assertEqual(linker_flags(receiver, gui=True), f'-H=windowsgui {telemetry}')
+        self.assertEqual(linker_flags(receiver), telemetry)
+        self.assertEqual(linker_flags('', gui=True), '-H=windowsgui')
+        self.assertEqual(linker_flags(None), '')
 
 
 class PublishTests(unittest.TestCase):
@@ -71,10 +104,12 @@ class PublishTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             sha = publish.output('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
-            metadata, _ = write_android_artifact(root, sha)
-            write_linux_artifacts(root)
+            version = source_web_version(sha)
+            metadata, _ = write_android_artifact(root, sha, version)
+            write_linux_artifacts(root, version)
             _, android_files, _, _ = publish.release_package(root, REPO, sha, 'android')
             self.assertEqual(android_files, [metadata.with_suffix('')])
+            write_windows_artifact(root, sha, version)
             for component in ('android', 'both'):
                 with self.subTest(component=component):
                     result = verify_release(root, sha, component)
@@ -96,6 +131,36 @@ class PublishTests(unittest.TestCase):
                         self.assertIn('Android APK metadata file', result.stderr)
                     finally:
                         shallow.rename(metadata.parent)
+
+    def test_core_release_requires_same_commit_windows_zip_and_notices(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            sha = publish.output('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
+            version = source_web_version(sha)
+            write_linux_artifacts(root, version)
+            with self.assertRaisesRegex(SystemExit, 'Invalid Windows release artifact'):
+                publish.release_package(root, REPO, sha, 'core-web')
+            archive, metadata = write_windows_artifact(root, sha, version)
+            result = verify_release(root, sha, 'core-web')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            record = json.loads(metadata.read_text())
+            for changes in ({'commit': 'b' * 40}, {'sha256': '0' * 64}, {'version': '0.0.0'},
+                            {'archive': 'unverified.zip'}):
+                with self.subTest(changes=changes):
+                    metadata.write_text(json.dumps(record | changes))
+                    with self.assertRaisesRegex(SystemExit, 'metadata does not match'):
+                        publish.release_package(root, REPO, sha, 'core-web')
+            with ZipFile(archive, 'a') as zipped:
+                zipped.writestr('moerise.exe', 'MZ duplicate')
+            metadata.write_text(json.dumps(record | {'sha256': publish.checksum(archive)}))
+            with self.assertRaisesRegex(SystemExit, 'duplicate names'):
+                publish.release_package(root, REPO, sha, 'core-web')
+            archive, metadata = write_windows_artifact(root, sha, version)
+            with ZipFile(archive, 'w') as zipped:
+                zipped.writestr('Moerise.exe', 'MZ')
+            metadata.write_text(json.dumps(record | {'sha256': publish.checksum(archive)}))
+            with self.assertRaisesRegex(SystemExit, 'missing required files'):
+                publish.release_package(root, REPO, sha, 'core-web')
 
     def test_signed_android_metadata_must_match_package(self):
         with TemporaryDirectory() as directory:
@@ -133,7 +198,9 @@ class PublishTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             sha = publish.output('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
-            metadata, _ = write_android_artifact(root, sha)
+            version = source_web_version(sha)
+            metadata, _ = write_android_artifact(root, sha, version)
+            archive, _ = write_windows_artifact(root, sha, version)
             with patch.dict('os.environ', GH_REPO=REPO), \
                     patch('sys.argv', ['publish.py', directory, sha, 'both', '--dry-run']), \
                     patch.object(publish, 'prepare', return_value=(None, {}, {})) as prepare:
@@ -141,11 +208,11 @@ class PublishTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'versions differ'):
                     publish.main()
                 prepare.assert_not_called()
-                write_linux_artifacts(root)
+                write_linux_artifacts(root, version)
                 publish.main()
-                prepare.assert_called_once_with(REPO, sha, 'v0.2.0', [
-                    root / 'linux-amd64/moerise_0.2.0_linux_amd64.tar.gz',
-                    root / 'linux-arm64/moerise_0.2.0_linux_arm64.tar.gz', metadata.with_suffix('')])
+                prepare.assert_called_once_with(REPO, sha, f'v{version}', [
+                    root / f'linux-amd64/moerise_{version}_linux_amd64.tar.gz',
+                    root / f'linux-arm64/moerise_{version}_linux_arm64.tar.gz', archive, metadata.with_suffix('')])
 
     def test_release_notes_skip_author_attribution_and_pr_suffix(self):
         tags = '\n'.join(['v0.3.0', 'android-v0.1.0', 'v0.2.0', 'v0.1.2'])

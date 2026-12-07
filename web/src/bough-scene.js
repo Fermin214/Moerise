@@ -134,7 +134,7 @@ function inkTree(context, data, assets, palette, focusYear, activeGroup, bucket,
 }
 
 export function createBoughScene(canvas) {
-  const context = canvas.getContext('2d', { alpha: false });
+  const context = canvas.getContext('2d');
   const inkLayer = document.createElement('canvas');
   const ink = inkLayer.getContext('2d');
   let cacheKey = '', painted;
@@ -156,7 +156,7 @@ export function createBoughScene(canvas) {
       canvas.height = h;
     }
     const theme = getComputedStyle(canvas).colorScheme === 'dark' ? 'dark' : 'light';
-    const palette = THEMES[theme], assets = buildAssets(theme, context);
+    const palette = THEMES[theme], assets = buildAssets(theme);
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     drawPaper(context, assets.paperPattern, palette.bg, width, height);
     if (!data?.bounds || !view) return;

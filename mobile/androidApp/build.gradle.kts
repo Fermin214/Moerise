@@ -17,7 +17,7 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("moeriseVersionCode").orElse("126").get().toInt()
             .also { require(it > 0) { "moeriseVersionCode 必须为正整数" } }
-        versionName = "0.5.3"
+        versionName = "0.6.0"
         manifestPlaceholders["appLabel"] = "Moerise"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("boolean", "ALLOW_LOOPBACK_HTTP", "false")

@@ -30,6 +30,40 @@ import kotlinx.serialization.json.*
 @Config(manifest = Config.NONE, sdk = [29])
 class SearchRecoveryTest {
     @Test
+    fun queuedCreatesAndEditsShareOneEffectiveViewAcrossFilters() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-search-local-writes").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val key = "https://notes.example\u0000instance\u0000users/owner"
+        val original = Note("instance", "memos/edit", "old #removed", "NORMAL", "hash",
+            createTime = "2026-11-14T10:00:00Z", tags = listOf("removed"))
+        try {
+            repo.recordLocalNote(key, original)
+            val edit = repo.restore(key, original).draft
+            repo.submit(edit.copy(content = "new keyword #added", revision = 1))
+            val home = repo.restore(key).draft
+            val draft = repo.submit(home.copy(content = "new keyword #added\n\n#created", revision = 1)).frozen
+            val day = java.time.Instant.ofEpochMilli(draft.createdAt).atZone(java.time.ZoneOffset.UTC).toLocalDate().toString()
+            val month = day.take(7)
+            val newNames = listOf(draft.noteName, original.name)
+            suspend fun find(query: SearchQuery) = repo.localSearch(key, query, "UTC", 20, 0).first.map { it.name }
+            assertEquals(newNames, find(SearchQuery(text = "keyword", tags = setOf("added"))))
+            assertEquals(listOf(draft.noteName), find(SearchQuery(date = day, tags = setOf("created"))))
+            assertTrue(find(SearchQuery(tags = setOf("removed"))).isEmpty())
+            assertEquals(listOf("added" to 2, "created" to 1), repo.localTagPage(key, "NORMAL").tags.map { it.tag to it.count })
+            assertEquals(listOf("added", "created"), repo.localWritingTags(key).map { it.tag })
+            assertTrue(repo.localCalendarPage(key, "NORMAL", month, "UTC").days.any { it.date == day && it.count == 1 })
+            val projected = requireNotNull(repo.effectiveNote(key, draft.noteName))
+            repo.changeQueuedState(key, projected, "ARCHIVED", "later")
+            assertEquals(listOf(draft.noteName), find(SearchQuery(state = "ARCHIVED", tags = setOf("added"))))
+            assertEquals(original.name, repo.localWalkNote(key, emptyList())?.name)
+            repo.queueDeletion(key, requireNotNull(repo.effectiveNote(key, original.name)))
+            assertNull(repo.localWalkNote(key, emptyList()))
+            assertTrue(repo.localTagPage(key, "NORMAL").tags.isEmpty())
+        } finally { db.close(); folder.deleteRecursively() }
+    }
+
+    @Test
     fun rankedSearchRemovesDeletedReplicaHitsAndRetainsCoreOnlyHits() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-search-delete-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)

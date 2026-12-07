@@ -23,7 +23,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/capabilities` | 获取登录方式、笔记能力、Core `version` 与统计转发状态 `telemetry: {"schema":1,"allowed":false}`。 |
 | `POST` | `/api/app/v1/telemetry` | 用本人会话、同源和 CSRF 提交设备已同意分享的统计批次。 |
 | `POST` | `/api/app/v1/session` | 提交 `username` 与 `password` 登录，返回用户信息与 `csrf_token` 并签发 Cookie。 |
-| `GET` | `/api/app/v1/session` | 校验登录状态，返回用户身份、时区与会话过期时间。 |
+| `GET` | `/api/app/v1/session` | 校验登录状态，返回用户身份、登录名 `username`、时区与会话过期时间。Windows 本机模式的回环会话还返回 `desktop_local: true` 和 `password_configured`。 |
 | `DELETE` | `/api/app/v1/session` | 登出并销毁会话，清除浏览器 Cookie。 |
 
 登录与会话读取均返回 `stargazing_enabled` 布尔值，供客户端控制折枝入口；该字段与 Embedding 开关独立。
@@ -38,7 +38,8 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/notes/{memo_id}` | 读取本地同步的单篇笔记详细内容与附件列表。 |
 | `GET` | `/api/app/v1/sync/notes` | 按固定同步游标与日志序增量同步本地笔记变更与删除墓碑（支持 `full` / `delta` / `reset` 模式）。 |
 | `POST` | `/api/app/v1/setup` | 同源认领，提交 `username`、`password` 和 `setup_token`。认领后返回 404。 |
-| `POST` | `/api/app/v1/account/password` | 提交 `current_password` 和 `new_password`，成功后会话失效。 |
+| `PATCH` | `/api/app/v1/account` | 更新 `username`、`display_name` 或两者，返回更新后的会话身份。名称去除首尾空白后需为 1–256 个 UTF-8 字节，禁止控制字符。用户名保存为小写。`user.name` 是稳定的作者标识。 |
+| `POST` | `/api/app/v1/account/password` | 提交 `current_password` 和 `new_password`，成功后撤销旧会话。服务器部署和 Windows 外部 HTTPS 入口返回 `204`，需要重新登录。Windows 本机模式的同源回环请求返回 `200`、新会话身份、新 `csrf_token` 与 Cookie。仅该回环会话在 `password_configured` 为 `false` 时允许省略 `current_password`。 |
 | `GET` | `/api/app/v1/export` | 流式下载 Markdown 和附件 ZIP。 |
 | `POST` | `/api/app/v1/import/preview` | 请求体为 ZIP 或 flomo HTML。使用 `format=auto` 探测 ZIP，或显式指定 `moerise-zip`、`memos-zip`、`flomo`、`markdown-zip`。返回 `preview_id`、条数、提示和冲突。 |
 | `POST` | `/api/app/v1/import/commit` | 用 `preview_id` 确认导入。可传 `keep_both=true` 将同源不同内容保存为新笔记。 |
@@ -89,7 +90,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 ## 二、外部开放接口 (`/api/ext/v1`)
 
-外部接口使用 `Authorization: Bearer <令牌>`。支持配置中的静态令牌和本人在「通用 → 数据与 AI」创建的动态令牌。没有静态令牌且没有有效动态令牌时，`/api/ext/v1` 与 `/mcp` 返回 `404`；启用后未认证返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
+外部接口使用 `Authorization: Bearer <令牌>`。支持配置中的静态令牌，以及本人在 Web「通用 → 高级设置」或 Android「通用 → 数据与 AI」创建的动态令牌。没有静态令牌且没有有效动态令牌时，`/api/ext/v1` 与 `/mcp` 返回 `404`。启用后未认证返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
 
 | 方法 | 路径 | 所需 Scope | 功能说明 |
 | --- | --- | --- | --- |

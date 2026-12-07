@@ -49,7 +49,7 @@ class NoteDetailController(
             try {
                 previous?.join()
                 val restored = repository().action(key, name)?.takeIf { it.method == "DELETE" }
-                val local = repository().localNote(key, name) ?: fallback
+                val local = repository().effectiveNote(key, name) ?: fallback
                 if (stamp != generation) return@launch
                 pending = restored
                 val fetch = online && active != null && (local == null || restored != null)
@@ -188,7 +188,7 @@ class NoteDetailController(
         val name = state.value.name ?: return
         val stamp = generation
         val repo = repository()
-        val note = repo.localNote(key, name)
+        val note = repo.effectiveNote(key, name)
         val unsettled = repo.action(key, name)?.takeIf { it.method == "DELETE" }
         if (key != account() || stamp != generation || state.value.busy) return
         pending = unsettled
@@ -200,25 +200,4 @@ class NoteDetailController(
         }
     }
 
-    internal suspend fun reconcileDeletions(key: String, active: CoreClient) {
-        val repo = repository()
-        for (write in repo.unknownDeletions(key)) {
-            if (key != account() || active !== core()) return
-            val name = "memos/${write.path.substringAfterLast('/')}"
-            val note = lookupDeletion(active, key, name)
-            if (key == account() && active === core()) {
-                repo.finishAction(write, note, name)
-                if (note == null) awaitDeletionProjection(key, name)
-            }
-        }
-    }
-
-    private suspend fun lookupDeletion(active: CoreClient, key: String, name: String): Note? =
-        try {
-            CoreJson.decodeFromString<Note>(active.api(HttpMethod.Get, path(name))).also {
-                require(it.name == name && it.instanceId == key.split('\u0000')[1])
-            }
-        } catch (error: CoreException) {
-            if (missing(error)) null else throw error
-        }
 }

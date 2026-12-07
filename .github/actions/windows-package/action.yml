@@ -1,0 +1,25 @@
+name: Package Windows desktop and CLI
+description: Build, extract, smoke test and upload the Windows AMD64 ZIP
+inputs:
+  artifact:
+    description: Artifact name
+    required: true
+  retention:
+    description: Retention in days
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build, package and smoke test from extracted ZIP
+      shell: pwsh
+      run: python -B scripts/release/windows_package.py
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ inputs.artifact }}
+        path: |
+          build/moerise_*_windows_amd64.zip
+          build/moerise_*_windows_amd64.zip.json
+        compression-level: 0
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention }}
+        overwrite: true

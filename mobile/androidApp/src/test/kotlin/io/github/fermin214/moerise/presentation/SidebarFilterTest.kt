@@ -300,13 +300,17 @@ class SidebarFilterTest {
         val month = "2026-03"
         val original = Note("instance", "memos/original", "entry", "NORMAL", "hash",
             createTime = "$month-01T02:00:00Z", tags = listOf("old"))
-        val archived = original.copy(state = "ARCHIVED", sourceHash = "updated")
+        val sending = CompletableDeferred<Unit>()
         val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
-            respond(when (request.url.encodedPath) {
-                "/api/app/v1/session" -> """{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}"""
-                "/api/app/v1/notes/original" -> CoreJson.encodeToString(archived)
+            when (request.url.encodedPath) {
+                "/api/app/v1/session" -> respond("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}""")
+                "/api/app/v1/notes/original" -> {
+                    assertEquals(HttpMethod.Patch, request.method)
+                    sending.complete(Unit)
+                    awaitCancellation()
+                }
                 else -> error(request.url.encodedPath)
-            })
+            }
         })
         try {
             repository.recordLocalNote(account, original)
@@ -315,17 +319,17 @@ class SidebarFilterTest {
             val reads = FilterReads({ repository }, { account }, { "UTC" }, scope)
             val sidebar = SearchController({ null }, { account }, scope, reads)
             sidebar.filters(month)
-            withTimeout(5_000) { sidebar.state.first { it.tags == listOf(TagCount("old", 1)) } }
+            withTimeout(5_000) { sidebar.state.first { !it.filtersLoading && it.tags == listOf(TagCount("old", 1)) } }
             var changed = false
             val controller = NoteStateActions({ repository }, { account }, { core }, scope, { _, _, _ -> changed = true },
                 { _, _ -> }, {})
-            val interrupt = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-                repository.projection.drop(1).first()
-                controller.clear()
-            }
             controller.change(original)
-            withTimeout(5_000) { interrupt.join() }
-            assertEquals(archived, repository.localNote(account, original.name))
+            withTimeout(5_000) {
+                sending.await()
+                controller.stop()
+            }
+            assertEquals("unknown", repository.action(account, original.name)?.status)
+            assertEquals("ARCHIVED", repository.effectiveNote(account, original.name)?.state)
             assertFalse(changed)
             assertNull(reads.cached("NORMAL", month))
             assertEquals(listOf(TagCount("old", 1)), repository.localTagPage(otherAccount, "NORMAL").tags)

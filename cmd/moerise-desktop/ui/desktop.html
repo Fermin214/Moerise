@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Moerise</title>
+  <link rel="stylesheet" href="/desktop.css">
+  <script src="/desktop.js" defer></script>
+</head>
+<body>
+  <script src="/window-chrome.js"></script>
+  <main>
+    <section id="welcome" hidden>
+      <h1><img src="/Moerise.ico" width="48" height="48" alt="">Moerise</h1>
+      <div id="choose" class="choices" hidden>
+        <button type="button" data-action="local"><strong>本机使用</strong><span>笔记保存在这台电脑</span></button>
+        <button type="button" data-action="server"><strong>连接服务器</strong><span>笔记保存在自托管服务器</span></button>
+      </div>
+      <div id="server" class="address" hidden>
+        <form novalidate>
+          <label for="origin">服务器地址</label>
+          <input id="origin" type="url" required autocomplete="url" spellcheck="false" placeholder="https://notes.example.com">
+          <p id="error" role="alert" hidden></p>
+          <div class="actions">
+            <button type="button" data-action="back">返回</button>
+            <button class="primary" type="submit">连接</button>
+          </div>
+        </form>
+      </div>
+    </section>
+    <section id="offline" hidden>
+      <h1>无法连接 Moerise 服务器</h1>
+      <button type="button" class="primary" data-action="retry">重试连接</button>
+      <button type="button" data-action="server">更换服务器</button>
+      <button type="button" data-action="local">本机使用</button>
+    </section>
+  </main>
+</body>
+</html>

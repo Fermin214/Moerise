@@ -1,3 +1,4 @@
+import { selectPaperOption } from '../../web/test/browser-helpers.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
@@ -168,13 +169,20 @@ try {
         status: response.status(), code: body.error?.code || body.status, version: body.version });
     } catch {}
   });
-  const field = path => page.locator(`[name="${path}"]`);
+  const field = path => page.locator(`[name="${path}"]:not([type="hidden"])`);
   const settingPage = async () => {
     await page.goto(`${url}/settings`);
-    await page.locator('#settings-tab-search').click();
+    await page.locator('#settings-tab-general').click();
   };
   const editor = page.locator('dialog.settings-edit');
+  const advancedSettings = page.locator('#settings-panel-general > details');
+  const embeddingStatus = page.locator('#settings-embedding-status');
+  const openAdvanced = async () => {
+    await advancedSettings.locator('summary').waitFor();
+    if (await advancedSettings.getAttribute('open') === null) await advancedSettings.locator('summary').click();
+  };
   const edit = async (advanced = false) => {
+    await openAdvanced();
     await page.locator('button.settings-entry').filter({ hasText: '向量模型' }).click();
     if (advanced) await editor.getByText('高级参数', { exact: true }).click();
   };
@@ -197,8 +205,10 @@ try {
     await page.goto(`${url}/settings`); await page.locator('#username').fill(username); await page.locator('#password').fill(password);
     await page.locator('#login').click();
     await page.getByRole('button', { name: '进入 Moerise', exact: true }).click();
-    await page.locator('#settings-tab-search').click();
-    await page.locator('#settings-embedding-status').filter({ hasText: '已关闭' }).waitFor();
+    await page.locator('#settings-tab-general').click();
+    assert.equal(await advancedSettings.getAttribute('open'), null);
+    await openAdvanced();
+    await embeddingStatus.filter({ hasText: '已关闭' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
     assert.equal((await models()).embedding.enabled, false);
     await request(url, '/api/app/v1/models', {}, 401);
@@ -207,7 +217,7 @@ try {
   let initialID, firstChunk;
   await check('通用 Embedding 保存、部分构建与连接错误', async () => {
     await edit(true);
-    await field('embedding.protocol').selectOption('openai-compatible');
+    await selectPaperOption(field('embedding.protocol'), 'openai-compatible');
     await fillEmbedding('embedding-a', embeddingKey);
     await field('embedding.dimensions').fill('3'); await field('embedding.batch_size').fill('1');
     await field('embedding.max_retries').fill('0'); await field('embedding.timeout_seconds').fill('5');
@@ -218,6 +228,14 @@ try {
       initialID = generation.id; return true;
     });
     firstChunk = [...fixture.successes.keys()][0];
+    await settingPage();
+    const indexStatus = page.locator('#settings-index-status').filter({ hasText: '构建失败' });
+    await indexStatus.waitFor();
+    assert.equal(await advancedSettings.getAttribute('open'), '');
+    await advancedSettings.locator('summary').click();
+    assert.equal(await advancedSettings.getAttribute('open'), null);
+    assert.equal(await indexStatus.isVisible(), true);
+    assert.equal(await page.locator('#settings-panel-general progress').isVisible(), true);
     fixture.failure = 401;
     await edit();
     await page.getByRole('button', { name: '检查 Embedding 连接', exact: true }).click();
@@ -271,7 +289,11 @@ try {
     await page.locator('#settings-index-status').filter({ hasText: '构建失败' }).waitFor();
     fixture.documentFailure = 0;
     const active = await readyIndex(); assert.notEqual(active.id, initialID); assert.equal(active.dimensions, 4); initialID = active.id;
-    await page.locator('#settings-embedding-status').filter({ hasText: 'embedding-b' }).waitFor();
+    const refreshed = page.waitForResponse(response => response.url() === `${url}/api/app/v1/models`);
+    await settingPage();
+    assert.equal((await (await refreshed).json()).index_status, 'ready');
+    await openAdvanced();
+    await embeddingStatus.filter({ hasText: 'embedding-b' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
   });
   await check('Embedding 切换后连接检查正常', async () => {
@@ -299,9 +321,11 @@ try {
     const browserModels = await response.json();
     assert.equal(browserModels.version, after.version);
     assert.equal(browserModels.index_status, 'ready');
-    await page.locator('#settings-embedding-status').filter({ hasText: 'embedding-b' }).waitFor();
+    assert.equal(await advancedSettings.getAttribute('open'), null);
+    await openAdvanced();
+    await embeddingStatus.filter({ hasText: 'embedding-b' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
-    await page.locator('#settings-panel-search progress').waitFor({ state: 'hidden' });
+    await page.locator('#settings-panel-general progress').waitFor({ state: 'hidden' });
     await page.screenshot({ path: resolve(root, 'models-desktop.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -313,7 +337,7 @@ try {
     await edit();
     await field('embedding.enabled').uncheck(); await save();
     assert.equal((await models()).index_status, 'disabled');
-    await page.locator('#settings-embedding-status').filter({ hasText: '已关闭' }).waitFor();
+    await embeddingStatus.filter({ hasText: '已关闭' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
     await api('POST', '/notes', { content: 'note after disabling models' }, 201);
     assert.equal((await api('GET', '/notes?query=disabling')).notes.length, 1);

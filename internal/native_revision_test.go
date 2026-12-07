@@ -68,7 +68,8 @@ func TestNativeV050RevisionUpgradeAndDirectoryRollback(t *testing.T) {
 	original := readRevisionResponse[Note](t, owner(http.MethodPost, "/notes", "old-create", create), 201)
 	oldSync := readRevisionResponse[SyncNotesResponse](t, owner(http.MethodGet, "/sync/notes", "", ""), 200)
 	if _, err := api.Store.state.Exec(`ALTER TABLE notes DROP COLUMN revision;
-		DELETE FROM schema_migrations WHERE version='013'`); err != nil {
+		ALTER TABLE local_accounts DROP COLUMN password_configured;
+		DELETE FROM schema_migrations WHERE version IN ('013','014')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := api.Store.index.Exec(`UPDATE memos SET payload_json=json_remove(payload_json,'$.revision');
@@ -153,7 +154,7 @@ func TestNativeV050RevisionUpgradeAndDirectoryRollback(t *testing.T) {
 
 	safety := filepath.Join(t.TempDir(), "replaced")
 	result, err := Rollback(settings, backup, safety)
-	if err != nil || result.MaxSnapshotMigration != "012" || result.CurrentKnownMigration != "013" ||
+	if err != nil || result.MaxSnapshotMigration != "012" || result.CurrentKnownMigration != "014" ||
 		!result.CrossVersion || result.DowngradeVersion != "0.5.0" {
 		t.Fatalf("directory rollback: %+v %v", result, err)
 	}

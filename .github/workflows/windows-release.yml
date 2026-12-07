@@ -1,0 +1,31 @@
+name: Windows packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Windows amd64 ZIP
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci --omit=dev
+      - run: npm --prefix web run build
+      - uses: ./.github/actions/windows-package
+        env:
+          PROJECT_TELEMETRY_RECEIVER: ${{ vars.PROJECT_TELEMETRY_RECEIVER }}
+        with:
+          artifact: windows-amd64
+          retention: "90"

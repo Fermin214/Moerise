@@ -274,7 +274,7 @@ func clientQueryError(r *http.Request) error {
 		if r.Method == http.MethodGet {
 			return nil
 		}
-	case "/api/app/v1/capabilities", "/api/app/v1/session", "/api/app/v1/settings", "/api/app/v1/telemetry",
+	case "/api/app/v1/capabilities", "/api/app/v1/session", "/api/app/v1/account", "/api/app/v1/account/password", "/api/app/v1/settings", "/api/app/v1/telemetry",
 		"/api/app/v1/models", "/api/app/v1/models/embedding/check", "/api/app/v1/channels/check", "/api/app/v1/map", "/api/app/v1/map/rebuild",
 		"/api/app/v1/search", "/api/app/v1/reviews/daily", "/api/app/v1/walks/start", "/api/app/v1/walks/next":
 	default:
@@ -284,6 +284,24 @@ func clientQueryError(r *http.Request) error {
 		}
 	}
 	return failure("INVALID_ARGUMENT", "Unexpected query parameters", 422, false)
+}
+
+func (a *ClientAPI) desktopLocalRequest(r *http.Request, origin string) bool {
+	if !a.app.desktopLocal || !strings.HasPrefix(origin, "http://127.0.0.1:") || origin != "http://"+r.Host ||
+		r.TLS != nil || !loopbackPeer(r.RemoteAddr) || hasProxyHeaders(r.Header) {
+		return false
+	}
+	return len(r.Header.Values("Origin")) == 0 || checkRequestOrigin(r, origin) == nil
+}
+
+func (a *ClientAPI) sessionResponse(identity *SessionIdentity, desktopLocal bool) *SessionIdentity {
+	identity.Timezone = a.app.Store.Settings.Timezone
+	identity.StargazingEnabled = a.app.Store.Settings.Stargazing.Enabled
+	if desktopLocal {
+		identity.DesktopLocal = true
+		identity.PasswordConfigured = &identity.passwordConfigured
+	}
+	return identity
 }
 
 func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, error) {
@@ -304,6 +322,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		return nil, 0, err
 	}
 	path, method := r.URL.Path, r.Method
+	desktopLocal := a.desktopLocalRequest(r, origin)
 	if path == "/api/app/v1/setup" {
 		exists, err := a.app.Store.hasLocalAccount(r.Context())
 		if err != nil {
@@ -368,10 +387,8 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		if err != nil {
 			return nil, 0, err
 		}
-		identity.Timezone = a.app.Store.Settings.Timezone
-		identity.StargazingEnabled = a.app.Store.Settings.Stargazing.Enabled
 		setLocalSessionCookie(w, origin, rawID, identity.ExpiresAt)
-		return identity, 200, nil
+		return a.sessionResponse(identity, desktopLocal), 200, nil
 	}
 	rawID, cookieErr := rawLocalSession(r, origin)
 	if path == "/api/app/v1/session" && method == http.MethodDelete {
@@ -441,6 +458,18 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 			return a.previewImport(w, r, identity)
 		}
 		return a.finishImport(w, r, identity)
+	case "/api/app/v1/account":
+		if method != http.MethodPatch {
+			return nil, 0, notFound
+		}
+		var body updateAccountRequest
+		if err := readClientJSON(w, r, 4096, []string{"username", "display_name"}, &body); err != nil {
+			return nil, 0, err
+		}
+		if err := local.updateAccount(r.Context(), identity, body); err != nil {
+			return nil, 0, err
+		}
+		return a.sessionResponse(identity, desktopLocal), 200, nil
 	case "/api/app/v1/account/password":
 		if local == nil || method != http.MethodPost {
 			return nil, 0, notFound
@@ -449,12 +478,17 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		if err := readClientJSON(w, r, 16384, []string{"current_password", "new_password"}, &body); err != nil {
 			return nil, 0, err
 		}
-		if !a.allowLogin(r, identity.User.Name) {
+		if !a.allowLogin(r, identity.Username) {
 			w.Header().Set("Retry-After", "60")
 			return nil, 0, failure("RATE_LIMITED", "Too many authentication attempts", 429, true)
 		}
-		if err := local.changePassword(r.Context(), identity, body.Current, body.Next); err != nil {
+		raw, renewed, err := local.changePassword(r.Context(), identity, body.Current, body.Next, desktopLocal)
+		if err != nil {
 			return nil, 0, err
+		}
+		if desktopLocal {
+			setLocalSessionCookie(w, origin, raw, renewed.ExpiresAt)
+			return a.sessionResponse(renewed, true), 200, nil
 		}
 		setLocalSessionCookie(w, origin, "", time.Time{})
 		return nil, 204, nil
@@ -462,9 +496,7 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		return a.forwardTelemetry(r)
 	case "/api/app/v1/session":
 		if method == http.MethodGet {
-			identity.Timezone = a.app.Store.Settings.Timezone
-			identity.StargazingEnabled = a.app.Store.Settings.Stargazing.Enabled
-			return identity, 200, nil
+			return a.sessionResponse(identity, desktopLocal), 200, nil
 		}
 	case "/api/app/v1/settings":
 		return a.settingsRoute(w, r)

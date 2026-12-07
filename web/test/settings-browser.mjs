@@ -1,219 +1,23 @@
+import { injectDesktopChrome } from './desktop-browser-helpers.mjs';
 import { boughFixture } from './bough-fixture.mjs';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { once } from 'node:events';
-import { text as readRequestText } from 'node:stream/consumers';
-import { pathToFileURL, fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { returningBrowser, syncFixture } from './browser-helpers.mjs';
-import { createWebServer } from './fixture-server.mjs';
-
-const runtime = process.env.MOERISE_PLAYWRIGHT_MODULE;
-const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = runtime
-  ? await import(pathToFileURL(runtime).href) : await import('playwright');
-const dates = ['09:00'];
-
-function settings() {
-  return {
-    version: 1,
-    settings: {
-      timezone: 'Asia/Hong_Kong',
-      review: { count: 3, min_age_hours: 72, recent_days: 7, include_archived: false },
-      notifications: { enabled: false, times: [...dates] },
-      embedding: { enabled: false, provider: 'bailian', protocol: 'dashscope', base_url: null,
-        model: 'qwen3.7-text-embedding', dimensions: 1024, send_dimensions: false, batch_size: 20,
-        timeout_seconds: 30, max_concurrency: 2, max_retries: 2, query_instruction: null },
-      channel: { kind: 'none', app_id: null, user_open_id: null, destination: null, feishu_mode: 'websocket',
-        qq_app_id: null, webhook_images: false, webhook_app_id: null },
-      stargazing: { enabled: true },
-    },
-    secrets: Object.fromEntries(['embedding_api_key', 'app_secret', 'verification_token', 'encrypt_key', 'webhook_url',
-      'webhook_secret', 'bot_token', 'qq_app_secret', 'webhook_app_secret'].map(name => [name, { configured: false }])),
-    channel_status: {}, channel_capabilities: { text: false, images: false, record: false },
-  };
-}
-
-async function fixture(t, { language = 'zh-CN', mobile = false, returning = true } = {}) {
-  const state = { value: settings(), sessions: new Map(), sessionRequests: [], sessionReadUnavailable: false,
-    gets: 0, patches: [], checks: [], telemetry: false, batches: [],
-    index: 'disabled', modelReads: 0, modelError: null, holdModels: null,
-    mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
-    hold: null, holdCheck: null, holdNotes: null, notesFail: null, nextSettingsRead: null, csrf: false,
-    notes: [], notesReads: [], trash: [], revisions: [], tokens: [], importGate: null,
-    mapData: null, modelVersion: null, holdLogout: null };
-  const sync = syncFixture();
-  const core = http.createServer(async (req, res) => {
-    const path = new URL(req.url, 'http://localhost').pathname;
-    const raw = await readRequestText(req);
-    const json = (data, status = 200) => {
-      if (res.destroyed) return;
-      res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data));
-    };
-    const error = (code, status) => json({ error: { code } }, status);
-    let sessionId = /(?:^|;\s*)settings-session=(\d+)/.exec(req.headers.cookie || '')?.[1];
-    let csrf = state.sessions.get(sessionId);
-    if (path === '/api/app/v1/session') {
-      state.sessionRequests.push({ method: req.method, sessionId, csrf: req.headers['x-csrf-token'] });
-      if (req.method === 'POST') {
-        sessionId = String(state.sessionRequests.filter(request => request.method === 'POST').length);
-        csrf = `csrf-settings-${sessionId}`;
-        state.sessions.set(sessionId, csrf);
-        res.setHeader('Set-Cookie', `settings-session=${sessionId}; HttpOnly; SameSite=Lax; Path=/`);
-      }
-      if (req.method === 'DELETE') {
-        if (state.holdLogout) await state.holdLogout;
-        if (csrf && req.headers['x-csrf-token'] !== csrf) { error('CSRF_REJECTED', 403); return; }
-        state.sessions.delete(sessionId);
-        res.setHeader('Set-Cookie', 'settings-session=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/');
-        res.writeHead(204); res.end(); return;
-      }
-      if (!csrf) { error('SESSION_UNAUTHORIZED', 401); return; }
-      if (req.method === 'GET' && state.sessionReadUnavailable) { error('SOURCE_UNAVAILABLE', 503); return; }
-      json({ user: { name: 'users/1', display_name: '设置测试' }, timezone: state.value.settings.timezone,
-        stargazing_enabled: state.value.settings.stargazing.enabled, csrf_token: csrf });
-      return;
-    }
-    if (!csrf) { error('SESSION_UNAUTHORIZED', 401); return; }
-    if (path === '/api/app/v1/capabilities') {
-      json({ version: '1.2.3', telemetry: { schema: 1, allowed: state.telemetry } }); return;
-    }
-    if (path === '/api/app/v1/telemetry') {
-      assert.equal(req.headers['x-csrf-token'], csrf);
-      state.batches.push(JSON.parse(raw)); res.writeHead(204); res.end(); return;
-    }
-    if (path === '/api/app/v1/models') {
-      state.modelReads++;
-      await state.holdModels;
-      if (state.modelError) { error(state.modelError, 503); return; }
-      json({ version: state.modelVersion ?? state.value.version, embedding: state.value.settings.embedding, index_status: state.index,
-        vector_index: { building: ['building', 'unavailable'].includes(state.index) ? { chunks: 12, completed_chunks: 4 } : null } }); return;
-    }
-    if (path === '/api/app/v1/reviews/daily') {
-      json({ id: 'settings-review', date: '2026-10-30', timezone: state.value.settings.timezone, items: [] }); return;
-    }
-    if (path === '/api/app/v1/walks/start') {
-      json({ mode: 'random', path: [], exhausted: true, warnings: [] }); return;
-    }
-    if (path === '/api/app/v1/map') {
-      state.mapReads++;
-      json(state.mapData || boughFixture('disabled')); return;
-    }
-    if (path === '/api/app/v1/map/rebuild') {
-      assert.equal(req.headers['x-csrf-token'], csrf);
-      state.rebuilds++; json({ status: 'queued' }); return;
-    }
-    if (['/api/app/v1/models/embedding/check', '/api/app/v1/channels/check'].includes(path)) {
-      assert.equal(req.headers['x-csrf-token'], csrf);
-      const body = JSON.parse(raw);
-      state.checks.push({ path, ...body });
-      if (body.version !== state.value.version) { error('SETTINGS_CONFLICT', 409); return; }
-      await state.holdCheck;
-      if (state.checkFail) { error(state.checkFail, 503); return; }
-      json({ version: body.version, status: 'ok', duration_ms: 17 }); return;
-    }
-    if (path === '/api/app/v1/sync/notes') {
-      const params = new URL(req.url, 'http://localhost').searchParams;
-      state.notesReads.push(Object.fromEntries(params));
-      await state.holdNotes;
-      if (state.notesFail) { error('NOTE_LIST_INVALID', state.notesFail); return; }
-      json(sync(params, state.notes)); return;
-    }
-    if (path === '/api/app/v1/trash') { json({ notes: state.trash }); return; }
-    if (path === '/api/app/v1/trash/archived/restore') {
-      state.notes.push(state.trash.shift());
-      res.writeHead(204); res.end(); return;
-    }
-    if (path === '/api/app/v1/ai/tokens') { json({ tokens: state.tokens }); return; }
-    if (path === '/api/app/v1/ai/revisions') { json({ revisions: state.revisions, next_before: 0 }); return; }
-    if (path === '/api/app/v1/ai/revisions/rollback') {
-      const { revision_id: id } = JSON.parse(raw);
-      const revision = state.revisions.find(item => item.id === id);
-      if (revision.operation === 'create') state.notes = state.notes.filter(note => note.name !== revision.name);
-      else {
-        const note = state.notes.find(note => note.name === revision.name);
-        note.content = '回滚后的原文'; note.source_hash = 'rolled-back'; note.revision++;
-      }
-      revision.rolled_back_at = new Date().toISOString();
-      json({ rolled_back: [{ id, name: revision.name }], skipped_deleted: [], skipped_modified: [] }); return;
-    }
-    if (path === '/api/app/v1/import/preview') {
-      json({ preview_id: 'browser-import', notes: 1, attachments: 0, conflicts: [], warnings: [] }); return;
-    }
-    if (path === '/api/app/v1/import/commit') {
-      await state.importGate;
-      state.notes.push({ name: 'memos/imported', content: '关闭弹窗时完成导入', state: 'NORMAL',
-        source_hash: 'imported', revision: 1, create_time: '2026-11-24T01:02:03Z', tags: [], attachments: [] });
-      json({ created: 1, skipped: 0 }); return;
-    }
-    if (path === '/api/app/v1/admin/notifications') { json({ notifications: state.deliveries }); return; }
-    if (path.endsWith('/retry')) {
-      const id = path.split('/').at(-2);
-      state.retries.push(id); state.deliveries.find(item => item.id === id).status = 'pending';
-      json({ notification: state.deliveries.find(item => item.id === id) }); return;
-    }
-    if (path !== '/api/app/v1/settings') { error('SOURCE_NOT_FOUND', 404); return; }
-    if (req.method === 'GET') {
-      state.gets++;
-      const reply = structuredClone(state.nextSettingsRead || state.value);
-      state.nextSettingsRead = null;
-      await state.hold;
-      json(reply); return;
-    }
-    assert.equal(req.method, 'PATCH');
-    assert.equal(req.headers['x-csrf-token'], csrf);
-    if (state.csrf) { state.csrf = false; error('CSRF_REJECTED', 403); return; }
-    const body = JSON.parse(raw);
-    state.patches.push(body);
-    if (state.fail) {
-      const code = state.fail; state.fail = null;
-      error(code, code === 'SETTINGS_CONFLICT' ? 409 : code === 'SETTINGS_BUSY' ? 503 : 422); return;
-    }
-    if (body.version !== state.value.version) { error('SETTINGS_CONFLICT', 409); return; }
-    for (const [key, value] of Object.entries(body.settings)) {
-      if (typeof value === 'object') Object.assign(state.value.settings[key], value);
-      else state.value.settings[key] = value;
-    }
-    for (const [key, operation] of Object.entries(body.secrets)) {
-      if (operation.action !== 'keep') state.value.secrets[key].configured = operation.action === 'replace';
-    }
-    state.value.version++;
-    const reply = structuredClone(state.value);
-    await state.hold;
-    json(reply);
-  });
-  core.listen(0, '127.0.0.1'); await once(core, 'listening');
-  const probe = http.createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
-  const port = probe.address().port;
-  await new Promise(resolve => probe.close(resolve));
-  const url = `http://127.0.0.1:${port}`;
-  const web = createWebServer({ coreOrigin: `http://127.0.0.1:${core.address().port}`, publicOrigin: url,
-    dist: fileURLToPath(new URL('../dist/', import.meta.url)) });
-  web.listen(port, '127.0.0.1'); await once(web, 'listening');
-  let browser;
-  t.after(async () => {
-    await browser?.close();
-    await Promise.all([web, core].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
-  });
-  browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
-  const context = await browser.newContext({ locale: language, viewport: mobile ? { width: 390, height: 844 } : { width: 1360, height: 960 } });
-  const page = await context.newPage(), errors = [];
-  if (returning) await returningBrowser(page);
-  page.on('pageerror', err => errors.push(err.message));
-  return { page, state, url, errors };
-}
-
-async function login(page, url, path = '/settings') {
-  await page.goto(url + path);
-  await page.locator('#username').fill('test'); await page.locator('#password').fill('test');
-  await page.locator('#login').click();
-  await page.locator('#workspace').waitFor();
-}
+import { returningBrowser, selectPaperOption, assertPaperPopup } from './browser-helpers.mjs';
+import { settingsFixture as fixture, loginSettings as login } from './settings-fixture.mjs';
 
 const tabs = page => page.getByRole('tablist');
 const tab = (page, id) => page.locator(`#settings-tab-${id}`).click();
-const settingsField = (page, path) => page.locator(`[name="${path}"]`);
+const settingsField = (page, path) => page.locator(`[name="${path}"]:not([type="hidden"])`);
 const timezoneRow = page => page.locator('#settings-timezone');
+const accountRow = page => page.locator('#settings-account-names');
+const disclosure = (page, panel = 'general') => page.locator(`#settings-panel-${panel} > details`);
+async function expand(page, panel) {
+  const details = disclosure(page, panel);
+  await details.locator('summary').waitFor();
+  if (await details.getAttribute('open') === null) await details.locator('summary').click();
+}
 async function chooseTimezone(page, zone, key = false) {
+  await expand(page);
   await timezoneRow(page).click();
   const picker = page.getByRole('dialog', { name: '时区' });
   const search = picker.getByRole('searchbox');
@@ -221,7 +25,13 @@ async function chooseTimezone(page, zone, key = false) {
   if (key) await search.press('Enter');
   else await picker.getByRole('button', { name: zone, exact: true }).click();
 }
-const edit = (page, title) => page.locator('button.settings-entry').filter({ hasText: title }).click();
+async function edit(page, title) {
+  const entry = page.locator('button.settings-entry').filter({ hasText: title });
+  await entry.waitFor({ state: 'attached' });
+  const summary = entry.locator('xpath=ancestor::details[not(@open)]/summary');
+  if (await summary.count()) await summary.click();
+  await entry.click();
+}
 const dialog = page => page.locator('dialog.settings-edit[open]');
 const save = page => dialog(page).locator('button.save').click();
 const credential = (page, label) => dialog(page).getByLabel(label, { exact: true });
@@ -230,7 +40,7 @@ const secretButton = (page, label, name = '清除') => dialog(page).locator('.pa
 const confirmation = (page, text) => page.locator('.snackbar').getByText(text, { exact: true }).waitFor();
 
 async function beginOfflineLogout(page) {
-  await page.locator('#empty').waitFor();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   await page.context().setOffline(true);
   await page.locator('#account-settings').click();
   await page.locator('#logout').click();
@@ -302,6 +112,7 @@ test('settings request failure leaves the account and logout usable', async t =>
   await login(page, url);
   await page.locator('#settings-page').getByRole('alert').waitFor();
   await page.locator('#settings-account').getByText('设置测试').waitFor();
+  assert.equal(await accountRow(page).isDisabled(), true);
   await page.locator('#logout').click();
   await page.locator('#login-form').waitFor();
   assert.equal(state.sessions.size, 0);
@@ -320,16 +131,33 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
     }), ['rgba(0, 0, 0, 0)', 'rgb(31, 30, 28)', '0px']);
   }
   const timezone = timezoneRow(page);
+  assert.equal(await disclosure(page).getAttribute('open'), null);
+  assert.equal(await timezone.isVisible(), false);
+  for (const label of ['外观', '语言', '显示折枝', '账号', '修改密码', '回收站', '导入与导出']) {
+    await page.locator('#settings-panel-general').getByText(label, { exact: true }).waitFor();
+  }
+  await expand(page);
+  for (const label of ['向量模型', '访问令牌', 'AI 修改记录', '时区', '立即同步']) {
+    await disclosure(page).getByText(label, { exact: true }).waitFor();
+  }
   await timezone.waitFor();
+  const choiceStyles = await page.locator('#settings-language, #settings-theme, #settings-timezone .sub').evaluateAll(nodes =>
+    nodes.map(node => {
+      const { fontFamily, fontSize, color } = getComputedStyle(node);
+      return [fontFamily, fontSize, color];
+    }));
+  assert.deepEqual(choiceStyles, Array(3).fill(choiceStyles[0]));
+  assert.equal(choiceStyles[0][1], '13px');
+  assert.equal(await page.getByRole('button', { name: '手机连接指引' }).count(), 0);
   for (const control of [timezone, page.locator('#settings-account #logout'), page.getByRole('button', { name: '立即同步' })]) {
     assert.equal(await control.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
   }
   assert.equal(await page.locator('#settings-panel-general').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
   const logout = page.locator('#settings-account #logout');
-  assert.equal(await logout.evaluate(node => node.closest('.settings-data-group').querySelector('h3').textContent === '账号' &&
-    node.getBoundingClientRect().right === node.parentElement.getBoundingClientRect().right), true);
-  await tab(page, 'search');
+  assert.equal(await logout.evaluate(node => node.parentElement.querySelector('#settings-account-names > span').textContent === '账号' &&
+    node.getBoundingClientRect().right - parseFloat(getComputedStyle(node).paddingRight) === node.parentElement.getBoundingClientRect().right), true);
   const model = page.locator('#settings-embedding-status');
+  assert.deepEqual(await tabs(page).getByRole('tab').allTextContents(), ['通用', '回顾与推送', '隐私']);
   assert.equal(await model.innerText(), 'qwen3.7-text-embedding');
   assert.equal(await model.evaluate(node => node.scrollWidth === node.clientWidth &&
     getComputedStyle(node).whiteSpace === 'nowrap'), true);
@@ -354,14 +182,137 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   assert.equal(await page.locator('#settings-rebuild-map').count(), 0);
 });
 
+test('desktop account can change names and set its first access password without signing out', async t => {
+  const { page, state, url } = await fixture(t);
+  const settingsRead = Promise.withResolvers(), passwordReply = Promise.withResolvers(), passwordWrite = Promise.withResolvers();
+  state.hold = settingsRead.promise;
+  t.after(() => { settingsRead.resolve(); passwordReply.resolve(); });
+  const local = { user: { name: 'users/1', display_name: '原名' }, username: 'owner',
+    csrf_token: ['csrf-settings', '1'].join('-'), timezone: 'Asia/Hong_Kong', desktop_local: true, password_configured: false };
+  await page.addInitScript(() => {
+    window.addEventListener('moerisesync', () => { window.initialSyncCompleted = true; }, { once: true });
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const data = await json.call(this);
+      if (this.status === 401 && new URL(this.url).pathname.endsWith('/sync/notes')) {
+        setTimeout(() => { window.oldSyncRejectionRead = true; });
+      }
+      return data;
+    };
+  });
+  await page.route('**/api/app/v1/session', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: local });
+  });
+  await page.route('**/api/app/v1/account', route => {
+    assert.equal(route.request().method(), 'PATCH');
+    if (local.user.display_name === '原名') {
+      assert.deepEqual(route.request().postDataJSON(), { display_name: '纸上笔记' });
+      local.user.display_name = '纸上笔记';
+    } else {
+      assert.deepEqual(route.request().postDataJSON(), { username: 'new-owner' });
+      local.username = 'new-owner';
+    }
+    return route.fulfill({ json: local });
+  });
+  await page.route('**/api/app/v1/account/password', async route => {
+    assert.deepEqual(route.request().postDataJSON(), { new_password: 'first passphrase' });
+    assert.equal(route.request().headers()['x-csrf-token'], local.csrf_token);
+    state.sessions.delete('1');
+    local.password_configured = true; local.csrf_token = 'renewed-token';
+    state.sessions.set('2', local.csrf_token);
+    passwordWrite.resolve();
+    await passwordReply.promise;
+    return route.fulfill({ headers: { 'Set-Cookie': 'settings-session=2; HttpOnly; SameSite=Lax; Path=/' }, json: local });
+  });
+  await login(page, url);
+  assert.equal(await page.locator('#logout').isHidden(), true);
+  const account = accountRow(page);
+  await account.waitFor();
+  assert.equal(await account.isDisabled(), true);
+  await account.evaluate(button => button.click());
+  assert.equal(await dialog(page).count(), 0);
+  settingsRead.resolve(); state.hold = null;
+  await account.click();
+  const displayName = dialog(page).getByLabel('显示名称', { exact: true });
+  const signInName = dialog(page).getByLabel('登录名', { exact: true });
+  assert.equal(await displayName.evaluate(input => input === document.activeElement), true);
+  assert.equal(await signInName.isVisible(), false);
+  await displayName.fill('纸上笔记');
+  await save(page);
+  await account.getByText('纸上笔记').waitFor();
+  assert.equal(await page.locator('#account-name').innerText(), '纸上笔记');
+  await account.click();
+  await dialog(page).locator('summary').click();
+  assert.equal(await signInName.inputValue(), 'owner');
+  await signInName.fill('new-owner');
+  await save(page);
+  await dialog(page).waitFor({ state: 'hidden' });
+  assert.equal(await account.locator('.sub').innerText(), '纸上笔记');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
+  await edit(page, '手机连接指引');
+  const guide = page.getByRole('dialog', { name: '手机连接指引' });
+  await guide.waitFor();
+  assert.equal(await guide.locator('ol li').count(), 3);
+  assert.match(await guide.getByRole('link', { name: '完整连接说明' }).getAttribute('href'), /\/blob\/main\/docs\/WINDOWS.md#/);
+  await guide.getByRole('button', { name: '复制登录名' }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'new-owner');
+  await guide.getByRole('button', { name: '复制本机服务地址' }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), new URL(url).origin);
+  await guide.getByText('未设置', { exact: true }).waitFor();
+  await guide.getByRole('button', { name: '设置访问密码' }).click();
+  assert.equal(await guide.count(), 0);
+  assert.equal(await dialog(page).getByLabel('当前密码', { exact: true }).count(), 0);
+  await dialog(page).getByLabel('新密码', { exact: true }).fill('first passphrase');
+  await page.waitForFunction(() => window.initialSyncCompleted);
+  await save(page);
+  await passwordWrite.promise;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => window.oldSyncRejectionRead);
+  assert.equal(await page.locator('#auth').isHidden(), true);
+  const renewedSync = page.waitForResponse(response => response.url().includes('/sync/notes?') && response.ok());
+  passwordReply.resolve();
+  assert.equal((await renewedSync).request().headers()['x-csrf-token'], 'renewed-token');
+  await dialog(page).waitFor({ state: 'hidden' });
+  await edit(page, '手机连接指引');
+  await guide.getByText('已设置', { exact: true }).waitFor();
+  assert.equal(await guide.getByRole('button', { name: '设置访问密码' }).count(), 0);
+  await guide.getByRole('button', { name: '关闭' }).click();
+  await edit(page, '修改密码');
+  assert.equal(await dialog(page).getByLabel('当前密码', { exact: true }).isVisible(), true);
+  assert.equal(await page.locator('#auth').isHidden(), true);
+});
+
+test('the desktop leave check protects queued settings after returning to the timeline', async t => {
+  const { page, state, url } = await fixture(t);
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  await login(page, url);
+  await tabs(page).waitFor();
+  state.hold = gate.promise;
+  const first = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
+  await settingsField(page, 'stargazing.enabled').uncheck();
+  await first;
+  await chooseTimezone(page, 'UTC');
+  await page.locator('nav a[href="/"]').click();
+  await page.locator('#settings-page').waitFor({ state: 'detached' });
+  assert.equal(state.patches.length, 1);
+  assert.equal(await page.evaluate(() => window.__moeriseHasUnsavedChanges()), true);
+  gate.resolve(); state.hold = null;
+  await page.waitForFunction(() => window.__moeriseHasUnsavedChanges() === false);
+  assert.deepEqual(state.patches.map(patch => patch.settings), [{ stargazing: { enabled: false } }, { timezone: 'UTC' }]);
+});
+
 test('settings editors separate fields with space and retain a single control underline', async t => {
-  const { page, url } = await fixture(t);
+  const { page, url, state } = await fixture(t);
+  state.value.secrets.bot_token.configured = true;
   await login(page, url);
   await tab(page, 'review');
   const rule = page.locator('#settings-panel-review .settings-entry').first();
   assert.equal(await rule.evaluate(node => getComputedStyle(node).borderBottomWidth), '1px');
   for (const title of ['每日回顾', 'QQ 私聊', 'Telegram', '飞书应用机器人', '飞书群 Webhook', '推送时段', '向量模型']) {
-    if (title === '向量模型') await tab(page, 'search');
+    if (title === '向量模型') await tab(page, 'general');
     await edit(page, title);
     const form = dialog(page).locator('.settings-edit-form');
     await form.waitFor();
@@ -384,7 +335,7 @@ test('settings editors separate fields with space and retain a single control un
       const gap = fields[index].top - fields[index - 1].bottom;
       assert.ok(gap >= 20 && gap > fields[index].innerGap, title);
     }
-    const control = form.locator('input:not([type=checkbox]), select').filter({ visible: true }).first();
+    const control = form.locator('input:not([type=checkbox],[type=hidden]), .paper-picker').filter({ visible: true }).first();
     assert.deepEqual(await control.evaluate(node => {
       const style = getComputedStyle(node);
       return [style.borderTopWidth, style.borderBottomWidth];
@@ -400,8 +351,8 @@ test('appearance changes immediately, persists locally and follows the system wh
   const select = page.locator('#settings-theme');
   await select.waitFor();
   assert.equal(await page.getByLabel('Appearance', { exact: true }).getAttribute('id'), 'settings-theme');
-  assert.equal(await select.inputValue(), 'auto');
-  await select.selectOption('dark');
+  assert.equal(await select.evaluate(node => node.value), 'auto');
+  await selectPaperOption(select, 'dark');
   const palette = await page.evaluate(() => {
     const root = getComputedStyle(document.documentElement);
     const color = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
@@ -412,11 +363,11 @@ test('appearance changes immediately, persists locally and follows the system wh
   assert.equal(await page.evaluate(() => localStorage.getItem('moerise-theme')), 'dark');
   await page.reload();
   await select.waitFor();
-  assert.equal(await select.inputValue(), 'dark');
-  await select.selectOption('light');
+  assert.equal(await select.evaluate(node => node.value), 'dark');
+  await selectPaperOption(select, 'light');
   await page.emulateMedia({ colorScheme: 'dark' });
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
-  await select.selectOption('auto');
+  await selectPaperOption(select, 'auto');
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
   await page.emulateMedia({ colorScheme: 'light' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
@@ -444,7 +395,7 @@ for (const language of ['zh-CN', 'en-US']) for (const mobile of [false, true]) {
   test(`stargazing is atomic and independent of embeddings (${language}, ${mobile ? 'mobile' : 'desktop'})`, async t => {
     const { page, state, url, errors } = await fixture(t, { language, mobile });
     await login(page, url);
-    await tab(page, 'search');
+    await tab(page, 'general');
     const saved = language === 'zh-CN' ? '设置已保存。' : 'Settings saved.';
     const link = page.locator('nav a[href="/map"]');
     const embedding = structuredClone(state.value.settings.embedding);
@@ -453,10 +404,11 @@ for (const language of ['zh-CN', 'en-US']) for (const mobile of [false, true]) {
     assert.equal(await link.evaluate(node => node.hidden), true);
     assert.deepEqual(state.patches[0], { version: 1, settings: { stargazing: { enabled: false } }, secrets: {} });
     assert.equal(await page.locator('#settings-rebuild-map').isVisible(), false);
+    const mapReads = state.mapReads;
     await page.goto(`${url}/map`);
     await page.locator('#capability').filter({ hasText: language === 'zh-CN' ? '折枝已关闭。' : 'Bough is disabled.' }).waitFor();
-    assert.equal(state.mapReads, 0);
-    await page.goto(`${url}/settings`); await tab(page, 'search');
+    assert.equal(state.mapReads, mapReads);
+    await page.goto(`${url}/settings`); await tab(page, 'general');
     await settingsField(page, 'stargazing.enabled').check();
     await confirmation(page, saved);
     assert.equal(await link.evaluate(node => node.hidden), false);
@@ -469,17 +421,29 @@ for (const language of ['zh-CN', 'en-US']) for (const mobile of [false, true]) {
 
 test('atomic saves advance versions, restore CSRF and keep daily settings in their own commits', async t => {
   const { page, state, url } = await fixture(t);
+  state.account.username = 'owner';
   await login(page, url);
+  const displayName = accountRow(page);
+  await displayName.getByText('设置测试', { exact: true }).waitFor();
+  state.account.user.display_name = '纸上设置';
+  state.account.username = 'renamed-owner';
   state.csrf = true;
   await chooseTimezone(page, 'UTC');
   await confirmation(page, '设置已保存。');
+  assert.equal(await page.locator('#account-name').textContent(), '纸上设置');
+  assert.equal(await displayName.locator('.sub').textContent(), '纸上设置');
+  await displayName.click();
+  assert.equal(await dialog(page).getByLabel('登录名', { exact: true }).inputValue(), 'renamed-owner');
+  await dialog(page).getByRole('button', { name: '关闭', exact: true }).click();
   assert.equal(await dialog(page).count(), 0);
   await tab(page, 'review');
-  assert.equal(await settingsField(page, 'notifications.enabled').isDisabled(), true);
+  assert.equal(await settingsField(page, 'notifications.enabled').isEnabled(), true);
+  state.value.secrets.bot_token.configured = true;
   await edit(page, '每日回顾');
   await settingsField(page, 'review.count').fill('5');
   await settingsField(page, 'review.include_archived').check();
   await save(page); await dialog(page).waitFor({ state: 'hidden' });
+  await page.getByRole('combobox', { name: '定时回顾发往' }).waitFor();
   await edit(page, '推送时段');
   await page.getByRole('button', { name: '添加时段' }).click();
   await page.getByLabel('推送时段 2').fill('18:00');
@@ -488,7 +452,7 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
     [1, { timezone: 'UTC' }], [2, { review: { count: 5, include_archived: true } }],
     [3, { notifications: { times: ['09:00', '18:00'] } }],
   ]);
-  await tab(page, 'search');
+  await tab(page, 'general');
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
   const submitting = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
@@ -506,20 +470,21 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
 test('disabled embeddings skip settings polling after session preheat and tab changes', async t => {
   const { page, state, url } = await fixture(t);
   await page.clock.install();
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
+  await expand(page);
   await page.locator('#settings-embedding-status').getByText('已关闭').waitFor();
-  await tab(page, 'general'); await tab(page, 'search');
+  await tab(page, 'privacy'); await tab(page, 'general');
   await page.clock.fastForward(10_001);
   assert.equal(state.modelReads, 1);
   assert.equal(await page.locator('#settings-index-status').isVisible(), false);
-  assert.equal(await page.locator('#settings-panel-search progress').isVisible(), false);
+  assert.equal(await page.locator('#settings-panel-general progress').isVisible(), false);
   const recheck = page.waitForResponse('**/api/app/v1/models');
   await page.locator('nav a[href="/walk"]').click();
   await page.getByText('请在设置中启用 Embedding，再开始漫步。').waitFor();
   await recheck;
   assert.equal(state.modelReads, 2);
   await page.getByRole('link', { name: '打开设置' }).click();
-  await tab(page, 'search'); await edit(page, '向量模型');
+  await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();
   await credential(page, 'Embedding API Key').fill('walk-key');
   state.index = 'ready';
@@ -536,16 +501,17 @@ test('index status stays silent until needed and stops reading after recovery', 
   state.holdModels = gate.promise;
   t.after(() => gate.resolve());
   await page.clock.install();
-  await login(page, url); await tab(page, 'search');
+  await login(page, url); await disclosure(page).waitFor();
   const status = page.locator('#settings-index-status');
-  const progress = page.locator('#settings-panel-search progress');
+  const progress = page.locator('#settings-panel-general progress');
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
+  assert.equal(await disclosure(page).getAttribute('open'), null);
   const initial = page.waitForResponse('**/api/app/v1/models');
   gate.resolve();
   await (await initial).finished();
   await page.clock.fastForward(10_001);
-  await tab(page, 'general'); await tab(page, 'search');
+  await tab(page, 'privacy'); await tab(page, 'general');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   const readyReads = state.modelReads;
   await page.clock.fastForward(10_001);
@@ -553,10 +519,11 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
 
-  const reopenSearch = async () => { await page.reload(); await tab(page, 'search'); };
+  const reopenSettings = async () => { await page.reload(); await disclosure(page).waitFor(); };
   state.index = 'waiting';
-  await reopenSearch();
+  await reopenSettings();
   await status.filter({ hasText: '等待同步或构建' }).waitFor();
+  assert.equal(await disclosure(page).getAttribute('open'), '');
   assert.equal(await progress.isVisible(), false);
 
   state.index = 'building';
@@ -564,10 +531,18 @@ test('index status stays silent until needed and stops reading after recovery', 
   await status.filter({ hasText: '构建中，4/12 个片段' }).waitFor();
   assert.equal(await progress.isVisible(), true);
   assert.equal(await progress.getAttribute('value'), '4');
+  await disclosure(page).locator('summary').click();
+  assert.equal(await disclosure(page).getAttribute('open'), null);
+  assert.equal(await status.isVisible(), true);
+  assert.equal(await progress.isVisible(), true);
 
   state.index = 'unavailable';
   await page.clock.fastForward(5000);
   await status.filter({ hasText: '构建失败' }).waitFor();
+  assert.equal(await disclosure(page).getAttribute('open'), '');
+  await disclosure(page).locator('summary').click();
+  assert.equal(await disclosure(page).getAttribute('open'), null);
+  assert.equal(await status.isVisible(), true);
   assert.equal(await progress.isVisible(), true);
   const unavailableReads = state.modelReads;
   await page.clock.fastForward(15_001);
@@ -575,16 +550,20 @@ test('index status stays silent until needed and stops reading after recovery', 
 
   state.modelError = 'SOURCE_UNAVAILABLE';
   const failed = page.waitForResponse(response => response.url().endsWith('/models') && response.status() === 503);
-  await reopenSearch();
+  await reopenSettings();
   await (await failed).finished();
-  await progress.waitFor({ state: 'hidden' });
+  await status.waitFor();
+  assert.equal(await disclosure(page).getAttribute('open'), '');
+  await disclosure(page).locator('summary').click();
+  assert.equal(await disclosure(page).getAttribute('open'), null);
   assert.equal(await status.isVisible(), true);
   assert.doesNotMatch(await status.textContent(), /构建失败/);
 
   state.modelError = null;
   state.index = 'ready';
-  await reopenSearch();
+  await reopenSettings();
   await status.waitFor({ state: 'hidden' });
+  assert.equal(await disclosure(page).getAttribute('open'), null);
   assert.equal(await status.textContent(), '');
   assert.equal(await progress.isVisible(), false);
   const recoveredReads = state.modelReads;
@@ -592,7 +571,7 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(state.modelReads, recoveredReads);
 
   state.index = 'building';
-  await reopenSearch();
+  await reopenSettings();
   await status.filter({ hasText: '构建中' }).waitFor();
   const inFlight = Promise.withResolvers();
   state.holdModels = inFlight.promise;
@@ -620,7 +599,7 @@ test('reopening settings reads index failures at the same settings version', asy
   state.value.settings.embedding.enabled = true;
   state.index = 'waiting';
   await page.clock.install();
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
   const status = page.locator('#settings-index-status');
   await status.filter({ hasText: '等待同步或构建' }).waitFor();
   state.index = 'ready';
@@ -635,16 +614,15 @@ test('reopening settings reads index failures at the same settings version', asy
   const models = await (await reentry).json();
   assert.equal(models.version, version);
   assert.equal(models.index_status, 'unavailable');
-  await tab(page, 'search');
   await status.filter({ hasText: '构建失败' }).waitFor();
-  assert.equal(await page.locator('#settings-panel-search progress').isVisible(), true);
+  assert.equal(await page.locator('#settings-panel-general progress').isVisible(), true);
 });
 
 test('embedding tests a frozen candidate, preserves an edited draft and disables with a cleared key', async t => {
   const { page, state, url, errors } = await fixture(t, { mobile: true });
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();
-  await settingsField(page, 'embedding.protocol').selectOption('openai-compatible');
+  await selectPaperOption(settingsField(page, 'embedding.protocol'), 'openai-compatible');
   await settingsField(page, 'embedding.base_url').fill('https://embedding.example/v1');
   await settingsField(page, 'embedding.model').fill('fixture-embedding');
   await credential(page, 'Embedding API Key').fill('candidate-key');
@@ -688,7 +666,7 @@ test('settings use private credential fields and report connection checks where 
   const { page, state, url } = await fixture(t, { mobile: true });
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
   state.value.secrets.embedding_api_key.configured = state.value.secrets.webhook_app_secret.configured = true;
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   const editor = dialog(page), key = credential(page, 'Embedding API Key');
   const check = editor.getByRole('button', { name: '检查 Embedding 连接' });
   const feedback = editor.locator('.settings-connection-check').getByRole('status');
@@ -698,9 +676,10 @@ test('settings use private credential fields and report connection checks where 
   assert.equal(await key.inputValue(), '');
   assert.equal(await check.evaluate(button => {
     const dialog = button.closest('dialog');
-    return button.getBoundingClientRect().left === dialog.querySelector('label[for="settings-embedding-base_url"]').getBoundingClientRect().left &&
-      button.getBoundingClientRect().left === dialog.querySelector('summary').getBoundingClientRect().left &&
-      getComputedStyle(button).paddingInlineStart === '0px';
+    const range = document.createRange(); range.selectNodeContents(button);
+    const start = range.getBoundingClientRect().left;
+    return start === dialog.querySelector('label[for="settings-embedding-base_url"]').getBoundingClientRect().left &&
+      start === dialog.querySelector('summary').getBoundingClientRect().left;
   }), true);
   assert.equal(await summary.locator('svg').evaluate(svg => getComputedStyle(svg).transform), 'none');
   await summary.press('Enter');
@@ -752,7 +731,7 @@ test('Embedding connection results belong to the saved settings version', async 
   const { page, state, url } = await fixture(t);
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
   state.index = 'waiting';
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
   await page.locator('#settings-index-status').filter({ hasText: '等待同步或构建' }).waitFor();
   await edit(page, '向量模型');
   const editor = dialog(page);
@@ -824,6 +803,122 @@ test('settings conflicts preserve secrets across reload and require confirmation
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /uncommitted-credential/);
 });
 
+test('review delivery guides unconfigured, single-channel and multiple-channel accounts', async t => {
+  const { page, state, url } = await fixture(t);
+  await login(page, url); await tab(page, 'review');
+  const details = disclosure(page, 'review');
+  const enabled = settingsField(page, 'notifications.enabled'), destination = settingsField(page, 'channel.kind');
+  const history = page.getByText('最近发送记录', { exact: true });
+  assert.equal(await details.getAttribute('open'), null);
+  await enabled.click();
+  await page.getByText('请先配置任一消息渠道').waitFor();
+  await details.getByText('Telegram').waitFor();
+  assert.equal(await enabled.isChecked(), false);
+  assert.equal(await destination.isVisible(), false);
+  assert.equal(await history.isVisible(), false);
+  assert.deepEqual(state.patches, []);
+
+  state.value.secrets.bot_token.configured = true;
+  await page.reload(); await tab(page, 'review');
+  assert.equal(await details.getAttribute('open'), '');
+  await enabled.click();
+  await history.waitFor();
+  assert.deepEqual(state.patches.at(-1).settings, { channel: { kind: 'telegram' }, notifications: { enabled: true } });
+  assert.equal(await destination.evaluate(node => node.value), 'telegram');
+  await destination.click();
+  await assertPaperPopup(destination);
+  await page.keyboard.press('Escape');
+
+  state.value.settings.notifications.enabled = false;
+  state.value.settings.channel.kind = 'none';
+  state.value.secrets.webhook_url.configured = true;
+  await page.reload(); await tab(page, 'review');
+  await enabled.click();
+  await page.getByText('请先选择发往渠道').waitFor();
+  assert.equal(await destination.evaluate(node => node === document.activeElement), true);
+  await selectPaperOption(destination, 'feishu-webhook');
+  await history.waitFor();
+  assert.deepEqual(state.patches.at(-1).settings, { channel: { kind: 'feishu-webhook' }, notifications: { enabled: true } });
+
+  state.value.settings.notifications.enabled = false;
+  state.deliveries.push({ id: 'delivery', status: 'failed', date: '2026-11-25', clock: '09:00', channel_kind: 'telegram' });
+  await page.reload(); await tab(page, 'review');
+  await history.waitFor();
+  await page.getByText(/发送失败/).waitFor();
+});
+
+test('review delivery uses a queued destination and stays off after a later destination change', async t => {
+  const { page, state, url } = await fixture(t);
+  state.value.secrets.bot_token.configured = true;
+  state.value.secrets.webhook_url.configured = true;
+  await login(page, url); await tab(page, 'review');
+  const enabled = settingsField(page, 'notifications.enabled'), destination = settingsField(page, 'channel.kind');
+  const gate = Promise.withResolvers();
+  const destinationPatch = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
+  state.hold = gate.promise;
+  try {
+    await selectPaperOption(destination, 'telegram');
+    await destinationPatch;
+    await enabled.click();
+    assert.equal(await enabled.isChecked(), true);
+    assert.equal(await page.getByText('请先选择发往渠道').isVisible(), false);
+  } finally {
+    state.hold = null;
+    gate.resolve();
+  }
+  const history = page.getByText('最近发送记录', { exact: true });
+  await history.waitFor();
+  await enabled.uncheck();
+  await history.waitFor({ state: 'hidden' });
+  const saved = page.waitForResponse(response => response.request().method() === 'PATCH' &&
+    response.request().postDataJSON()?.settings?.channel?.kind === 'feishu-webhook');
+  await selectPaperOption(destination, 'feishu-webhook');
+  assert.equal((await saved).ok(), true);
+  assert.deepEqual(state.patches.map(({ version, settings }) => [version, settings]), [
+    [1, { channel: { kind: 'telegram' } }],
+    [2, { notifications: { enabled: true } }],
+    [3, { notifications: { enabled: false } }],
+    [4, { channel: { kind: 'feishu-webhook' } }],
+  ]);
+  assert.equal(state.value.settings.notifications.enabled, false);
+  assert.equal(await enabled.isChecked(), false);
+});
+
+test('review delivery keeps the pending destination after reopening settings', async t => {
+  const { page, state, url } = await fixture(t);
+  state.value.settings.channel.kind = 'telegram';
+  state.value.secrets.bot_token.configured = true;
+  state.value.secrets.webhook_url.configured = true;
+  await login(page, url); await tab(page, 'review');
+  const enabled = settingsField(page, 'notifications.enabled'), destination = settingsField(page, 'channel.kind');
+  const gate = Promise.withResolvers();
+  const destinationPatch = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
+  state.hold = gate.promise;
+  let reopenedDestination;
+  try {
+    await selectPaperOption(destination, 'feishu-webhook');
+    await destinationPatch;
+    await page.locator('nav a[href="/"]').click();
+    await page.locator('#settings-page').waitFor({ state: 'detached' });
+    await page.locator('#account-settings').click();
+    await tab(page, 'review');
+    reopenedDestination = await destination.evaluate(node => node.value);
+    await enabled.check();
+  } finally {
+    state.hold = null;
+    gate.resolve();
+  }
+  await page.getByText('最近发送记录', { exact: true }).waitFor();
+  assert.deepEqual(state.patches.map(({ version, settings }) => [version, settings]), [
+    [1, { channel: { kind: 'feishu-webhook' } }],
+    [2, { notifications: { enabled: true } }],
+  ]);
+  assert.equal(reopenedDestination, 'feishu-webhook');
+  assert.equal(await destination.evaluate(node => node.value), 'feishu-webhook');
+  assert.equal(state.value.settings.channel.kind, 'feishu-webhook');
+  assert.equal(state.value.settings.notifications.enabled, true);
+});
+
 test('channel checks are isolated and disabling the selected destination turns off review delivery atomically', async t => {
   const { page, state, url } = await fixture(t);
   state.value.settings.channel.kind = 'telegram';
@@ -860,10 +955,17 @@ test('local language and privacy stay local and diagnostics can still be edited 
   const welcome = page.getByRole('dialog', { name: '欢迎使用 Moerise' });
   const welcomeSwitch = welcome.getByRole('switch');
   const capsule = node => node.offsetWidth / node.offsetHeight > 1.4;
+  const linkStyle = node => {
+    const style = getComputedStyle(node);
+    return [style.textDecorationLine, style.fontSize, style.fontFamily === getComputedStyle(document.body).fontFamily];
+  };
+  for (const action of [welcome.getByRole('link', { name: '反馈问题' }), welcome.getByRole('button', { name: '查看统计说明' })]) {
+    assert.deepEqual(await action.evaluate(linkStyle), ['none', '13px', true]);
+  }
   assert.equal(await welcomeSwitch.isChecked(), false);
   assert.equal(await welcomeSwitch.evaluate(capsule), true);
   await page.keyboard.press('Escape');
-  await page.locator('#settings-language').selectOption('en');
+  await selectPaperOption(page.locator('#settings-language'), 'en');
   await tabs(page).getByRole('tab', { name: 'Privacy' }).click();
   const sharing = page.getByRole('switch', { name: 'Share usage and error statistics' });
   assert.equal(await sharing.isChecked(), false);
@@ -871,15 +973,15 @@ test('local language and privacy stay local and diagnostics can still be edited 
   assert.equal(state.patches.length, 0);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
   await page.context().setOffline(true);
-  await page.getByRole('button', { name: 'Preview diagnostic summary' }).click();
+  assert.deepEqual(await page.getByRole('link', { name: 'Give feedback' }).evaluate(linkStyle), ['none', '15px', true]);
+  await page.getByRole('button', { name: 'View diagnostic summary' }).click();
   const preview = page.getByRole('dialog', { name: 'Diagnostic summary' });
   assert.doesNotMatch(await preview.locator('textarea').inputValue(), /users\/1|https?:\/\//);
   await preview.getByRole('textbox').fill('{"platform":"web"}');
   await preview.getByRole('button', { name: 'Copy diagnostic summary' }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '{"platform":"web"}');
   await preview.getByRole('button', { name: 'Close' }).click();
-  await page.getByRole('button', { name: 'Copy diagnostic summary' }).click();
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /"platform"/);
+  assert.equal(await page.getByRole('button', { name: 'Copy diagnostic summary' }).count(), 0);
   assert.equal(state.patches.length, 0);
   assert.equal(state.batches.length, 0);
 });
@@ -951,13 +1053,13 @@ test('settings management uses primary fills, password visibility and compact ro
 test('leaving settings during a read discards the old response', async t => {
   const { page, state, url, errors } = await fixture(t);
   await login(page, url, '/');
-  await page.locator('#empty').waitFor();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
   const reading = page.waitForRequest('**/api/app/v1/settings');
   await page.locator('#account-settings').click(); await reading;
   await page.locator('nav a[href="/"]').click(); release(); state.hold = null;
-  await page.locator('#empty').waitFor();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   assert.equal(await page.locator('#settings-page').count(), 0);
   await page.locator('#account-settings').click(); await tabs(page).waitFor();
   assert.deepEqual(errors, []);
@@ -967,7 +1069,8 @@ test('a queued push disable completes after navigating away from settings', asyn
   const { page, state, url } = await fixture(t);
   state.value.settings.channel.kind = 'telegram';
   state.value.settings.notifications.enabled = true;
-  await login(page, url); await tab(page, 'search');
+  await login(page, url);
+  await tab(page, 'general');
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
   const first = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
@@ -1009,7 +1112,7 @@ test('an in-flight model PATCH locks the draft until the saved baseline is avail
   const { page, state, url } = await fixture(t);
   state.value.settings.embedding.enabled = true;
   state.value.secrets.embedding_api_key.configured = true;
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   const original = state.value.settings.embedding.model;
   await settingsField(page, 'embedding.model').fill('new-model');
   let release;
@@ -1057,6 +1160,7 @@ test('time zone search rejects Local before writing, permits IANA aliases, and k
   const { page, state, url } = await fixture(t);
   state.value.settings.timezone = 'Etc/GMT+5';
   await login(page, url);
+  await expand(page);
   await timezoneRow(page).getByText('Etc/GMT+5').waitFor();
   await chooseTimezone(page, 'UTC');
   await timezoneRow(page).getByText('UTC', { exact: true }).waitFor();
@@ -1080,14 +1184,13 @@ test('time zone search rejects Local before writing, permits IANA aliases, and k
 
 test('manual refresh waits for a successful notes read and safely handles navigation and expiry', async t => {
   const { page, state, url, errors } = await fixture(t);
-  await login(page, url, '/'); await page.locator('#empty').waitFor();
+  await login(page, url, '/'); await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   state.notesFail = 503;
-  const trigger = page.locator('#sync-trigger');
-  await trigger.click();
-  await page.locator('#list-error').waitFor();
-  assert.equal(await page.locator('#sync-status').getAttribute('data-sync'), 'failure');
   await page.locator('#account-settings').click();
+  await expand(page);
   const sync = page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' });
+  await sync.click();
+  await page.locator('#sync-status[data-sync="failure"]').waitFor();
   state.notesFail = null;
   let release;
   state.holdNotes = new Promise(resolve => { release = resolve; });
@@ -1096,8 +1199,9 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   await page.locator('nav a[href="/"]').click();
   await page.locator('#settings-page').waitFor({ state: 'detached' });
   release(); state.holdNotes = null;
-  await page.locator('#empty').waitFor();
+  await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   await page.locator('#account-settings').click();
+  await expand(page);
   state.notesFail = 401;
   await sync.click();
   await page.locator('#login-form').waitFor();
@@ -1108,7 +1212,7 @@ test('reloading settings after an Embedding origin change requires explicit conf
   const { page, state, url } = await fixture(t);
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://first.example/v1' });
   state.value.secrets.embedding_api_key.configured = true;
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   await credential(page, 'Embedding API Key').fill('draft-credential');
   await settingsField(page, 'embedding.model').fill('draft-model');
   state.value.version++;
@@ -1138,7 +1242,7 @@ test('editing the Embedding origin requires confirmation before sending a replac
   const { page, state, url } = await fixture(t);
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://first.example/v1' });
   state.value.secrets.embedding_api_key.configured = true;
-  await login(page, url); await tab(page, 'search'); await edit(page, '向量模型');
+  await login(page, url); await edit(page, '向量模型');
   const editor = dialog(page);
   const baseURL = 'https://second.example:8443/v2';
   await settingsField(page, 'embedding.base_url').fill(baseURL);
@@ -1179,7 +1283,7 @@ test('request timeout leaves settings reload, candidate checks and PATCH retries
   await settingsPage.getByText(/请求超时/).waitFor();
   release(); state.hold = null;
   await settingsPage.getByRole('button', { name: '重新加载设置' }).click();
-  await tab(page, 'search'); await edit(page, '向量模型');
+  await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();
   await settingsField(page, 'embedding.base_url').fill('https://embedding.example/v1');
   await credential(page, 'Embedding API Key').fill('draft-credential');
@@ -1219,6 +1323,7 @@ test('settings sync updates the shared replica for offline history return', asyn
   await card.getByText('Old archived content').waitFor();
   await page.locator('#account-settings').click();
   state.notes = [{ ...note, content: 'Refreshed archived content', source_hash: 'next-hash' }];
+  await expand(page);
   await page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' }).click();
   await confirmation(page, '已从 Core 刷新笔记。');
   assert.ok(state.notesReads.at(-1).cursor);
@@ -1236,6 +1341,7 @@ test('settings and list dialogs display their previous data while validating aga
   state.revisions.push({ id: 1, name: 'memos/edited', title: '已读修改', actor_name: '客户端',
     operation: 'edit', created_at: '2026-11-24T01:02:03Z' });
   await login(page, url);
+  await expand(page);
   for (const [name, text, endpoint] of [
     ['访问令牌', '已读令牌', '/ai/tokens'], ['AI 修改记录', '已读修改', '/ai/revisions'], ['回收站', '已读回收项目', '/trash'],
   ]) {
@@ -1256,12 +1362,14 @@ test('settings and list dialogs display their previous data while validating aga
   await page.locator('nav a[href="/"]').click();
   const validation = Promise.withResolvers();
   t.after(() => validation.resolve());
+  state.value.settings.timezone = 'UTC'; state.value.version++;
   state.hold = validation.promise;
   await page.locator('#account-settings').click();
+  await expand(page);
   await timezoneRow(page).getByText('Asia/Hong_Kong').waitFor();
-  assert.equal(await timezoneRow(page).isDisabled(), true);
+  assert.equal(await timezoneRow(page).isEnabled(), true);
   validation.resolve();
-  await timezoneRow(page).and(page.locator(':enabled')).waitFor();
+  await timezoneRow(page).getByText('UTC', { exact: true }).waitFor();
 });
 
 test('trash restore and both kinds of AI rollback sync even when refreshing the dialog fails', async t => {
@@ -1280,7 +1388,7 @@ test('trash restore and both kinds of AI rollback sync even when refreshing the 
   await page.getByText('AI 编辑后的内容').waitFor();
   await page.locator('#account-settings').click();
   async function change(name, endpoint, action) {
-    await page.getByRole('button', { name, exact: true }).click();
+    await edit(page, name);
     const dialog = page.getByRole('dialog', { name });
     await action(dialog).waitFor();
     const gate = Promise.withResolvers();
@@ -1335,7 +1443,9 @@ test('import keeps committing after the dialog closes and updates the replica', 
 test('saving a queued stargazing disable immediately removes the already open map', async t => {
   const { page, state, url, errors } = await fixture(t);
   state.mapData = boughFixture();
-  await login(page, url); await tab(page, 'search');
+  await page.addInitScript(() => { window.requestIdleCallback = () => 1; });
+  await login(page, url);
+  await tab(page, 'general');
   let release;
   state.hold = new Promise(resolve => { release = resolve; });
   const pending = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
@@ -1349,4 +1459,198 @@ test('saving a queued stargazing disable immediately removes the already open ma
   assert.equal(await page.locator('nav a[href="/map"]').isHidden(), true);
   assert.equal(state.mapReads, 1);
   assert.deepEqual(errors, []);
+});
+
+async function assertSymmetricHover(trigger) {
+  await trigger.hover();
+  await trigger.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const { left, right, decoration, hover, background } = await trigger.evaluate(button => {
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    const text = range.getBoundingClientRect(), box = button.getBoundingClientRect(), styles = getComputedStyle(button);
+    return { left: text.left - box.left, right: box.right - text.right, decoration: styles.textDecorationLine,
+      hover: button.matches(':hover'), background: styles.backgroundColor };
+  });
+  assert.ok(left >= 6 && right >= 6 && Math.abs(left - right) <= 1.5, JSON.stringify({ left, right }));
+  assert.equal(decoration, 'none');
+  assert.equal(hover, true);
+  assert.notEqual(background, 'rgba(0, 0, 0, 0)');
+}
+
+test('settings text actions have symmetric real hover bounds across dialogs', async t => {
+  const { page, url, state } = await fixture(t);
+  state.value.settings.embedding.enabled = true;
+  state.value.secrets.embedding_api_key.configured = true;
+  state.index = 'ready';
+  state.tokens = [{ id: 'one', name: '客户端', scopes: ['notes:read'] }];
+  state.trash = [{ name: 'memos/trash', content: '回收站里的笔记' }];
+  await login(page, url);
+  const close = () => dialog(page).getByRole('button', { name: '关闭', exact: true }).click();
+  await assertSymmetricHover(page.locator('#logout'));
+  await expand(page);
+  await assertSymmetricHover(page.getByRole('button', { name: '立即同步' }));
+  await edit(page, '访问令牌');
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '删除', exact: true }));
+  await close();
+  await edit(page, '回收站');
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '永久删除' }));
+  await close();
+  await edit(page, '向量模型');
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '检查 Embedding 连接' }));
+  const clear = dialog(page).getByRole('button', { name: '清除', exact: true });
+  await assertSymmetricHover(clear);
+  await clear.click();
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '恢复', exact: true }));
+  await dialog(page).getByRole('button', { name: '恢复', exact: true }).click();
+  await close();
+  state.account.desktop_local = true;
+  state.account.password_configured = false;
+  await page.reload();
+  await edit(page, '手机连接指引');
+  const copies = await dialog(page).getByRole('button', { name: /^复制/ }).all();
+  assert.equal(copies.length, 2);
+  for (const copy of copies) await assertSymmetricHover(copy);
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '设置访问密码' }));
+});
+
+test('PaperPicker stays compact, handles keyboard navigation and carries the edit form value in both themes', async t => {
+  const { page, url } = await fixture(t);
+  await login(page, url);
+  const theme = page.getByRole('combobox', { name: '外观' });
+  await theme.press('End');
+  const options = await assertPaperPopup(theme);
+  assert.equal(await options.getByRole('option', { name: '跟随系统' }).getAttribute('aria-selected'), 'true');
+  await theme.press('Enter');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  await theme.press('ArrowDown');
+  await assertPaperPopup(theme);
+  await theme.press('Home');
+  await theme.press('ArrowDown');
+  await theme.press('Space');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+  await theme.click();
+  await page.locator('#view-title').click();
+  assert.equal(await theme.getAttribute('aria-expanded'), 'false');
+  await edit(page, '向量模型');
+  const protocol = settingsField(page, 'embedding.protocol');
+  await settingsField(page, 'embedding.enabled').focus();
+  await protocol.evaluate(node => node.addEventListener('mousedown', event => event.preventDefault(), { once: true }));
+  await protocol.click(); await assertPaperPopup(protocol);
+  await page.keyboard.press('Escape');
+  assert.equal(await protocol.getAttribute('aria-expanded'), 'false');
+  assert.equal(await protocol.evaluate(node => node === document.activeElement), true);
+  await dialog(page).waitFor();
+  await selectPaperOption(protocol, 'openai-compatible');
+  assert.deepEqual(await protocol.evaluate(node => new FormData(node.form).getAll(node.name)), ['openai-compatible']);
+  assert.equal(await page.locator('select').count(), 0);
+  await dialog(page).getByRole('button', { name: '关闭' }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
+});
+
+test('the desktop bridge renders four controls and sends changes through the actual window script', async t => {
+  const { page, url } = await fixture(t);
+  await login(page, url);
+  const group = page.locator('.settings-desktop');
+  await page.getByRole('combobox', { name: '外观' }).waitFor();
+  assert.equal(await group.count(), 0);
+  await injectDesktopChrome(page, true);
+  const update = state => page.evaluate(value => window.__moeriseDesktopState(value), state);
+  const remote = { mode: 'remote', remoteOrigin: 'https://notes.example.org', closeAction: '', shortcutEnabled: true };
+  await update(remote);
+  const mode = group.getByRole('combobox', { name: '使用方式' });
+  const action = group.getByRole('combobox', { name: '关闭窗口时' });
+  const shortcut = group.getByRole('switch', { name: '全局快捷键 Ctrl+Alt+M' });
+  const directory = group.getByRole('button', { name: '打开数据目录' });
+  assert.equal(await mode.textContent(), 'notes.example.org');
+  await selectPaperOption(mode, 'local');
+  await selectPaperOption(mode, 'remote');
+  await selectPaperOption(action, 'tray');
+  await shortcut.uncheck();
+  await directory.click();
+  assert.deepEqual(await page.evaluate(() => window.desktopMessages.filter(message => message.action.startsWith('desktop-'))), [
+    { action: 'desktop-use-local' }, { action: 'desktop-choose-server' },
+    { action: 'desktop-close-action', closeAction: 'tray' }, { action: 'desktop-shortcut', shortcutEnabled: false },
+    { action: 'desktop-open-data-dir' },
+  ]);
+  await update(remote);
+  assert.equal(await action.textContent(), '每次询问');
+  assert.equal(await shortcut.isChecked(), true);
+  await update({ ...remote, closeAction: 'tray', shortcutEnabled: false });
+  assert.equal(await action.textContent(), '最小化到托盘');
+  assert.equal(await shortcut.isChecked(), false);
+  await update({ ...remote, mode: 'local', closeAction: 'quit' });
+  assert.equal(await mode.textContent(), '本机使用');
+  assert.equal(await action.textContent(), '直接退出');
+  assert.equal(await shortcut.isChecked(), true);
+});
+
+test('idle route preheat paints settings and Bough while fresh reads are held', async t => {
+  const { page, url, state } = await fixture(t);
+  state.mapData = boughFixture();
+  const endpoints = ['**/api/app/v1/settings', '**/api/app/v1/map'];
+  const warmed = endpoints.map(path => page.waitForResponse(path));
+  await login(page, url, '/');
+  for (const response of await Promise.all(warmed)) await response.finished();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  const reads = [];
+  for (const path of endpoints) {
+    const gate = Promise.withResolvers(); t.after(gate.resolve);
+    await page.route(path, async route => {
+      const response = await route.fetch();
+      await gate.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    reads.push([path, gate]);
+  }
+  const check = async ([path, gate], link, assertFirstFrame) => {
+    const response = page.waitForResponse(path);
+    try {
+      await Promise.all([page.waitForRequest(path), link.click()]);
+      await assertFirstFrame();
+    } finally { gate.resolve(); }
+    await response;
+  };
+  await check(reads[0], page.locator('#account-settings'), async () => {
+    assert.equal(await page.getByRole('switch', { name: '显示折枝' }).isEnabled(), true);
+    assert.equal(await page.getByText('正在加载设置…').count(), 0);
+  });
+  await check(reads[1], page.locator('nav a[href="/map"]'), async () => {
+    assert.equal(await page.locator('#map-field').getAttribute('data-rendered'), 'true');
+    assert.equal(await page.getByText('正在加载折枝…').count(), 0);
+  });
+});
+
+test('cached settings stay editable and accept a newer version before polling model status', async t => {
+  const { page, state, url } = await fixture(t);
+  state.value.settings.embedding.enabled = true;
+  const settings = '**/api/app/v1/settings', models = '**/api/app/v1/models';
+  const warmed = [page.waitForResponse(settings), page.waitForResponse(models)];
+  await login(page, url, '/');
+  for (const response of await Promise.all(warmed)) await response.finished();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  state.value.version++;
+  state.value.settings.stargazing.enabled = false;
+  state.index = 'building';
+  const gate = Promise.withResolvers();
+  state.hold = gate.promise;
+  const order = [];
+  page.on('response', response => {
+    if (response.url().endsWith('/api/app/v1/settings')) order.push('settings');
+    if (response.url().endsWith('/api/app/v1/models')) order.push('models');
+  });
+  const index = page.waitForResponse(models);
+  try {
+    await Promise.all([page.waitForRequest(settings), page.locator('#account-settings').click()]);
+    const stargazing = settingsField(page, 'stargazing.enabled');
+    assert.equal(await stargazing.isEnabled(), true);
+    assert.equal(await stargazing.isChecked(), true);
+  } finally {
+    state.hold = null;
+    gate.resolve();
+  }
+  await index;
+  await page.getByText('语义索引构建中', { exact: false }).waitFor();
+  assert.deepEqual(order, ['settings', 'models']);
+  assert.equal(await settingsField(page, 'stargazing.enabled').isChecked(), false);
+  assert.equal(await page.getByRole('button', { name: '重新加载设置' }).isVisible(), false);
 });

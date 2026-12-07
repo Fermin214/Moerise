@@ -39,13 +39,13 @@ type accountSetup struct {
 }
 
 type changePasswordRequest struct {
-	Current string `json:"current_password"`
+	Current string `json:"current_password,omitempty"`
 	Next    string `json:"new_password"`
 }
 
-type localAccountCredentials struct {
-	login string
-	hash  string
+type updateAccountRequest struct {
+	Username    *string `json:"username,omitempty"`
+	DisplayName *string `json:"display_name,omitempty"`
 }
 
 func encodeLocalPassword(password string, salt []byte) []byte {
@@ -90,6 +90,10 @@ func (s *Store) hasLocalAccount(ctx context.Context) (bool, error) {
 func (s *Store) setupTokenPath() string { return filepath.Join(s.Settings.StateDir, ".setup-token") }
 
 func (s *Store) claimLocalAccount(ctx context.Context, input accountSetup) error {
+	return s.createLocalAccount(ctx, input, true)
+}
+
+func (s *Store) createLocalAccount(ctx context.Context, input accountSetup, configured bool) error {
 	username := normalizeLogin(input.Username)
 	display := strings.TrimSpace(input.DisplayName)
 	if display == "" {
@@ -106,9 +110,9 @@ func (s *Store) claimLocalAccount(ctx context.Context, input accountSetup) error
 	}
 	stamp := nowText()
 	result, err := s.state.ExecContext(ctx, `INSERT INTO local_accounts(instance_id,author_id,login_name,
-		display_name,password_hash,password_updated_at,created_at) VALUES(?,?,?,?,?,?,?)
+		display_name,password_hash,password_updated_at,created_at,password_configured) VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(instance_id) DO NOTHING`,
-		s.Settings.Memos.InstanceID, s.Settings.Memos.User, username, display, password, stamp, stamp)
+		s.Settings.Memos.InstanceID, s.Settings.Memos.User, username, display, password, stamp, stamp, configured)
 	if err != nil {
 		return err
 	}
@@ -226,63 +230,75 @@ func (s *localSessions) claim(ctx context.Context, input accountSetup) error {
 func (s *localSessions) Login(ctx context.Context, username, password string) (string, *SessionIdentity, error) {
 	s.securityMu.Lock()
 	defer s.securityMu.Unlock()
-	identity, credentials, err := s.account(ctx)
+	identity, hash, err := s.account(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	if !verifyLocalPassword(password, credentials.hash) || credentials.login != normalizeLogin(username) {
+	if !verifyLocalPassword(password, hash) || identity.Username != normalizeLogin(username) {
 		return "", nil, failure("INVALID_CREDENTIALS", "Username or password is incorrect", 401, false)
 	}
 	return s.issue(ctx, identity)
 }
 
-func (s *localSessions) account(ctx context.Context) (*SessionIdentity, localAccountCredentials, error) {
-	var credentials localAccountCredentials
+func (s *localSessions) account(ctx context.Context) (*SessionIdentity, string, error) {
+	var hash string
 	identity := &SessionIdentity{InstanceID: s.store.Settings.Memos.InstanceID, binding: s.binding(ctx)}
 	if identity.binding == "" {
-		return nil, credentials, sessionUnauthorized()
+		return nil, "", sessionUnauthorized()
 	}
-	err := s.store.state.QueryRowContext(ctx, `SELECT author_id,display_name,password_epoch,login_name,password_hash
+	err := s.store.state.QueryRowContext(ctx, `SELECT author_id,display_name,password_epoch,login_name,password_hash,password_configured
 		FROM local_accounts WHERE instance_id=?`, identity.InstanceID).
-		Scan(&identity.User.Name, &identity.User.DisplayName, &identity.revision, &credentials.login, &credentials.hash)
+		Scan(&identity.User.Name, &identity.User.DisplayName, &identity.revision, &identity.Username, &hash, &identity.passwordConfigured)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, credentials, sessionUnauthorized()
+		return nil, "", sessionUnauthorized()
 	}
-	return identity, credentials, err
+	return identity, hash, err
 }
 
 func (s *localSessions) issue(ctx context.Context, identity *SessionIdentity) (string, *SessionIdentity, error) {
-	raw, err := rawSessionID()
-	if err != nil {
-		return "", nil, err
-	}
-	identity.CSRFToken, err = rawSessionID()
-	if err != nil {
-		return "", nil, err
-	}
 	now := time.Now().UTC()
-	identity.ExpiresAt = now.Add(localSessionLifetime).Truncate(time.Second)
-	identity.sessionHash = hashBytes([]byte(raw))
+	raw, err := prepareLocalSession(identity, now)
+	if err != nil {
+		return "", nil, err
+	}
 	err = transactionContext(ctx, s.store.state, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_sessions WHERE expires_at<=?`, now.Unix()); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO local_sessions(session_hash,instance_id,author_id,binding_hash,
-			csrf_token,password_epoch,expires_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)`, identity.sessionHash,
-			identity.InstanceID, identity.User.Name, identity.binding, identity.CSRFToken, identity.revision, identity.ExpiresAt.Unix(), now.Unix())
-		return err
+		return insertLocalSession(ctx, tx, identity, now)
 	})
 	return raw, identity, err
+}
+
+func prepareLocalSession(identity *SessionIdentity, now time.Time) (string, error) {
+	raw, err := rawSessionID()
+	if err != nil {
+		return "", err
+	}
+	identity.CSRFToken, err = rawSessionID()
+	if err != nil {
+		return "", err
+	}
+	identity.ExpiresAt = now.Add(localSessionLifetime).Truncate(time.Second)
+	identity.sessionHash = hashBytes([]byte(raw))
+	return raw, nil
+}
+
+func insertLocalSession(ctx context.Context, tx *sql.Tx, identity *SessionIdentity, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO local_sessions(session_hash,instance_id,author_id,binding_hash,
+		csrf_token,password_epoch,expires_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)`, identity.sessionHash,
+		identity.InstanceID, identity.User.Name, identity.binding, identity.CSRFToken, identity.revision, identity.ExpiresAt.Unix(), now.Unix())
+	return err
 }
 
 func (s *localSessions) identity(ctx context.Context, hash string) (*SessionIdentity, error) {
 	result := &SessionIdentity{InstanceID: s.store.Settings.Memos.InstanceID, sessionHash: hash, binding: s.binding(ctx)}
 	var expires int64
-	err := s.store.state.QueryRowContext(ctx, `SELECT a.author_id,a.display_name,s.csrf_token,s.password_epoch,s.expires_at
+	err := s.store.state.QueryRowContext(ctx, `SELECT a.author_id,a.display_name,s.csrf_token,s.password_epoch,s.expires_at,a.login_name,a.password_configured
 		FROM local_sessions s JOIN local_accounts a ON a.instance_id=s.instance_id AND a.author_id=s.author_id
 		WHERE s.session_hash=? AND s.instance_id=? AND s.binding_hash=? AND s.password_epoch=a.password_epoch AND s.expires_at>?`,
 		hash, result.InstanceID, result.binding, time.Now().Unix()).
-		Scan(&result.User.Name, &result.User.DisplayName, &result.CSRFToken, &result.revision, &expires)
+		Scan(&result.User.Name, &result.User.DisplayName, &result.CSRFToken, &result.revision, &expires, &result.Username, &result.passwordConfigured)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, sessionUnauthorized()
 	}
@@ -356,40 +372,65 @@ func (s *Store) resetLocalPassword(ctx context.Context, password string) error {
 	if err != nil {
 		return err
 	}
-	instance := s.Settings.Memos.InstanceID
 	return transactionContext(ctx, s.state, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE local_accounts SET password_hash=?,password_epoch=password_epoch+1,
-			password_updated_at=? WHERE instance_id=?`, secret, nowText(), instance)
-		if err != nil {
-			return err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if count != 1 {
-			return errors.New("the local account has not been initialized")
-		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM local_sessions WHERE instance_id=?`, instance)
-		return err
+		return replaceLocalPassword(ctx, tx, s.Settings.Memos.InstanceID, secret)
 	})
 }
 
-func (s *localSessions) changePassword(ctx context.Context, identity *SessionIdentity, current, next string) error {
+func replaceLocalPassword(ctx context.Context, tx *sql.Tx, instance, secret string) error {
+	result, err := tx.ExecContext(ctx, `UPDATE local_accounts SET password_hash=?,password_epoch=password_epoch+1,
+		password_updated_at=?,password_configured=1 WHERE instance_id=?`, secret, nowText(), instance)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return errors.New("the local account has not been initialized")
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM local_sessions WHERE instance_id=?`, instance)
+	return err
+}
+
+func (s *localSessions) changePassword(ctx context.Context, identity *SessionIdentity, current, next string, desktopLocal bool) (string, *SessionIdentity, error) {
 	s.securityMu.Lock()
 	defer s.securityMu.Unlock()
 	if err := s.CheckActive(ctx, identity); err != nil {
-		return err
+		return "", nil, err
 	}
-	var hash string
-	if err := s.store.state.QueryRowContext(ctx, `SELECT password_hash FROM local_accounts WHERE instance_id=?`, identity.InstanceID).Scan(&hash); err != nil {
-		return err
+	account, hash, err := s.account(ctx)
+	if err != nil {
+		return "", nil, err
 	}
-	if !verifyLocalPassword(current, hash) {
-		return failure("INVALID_CREDENTIALS", "Current password is incorrect", 403, false)
+	if !(desktopLocal && !account.passwordConfigured && current == "") && !verifyLocalPassword(current, hash) {
+		return "", nil, failure("INVALID_CREDENTIALS", "Current password is incorrect", 403, false)
 	}
-	if err := s.store.resetLocalPassword(ctx, next); err != nil {
-		return err
+	secret, err := hashLocalPassword(next)
+	if err != nil {
+		return "", nil, err
+	}
+	var raw string
+	now := time.Now().UTC()
+	if desktopLocal {
+		account.revision++
+		account.passwordConfigured = true
+		raw, err = prepareLocalSession(account, now)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if err := transactionContext(ctx, s.store.state, func(tx *sql.Tx) error {
+		if err := replaceLocalPassword(ctx, tx, identity.InstanceID, secret); err != nil {
+			return err
+		}
+		if desktopLocal {
+			return insertLocalSession(ctx, tx, account, now)
+		}
+		return nil
+	}); err != nil {
+		return "", nil, err
 	}
 	for _, requests := range s.active {
 		for request := range requests {
@@ -397,7 +438,39 @@ func (s *localSessions) changePassword(ctx context.Context, identity *SessionIde
 		}
 	}
 	clear(s.active)
-	return nil
+	return raw, account, nil
+}
+
+func (s *localSessions) updateAccount(ctx context.Context, identity *SessionIdentity, input updateAccountRequest) error {
+	bad := failure("INVALID_ARGUMENT", "A valid username or display name is required", 422, false)
+	if input.Username == nil && input.DisplayName == nil {
+		return bad
+	}
+	for _, name := range []*string{input.Username, input.DisplayName} {
+		if name == nil {
+			continue
+		}
+		if !utf8.ValidString(*name) || strings.ContainsFunc(*name, unicode.IsControl) {
+			return bad
+		}
+		*name = strings.TrimSpace(*name)
+		if name == input.Username {
+			*name = normalizeLogin(*name)
+		}
+		if *name == "" || len(*name) > 256 {
+			return bad
+		}
+	}
+	s.securityMu.Lock()
+	defer s.securityMu.Unlock()
+	if err := s.CheckActive(ctx, identity); err != nil {
+		return err
+	}
+	return s.store.state.QueryRowContext(ctx, `UPDATE local_accounts
+		SET login_name=coalesce(?,login_name),display_name=coalesce(?,display_name)
+		WHERE instance_id=? RETURNING login_name,display_name,password_configured`,
+		input.Username, input.DisplayName, identity.InstanceID).
+		Scan(&identity.Username, &identity.User.DisplayName, &identity.passwordConfigured)
 }
 
 func ConfigureLocalAccount(ctx context.Context, settings Settings, username, display, password string, reset bool) error {

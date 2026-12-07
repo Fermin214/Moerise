@@ -21,6 +21,7 @@ import { syncStatus } from './sync-status.js';
 import { dismissSnackbar, snackbar } from './snackbar.js';
 import { animateMotion, motionPositions, moveFrom } from './motion.js';
 import { serviceDate, nextServiceDay, timelineTime } from './timeline-time.js';
+import { createPaperPicker, closePaperPicker } from './picker.js';
 import { initTheme } from './theme.js';
 
 const $ = id => document.getElementById(id);
@@ -35,7 +36,7 @@ function setLogoutCSRF(token) {
     else sessionStorage.removeItem(logoutKey);
   } catch {}
 }
-const shell = initShell(loadSidebar);
+const shell = initShell(loadSidebar, updateSearchModes);
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
 let composerDraftKey = null;
 const writingTags = () => store?.selectWritingTags() ?? [];
@@ -86,6 +87,7 @@ let serviceDay = '', serviceDayTimer = null, focusSyncTimer = null, foregroundSy
 let epoch = 0, viewSequence = 0, composerReadSequence = 0;
 let identity = null, authBusy = false, readingFiles = false, store = null;
 let activeCreate = null, createRecovery = null, backgroundSync = null;
+let manualSync = false;
 const replicaIdleWaiters = new Map();
 let replicaIdleFrame = null;
 let loginAutofillTimer;
@@ -100,12 +102,13 @@ let settingsPage = null, sessionSettings = null;
 let settingsAccount = null;
 let mapPage = null, mapView = null, mapSnapshot = null;
 let mapReplicaRevision = 0, mapSnapshotRevision = -1;
+let settingsModule, mapModule, warmController, cancelWarmIdle;
 let discoveryPage = null, discovery = null;
 const client = createClient({
   generation: () => epoch, session: () => identity,
   onSession: value => {
     const timezoneChanged = identity.timezone !== value.timezone;
-    identity = value; updateStargazing();
+    identity = value; updateAccountName(); updateStargazing();
     if (timezoneChanged) {
       refreshServiceDay(true); month = sidebarDate().slice(0, 7) || serviceDay.slice(0, 7);
       loadSidebar();
@@ -116,6 +119,25 @@ const client = createClient({
 });
 const { request, sessionRequest } = client;
 let capabilitiesRequest;
+let searchModels, embeddingAvailable = null;
+function setEmbeddingAvailability(available) {
+  embeddingAvailable = available;
+  $('search-mode').hidden = available !== true;
+  if (useAvailableSearchMode() && timeline?.enhanced) reopenTimeline();
+}
+function updateSearchModes() {
+  if (!identity) return;
+  if (searchModels) return searchModels;
+  const pending = sessionRequest('/models').catch(() => null).then(models => {
+    if (searchModels !== pending) return;
+    searchModels = null;
+    const embedding = models?.embedding;
+    if (embedding?.enabled === false || embedding?.configured === false) setEmbeddingAvailability(false);
+    else if (embedding?.enabled === true && embedding.configured === true) setEmbeddingAvailability(true);
+  });
+  searchModels = pending;
+  return pending;
+}
 function readCapabilities(timeout) {
   if (!capabilitiesRequest) {
     const pending = request('/capabilities', { timeout }).catch(error => {
@@ -156,7 +178,7 @@ Object.defineProperties(window, {
       return composerEditor.isFocused();
     },
   },
-  __moeriseHasUnsavedChanges: { value: leaveGuard.hasChanges },
+  __moeriseHasUnsavedChanges: { value: () => leaveGuard.hasChanges() || sessionSettings?.hasPendingWrites() === true },
 });
 
 function showError(element, err) {
@@ -167,11 +189,16 @@ function aborted() { return new DOMException('Stale request', 'AbortError'); }
 function stale(generation) { if (generation !== epoch) throw aborted(); }
 function invalidate() {
   epoch++; viewSequence++;
+  cancelRoutePreheat();
   noteRefreshes.clear();
   syncStatus.reset();
   dismissSnackbar(); lastSyncAt = null;
   capabilitiesRequest = null;
+  searchModels = null;
+  embeddingAvailable = null;
+  $('search-mode').hidden = true;
   clearTimeout(focusSyncTimer); stopForegroundSync(); backgroundSync = null; store = null;
+  manualSync = false;
   cancelAnimationFrame(replicaIdleFrame); replicaIdleFrame = null;
   for (const release of replicaIdleWaiters.keys()) release();
   replicaIdleWaiters.clear();
@@ -192,7 +219,7 @@ function invalidate() {
 function updateStargazing(enabled = identity?.stargazing_enabled !== false) {
   if (identity) identity.stargazing_enabled = enabled;
   document.querySelectorAll('a[data-route][href="/map"]').forEach(link => { link.hidden = !enabled; });
-  if (enabled) return;
+  if (enabled) { scheduleRoutePreheat(); return; }
   mapView = mapSnapshot = null;
   if (identity && location.pathname === '/map') {
     mapPage?.destroy(); mapPage = null;
@@ -255,7 +282,7 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   clearTimeout(serviceDayTimer);
   month = serviceDay = ''; identity = null; routeReturnKey = null;
   lastTimeline = { path: '/', values: filters('') };
-  closeMenus(); leaveGuard.update();
+  closeMenus(); closePaperPicker(); leaveGuard.update();
   return discardedDraft;
 }
 function loginReady() { return !!$('username').value.trim() && !!$('password').value; }
@@ -350,6 +377,21 @@ function formatDate(value) {
   };
 }
 const isTimeline = () => location.pathname === '/' || location.pathname === '/archived';
+function useAvailableSearchMode() {
+  if (embeddingAvailable !== false) return false;
+  $('search-mode-keyword').checked = true;
+  lastTimeline.values.mode = 'keyword';
+  const { path, values } = sourceTimeline();
+  if (values.mode === 'keyword') return false;
+  const target = timelineURL(path, { ...values, mode: 'keyword' });
+  if (isTimeline()) router.replaceURL(target + location.hash);
+  else if (notePath.test(location.pathname)) {
+    const search = new URLSearchParams(location.search);
+    search.set('from', target);
+    router.replaceURL(`${location.pathname}?${search}${location.hash}`);
+  }
+  return isTimeline();
+}
 function sourceTimeline() {
   const detail = notePath.test(location.pathname);
   const source = detail ? safeFrom(new URLSearchParams(location.search).get('from')) : router.url;
@@ -393,6 +435,7 @@ function renderDetail() {
 }
 function replicaChanged(change) {
   mapReplicaRevision++;
+  scheduleRoutePreheat();
   composerEditor.refreshTags();
   for (const editor of editors.values()) editor.refreshTags();
   const visible = timeline?.update(change);
@@ -429,13 +472,13 @@ async function enter(value, restored = false) {
     }
   }
   draftOwner = null;
-  store = createNoteStore({ request, onChange: replicaChanged });
+  store = createNoteStore({ request: sessionRequest, onChange: replicaChanged });
   $('auth').hidden = true;
   $('app').hidden = $('workspace').hidden = false;
   $('password').value = '';
   for (const update of authEyes) update(true);
   monitorLoginAutofill();
-  setText($('account-name'), identity.user.display_name?.trim() || identity.user.name.replace(/^users\//, ''));
+  updateAccountName();
   $('account').hidden = false;
   refreshServiceDay(); month = serviceDay.slice(0, 7);
   composerEditor.setValue(draft.content);
@@ -454,6 +497,11 @@ async function enter(value, restored = false) {
   }).catch(() => {});
   await opened;
   if (identity) for (const editor of editors.values()) editor.show();
+}
+function updateAccountName() {
+  const name = identity.user.display_name?.trim() || identity.username || identity.user.name.replace(/^users\//, '');
+  setText($('account-name'), name);
+  settingsPage?.updateAccount();
 }
 async function restore() {
   if (logoutCSRF) {
@@ -925,6 +973,8 @@ function startEdit(note) {
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions'), input = el('input', 'sr');
   input.type = 'file'; input.multiple = true; input.tabIndex = -1;
   const add = button('+', 'btn', () => input.click()); setAttr(add, 'aria-label', l("添加附件"));
+  const tag = button('', 'btn', () => editor?.insertTag()); setAttr(tag, 'aria-label', l("插入标签"));
+  tag.append($('insert-tag').firstElementChild.cloneNode(true));
   const cancel = button(l("取消"), 'ghost', requestClose);
   const save = el('button', 'save'); save.type = 'submit';
   const message = el('p', 'error'); message.hidden = true; message.setAttribute('role', 'alert');
@@ -947,6 +997,7 @@ function startEdit(note) {
     const busy = !!pendingWrites.get(note.name)?.busy;
     editor?.setReadOnly(model.locked || busy);
     add.disabled = input.disabled = model.locked || busy || reading;
+    tag.disabled = model.locked || busy;
     cancel.disabled = busy;
     refresh.disabled = busy;
     save.disabled = busy || reading || (!model.locked && !model.content.trim() && !model.attachments.length && !(note.attachments || []).some(item => !removed.has(item.name)));
@@ -1052,7 +1103,9 @@ function startEdit(note) {
     });
     showError(message, null); performWrite(note);
   });
-  bar.append(add, input, actions); actions.append(cancel, save);
+  const tools = el('div', 'composer-tools');
+  tools.append(add, tag, input);
+  bar.append(tools, actions); actions.append(cancel, save);
   form.append(text, retained, added, message, refresh, comparison, bar);
   context.show();
 }
@@ -1073,7 +1126,7 @@ async function routeModule(load, generation, sequence) {
   }
 }
 function getDiscovery(module) {
-  return discovery ||= module.createDiscovery({ request, sessionRequest, getIdentity: () => identity,
+  return discovery ||= module.createDiscovery({ request: sessionRequest, sessionRequest, getIdentity: () => identity,
     localToday, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated,
     async syncNotes(needsSync) {
       const current = store;
@@ -1084,7 +1137,74 @@ function getDiscovery(module) {
     },
     discoveryCard, startFromNote, expire, onModelsChanged: () => discoveryPage?.updateModels() });
 }
-async function showRoute({ focus = false } = {}) {
+function reopenTimeline() {
+  timeline?.remember();
+  timeline?.destroy();
+  showError($('list-error'), null); $('list-retry').hidden = true;
+  const viewport = viewports.get(router.key) || history.state?.viewport || {};
+  viewports.delete(router.key); viewports.set(router.key, viewport);
+  if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
+  timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
+    render: renderList, showError, handleFailure, waitForReplicaIdle,
+    onEmbeddingDisabled() {
+      searchModels = null;
+      setEmbeddingAvailability(false);
+    },
+  });
+  return timeline.open();
+}
+function cancelRoutePreheat() {
+  cancelWarmIdle?.(); cancelWarmIdle = null;
+  warmController?.abort(); warmController = null;
+}
+
+function scheduleRoutePreheat() {
+  if (!identity || document.hidden || !navigator.onLine || cancelWarmIdle || warmController) return;
+  const settings = location.pathname !== '/settings' && !sessionSettings?.hasSnapshot();
+  const map = location.pathname !== '/map' && identity.stargazing_enabled !== false &&
+    (!mapSnapshot || mapSnapshotRevision !== mapReplicaRevision);
+  if (!settings && !map) return;
+  const generation = epoch, sequence = viewSequence;
+  const run = async () => {
+    cancelWarmIdle = null;
+    if (generation !== epoch || sequence !== viewSequence || document.hidden || !navigator.onLine) return;
+    const owner = warmController = new AbortController();
+    const revision = mapReplicaRevision;
+    await Promise.allSettled([
+      settings && (async () => {
+        settingsModule ||= await import('./settings.js');
+        if (!owner.signal.aborted) await getSettings(settingsModule).preheat(owner);
+      })(),
+      map && (async () => {
+        mapModule ||= await import('./map.js');
+        if (owner.signal.aborted || identity.stargazing_enabled === false) return;
+        mapModule.preheatMapInk();
+        const data = await sessionRequest('/map', { controller: owner, priority: 'low' });
+        if (owner.signal.aborted || identity.stargazing_enabled === false || !mapModule.validMap(data)) return;
+        mapSnapshot = data; mapSnapshotRevision = revision;
+      })(),
+    ]);
+    if (warmController !== owner) return;
+    warmController = null;
+    if (revision !== mapReplicaRevision) scheduleRoutePreheat();
+  };
+  if ('requestIdleCallback' in window) {
+    const id = requestIdleCallback(run);
+    cancelWarmIdle = () => cancelIdleCallback(id);
+  } else {
+    const id = setTimeout(run, 150);
+    cancelWarmIdle = () => clearTimeout(id);
+  }
+}
+
+async function showRoute(options) {
+  cancelRoutePreheat();
+  const opened = mountRoute(options), sequence = viewSequence;
+  await opened;
+  if (sequence === viewSequence) scheduleRoutePreheat();
+}
+
+async function mountRoute({ focus = false } = {}) {
   if (!identity) return;
   shell.closeNavigation();
   timeline?.destroy(); timeline = null;
@@ -1101,7 +1221,7 @@ async function showRoute({ focus = false } = {}) {
   if (mapRoute) shell.closeSearch();
   moduleReload = false;
   $('notes').setAttribute('aria-busy', 'false');
-  $('notes').replaceChildren(); closeMenus();
+  $('notes').replaceChildren(); closeMenus(); closePaperPicker();
   observeFoldedBodies($('notes'));
   $('notes').hidden = $('page-end').hidden = ['/settings', '/review', '/walk', '/map'].includes(location.pathname);
   for (const id of ['back', 'view-title', 'capability', 'empty', 'list-retry', 'filters', 'load-more']) $(id).hidden = true;
@@ -1113,7 +1233,9 @@ async function showRoute({ focus = false } = {}) {
   $('view-title').classList.toggle('sr', location.pathname === '/' || !!detail);
   if (location.pathname === '/' || detail) { setText($('view-title'), title); $('view-title').hidden = false; }
   if (focus) $('main').focus({ preventScroll: true });
+  useAvailableSearchMode();
   if ($('q').value !== sourceTimeline().values.query) $('q').value = sourceTimeline().values.query;
+  if ($('q').value.trim() && (!shell.isCompact() || focus)) shell.openSearch({ focus: false });
   $(`search-mode-${sourceTimeline().values.mode}`).checked = true;
   lastTimeline = sourceTimeline();
   if (sidebarDate()) month = sidebarDate().slice(0, 7);
@@ -1125,12 +1247,11 @@ async function showRoute({ focus = false } = {}) {
   if (isTimeline()) {
     if (location.pathname === '/archived') { $('view-title').hidden = false; setText($('view-title'), l("归档")); }
     renderFilters();
-    const viewport = viewports.get(router.key) || history.state?.viewport || {};
-    viewports.delete(router.key); viewports.set(router.key, viewport);
-    if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
-    timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
-      render: renderList, showError, handleFailure, waitForReplicaIdle });
-    await timeline.open();
+    if (sourceTimeline().values.mode !== 'keyword' && (embeddingAvailable === null || searchModels)) {
+      await updateSearchModes();
+      if (generation !== epoch || sequence !== viewSequence) return;
+    }
+    await reopenTimeline();
   } else if (detail) {
     const from = safeFrom(new URLSearchParams(location.search).get('from'));
     const label = pages.get(new URL(from, location.origin).pathname) || l("随笔");
@@ -1152,7 +1273,8 @@ async function showRoute({ focus = false } = {}) {
       setText($('capability'), l("折枝已关闭。")); $('capability').hidden = false;
       return;
     }
-    const module = await routeModule(() => import('./map.js'), generation, sequence);
+    const module = mapModule || await routeModule(() => import('./map.js'), generation, sequence);
+    if (module) mapModule = module;
     if (!module || identity.stargazing_enabled === false) return;
     const owner = sessionOwner(identity);
     const saved = history.state?.mapView?.owner === owner ? history.state.mapView :
@@ -1162,7 +1284,6 @@ async function showRoute({ focus = false } = {}) {
       renderNote: note => discoveryCard(note, 'card map-note', false),
       initialView: saved, pushLayer: router.pushLayer,
       initialData: mapSnapshot,
-      initialStale: mapSnapshotRevision !== mapReplicaRevision,
       replicaRevision: () => mapReplicaRevision,
       onData: (value, revision) => {
         if (identity && generation === epoch && sequence === viewSequence) {
@@ -1181,48 +1302,61 @@ async function showRoute({ focus = false } = {}) {
   } else if (location.pathname === '/settings') {
     setText($('view-title'), l("设置")); $('view-title').hidden = false;
     window.scrollTo(0, 0);
-    const account = settingsAccount = el('div', 'settings-account');
-    account.id = 'settings-account';
+    const account = settingsAccount = el('div', 'settings-data-group'); account.id = 'settings-account';
     const signOut = button(l("退出登录"), 'ghost settings-sign-out', logout); signOut.id = 'logout';
-    const owner = el('span', '', $('account-name').textContent); owner.id = 'android-owner';
-    account.append(owner, signOut);
+    signOut.hidden = identity.desktop_local === true;
+    account.append(signOut);
     $('workspace').append(account);
-    const module = await routeModule(() => import('./settings.js'), generation, sequence);
+    const module = settingsModule || await routeModule(() => import('./settings.js'), generation, sequence);
+    if (module) settingsModule = module;
     if (!module) return;
-    settingsPage = sessionSettings ||= module.createSettingsPage({
-      sessionRequest, handleFailure, onDirtyChange: () => leaveGuard.update(),
-      confirmDiscard: dirty => leaveGuard.confirm(dirty),
-      onPasswordChanged: () => expire({ code: 'PASSWORD_CHANGED' }),
-      sync: synchronize, lastSync: () => lastSyncAt,
-      onNotesChanged() {
-        const current = store;
-        if (!current) return;
-        current.markPendingSync();
-        syncReplica().then(synced => {
-          if (synced && store === current && current.pendingSync) syncReplica();
-        });
-      },
-      onSaved: (data, previous, body) => {
-        const before = previous.settings;
-        identity.timezone = data.settings.timezone;
-        updateStargazing(data.settings.stargazing.enabled);
-        if (body?.secrets.embedding_api_key || JSON.stringify(before.embedding) !== JSON.stringify(data.settings.embedding) ||
-            JSON.stringify(previous.secrets.embedding_api_key) !== JSON.stringify(data.secrets.embedding_api_key)) {
-          discovery?.settingsChanged();
-        }
-        if (before.timezone !== data.settings.timezone) {
-          refreshServiceDay(true);
-          month = sourceTimeline().values.date?.slice(0, 7) || localToday().slice(0, 7);
-          loadSidebar();
-        }
-      },
-    });
+    settingsPage = getSettings(module);
     await settingsPage.mount($('workspace'), account);
   } else {
     setText($('view-title'), pages.get(location.pathname) || l("页面不存在")); $('view-title').hidden = false;
     setText($('capability'), pages.has(location.pathname) ? l("{0}尚未开放。", { 0: pages.get(location.pathname) }) : l("请从侧栏打开主页。"));
     $('capability').hidden = false; window.scrollTo(0, 0);
   }
+}
+function getSettings(module) {
+  return sessionSettings ||= module.createSettingsPage({
+    sessionRequest, changePassword: client.changePassword, handleFailure, onDirtyChange: () => leaveGuard.update(),
+    confirmDiscard: dirty => leaveGuard.confirm(dirty),
+    getIdentity: () => identity,
+    onAccountChanged(value) {
+      identity = validIdentity(value);
+      updateAccountName();
+    },
+    onPasswordChanged(value) {
+      if (!value) expire({ code: 'PASSWORD_CHANGED' });
+    },
+    sync: synchronize, lastSync: () => lastSyncAt,
+    onNotesChanged() {
+      const current = store;
+      if (!current) return;
+      current.markPendingSync();
+      syncReplica().then(synced => {
+        if (synced && store === current && current.pendingSync) syncReplica();
+      });
+    },
+    onSaved: (data, previous, body) => {
+      const before = previous.settings;
+      identity.timezone = data.settings.timezone;
+      updateStargazing(data.settings.stargazing.enabled);
+      if (body?.secrets.embedding_api_key || JSON.stringify(before.embedding) !== JSON.stringify(data.settings.embedding) ||
+          JSON.stringify(previous.secrets.embedding_api_key) !== JSON.stringify(data.secrets.embedding_api_key)) {
+        discovery?.settingsChanged();
+        searchModels = null;
+        setEmbeddingAvailability(data.settings.embedding.enabled === false ? false : null);
+        if (embeddingAvailable === false || !$('search-panel').hidden) updateSearchModes();
+      }
+      if (before.timezone !== data.settings.timezone) {
+        refreshServiceDay(true);
+        month = sourceTimeline().values.date?.slice(0, 7) || localToday().slice(0, 7);
+        loadSidebar();
+      }
+    },
+  });
 }
 function updateComposer() {
   $('save').disabled = readingFiles || !identity || (!draft.content.trim() && !draft.attachments.length);
@@ -1320,10 +1454,9 @@ function syncOnFocus() {
   }, 100);
 }
 async function synchronize() {
-  const trigger = $('sync-trigger');
-  if (!identity || trigger.disabled) return;
+  if (!identity || manualSync) return;
   const generation = epoch;
-  trigger.disabled = true;
+  manualSync = true;
   try {
     const synced = await syncReplica({ immediate: true });
     if (synced && generation === epoch) {
@@ -1331,12 +1464,12 @@ async function synchronize() {
       snackbar(l("已从 Core 刷新笔记。"));
     }
   } finally {
-    trigger.disabled = false;
+    if (generation === epoch) manualSync = false;
   }
 }
 
-$('sync-trigger').addEventListener('click', synchronize);
 $('add-attachment').addEventListener('click', () => $('attachment-input').click());
+$('insert-tag').addEventListener('click', () => composerEditor.insertTag());
 $('attachment-input').addEventListener('change', event => {
   const files = [...event.target.files]; event.target.value = '';
   readComposerFiles(files);
@@ -1563,14 +1696,20 @@ for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout',
 window.addEventListener('pagehide', () => { clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
 window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
 window.addEventListener('focus', syncOnFocus);
+window.addEventListener('online', scheduleRoutePreheat);
 document.addEventListener('focusout', releaseReplicaWhenIdle);
 document.addEventListener('close', releaseReplicaWhenIdle, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopForegroundSync();
-  else { startForegroundSync(); releaseReplicaWhenIdle(); }
+  else { startForegroundSync(); releaseReplicaWhenIdle(); scheduleRoutePreheat(); }
   syncOnFocus();
 });
 document.addEventListener('visibilitychange', monitorLoginAutofill);
 initTheme();
+const authLanguage = createPaperPicker([['zh-CN', '简体中文'], ['en', 'English']]);
+authLanguage.classList.add('language-select');
+authLanguage.dataset.language = '';
+setAttr(authLanguage, 'aria-label', l("语言"));
+$('auth-language').replaceWith(authLanguage);
 initI18n();
 restore();

@@ -101,7 +101,7 @@ export function setLanguage(value, { persist = false } = {}) {
     document.documentElement.lang = language;
     localize(document.documentElement);
     document.querySelectorAll('[data-language]').forEach(select => {
-      select.value = select.querySelector('[value="auto"]') ? preference : language;
+      select.value = select.hasAttribute('data-language-auto') ? preference : language;
     });
   }
 }

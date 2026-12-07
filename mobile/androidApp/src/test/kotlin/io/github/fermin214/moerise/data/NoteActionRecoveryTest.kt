@@ -4,6 +4,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import io.github.fermin214.moerise.presentation.NoteDeleteActions
 import io.github.fermin214.moerise.presentation.NoteDetailController
 import io.github.fermin214.moerise.presentation.NoteStateActions
 import io.github.fermin214.moerise.presentation.SearchHit
@@ -11,6 +12,7 @@ import io.github.fermin214.moerise.presentation.SearchQuery
 import io.github.fermin214.moerise.presentation.TimelineEntry
 import io.github.fermin214.moerise.presentation.applyStateActions
 import io.github.fermin214.moerise.presentation.withoutDeleting
+import io.github.fermin214.moerise.domain.CoreException
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.domain.SyncNotesResponse
 import io.ktor.client.engine.mock.*
@@ -20,6 +22,7 @@ import java.nio.file.Files
 import java.util.concurrent.Executors
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import okhttp3.mockwebserver.MockResponse
@@ -153,6 +156,8 @@ class NoteActionRecoveryTest {
             val restoredCard = listOf(TimelineEntry.Remote(note))
             assertEquals(restoredCard, restoredCard.withoutDeleting(reopened.state.value))
             db.close(); db = testDatabase(path); repo = NoteRepository(db)
+            assertEquals(listOf(note.name), repo.uncertainDeletions(key).map { it.name })
+            assertNull(repo.effectiveNote(key, note.name))
             val afterDelete = controller()
             withContext(dispatcher) { afterDelete.open("memos/one") }
             withTimeout(10_000) { afterDelete.state.first { !it.loading } }
@@ -165,12 +170,122 @@ class NoteActionRecoveryTest {
         }
     }
 
+    @Test
+    fun checkingADeletionCanSettleItWhileAnEarlierDeletionRemainsUnknown() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-check-deletion").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val earlier = Note("one", "memos/earlier", "Earlier", "NORMAL", "earlier-hash")
+        val selected = earlier.copy(name = "memos/selected", content = "Selected", sourceHash = "selected-hash")
+        val requests = mutableListOf<String>()
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            val path = request.url.encodedPath.substringAfter("/api/app/v1")
+            if (path != "/session") requests += path
+            when (path) {
+                "/session" -> respond(identity)
+                "/notes/earlier" -> respond("""{"error":{"code":"HTTP_503","retryable":true}}""", HttpStatusCode.ServiceUnavailable)
+                "/notes/selected" -> respond("""{"error":{"code":"SOURCE_NOT_FOUND"}}""", HttpStatusCode.NotFound)
+                else -> error("Unexpected request: $path")
+            }
+        })
+        try {
+            for (note in listOf(earlier, selected)) {
+                repo.recordLocalNote(key, note)
+                repo.status(repo.prepareDeletion(key, note), "unknown")
+            }
+            val deletions = NoteDeleteActions({ repo }, { key }, { error(it) }, { _, _ -> })
+            deletions.check(key, core, selected.name)
+            assertEquals(503, assertFailsWith<CoreException> { deletions.reconcile(key, core) }.status)
+            assertEquals(listOf("/notes/selected", "/notes/earlier"), requests)
+            assertNull(repo.localNote(key, selected.name))
+            assertEquals(listOf(earlier.name), repo.uncertainDeletions(key).map { it.name })
+        } finally {
+            core.close(); db.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletionUsesTheMatchingArchiveReceiptAfterReopen() = replayStateBeforeDeleting("ARCHIVED", changed = false)
+
+    @Test
+    fun deletionRejectsAnArchiveReplayAfterAnotherClientEditsTheNote() = replayStateBeforeDeleting("ARCHIVED", changed = true)
+
+    @Test
+    fun deletionRejectsARestoreReplayAfterAnotherClientEditsTheNote() = replayStateBeforeDeleting("NORMAL", changed = true)
+
+    private fun replayStateBeforeDeleting(target: String, changed: Boolean) = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-state-before-delete").toFile()
+        val path = folder.resolve("data.sqlite3").absolutePath
+        var db = testDatabase(path)
+        var repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val note = Note("one", "memos/one", "original", if (target == "NORMAL") "ARCHIVED" else "NORMAL",
+            "original", revision = 4)
+        val applied = note.copy(state = target, sourceHash = "state-changed", revision = 5)
+        val replayed = if (changed && target == "ARCHIVED") applied.copy(content = "edited elsewhere", sourceHash = "edited", revision = 6)
+            else if (changed) applied.copy(attachments = listOf(buildJsonObject { put("name", "attachments/new") }),
+                sourceHash = "attachment-added", revision = 6)
+            else applied
+        val patches = mutableListOf<Pair<String?, String>>()
+        val notices = mutableListOf<String>()
+        var deletes = 0
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1") to request.method) {
+                "/session" to HttpMethod.Get -> respond(identity)
+                "/notes/one" to HttpMethod.Patch -> {
+                    patches += request.headers["Idempotency-Key"] to request.body.toByteArray().decodeToString()
+                    if (patches.size == 1) throw IOException("State change applied; receipt lost")
+                    respond(CoreJson.encodeToString(replayed))
+                }
+                "/notes/one" to HttpMethod.Delete -> {
+                    deletes++
+                    assertFalse(changed)
+                    assertEquals("""{"source_hash":"state-changed"}""", request.body.toByteArray().decodeToString())
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        try {
+            fun stateActions() = NoteStateActions({ repo }, { key }, { core }, scope,
+                onNotice = { code, _ -> notices += code }, onRefresh = {}, onEnqueued = {})
+            repo.recordLocalNote(key, note)
+            repo.prepareStateAction(key, note, target)
+            assertFailsWith<IOException> { stateActions().reconcile(key) }
+            assertEquals("unknown", repo.action(key, note.name)?.status)
+            repo.queueDeletion(key, assertNotNull(repo.effectiveNote(key, note.name)))
+            assertNull(repo.effectiveNote(key, note.name))
+            db.close()
+            db = testDatabase(path)
+            repo = NoteRepository(db)
+            assertNull(repo.effectiveNote(key, note.name))
+
+            stateActions().reconcile(key)
+            assertEquals(2, patches.size)
+            assertEquals(patches[0], patches[1])
+            assertEquals(if (changed) replayed else null, repo.effectiveNote(key, note.name))
+            NoteDeleteActions({ repo }, { key }, { error(it) }, { _, _ -> }).reconcile(key, core)
+            assertEquals(if (changed) 0 else 1, deletes)
+            assertEquals(if (changed) replayed else null, repo.localNote(key, note.name))
+            assertEquals(if (changed) listOf("NOTE_DELETE_CONFLICT") else emptyList(), notices)
+            assertNull(repo.action(key, note.name))
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close(); db.close(); folder.deleteRecursively()
+        }
+    }
+
     @Test fun earlyUndoSurvivesRestartBeforeArchiveResponse() = earlyUndo(disconnectAfterReceipt = false)
 
     @Test fun earlyUndoSurvivesRestartAfterConversionBeforeRestoreRequest() = earlyUndo(disconnectAfterReceipt = true)
 
     @Test
-    fun undoAfterConfirmedArchiveRollsBackWhenItCannotSendAndDoesNotRetryOnReconnect() = runBlocking<Unit> {
+    fun undoAfterConfirmedArchiveStaysLocalAndRetriesOnReconnect() = runBlocking<Unit> {
         val directory = Files.createTempDirectory("moerise-offline-undo").toFile()
         val db = testDatabase(directory.resolve("notes.sqlite3").absolutePath)
         val repo = NoteRepository(db)
@@ -181,43 +296,79 @@ class NoteActionRecoveryTest {
         val archived = note.copy(state = "ARCHIVED", sourceHash = "archived")
         val changed = CompletableDeferred<Note>()
         val undo = CompletableDeferred<() -> Unit>()
-        val failed = CompletableDeferred<String>()
-        val refresh = CompletableDeferred<Unit>()
         var online = true
-        var patches = 0
+        val patches = mutableListOf<String>()
         val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
             if (request.method == HttpMethod.Get) respond(identity) else {
-                patches++
-                assertTrue("\"ARCHIVED\"" in request.body.toByteArray().decodeToString())
-                respond(CoreJson.encodeToString(archived))
+                val body = request.body.toByteArray().decodeToString()
+                patches += body
+                respond(CoreJson.encodeToString(if ("\"ARCHIVED\"" in body) archived else note))
             }
         })
         try {
             repo.recordLocalNote(key, note)
             val actions = NoteStateActions({ repo }, { key }, { core.takeIf { online } }, scope,
                 { _, _, result -> if (result != null) changed.complete(result) },
-                { code, callback -> if (callback != null) undo.complete(callback) else failed.complete(code) },
-                { refresh.complete(Unit) })
+                { code, callback -> if (callback != null) undo.complete(callback) else error(code) }, {})
             actions.change(note)
             assertEquals(archived, withTimeout(10_000) { changed.await() })
             withTimeout(10_000) { actions.state.first { it.isEmpty() } }
             online = false
-            withTimeout(10_000) { undo.await().invoke() }
-            assertEquals("CONNECTION_FAILED", withTimeout(10_000) { failed.await() })
-            withTimeout(10_000) { refresh.await() }
-            assertTrue(actions.state.value.isEmpty())
-            assertNull(repo.action(key, note.name))
-            assertEquals(archived, repo.localNote(key, note.name))
-
+            undo.await().invoke()
+            withTimeout(10_000) { actions.state.first { it[note.name]?.action?.target == "NORMAL" } }
+            assertEquals("prepared", repo.action(key, note.name)?.status)
+            assertEquals("NORMAL", repo.effectiveNote(key, note.name)?.state)
+            assertEquals(1, patches.size)
             online = true
-            actions.recover(key)
-            assertEquals(1, patches)
-            assertTrue(repo.stateActions(key).isEmpty())
+            actions.recover(key).joinAll()
+            assertEquals(2, patches.size)
+            assertTrue("\"source_hash\":\"archived\"" in patches.last())
+            assertEquals(note, repo.localNote(key, note.name))
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close()
             db.close()
             directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun undoOfAnOfflineArchiveThatCancelledRestoreRequeuesTheRestore() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-offline-cancel-restore").toFile()
+        val db = testDatabase(folder.resolve("notes.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val key = "https://notes.example\u0000one\u0000users/owner"
+        val archived = Note("one", "memos/one", "archived", "ARCHIVED", "archive-hash")
+        val undo = CompletableDeferred<() -> Unit>()
+        val enqueued = Channel<Unit>(Channel.UNLIMITED)
+        try {
+            repo.recordLocalNote(key, archived)
+            val actions = NoteStateActions({ repo }, { key }, { null }, scope,
+                onNotice = { code, callback ->
+                    assertEquals("NOTE_ARCHIVED", code)
+                    undo.complete(requireNotNull(callback))
+                },
+                onRefresh = {}, onEnqueued = { enqueued.trySend(Unit) })
+            suspend fun change(note: Note) {
+                actions.change(note)
+                withTimeout(10_000) { enqueued.receive() }
+            }
+            change(archived)
+            val restored = requireNotNull(repo.effectiveNote(key, archived.name))
+            assertEquals("NORMAL", restored.state)
+            change(restored)
+            assertEquals("ARCHIVED", repo.effectiveNote(key, archived.name)?.state)
+            assertNull(repo.action(key, archived.name))
+            undo.await().invoke()
+            withTimeout(10_000) { enqueued.receive() }
+            val pending = assertNotNull(repo.action(key, archived.name))
+            assertEquals("prepared", pending.status)
+            assertEquals("""{"source_hash":"archive-hash","state":"NORMAL"}""", pending.body)
+            assertEquals("NORMAL", repo.effectiveNote(key, archived.name)?.state)
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close(); folder.deleteRecursively()
         }
     }
 
@@ -252,7 +403,7 @@ class NoteActionRecoveryTest {
                 repo.recordLocalNote(key, note)
                 actions.change(note)
                 withTimeout(10_000) { actions.state.first { it[note.name]?.unknown == true } }
-                if (index == 0) withTimeout(10_000) { undo.await().invoke() } else actions.change(note)
+                if (index == 0) withTimeout(10_000) { undo.await().invoke() } else actions.recover(key).joinAll()
                 withTimeout(10_000) { actions.state.first { it.isEmpty() } }
                 val latest = assertNotNull(repo.localNote(key, note.name))
                 assertEquals(note.state, latest.state)
@@ -270,9 +421,9 @@ class NoteActionRecoveryTest {
         }
     }
 
-    @Test fun goingOfflineWhileMarkingSendingRollsBackTheNewAction() = checkUnsent(offlineBeforeSend = true)
+    @Test fun goingOfflineWhileMarkingSendingKeepsTheNewActionPrepared() = checkUnsent(offlineBeforeSend = true)
 
-    @Test fun connectionFailureBeforeSendingRollsBackTheNewAction() = checkUnsent(offlineBeforeSend = false)
+    @Test fun connectionFailureBeforeSendingKeepsTheNewActionPrepared() = checkUnsent(offlineBeforeSend = false)
 
     private fun checkUnsent(offlineBeforeSend: Boolean) = runBlocking<Unit> {
         val directory = Files.createTempDirectory("moerise-unsent-action").toFile()
@@ -290,18 +441,19 @@ class NoteActionRecoveryTest {
             core.session()
             if (!offlineBeforeSend) server.shutdown()
             repo.recordLocalNote(key, note)
-            val failure = CompletableDeferred<String>()
             var checks = 0
             val actions = NoteStateActions({ repo }, { key },
                 { core.takeIf { !offlineBeforeSend || ++checks <= 2 } }, scope,
                 { _, _, _ -> error("Unexpected state change") },
-                { code, callback -> if (callback == null) failure.complete(code) }, {})
+                { code, callback -> if (callback == null) error(code) }, {})
             actions.change(note)
-            assertEquals("CONNECTION_FAILED", withTimeout(10_000) { failure.await() })
+            withTimeout(10_000) {
+                while (checks < 3 && offlineBeforeSend || repo.action(key, note.name)?.status != "prepared") delay(5)
+            }
             assertEquals(1, server.requestCount)
             assertEquals(note, repo.localNote(key, note.name))
-            assertNull(repo.action(key, note.name))
-            assertTrue(actions.state.value.isEmpty())
+            assertEquals("ARCHIVED", repo.effectiveNote(key, note.name)?.state)
+            assertTrue(repo.hasUnsettledActions(key))
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close()
@@ -325,12 +477,14 @@ class NoteActionRecoveryTest {
         val archived = note.copy(state = "ARCHIVED", sourceHash = "archived")
         val releaseArchive = CompletableDeferred<Unit>()
         val undo = CompletableDeferred<() -> Unit>()
+        val archiveStarted = CompletableDeferred<Unit>()
         val restoreStarted = CompletableDeferred<Unit>()
         val releaseRestore = CompletableDeferred<Unit>()
         val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
             when {
                 request.method == HttpMethod.Get -> respond(identity)
                 "\"ARCHIVED\"" in request.body.toByteArray().decodeToString() -> {
+                    archiveStarted.complete(Unit)
                     releaseArchive.await()
                     respond(CoreJson.encodeToString(archived))
                 }
@@ -348,6 +502,7 @@ class NoteActionRecoveryTest {
             val actions = NoteStateActions({ repo }, { key }, { core }, scope, { _, _, _ -> },
                 { _, callback -> if (callback != null) undo.complete(callback) }, {})
             actions.change(note, SearchHit(query, 1))
+            withTimeout(10_000) { archiveStarted.await() }
             withTimeout(10_000) { undo.await().invoke() }
             withTimeout(10_000) { actions.state.first { it[note.name]?.action?.intent?.undo == true } }
             releaseArchive.complete(Unit)
@@ -415,7 +570,7 @@ class NoteActionRecoveryTest {
             assertTrue(repo.stateActions(key).single().intent?.undo == true)
             if (disconnectAfterReceipt) {
                 releaseArchive.complete(Unit)
-                withTimeout(10_000) { actions.state.first { it[note.name]?.action?.target == "NORMAL" && it[note.name]?.unknown == true } }
+                withTimeout(10_000) { actions.state.first { it[note.name]?.action?.target == "NORMAL" } }
                 val pending = assertNotNull(repo.action(key, note.name))
                 assertEquals("prepared", pending.status)
                 assertEquals(archived, repo.localNote(key, note.name))

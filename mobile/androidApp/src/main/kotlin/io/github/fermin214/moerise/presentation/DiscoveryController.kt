@@ -239,7 +239,7 @@ class WalkController(
         if (value == visible) return
         visible = value
         if (value) {
-            mutable.update { it.copy(offline = !online()) }
+            mutable.update { it.copy(offline = localPath()) }
             resumeOnlineOrLocal()
         } else {
             ++generation; request?.cancel(); invalidatePrefetch()
@@ -268,17 +268,24 @@ class WalkController(
 
     fun start(note: Note) = startPath(note.name, note)
 
+    private fun localPath() = !online() || pendingStart?.name?.startsWith("queued:") == true ||
+        state.value.result?.path.orEmpty().any { it.startsWith("queued:") }
+
     private fun startPath(name: String, note: Note?) {
         ++generation; request?.cancel()
         invalidatePrefetch()
         images?.cancel()
         pendingStart = WalkRequest(start = true, name = name)
         mutable.update { current ->
-            val seed = note?.takeIf { account()?.let(it::belongsTo) == true && it.state == "NORMAL" &&
-                (!online() || current.embeddingEnabled != false) }
+            val seed = note?.takeIf {
+                val key = account()
+                it.state == "NORMAL" && key != null && (it.belongsTo(key) ||
+                    !online() && it.name.startsWith("queued:") && it.instanceId == key.split('\u0000')[1]) &&
+                    (!online() || current.embeddingEnabled != false)
+            }
                 ?.let { WalkResult("continue", WalkHit(it), listOf(it.name), false, emptyList()) }
             current.copy(result = seed, history = listOfNotNull(seed), cursor = if (seed == null) -1 else 0,
-                loading = false, error = null, retry = null)
+                loading = false, error = null, retry = null, offline = !online() || name.startsWith("queued:"))
         }
         state.value.result?.let(::warmImages)
         enterPath()
@@ -291,7 +298,7 @@ class WalkController(
     }
 
     private fun resumeOnlineOrLocal() {
-        if (!online() || state.value.embeddingEnabled != false) {
+        if (localPath() || state.value.embeddingEnabled != false) {
             resumePath()
             return
         }
@@ -342,7 +349,7 @@ class WalkController(
 
     private fun enterPath(): Boolean {
         val current = state.value
-        if (!visible || online() && current.embeddingEnabled == false) return false
+        if (!visible || !localPath() && current.embeddingEnabled == false) return false
         val input = pendingStart ?: WalkRequest(start = true).takeIf { current.result == null && current.retry == null } ?: return false
         pendingStart = null
         send(input)
@@ -361,14 +368,15 @@ class WalkController(
     private fun replay(cursor: Int): Boolean {
         val result = state.value.history.getOrNull(cursor) ?: return false
         ++generation; request?.cancel(); invalidatePrefetch()
-        mutable.update { it.copy(cursor = cursor, result = result, loading = false, error = null, retry = null) }
+        mutable.update { it.copy(cursor = cursor, result = result, loading = false, error = null, retry = null,
+            offline = !online() || result.path.any { name -> name.startsWith("queued:") }) }
         if (cursor == state.value.history.lastIndex) prefetch(result)
         else warmImages(result)
         return true
     }
     fun next(): Boolean {
         val current = state.value
-        if (!visible || current.loading || (online() && current.embeddingEnabled == false)) return false
+        if (!visible || current.loading || !localPath() && current.embeddingEnabled == false) return false
         if (replay(current.cursor + 1)) return true
         val ready = prefetchedNext()
         if (ready != null) {
@@ -388,7 +396,7 @@ class WalkController(
     }
 
     fun connectivityChanged() {
-        val offline = !online()
+        val offline = localPath()
         if (state.value.offline == offline) return
         mutable.update { it.copy(offline = offline) }
         invalidatePrefetch()
@@ -411,7 +419,7 @@ class WalkController(
     fun configurationChanged(enabled: Boolean?) {
         cancelEmbeddingCheck()
         invalidatePrefetch()
-        if (online()) {
+        if (!localPath()) {
             ++generation; request?.cancel()
             state.value.retry?.takeIf { it.start }?.let { pendingStart = it }
             mutable.update {
@@ -439,7 +447,7 @@ class WalkController(
             else -> current.history
         }
         mutable.value = current.copy(result = displayed, history = history, cursor = history.lastIndex,
-            loading = false, error = null, retry = null)
+            loading = false, error = null, retry = null, offline = !online() || displayed.path.any { it.startsWith("queued:") })
         return displayed
     }
 
@@ -500,7 +508,7 @@ class WalkController(
     }
 
     private fun schedulePrefetch(input: WalkRequest): Job? {
-        if (!online() || !enablePrefetch) return null
+        if (localPath() || !enablePrefetch) return null
         val slot = Prefetch(input, account() ?: return null, core() ?: return null)
         currentPrefetch(input)?.let(::discardPrefetch)
         if (input.start) initial = slot else following = slot
@@ -530,7 +538,8 @@ class WalkController(
     }
 
     private fun send(input: WalkRequest): Boolean {
-        if (!visible || state.value.loading || online() && state.value.embeddingEnabled == false) return false
+        val local = !online() || input.name.startsWith("queued:") || input.path.any { it.startsWith("queued:") }
+        if (!visible || state.value.loading || !local && state.value.embeddingEnabled == false) return false
         val active = core()
         val key = account() ?: return false
         val stamp = ++generation
@@ -540,12 +549,11 @@ class WalkController(
         mutable.update { it.copy(loading = true, error = null, retry = input) }
         val work = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                require(input.name.isEmpty() || noteResource.matches(input.name)) { "INVALID_ARGUMENT" }
-                if (!online()) {
+                if (local) {
                     val repo = repository?.invoke() ?: throw IllegalArgumentException("NOTE_NOT_FOUND")
                     val prior = if (input.start) emptyList() else input.path
                     val note = if (input.start && input.name.isNotEmpty()) {
-                        val seed = requireNotNull(repo.localNote(key, input.name)) { "SOURCE_NOT_FOUND" }
+                        val seed = requireNotNull(repo.effectiveNote(key, input.name)) { "SOURCE_NOT_FOUND" }
                         require(seed.state == "NORMAL") { "WALK_ARCHIVED" }
                         seed
                     } else repo.localWalkNote(key, prior)
