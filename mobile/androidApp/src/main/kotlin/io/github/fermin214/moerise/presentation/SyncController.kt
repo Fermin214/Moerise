@@ -38,6 +38,7 @@ class SyncController internal constructor(
     private val checkConnection: suspend () -> Boolean = { session.checkConnection(reuseStartupResult = true) },
     private val core: () -> CoreClient? = { session.core },
     private val reconcileActions: suspend (String, CoreClient) -> Unit = { _, _ -> },
+    private val reconcileDeletionCheck: suspend (String, CoreClient, String) -> Unit = { _, _, _ -> },
 ) {
     private val mutable = MutableStateFlow(SyncUiState())
     val state = mutable.asStateFlow()
@@ -45,6 +46,7 @@ class SyncController internal constructor(
     val manualSync = mutableManualSync.asStateFlow()
     private val triggers = Channel<Unit>(Channel.CONFLATED)
     private val pendingTriggers = mutableSetOf<SyncTrigger>()
+    private val pendingDeletionChecks = linkedSetOf<String>()
     private var foreground = initialForeground
     private var account: String? = null
     private var worker: Job? = null
@@ -62,6 +64,7 @@ class SyncController internal constructor(
                 lastSuccessMonotonicMs = null
                 retryAt = null
                 pendingTriggers.clear()
+                pendingDeletionChecks.clear()
                 triggers.tryReceive()
                 mutableManualSync.value = false
                 mutable.value = SyncUiState()
@@ -104,6 +107,12 @@ class SyncController internal constructor(
     fun userRequest() {
         mutableManualSync.value = true
         request(SyncTrigger.MANUAL)
+    }
+
+    internal fun checkDeletion(key: String, name: String) {
+        if (!currentAccount(key)) return
+        pendingDeletionChecks += name
+        userRequest()
     }
 
     internal fun networkUnavailable() {
@@ -198,6 +207,14 @@ class SyncController internal constructor(
                 }
                 if (!currentAccount(key)) return@cycle false
                 val active = ready ?: core() ?: return@cycle false
+                if (trigger == SyncTrigger.MANUAL) {
+                    val checks = pendingDeletionChecks.toList()
+                    for (name in checks) {
+                        if (!currentAccount(key)) return@cycle false
+                        pendingDeletionChecks.remove(name)
+                        reconcileDeletionCheck(key, active, name)
+                    }
+                }
                 val drain = writes.drain(key, active)
                 if (!currentAccount(key)) return@cycle false
                 reconcileActions(key, active)

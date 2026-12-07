@@ -171,7 +171,7 @@ class MobileController(
         draftLock = editorLock, reconcileActions = { key, client ->
             stateActions.reconcile(key)
             noteActions.reconcile(key, client)
-        })
+        }, reconcileDeletionCheck = noteActions::check)
 
     fun prefetchWalk() {
         val state = session.state.value
@@ -548,8 +548,7 @@ class MobileController(
     fun checkNoteDeletion(name: String) {
         val (key, deletions) = uncertainDeletions.value ?: return
         if (accountVisible(key) && deletions.any { it.name == name }) {
-            noteActions.prioritizeCheck(key, name)
-            sync.userRequest()
+            sync.checkDeletion(key, name)
         }
     }
 

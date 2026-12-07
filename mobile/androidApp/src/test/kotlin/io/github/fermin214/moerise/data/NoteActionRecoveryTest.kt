@@ -197,12 +197,85 @@ class NoteActionRecoveryTest {
                 repo.status(repo.prepareDeletion(key, note), "unknown")
             }
             val deletions = NoteDeleteActions({ repo }, { key }, { error(it) }, { _, _ -> })
-            deletions.prioritizeCheck(key, selected.name)
+            deletions.check(key, core, selected.name)
             assertEquals(503, assertFailsWith<CoreException> { deletions.reconcile(key, core) }.status)
             assertEquals(listOf("/notes/selected", "/notes/earlier"), requests)
             assertNull(repo.localNote(key, selected.name))
             assertEquals(listOf(earlier.name), repo.uncertainDeletions(key).map { it.name })
         } finally {
+            core.close(); db.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletionUsesTheMatchingArchiveReceiptAfterReopen() = replayStateBeforeDeleting("ARCHIVED", changed = false)
+
+    @Test
+    fun deletionRejectsAnArchiveReplayAfterAnotherClientEditsTheNote() = replayStateBeforeDeleting("ARCHIVED", changed = true)
+
+    @Test
+    fun deletionRejectsARestoreReplayAfterAnotherClientEditsTheNote() = replayStateBeforeDeleting("NORMAL", changed = true)
+
+    private fun replayStateBeforeDeleting(target: String, changed: Boolean) = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-state-before-delete").toFile()
+        val path = folder.resolve("data.sqlite3").absolutePath
+        var db = testDatabase(path)
+        var repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val note = Note("one", "memos/one", "original", if (target == "NORMAL") "ARCHIVED" else "NORMAL",
+            "original", revision = 4)
+        val applied = note.copy(state = target, sourceHash = "state-changed", revision = 5)
+        val replayed = if (changed && target == "ARCHIVED") applied.copy(content = "edited elsewhere", sourceHash = "edited", revision = 6)
+            else if (changed) applied.copy(attachments = listOf(buildJsonObject { put("name", "attachments/new") }),
+                sourceHash = "attachment-added", revision = 6)
+            else applied
+        val patches = mutableListOf<Pair<String?, String>>()
+        val notices = mutableListOf<String>()
+        var deletes = 0
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1") to request.method) {
+                "/session" to HttpMethod.Get -> respond(identity)
+                "/notes/one" to HttpMethod.Patch -> {
+                    patches += request.headers["Idempotency-Key"] to request.body.toByteArray().decodeToString()
+                    if (patches.size == 1) throw IOException("State change applied; receipt lost")
+                    respond(CoreJson.encodeToString(replayed))
+                }
+                "/notes/one" to HttpMethod.Delete -> {
+                    deletes++
+                    assertFalse(changed)
+                    assertEquals("""{"source_hash":"state-changed"}""", request.body.toByteArray().decodeToString())
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        try {
+            fun stateActions() = NoteStateActions({ repo }, { key }, { core }, scope,
+                onNotice = { code, _ -> notices += code }, onRefresh = {}, onEnqueued = {})
+            repo.recordLocalNote(key, note)
+            repo.prepareStateAction(key, note, target)
+            assertFailsWith<IOException> { stateActions().reconcile(key) }
+            assertEquals("unknown", repo.action(key, note.name)?.status)
+            repo.queueDeletion(key, assertNotNull(repo.effectiveNote(key, note.name)))
+            assertNull(repo.effectiveNote(key, note.name))
+            db.close()
+            db = testDatabase(path)
+            repo = NoteRepository(db)
+            assertNull(repo.effectiveNote(key, note.name))
+
+            stateActions().reconcile(key)
+            assertEquals(2, patches.size)
+            assertEquals(patches[0], patches[1])
+            assertEquals(if (changed) replayed else null, repo.effectiveNote(key, note.name))
+            NoteDeleteActions({ repo }, { key }, { error(it) }, { _, _ -> }).reconcile(key, core)
+            assertEquals(if (changed) 0 else 1, deletes)
+            assertEquals(if (changed) replayed else null, repo.localNote(key, note.name))
+            assertEquals(if (changed) listOf("NOTE_DELETE_CONFLICT") else emptyList(), notices)
+            assertNull(repo.action(key, note.name))
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close(); db.close(); folder.deleteRecursively()
         }
     }

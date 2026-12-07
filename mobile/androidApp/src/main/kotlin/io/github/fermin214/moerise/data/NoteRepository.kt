@@ -48,6 +48,9 @@ internal data class StateActionIntent(val note: Note, val undo: Boolean = false,
 @Serializable
 private data class QueuedNoteIntent(val state: String? = null, val delete: Boolean = false, val token: String? = null)
 
+@Serializable
+private data class DeferredDeletion(val note: Note? = null)
+
 internal val DraftEntity.noteName: String get() = targetName ?: "queued:$id"
 
 internal fun DraftEntity.projectedNote(baseline: Note? = baselineJson?.let { CoreJson.decodeFromString<Note>(it) }): Note {
@@ -63,6 +66,8 @@ internal fun DraftEntity.projectedNote(baseline: Note? = baselineJson?.let { Cor
 internal data class StateChange(val changed: Boolean, val action: StateAction? = null, val cancelledRestore: Boolean = false)
 
 internal data class UncertainDeletion(val name: String, val content: String?, val createTime: String?)
+
+internal data class StateActionSettlement(val next: StateAction? = null, val deletionConflict: Boolean = false)
 
 internal data class StateAction(val write: PendingWriteEntity, val intent: StateActionIntent?, val fresh: Boolean = false) {
     val name: String get() = "memos/${write.path.substringAfterLast('/')}"
@@ -897,25 +902,46 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         return state.copy(intent = intent)
     }
 
-    internal suspend fun settleStateAction(action: StateAction, remote: Note? = null): StateAction? =
+    internal suspend fun settleStateAction(action: StateAction, remote: Note? = null): StateActionSettlement =
         transaction(publishesNotes = true) {
-            val write = db.dao().pending(action.write.draftId)?.takeIf { it.id == action.write.id } ?: return@transaction null
+            val write = db.dao().pending(action.write.draftId)?.takeIf { it.id == action.write.id }
+                ?: return@transaction StateActionSettlement()
             val key = write.accountKey
             val current = stateAction(write)
             val intent = current.intent
             removeStateAction(current)
-            if (remote != null) {
-                applyNote(key, remote)
+            val accepted = if (remote != null) {
+                val applied = applyNote(key, remote)
                 rebasePreparedEdits(key, remote, intent?.note)
+                applied
+            } else false
+            val deleteSlot = deleteIntentSlot(action.name)
+            val deletion = feature(key, deleteSlot)?.let { CoreJson.decodeFromString<DeferredDeletion>(it) }
+            if (deletion != null) {
+                db.dao().deleteFeature(key, deleteSlot)
+                val confirmed = deletion.note ?: intent?.note
+                if (remote != null && accepted && confirmed != null && current.matchesDeletionVersion(confirmed, remote)) {
+                    putDeletion(key, remote)
+                    return@transaction StateActionSettlement()
+                }
+                return@transaction StateActionSettlement(deletionConflict = true)
             }
-            if (feature(key, deleteIntentSlot(action.name)) != null) {
-                db.dao().deleteFeature(key, deleteIntentSlot(action.name))
-                (remote ?: localNote(key, action.name) ?: intent?.note)?.let { putDeletion(key, it) }
-                return@transaction null
+            if (remote == null || remote.state == current.visibleState || current.visibleState == current.target) {
+                return@transaction StateActionSettlement()
             }
-            if (remote == null || remote.state == current.visibleState || current.visibleState == current.target) return@transaction null
-            putStateAction(key, remote, current.visibleState, StateActionIntent(remote, undo = intent?.undo == true, token = intent?.token))
+            val next = putStateAction(key, remote, current.visibleState,
+                StateActionIntent(remote, undo = intent?.undo == true, token = intent?.token))
+            StateActionSettlement(next)
         }
+
+    private fun StateAction.matchesDeletionVersion(confirmed: Note, remote: Note): Boolean {
+        if (remote.state != target || remote.content != confirmed.content || remote.attachments != confirmed.attachments ||
+            remote.tags != confirmed.tags) return false
+        if (remote.sourceHash == confirmed.sourceHash) return remote.revision == confirmed.revision
+        val baseline = intent?.note ?: return false
+        return baseline.sourceHash == confirmed.sourceHash && baseline.revision == confirmed.revision &&
+            (confirmed.revision == 0L || remote.revision == confirmed.revision + 1)
+    }
 
     private suspend fun rebasePreparedEdits(key: String, remote: Note, original: Note?) {
         if (original == null || original.content != remote.content || original.attachments != remote.attachments) return
@@ -972,7 +998,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         if (write?.method == "DELETE") return
         if (write != null) {
             if (write.status != "prepared") {
-                putFeature(key, deleteIntentSlot(note.name), "{}")
+                putFeature(key, deleteIntentSlot(note.name), CoreJson.encodeToString(DeferredDeletion(note)))
                 return
             }
             removeStateAction(stateAction(write))

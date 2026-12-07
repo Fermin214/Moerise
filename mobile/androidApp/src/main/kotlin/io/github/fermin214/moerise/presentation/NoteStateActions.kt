@@ -196,10 +196,12 @@ internal class NoteStateActions(
                     remote.state in setOf("NORMAL", "ARCHIVED") && remote.sourceHash.isNotBlank())
                 next = boundary.withLock {
                     val previous = repo.localNote(key, action.name) ?: action.intent?.note
-                    val remainder = repo.settleStateAction(action, remote)
+                    val settlement = repo.settleStateAction(action, remote)
+                    val remainder = settlement.next
                     val undo = action.intent?.token?.let(undoNotices::remove)
                     if (key == account()) {
                         onChanged(action.name, previous, remote)
+                        if (settlement.deletionConflict) onNotice("NOTE_DELETE_CONFLICT", null)
                         if (remainder == null) {
                             if (undo != null && remote.state == "ARCHIVED") undo.receipt = remote
                         } else show(remainder)
@@ -221,12 +223,13 @@ internal class NoteStateActions(
                 if (rejected) {
                     withContext(NonCancellable) {
                         boundary.withLock {
-                            repo.settleStateAction(action)
+                            val settlement = repo.settleStateAction(action)
                             action.intent?.token?.let { undoNotices.remove(it)?.notice?.reject() }
                             if (key == account()) {
                                 mutable.update { it - action.name }
                                 val code = errorCode(error)
                                 onNotice(when {
+                                    settlement.deletionConflict -> "NOTE_DELETE_CONFLICT"
                                     code == "SOURCE_CHANGED" && action.intent?.undo == true -> "NOTE_UNDO_CONFLICT"
                                     code == "SOURCE_CHANGED" -> "NOTE_STATE_CONFLICT"
                                     else -> "NOTE_STATE_REJECTED"

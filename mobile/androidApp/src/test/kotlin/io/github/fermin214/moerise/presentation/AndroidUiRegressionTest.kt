@@ -895,6 +895,7 @@ class AndroidUiRegressionTest {
         val second = first.copy(name = "memos/second", content = "Following card", createTime = "2026-11-26T11:00:00Z")
         val requests = AtomicInteger()
         val checks = AtomicInteger()
+        val unrelatedWrites = AtomicInteger()
         val releaseCheck = CountDownLatch(1)
         val releases = List(2) { CountDownLatch(1) }
         val server = MockWebServer().apply {
@@ -904,6 +905,11 @@ class AndroidUiRegressionTest {
                     "/api/app/v1/session" -> MockResponse().setBody("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
                     "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(SyncNotesResponse(
                         "delta", nextCursor = "cursor", syncGeneration = "generation")))
+                    "/api/app/v1/notes" -> {
+                        check(request.method == "POST")
+                        unrelatedWrites.incrementAndGet()
+                        MockResponse().setResponseCode(503).setBody("""{"error":{"code":"HTTP_503","retryable":true}}""")
+                    }
                     "/api/app/v1/notes/second" -> {
                         check(request.method == "DELETE")
                         MockResponse().setResponseCode(404).setBody("""{"error":{"code":"SOURCE_NOT_FOUND"}}""")
@@ -987,8 +993,13 @@ class AndroidUiRegressionTest {
             assertNull(mobile.homeNote.state.value.name)
             assertTrue(check.getUnclippedBoundsInRoot().height >= 44.dp)
             followingMenu.assertDoesNotExist()
+            val queued = runBlocking {
+                val draft = repository.restore(account).draft
+                repository.submit(draft.copy(content = "Unrelated note", revision = 1)).frozen
+            }
             check.performClick()
-            waitForMainCondition("the check uses the existing deletion reconciliation") { checks.get() == 1 }
+            waitForMainCondition("the selected check reaches Core ahead of the failing queued write") { checks.get() == 1 }
+            assertEquals(0, unrelatedWrites.get())
             check.assertIsDisplayed()
             releaseCheck.countDown()
             waitForMainCondition("both deletes settle") {
@@ -998,6 +1009,8 @@ class AndroidUiRegressionTest {
             waitForMainCondition("the settled check disappears") { mobile.uncertainDeletions.value?.second?.isEmpty() == true }
             check.assertDoesNotExist()
             assertEquals(2, requests.get())
+            waitForMainCondition("ordinary queue draining resumes after the check") { unrelatedWrites.get() == 1 }
+            assertNotNull(runBlocking { repository.storedDraftOrNull(account, queued.id) })
             assertNull(runBlocking { repository.localNote(account, second.name) })
             assertNull(runBlocking { repository.localNote(account, first.name) })
         } finally {
