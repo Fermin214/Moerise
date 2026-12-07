@@ -3,5 +3,5 @@
 //
 // App owns service composition and runtime changes.
 // Store separates durable product state from rebuildable indexes.
-// See docs/CODEBASE.md for the source map and contributor reading order.
+// See docs/ARCHITECTURE.md for the source map and contributor reading order.
 package moerise

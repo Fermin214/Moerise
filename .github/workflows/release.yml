@@ -70,7 +70,7 @@ jobs:
           )
           cp config.example.json .env.example LICENSE "$package/"
           cp web/MEMOS-LICENSE "$package/MEMOS-LICENSE"
-          cp docs/OPERATIONS.md docs/STARGAZING.md "$package/docs/"
+          cp docs/OPERATIONS.md "$package/docs/"
           bash scripts/release/smoke-core.sh "$package/moerise"
           tar -czf "build/$name.tar.gz" -C build "$name"
           printf '%s\n' "$version" > "build/version-${RELEASE_ARCH}.txt"

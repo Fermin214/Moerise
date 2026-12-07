@@ -57,8 +57,8 @@ func searchQualityCorpus(t *testing.T, dataset searchQualityDataset) []searchQua
 	}
 	notes := []searchQualityNote{}
 	topics := map[string]string{
-		"OPERATIONS": "运维", "API-V1": "接口", "DAILY-REVIEW": "回顾", "FEISHU": "飞书",
-		"NOTIFICATIONS": "通知", "EMBEDDING": "模型", "SEARCH": "检索", "PRODUCT-ARCHITECTURE": "架构",
+		"OPERATIONS": "运维", "API-V1": "接口", "BOTS": "机器人",
+		"FEATURES": "功能", "ARCHITECTURE": "架构",
 	}
 	for _, path := range dataset.Sources {
 		data, err := os.ReadFile(filepath.Join(root, path))
@@ -191,7 +191,7 @@ func searchQualitySummarize(rows []searchQualitySearchResult) searchQualitySumma
 
 var searchQualityDiscoverySeeds = []string{
 	"docs/OPERATIONS.md#四、备份、恢复和索引重建",
-	"docs/DAILY-REVIEW.md#二、候选选取与去重规则",
+	"docs/FEATURES.md#候选选取与去重规则",
 }
 
 func loadSearchQualityCorpus(t *testing.T) (searchQualityDataset, []searchQualityNote, [32]byte) {

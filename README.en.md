@@ -2,14 +2,14 @@
 
 Moerise is a paper-inspired app for quick notes. Write and sync across Web, Android, and Windows, then revisit older notes in Daily Review and Bough. Windows works offline with no setup or connects to a self-hosted server. Android saves notes offline and syncs when you reconnect.
 
-[简体中文](README.md) · [Getting Started](docs/GETTING-STARTED.md) · [Operations](docs/OPERATIONS.md) · [API Documentation](docs/API-V1.md) · [Contributing](CONTRIBUTING.md)
+[简体中文](README.md) · [Operations](docs/OPERATIONS.md) · [Windows Desktop](docs/WINDOWS.md) · [API Documentation](docs/API-V1.md) · [Contributing](CONTRIBUTING.md)
 
 ## Features
 
 - **Write and read across devices**: All three clients support Markdown, `#tags`, and attachments. Web and Windows keep a note replica for paging, filtering, and reading during the session. Android stores drafts and queued notes on the device.
 - **Daily Review**: Randomly samples older notes using a configurable minimum age and recent-repeat filter, generating a fixed daily plan distributed across scheduled time slots. No unread badges or streaks. Supports scheduled delivery to private QQ chats, Telegram, Feishu app chats, and Feishu group webhooks.
 - **Walk**: Starts from a chosen or random note and steps through older notes via vector similarity and controlled random sampling, skipping notes already visited on the same path. Offline, Android samples randomly from local unarchived notes.
-- **Bough** displays every active note on an ink-painted plum tree. Focus by year or branch, pan and zoom, and open notes from blossoms. Core builds the layout and uses existing embeddings to enrich Echoes when available. See the [Bough guide](docs/STARGAZING.md).
+- **Bough** displays every active note on an ink-painted plum tree. Focus by year or branch, pan and zoom, and open notes from blossoms. Core builds the layout and uses existing embeddings to enrich Echoes when available. See [Features & Internals](docs/FEATURES.md#四折枝-bough).
 - **Full-text and semantic search**: Search by keyword, or configure an embedding provider to use semantic and hybrid search.
 - **Private chat bot capture**: Send notes directly to a QQ, Telegram, or Feishu app bot, and query the day's review in private chat.
 - **Read-only REST and scoped MCP**: `/api/ext/v1` offers read-only queries, while `/mcp` provides search and topic exploration plus separately scoped tools to create, organize, and edit notes. Create or revoke tokens, inspect AI changes, and roll them back in either client; see the [Moerise Skill](skills/moerise/SKILL.md).
@@ -54,27 +54,15 @@ Full index: [Documentation Index](docs/README.md) (detailed guides are written i
 
 | Area | Document | Summary |
 | --- | --- | --- |
-| **Setup & Operations** | [Getting Started](docs/GETTING-STARTED.md) | Installation, instance setup, and first sign-in |
-| | [Operations](docs/OPERATIONS.md) | Configuration, resource profiles, backup, restore, and rollback |
+| **Setup & Usage** | [Operations](docs/OPERATIONS.md) | Deployment, configuration, backup, restore, and Memos migration |
+| | [Windows Desktop](docs/WINDOWS.md) | Local and remote modes, shortcuts, backup, and Android sync |
 | | [Android Install](docs/android/INSTALL.md) | APK verification, installation, and in-place updates |
-| **Features** | [Web Interface](docs/WEB.md) | Interface behavior, language selection, Bough, and local builds |
-| | [Bough](docs/STARGAZING.md) | Ink-painted plum tree, year focus, and Echoes |
-| | [Daily Review](docs/DAILY-REVIEW.md) | Sampling rules, daily plans, and time slots |
-| | [Notifications](docs/NOTIFICATIONS.md) | Scheduling, delivery records, retries, and bot channels |
-| | [Feishu](docs/FEISHU.md) | Private app chats and group webhooks |
-| | [QQ](docs/QQ.md) | Private note capture and reviews |
-| | [Telegram](docs/TELEGRAM.md) | Private note capture and scheduled reviews |
-| | [Embeddings](docs/EMBEDDING.md) | Embedding protocols, chunking, and index generations |
-| | [Search & Walk](docs/SEARCH.md) | FTS5 tokenization, vector search, RRF, and random walks |
-| | [System Settings](docs/SETTINGS.md) | Configuration layers, encrypted credentials, and versioned updates |
+| | [Bots & Notifications](docs/BOTS.md) | QQ, Telegram, and Feishu private capture and scheduled reviews |
+| | [Features & Internals](docs/FEATURES.md) | Daily Review, Search, Embeddings, Walk, and Bough |
 | | [Privacy & Telemetry](docs/PRIVACY.md) | Optional counters, retention, and how to turn sharing off |
-| **Architecture & Development** | [Product Architecture](docs/PRODUCT-ARCHITECTURE.md) | Components, data flow, and permissions |
-| | [Codebase Guide](docs/CODEBASE.md) | Source map and change checklists |
-| | [System Design](docs/DESIGN.md) | Embedded web design, communication, and frontend modules |
-| | [API v1](docs/API-V1.md) | Client `/api/app/v1`, read-only `/api/ext/v1`, and scoped `/mcp` |
-| | [Development Guide](docs/DEVELOPMENT.md) | Local tooling, tests, and releases |
-| | [Android Development](docs/ANDROID.md) | Project structure, toolchain, performance, and releases |
-| | [Scripts](scripts/README.md) | Acceptance checks, benchmarks, and quality evaluation |
+| **API & Development** | [API v1](docs/API-V1.md) | Client `/api/app/v1`, read-only `/api/ext/v1`, and scoped `/mcp` |
+| | [Architecture & Codebase](docs/ARCHITECTURE.md) | Dual-SQLite boundaries, auth/idempotency, and source map |
+| | [Development & Releases](docs/DEVELOPMENT.md) | Go, Web, and Android tooling, tests, and releases ([scripts](scripts/README.md)) |
 | | [Roadmap](docs/ROADMAP.md) | Delivered features and future plans |
 
 ## License

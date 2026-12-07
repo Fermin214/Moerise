@@ -12,11 +12,11 @@
 
 ## 二、已就绪能力概览
 
-Core 支持从 Memos 0.31.x 单向迁移历史数据、ZIP 导入导出及停服恢复；Web 与 Android 按笔记版本维护各自的已确认副本，MCP 写入支持单条或批次回滚。存储边界与权限见[产品与架构](PRODUCT-ARCHITECTURE.md)，运维与迁移见[运行与恢复](OPERATIONS.md)。
+Core 支持从 Memos 0.31.x 单向迁移历史数据、ZIP 导入导出及停服恢复；Web 与 Android 按笔记版本维护各自的已确认副本，MCP 写入支持单条或批次回滚。存储边界与权限见[架构与源码导览](ARCHITECTURE.md)，运维与迁移见[运行与恢复](OPERATIONS.md)。
 
-全文检索基于 SQLite FTS5 中文预分词，混合检索使用 RRF，漫步支持预取；折枝按标签或四时组织笔记，复用可用向量丰富岁月回响。详见[检索与漫步](SEARCH.md)和[折枝](STARGAZING.md)。
+全文检索基于 SQLite FTS5 中文预分词，混合检索使用 RRF，漫步支持预取；折枝按标签或四时组织笔记，复用可用向量丰富岁月回响。详见[核心功能与原理](FEATURES.md)。
 
-Android 最低支持 API 29，工程结构、性能测量与发行流程见[Android 开发指南](ANDROID.md)。
+Android 最低支持 API 29，工程结构、性能测量与发行流程见[开发指南](DEVELOPMENT.md#四android-开发与构建)。
 
 Windows 桌面应用提供免安装 ZIP，可在本机启动 Core 或连接已有服务器。安装、资料源切换和本机备份见 [Windows 桌面指南](WINDOWS.md)。
 

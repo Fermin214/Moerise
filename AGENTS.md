@@ -4,20 +4,18 @@ Moerise 是单用户自托管笔记系统。`internal/` 是按业务前缀组织
 
 ## 按任务定位
 
-模块职责与源码入口见[代码导览](docs/CODEBASE.md)，环境准备与启动命令见[开发指南](docs/DEVELOPMENT.md)。
+模块职责与源码入口见[架构与源码导览](docs/ARCHITECTURE.md)，环境准备与构建测试见[开发指南](docs/DEVELOPMENT.md)。
 
 | 任务 | 入口 |
 | --- | --- |
 | 了解可用功能、安装方式 | [README](README.md) |
-| 确定产品行为与开发范围 | [产品与架构](docs/PRODUCT-ARCHITECTURE.md)、[路线图](docs/ROADMAP.md) |
-| 修改 Web 布局、导航、交互或登录 | [Web 界面](docs/WEB.md)、[Web 集成设计](docs/DESIGN.md) |
+| 确定架构边界、源码与规划 | [架构与源码导览](docs/ARCHITECTURE.md)、[路线图](docs/ROADMAP.md) |
+| 修改客户端界面、布局与交互 | [界面原则与视觉门禁](.agents/skills/moerise-client-ui/SKILL.md) |
 | 修改客户端 API、外部 REST、MCP 或权限 | [API v1](docs/API-V1.md) |
-| 修改检索、向量、漫步或地图 | [检索系统](docs/SEARCH.md)、[向量与语义检索](docs/EMBEDDING.md)、[产品与架构](docs/PRODUCT-ARCHITECTURE.md) |
-| 修改向量模型或产品设置 | [向量与语义检索](docs/EMBEDDING.md)、[系统设置](docs/SETTINGS.md) |
-| 修改回顾、飞书记录或渠道推送 | [每日回顾](docs/DAILY-REVIEW.md)、[飞书接入](docs/FEISHU.md)、[通知与推送](docs/NOTIFICATIONS.md) |
-| 修改配置、部署或恢复流程 | [运行与恢复](docs/OPERATIONS.md) |
-| Android 构建、联调及发版验收 | [Android 开发](docs/ANDROID.md)、[发版前真机检查](docs/android/RELEASE-CHECKLIST.md) |
-| 选择测试、准备浏览器或集成环境 | [开发指南](docs/DEVELOPMENT.md)、[脚本说明](scripts/README.md) |
+| 修改回顾、检索、向量、漫步或折枝 | [功能与原理](docs/FEATURES.md) |
+| 修改机器人私聊或定时推送 | [机器人与推送](docs/BOTS.md) |
+| 修改配置、部署、备份恢复或迁移 | [运行与恢复](docs/OPERATIONS.md)、[Windows 桌面](docs/WINDOWS.md) |
+| 构建测试、Android 联调及发版验收 | [开发指南](docs/DEVELOPMENT.md)、[发版前真机检查](docs/android/RELEASE-CHECKLIST.md)、[脚本说明](scripts/README.md) |
 
 ## 关键约束
 
@@ -52,7 +50,7 @@ Moerise 是单用户自托管笔记系统。`internal/` 是按业务前缀组织
 | 共用脚本与策略 | `node --test scripts/lib/*.test.mjs scripts/android/fixture-policy.test.mjs` |
 | CI 路径与门禁 | 安装 `scripts/android/requirements.txt`，运行 `python3 -B scripts/android/ci-scope.test.py` 与 `bash .agents/skills/moerise-ci/inspect.sh workflow main` |
 | 发布守护 | `python3 -B -m unittest discover -s scripts/release -p 'test_*.py'` |
-| 同步、Memos 协议、迁移、备份恢复或通知推送 | 按[开发指南的原生与迁移集成测试](docs/DEVELOPMENT.md#五原生与迁移集成测试)准备迁移基线并执行完整命令 |
+| 同步、Memos 协议、迁移、备份恢复或通知推送 | 按[开发指南的原生与迁移集成测试](docs/DEVELOPMENT.md#三原生与迁移集成测试)准备迁移基线并执行完整命令 |
 | Compose、Core、Web 联合验收 | `node scripts/acceptance/check-compose.mjs --browser`，其他功能脚本见[脚本说明](scripts/README.md) |
 
 Web 依赖通过 `npm --prefix web ci` 安装。浏览器流程需要 Playwright 浏览器；真实 Memos 集成与联合验收需要 Docker。具体功能的联合验收脚本及参数见[脚本说明](scripts/README.md)。

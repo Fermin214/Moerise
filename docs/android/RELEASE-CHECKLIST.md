@@ -18,4 +18,4 @@
 - [ ] **抽屉与卡片。** 开启系统动画。从距屏幕左缘约 32 dp 以外向右快甩，或拖开至少 32% 后松手，确认抽屉展开。向左快甩，或拖到展开比例不超过 68% 后松手，确认收回。浏览长卡片并收起，卡顶应返回可见范围。检查图片缩略图尺寸、双击与双指缩放、缩放后拖拽，以及超限或坏图的外部打开入口。
 - [ ] **侧栏、诊断与退出。** 确认侧栏显示「归档」，底部用户名与齿轮共用一行且整行打开设置。断网冷启动或设置加载失败时，仍可从「设置 → 通用 → 账号」退出登录。重连后卡片菜单恢复可用。普通退出后重新登录能恢复待发笔记。勾选清除待发笔记、冲突副本与暂存附件时显示数量并要求再确认，取消后保留数据。
 - [ ] **验证首次安装与会话恢复。** 在一台干净设备上安装候选 APK，或在升级验证结束后清除候选应用的数据。首次打开欢迎页，确认遥测开关默认关闭。通过 HTTPS 登录测试服，检查 `/api/app/v1/capabilities` 的 `telemetry.allowed` 与隐私设置中的开关可用性一致，界面说明为 24 小时聚合统计。读回一条已知笔记，再从 Android 系统设置强行停止应用。在 Web 新建一条带唯一标记的笔记，重开应用并下拉刷新，确认会话恢复且能看到新笔记。
-- [ ] **可选性能测量。** 在真机上感受冷启动、侧栏、翻牌和折枝是否流畅。需要 P50/P95 时，在 USB 连接真机的 Linux 或 WSL2 中按[性能测量指南](../ANDROID.md#性能测量与-baseline-profile)运行 `scripts/android/benchmark.sh startup` 或 `scripts/android/benchmark.sh stars`。`Checks` 持续验证 `benchmark` 与 `profile` APK 可构建。
+- [ ] **可选性能测量。** 在真机上感受冷启动、侧栏、翻牌和折枝是否流畅。需要 P50/P95 时，在 USB 连接真机的 Linux 或 WSL2 中按[性能测量指南](../DEVELOPMENT.md#性能测量与-baseline-profile)运行 `scripts/android/benchmark.sh startup` 或 `scripts/android/benchmark.sh stars`。`Checks` 持续验证 `benchmark` 与 `profile` APK 可构建。
