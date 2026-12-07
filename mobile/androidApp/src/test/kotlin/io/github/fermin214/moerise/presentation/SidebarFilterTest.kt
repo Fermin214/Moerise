@@ -325,7 +325,7 @@ class SidebarFilterTest {
             }
             controller.change(original)
             withTimeout(5_000) { interrupt.join() }
-            assertEquals(archived, repository.localNote(account, original.name))
+            assertEquals("ARCHIVED", repository.effectiveNote(account, original.name)?.state)
             assertFalse(changed)
             assertNull(reads.cached("NORMAL", month))
             assertEquals(listOf(TagCount("old", 1)), repository.localTagPage(otherAccount, "NORMAL").tags)

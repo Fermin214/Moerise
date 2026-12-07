@@ -6,6 +6,7 @@ import org.robolectric.annotation.Config
 
 import io.github.fermin214.moerise.domain.*
 import io.github.fermin214.moerise.presentation.TimelineController
+import io.github.fermin214.moerise.presentation.WalkController
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.nio.file.Files
@@ -17,6 +18,52 @@ import kotlinx.coroutines.flow.first
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [29])
 class TimelineRecoveryTest {
+    @Test
+    fun reopenedTimelinesAndOfflineWalkUsePendingStatesAndHideDeletions() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-local-projection").toFile()
+        val path = folder.resolve("data.sqlite3").absolutePath
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val key = "https://notes.example\u0000one\u0000users/owner"
+        val deleted = Note("one", "memos/target", "to delete", "NORMAL", "delete-hash")
+        var db = testDatabase(path)
+        try {
+            var repo = NoteRepository(db)
+            repo.recordLocalNote(key, deleted)
+            repo.queueDeletion(key, deleted)
+            val home = repo.restore(key).draft
+            val queued = repo.submit(home.copy(content = "offline walk", revision = 1)).frozen
+            repo.changeQueuedState(key, requireNotNull(repo.effectiveNote(key, queued.noteName)), "ARCHIVED", "archive")
+            db.close()
+            db = testDatabase(path)
+            repo = NoteRepository(db)
+            val timeline = TimelineController({ repo }, { null }, scope)
+            val archive = TimelineController({ repo }, { null }, scope, filter = "ARCHIVED")
+            timeline.reset(key)
+            archive.reset(key)
+            timeline.refreshProjection()
+            archive.refreshProjection()
+            assertTrue(timeline.state.value.notes.isEmpty())
+            val saved = archive.state.value.notes.single()
+            assertEquals(queued.noteName, saved.name)
+            assertEquals(listOf(queued.id), archive.state.value.localDrafts.map { it.id })
+            repo.changeQueuedState(key, saved, "NORMAL", "restore")
+            timeline.refreshProjection()
+            archive.refreshProjection()
+            assertTrue(archive.state.value.notes.isEmpty())
+            val walk = WalkController({ null }, { key }, scope, repository = { repo }, online = { false })
+            walk.start(timeline.state.value.notes.single())
+            walk.visible(true)
+            val first = withTimeout(10_000) { walk.state.first { !it.loading && it.result?.mode == "random" } }
+            assertEquals(queued.noteName, first.result?.item?.note?.name)
+            assertTrue(walk.next())
+            val end = withTimeout(10_000) { walk.state.first { it.result?.exhausted == true } }
+            assertEquals(listOf(queued.noteName), end.result?.path)
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close(); folder.deleteRecursively()
+        }
+    }
+
     @Test
     fun projectionCommittedDuringReadIsDeliveredAndHiddenAccountCannotReload() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-timeline-projection-").toFile()

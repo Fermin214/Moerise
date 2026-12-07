@@ -128,6 +128,13 @@ class SyncController internal constructor(
         mutable.update { state -> state.copy(notes = listOfNotNull(remaining) + state.notes.filterNot { it.id == id }) }
     }
 
+    internal suspend fun refreshQueue(key: String) {
+        draftLock.withLock {
+            val notes = repository().queuedNotes(key)
+            if (currentAccount(key)) mutable.update { it.copy(notes = notes) }
+        }
+    }
+
     suspend fun changed() {
         val key = account ?: return
         request(SyncTrigger.ENQUEUED)
@@ -180,7 +187,8 @@ class SyncController internal constructor(
                     if (!shouldRun() || !currentAccount(key)) return@cycle true
                     mutable.update { it.copy(status = SyncStatus.SYNCING, notes = queued) }
                 }
-                if (!checkConnection()) {
+                val ready = core().takeIf { trigger == SyncTrigger.ENQUEUED && connected }
+                if (ready == null && !checkConnection()) {
                     if (!currentAccount(key)) return@cycle false
                     privacy?.record("sync", "failure", started, source)
                     mutable.update {
@@ -189,7 +197,7 @@ class SyncController internal constructor(
                     return@cycle false
                 }
                 if (!currentAccount(key)) return@cycle false
-                val active = core() ?: return@cycle false
+                val active = ready ?: core() ?: return@cycle false
                 val drain = writes.drain(key, active)
                 if (!currentAccount(key)) return@cycle false
                 reconcileActions(key, active)

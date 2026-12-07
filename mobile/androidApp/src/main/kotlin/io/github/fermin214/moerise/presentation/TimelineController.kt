@@ -1,8 +1,11 @@
 package io.github.fermin214.moerise.presentation
 
 import io.github.fermin214.moerise.data.CoreClient
+import io.github.fermin214.moerise.data.DraftEntity
 import io.github.fermin214.moerise.data.NoteRepository
 import io.github.fermin214.moerise.data.epochMillis
+import io.github.fermin214.moerise.data.noteName
+import io.github.fermin214.moerise.data.orderedNotes
 import io.github.fermin214.moerise.domain.Note
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +24,7 @@ data class TimelineUiState(
     val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
     val displayKeys: Map<String, String> = emptyMap(),
+    val localDrafts: List<DraftEntity> = emptyList(),
 ) {
     val canPageOffline: Boolean get() = nextPageToken.startsWith("local:")
 }
@@ -81,14 +85,15 @@ class TimelineController(
             val revision = repo.projection.value
             if (!force && deliveredProjection == revision) break
             val (notes, more) = localPage(repo, account, filter, timelinePageSize * count)
+            val drafts = repo.queuedNotes(account)
             val confirmed = repo.isNotesSynced(account)
             if (!canRead(account, stamp)) break
             if (repo.projection.value != revision) continue
             val next = if (more) "local:${notes.size}" else ""
             mutable.update { previous ->
-                val unchanged = notes == previous.notes && next == previous.nextPageToken
+                val unchanged = notes == previous.notes && drafts == previous.localDrafts && next == previous.nextPageToken
                 previous.copy(notes = if (unchanged) previous.notes else notes, nextPageToken = next,
-                    fresh = confirmed, error = null,
+                    fresh = confirmed, error = null, localDrafts = drafts,
                     snapshotAt = if (unchanged && previous.snapshotAt != 0L) previous.snapshotAt else epochMillis())
             }
             pageCount = count
@@ -123,11 +128,16 @@ class TimelineController(
         request?.start()
     }
 
-    internal fun acceptCreatedNote(account: String, note: Note, displayKey: String) {
+    internal fun acceptChangedNote(account: String, previousName: String, note: Note?, draft: DraftEntity?, displayKey: String? = null) {
         if (!canRead(account, generation)) return
         mutable.update { previous ->
-            val notes = if (previous.notes.any { it.name == note.name }) previous.notes else listOf(note) + previous.notes
-            previous.copy(notes = notes, displayKeys = previous.displayKeys + (note.name to displayKey))
+            val name = note?.name ?: previousName
+            val selected = note?.takeIf { it.state == filter }
+            val rows = previous.notes.filterNot { it.name == previousName || it.name == name } + listOfNotNull(selected)
+            val notes = orderedNotes(rows).let { if (previous.canPageOffline) it.take(timelinePageSize * pageCount) else it }
+            previous.copy(notes = notes,
+                localDrafts = previous.localDrafts.filterNot { it.noteName == previousName || it.noteName == name } + listOfNotNull(draft),
+                displayKeys = if (displayKey == null) previous.displayKeys else previous.displayKeys + (name to displayKey))
         }
     }
 }

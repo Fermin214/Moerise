@@ -34,11 +34,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.fermin214.moerise.data.CoreClient
-import io.github.fermin214.moerise.data.CoreJson
 import io.github.fermin214.moerise.data.DraftEntity
 import io.github.fermin214.moerise.data.attachmentEdits
 import io.github.fermin214.moerise.domain.Note
-import kotlinx.serialization.json.jsonPrimitive
+import io.github.fermin214.moerise.data.StagedAttachment
 
 @Composable
 fun TimelineNoteCard(
@@ -57,7 +56,6 @@ fun TimelineNoteCard(
     busy: Boolean = false,
     error: String? = null,
     pendingAction: Boolean = false,
-    stateActionSending: Boolean = false,
     deleteUnknown: Boolean = false,
     onCheckDeletion: ((Note) -> Unit)? = null,
     expanded: Boolean? = null,
@@ -65,43 +63,35 @@ fun TimelineNoteCard(
     today: String = serviceToday(timezone),
     first: Boolean = true,
     onMenuOpen: () -> Unit = {},
-    deleteBusy: Boolean = false,
 ) {
     val draft = (entry as? TimelineEntry.Local)?.draft
     val remote = (entry as? TimelineEntry.Remote)?.note
     val content = draft?.content ?: requireNotNull(remote).content
     val edits = remember(draft?.attachmentsJson) { draft?.attachmentEdits() }
-    val baseline = remember(draft?.baselineJson, edits) {
-        draft?.baselineJson?.let { runCatching { CoreJson.decodeFromString<Note>(it) }.getOrNull() }?.let { note ->
-            note.copy(attachments = note.attachments.filterNot { it["name"]?.jsonPrimitive?.content in edits?.removed.orEmpty() })
-        }
-    }
-    val note = remote ?: baseline
+    val note = remember(entry) { entry.actionNote }
     val presentation = rememberNotePresentation(content, remote?.tags)
     val english = strings.text("zh", "en") == "en"
-    val date = note?.createTime?.let { displayTimelineTime(it, timezone, today, english) }
-        ?: displayLocalTimelineTime(draft?.createdAt ?: 0L, timezone, today, english)
+    val date = if (draft?.targetName == null && draft != null) displayLocalTimelineTime(draft.createdAt, timezone, today, english)
+        else displayTimelineTime(note.createTime, timezone, today, english)
     val hasFailure = draft?.conflictJson != null
     val id = draft?.id ?: requireNotNull(remote).name
     val leaveWriting = LocalLeaveWriting.current
     val context = LocalContext.current
     val notice = LocalMobileNotice.current
     val haptic = rememberMoeriseHaptic()
-    var confirmDelete by remember(remote?.name) { mutableStateOf(false) }
-    val canDelete = online && !busy && !deleteBusy && !pendingAction
+    var confirmDelete by remember(entry.key) { mutableStateOf(false) }
+    val canDelete = !busy && !pendingAction
     val menuActions = buildList {
         if (draft != null) add(NoteMenuAction(
             if (hasFailure) strings.text("处理冲突", "Resolve conflict") else strings.text("编辑", "Edit"),
             { onOpenLocal(draft) }, tag = "edit_note_$id",
-        ))
-        if (remote != null) {
-            onEdit?.let { add(NoteMenuAction(strings.text("编辑", "Edit"), { it(remote) }, !busy && !pendingAction, tag = "edit_note_$id")) }
-            onState?.let { add(NoteMenuAction(
-                if (pendingAction && !deleteUnknown) strings.text("重试操作", "Retry action")
-                else if (remote.state == "ARCHIVED") strings.text("恢复", "Restore") else strings.text("归档", "Archive"),
-                { it(remote) }, online && !busy && !stateActionSending && !deleteUnknown, tag = "archive_note_$id")) }
-            if (remote.state == "NORMAL") onWalk?.let { add(NoteMenuAction(strings.text("从这条漫步", "Walk from this note"), { it(remote) }, online && !busy, tag = "walk_note_$id")) }
-            if (deleteUnknown) onCheckDeletion?.let { add(NoteMenuAction(strings.text("检查删除结果", "Check deletion"), { it(remote) }, online && !busy, tag = "check_delete_$id")) }
+        )) else onEdit?.let { add(NoteMenuAction(strings.text("编辑", "Edit"), { it(note) }, !busy && !pendingAction, tag = "edit_note_$id")) }
+        onState?.let { add(NoteMenuAction(
+            if (note.state == "ARCHIVED") strings.text("恢复", "Restore") else strings.text("归档", "Archive"),
+            { it(note) }, !busy && !deleteUnknown, tag = "archive_note_$id")) }
+        if (note.state == "NORMAL") onWalk?.let {
+            add(NoteMenuAction(strings.text("从这条漫步", "Walk from this note"), { it(note) },
+                !busy && (!online || !note.name.startsWith("queued:")), tag = "walk_note_$id"))
         }
         add(NoteMenuAction(strings.text("复制", "Copy"), {
             val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -109,8 +99,11 @@ fun TimelineNoteCard(
             if (copied) haptic()
             notice(if (copied) "COPIED" else "COPY_FAILED")
         }, tag = "copy_note_$id"))
-        if (remote != null && onDelete != null) add(NoteMenuAction(strings.text("删除", "Delete"), { confirmDelete = true },
+        if (onDelete != null) add(NoteMenuAction(strings.text("删除", "Delete"), { confirmDelete = true },
             canDelete, danger = true, tag = "delete_note_$id"))
+        if (deleteUnknown) onCheckDeletion?.let {
+            add(NoteMenuAction(strings.text("检查删除结果", "Check deletion"), { it(note) }, online && !busy, tag = "check_delete_$id"))
+        }
     }
     NoteCardScaffold(
         date = date,
@@ -120,7 +113,7 @@ fun TimelineNoteCard(
         modifier = modifier.testTag(if (draft != null) "queued_note_$id" else "note_card_$id"),
         core = core,
         note = note,
-        onTag = onTag.takeIf { remote != null },
+        onTag = onTag,
         expanded = expanded,
         onExpand = onExpand,
         first = first,
@@ -142,11 +135,7 @@ fun TimelineNoteCard(
             }
             WebNoteMenu(strings, menuActions, tag = "note_more_$id", modifier = Modifier.padding(top = offset), onOpen = onMenuOpen)
         },
-        stagedAttachments = {
-            edits?.staged.orEmpty().forEach {
-                Text(it.filename, fontSize = 13.sp, color = MoeriseColors.Muted, modifier = Modifier.padding(top = 8.dp))
-            }
-        },
+        stagedAttachments = edits?.staged.orEmpty(),
         extraContent = {
             error?.let {
                 val message = if (it == "SOURCE_CHANGED") strings.text("服务器笔记已变化，请刷新后再删除。",
@@ -157,11 +146,11 @@ fun TimelineNoteCard(
                 Column(Modifier.motionEnter("delete confirm", distance = 4f, initialScale = .98f)
                     .background(MoeriseColors.DangerSurface, RoundedCornerShape(10.dp)).padding(12.dp)) {
                     Text(strings.text("删除这条笔记？删除后无法恢复。", "Delete this note? This cannot be undone."),
-                        style = MaterialTheme.typography.bodySmall)
+                        style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Ink)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { confirmDelete = false }, enabled = !busy,
-                            modifier = Modifier.testTag("delete_cancel_$id")) { Text(strings.text("取消", "Cancel")) }
-                        TextButton(onClick = { confirmDelete = false; remote?.let { onDelete?.invoke(it) } }, enabled = canDelete,
+                            colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Muted), modifier = Modifier.testTag("delete_cancel_$id")) { Text(strings.text("取消", "Cancel")) }
+                        TextButton(onClick = { confirmDelete = false; onDelete?.invoke(note) }, enabled = canDelete,
                             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             modifier = Modifier.testTag("delete_confirm_$id")) { Text(strings.text("删除", "Delete")) }
                     }
@@ -185,7 +174,7 @@ private fun NoteCardScaffold(
     onExpand: (Boolean) -> Unit,
     first: Boolean,
     colophonActions: @Composable RowScope.(Dp) -> Unit,
-    stagedAttachments: @Composable () -> Unit,
+    stagedAttachments: List<StagedAttachment>,
     extraContent: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier.fillMaxWidth()) {
@@ -197,8 +186,7 @@ private fun NoteCardScaffold(
                         if (presentation.body.isNotBlank()) MarkdownBody(presentation.body, note = note, core = core,
                             tags = presentation.inlineTags, onTag = onTag, originalContent = content, strings = strings,
                             modifier = Modifier.testTag("note_markdown"))
-                        if (note != null) NoteAttachments(note, core, strings = strings)
-                        stagedAttachments()
+                        NoteAttachments(note, core, strings, stagedAttachments)
                         NoteTags(presentation.tags, onTag = onTag, plain = true)
                     }
                 },

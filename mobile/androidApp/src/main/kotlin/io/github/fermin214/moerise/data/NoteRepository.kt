@@ -11,6 +11,7 @@ import io.github.fermin214.moerise.presentation.DayCount
 import io.github.fermin214.moerise.presentation.SearchQuery
 import io.github.fermin214.moerise.presentation.TagCount
 import io.github.fermin214.moerise.presentation.TagPage
+import io.github.fermin214.moerise.presentation.localNotePresentation
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -37,15 +38,34 @@ data class RestoredDraft(val draft: DraftEntity, val pending: PendingWriteEntity
 
 internal data class QueuedDraft(val frozen: DraftEntity, val home: RestoredDraft)
 
+internal data class SearchReplica(val notes: Map<String, Note>, val overlay: Map<String, Note?>)
+
 internal const val ACTIVE_NOTE_EDITOR = "active-note-editor"
 
 @Serializable
-internal data class StateActionIntent(val note: Note, val undo: Boolean = false)
+internal data class StateActionIntent(val note: Note, val undo: Boolean = false, val token: String? = null, val nextState: String? = null)
+
+@Serializable
+private data class QueuedNoteIntent(val state: String? = null, val delete: Boolean = false, val token: String? = null)
+
+internal val DraftEntity.noteName: String get() = targetName ?: "queued:$id"
+
+internal fun DraftEntity.projectedNote(baseline: Note? = baselineJson?.let { CoreJson.decodeFromString<Note>(it) }): Note {
+    val savedAt = createdAt.takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).toString() }.orEmpty()
+    val original = baseline ?: Note(accountKey.split('\u0000').getOrElse(1) { "" }, noteName, "", "NORMAL", "")
+    val presentation = localNotePresentation(content)
+    val removed = attachmentEdits().removed
+    return original.copy(name = noteName, content = content, tags = presentation.tags + presentation.inlineTags,
+        createTime = original.createTime.ifBlank { savedAt }, updateTime = savedAt.ifBlank { original.updateTime },
+        attachments = original.attachments.filterNot { it["name"]?.jsonPrimitive?.content in removed })
+}
+
+internal data class StateChange(val changed: Boolean, val action: StateAction? = null)
 
 internal data class StateAction(val write: PendingWriteEntity, val intent: StateActionIntent?, val fresh: Boolean = false) {
     val name: String get() = "memos/${write.path.substringAfterLast('/')}"
     val target: String get() = CoreJson.parseToJsonElement(write.body).jsonObject.getValue("state").jsonPrimitive.content
-    val visibleState: String get() = if (intent?.undo == true) "NORMAL" else target
+    val visibleState: String get() = intent?.nextState ?: if (intent?.undo == true && target == "ARCHIVED") "NORMAL" else target
 }
 
 enum class SyncNotesOutcome { UPDATED, NO_CHANGES }
@@ -77,6 +97,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     private val syncLock = Mutex()
     private val localWrites = AtomicLong()
     private val removalLock = Mutex()
+    private val draftReceipts = linkedMapOf<Pair<String, String>, String>()
     private val pendingRemoval = "pending-account-attachment-removal"
     private val pendingLogout = "pending-account-logout"
     private val mutableProjection = MutableStateFlow(0L)
@@ -135,26 +156,27 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
 
     suspend fun persist(draft: DraftEntity) { db.dao().putDraft(draft) }
 
-    internal suspend fun persistActiveCapture(draft: DraftEntity) = transaction {
-        val dao = db.dao()
-        val preserved = if (draft.slot != "home") emptyList() else
-            dao.otherHomeDrafts(draft.accountKey, draft.id).mapNotNull { previous ->
-                if (previous.content.isEmpty() && previous.targetName == null && previous.baselineJson == null &&
-                    previous.attachmentEdits() == AttachmentEdits() &&
-                    previous.conflictJson == null && previous.queuedRevisionJson == null && dao.pending(previous.id) == null) {
-                    dao.deleteDraft(previous.id)
-                    null
-                } else {
-                    previous.copy(slot = "saved:${previous.id}").also { dao.putDraft(it) }
+    internal suspend fun persistActiveCapture(draft: DraftEntity): List<DraftEntity> =
+        transaction(publishesNotes = true, changed = { it.isNotEmpty() }) {
+            val dao = db.dao()
+            val preserved = if (draft.slot != "home") emptyList() else
+                dao.otherHomeDrafts(draft.accountKey, draft.id).mapNotNull { previous ->
+                    if (previous.content.isEmpty() && previous.targetName == null && previous.baselineJson == null &&
+                        previous.attachmentEdits() == AttachmentEdits() &&
+                        previous.conflictJson == null && previous.queuedRevisionJson == null && dao.pending(previous.id) == null) {
+                        dao.deleteDraft(previous.id)
+                        null
+                    } else {
+                        previous.copy(slot = "saved:${previous.id}").also { dao.putDraft(it) }
+                    }
                 }
-            }
-        dao.putDraft(draft)
-        putFeature(draft.accountKey, ACTIVE_NOTE_EDITOR, buildJsonObject {
-            put("kind", "new")
-            put("draft_id", draft.id)
-        }.toString())
-        preserved
-    }
+            dao.putDraft(draft)
+            putFeature(draft.accountKey, ACTIVE_NOTE_EDITOR, buildJsonObject {
+                put("kind", "new")
+                put("draft_id", draft.id)
+            }.toString())
+            preserved
+        }
 
     suspend fun storedDraft(key: String, id: String): RestoredDraft =
         requireNotNull(storedDraftOrNull(key, id)) { "DRAFT_NOT_FOUND" }
@@ -176,7 +198,14 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     }
     suspend fun pendingDraftIds(key: String): List<String> = db.dao().pendingDraftIds(key)
 
-    suspend fun queuedNotes(key: String): List<DraftEntity> {
+    suspend fun queuedNotes(key: String): List<DraftEntity> = withLocalSnapshot {
+        val hidden = db.dao().noteIntents(key).filter { intent ->
+            intent.feature.startsWith("queued-note-action:") && CoreJson.decodeFromString<QueuedNoteIntent>(intent.body).delete
+        }.map { it.feature.removePrefix("queued-note-action:") }.toSet()
+        queuedDrafts(key).filterNot { it.id in hidden }
+    }
+
+    internal suspend fun queuedDrafts(key: String): List<DraftEntity> {
         val pending = db.dao().pendingDraftIds(key).toSet()
         return db.dao().drafts(key).filter {
             it.slot.startsWith("queued:") || it.slot.startsWith("conflict:") ||
@@ -189,10 +218,10 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     suspend fun queuedWrites(key: String): List<PendingWriteEntity> = db.dao().queuedWrites(key)
     suspend fun automaticWritesPending(key: String): Boolean {
         val pending = db.dao().pendingDraftIds(key).toSet()
-        return queuedNotes(key).any { it.conflictJson == null && (it.id in pending || it.queuedRevisionJson != null) }
+        return queuedDrafts(key).any { it.conflictJson == null && (it.id in pending || it.queuedRevisionJson != null) }
     }
 
-    internal suspend fun enqueue(draft: DraftEntity, write: PendingWriteEntity): QueuedDraft = transaction {
+    internal suspend fun enqueue(draft: DraftEntity, write: PendingWriteEntity): QueuedDraft = transaction(publishesNotes = true) {
         enqueueLocked(draft, write)
     }
 
@@ -200,7 +229,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         val prepared = db.dao().pending(draft.id) ?: prepareWrite(draft)
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
-            transaction {
+            transaction(publishesNotes = true) {
                 val write = db.dao().pending(draft.id) ?: prepared.also { db.dao().putWrite(it) }
                 enqueueLocked(draft, write).also { clearActiveEditor(draft.accountKey, draft.id) }
             }
@@ -232,6 +261,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         db.dao().deleteWrite(write.id)
         db.dao().deleteDraft(write.draftId)
         applyNote(write.accountKey, remote)
+        promoteDraftAction(write, remote)
     }
 
     suspend fun forkConflict(draft: DraftEntity, content: String, attachments: AttachmentEdits): RestoredDraft = transaction {
@@ -265,7 +295,8 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             draftWrites.filter { it.status == "conflict" }.map { it.draftId }).toSet()
         val queued = (drafts.filter { it.queuedRevisionJson != null }.map { it.id } +
             draftWrites.filter { it.status != "conflict" }.map { it.draftId }).toSet() - conflicts
-        LocalRemovalCounts(queued.size, conflicts.size, accountAttachments(drafts, writes).size)
+        val actions = writes.count { it.status != "conflict" && it.draftId.startsWith("$key\u0000action:") }
+        LocalRemovalCounts(queued.size + actions, conflicts.size, accountAttachments(drafts, writes).size)
     }
 
     suspend fun clearAccount(key: String) = removalLock.withLock {
@@ -282,6 +313,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             val attachments = pendingAttachmentRemoval(key) +
                 accountAttachments(db.dao().drafts(key), db.dao().accountWrites(key)).map { it.id }
             val logout = signOut || hasPendingLogout(key)
+            draftReceipts.keys.removeAll { it.first == key }
             db.dao().deleteWrites(key); db.dao().deleteDrafts(key)
             db.dao().deleteFeatures(key); db.dao().deleteProfile(key)
             db.dao().deleteAllNoteTags(key); db.dao().deleteAllNotes(key)
@@ -368,13 +400,14 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     suspend fun status(write: PendingWriteEntity, status: String) { db.dao().writeStatus(write.id, write.accountKey, status) }
 
     suspend fun confirm(write: PendingWriteEntity, next: DraftEntity, remote: Note?, conflict: Boolean) =
-        transaction(publishesNotes = remote != null) {
+        transaction(publishesNotes = true) {
             require(next.accountKey == write.accountKey)
             if (write.draftId != next.id) db.dao().deleteDraft(write.draftId)
             db.dao().putDraft(next)
             if (conflict) db.dao().putWrite(write.copy(status = "conflict"))
             else db.dao().deleteWrite(write.id)
             if (remote != null) applyNote(write.accountKey, remote)
+            if (!conflict && next.queuedRevisionJson == null && remote != null) promoteDraftAction(write, remote)
         }
 
     private suspend fun applyNote(key: String, note: Note) =
@@ -420,6 +453,9 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         val instance = key.split('\u0000').getOrNull(1).orEmpty()
         while (true) {
             val writesAtStart = localWrites.get()
+            if (db.dao().unresolvedCreateIntents(key).any { CoreJson.decodeFromString<QueuedNoteIntent>(it).delete }) {
+                return@withLock SyncNotesOutcome.NO_CHANGES
+            }
             val initial = db.dao().syncState(key)
             var cursor = initial?.cursor.orEmpty()
             val changes = NoteSyncChanges(instance, initial?.initialized == true, initial?.syncGeneration.orEmpty())
@@ -445,7 +481,74 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         error("SYNC_PROTOCOL")
     }
 
-    suspend fun localWalkNote(key: String, visited: List<String>): Note? = db.dao().walkNote(key, visited)?.toNote()
+    private suspend fun <T> withLocalSnapshot(block: suspend () -> T): T = db.useReaderConnection { connection ->
+        connection.deferredTransaction { block() }
+    }
+
+    private suspend fun noteOverlay(key: String): Map<String, Note?> {
+        val drafts = queuedDrafts(key).distinctBy { it.noteName }
+        val intents = db.dao().noteIntents(key).associate { it.feature to it.body }
+        val actions = actionWrites(key)
+        if (drafts.isEmpty() && actions.isEmpty() && intents.isEmpty()) return emptyMap()
+        val names = (drafts.map { it.noteName } + actions.map { it.noteName() }).distinct()
+        val confirmed = decodeNotes(noteRows(key, names))
+        val projected = mutableMapOf<String, Note?>()
+        for (draft in drafts) {
+            val name = draft.noteName
+            val intent = intents[draftIntentSlot(draft.id)]?.let { CoreJson.decodeFromString<QueuedNoteIntent>(it) }
+            if (intent?.delete == true) projected[name] = null
+            else {
+                val baseline = confirmed[name] ?: draft.baselineJson?.let { CoreJson.decodeFromString<Note>(it) }
+                val note = withContext(Dispatchers.Default) { draft.projectedNote(baseline) }
+                projected[name] = note.copy(state = intent?.state ?: note.state)
+            }
+        }
+        for (write in actions) {
+            val name = write.noteName()
+            if (write.method == "DELETE" || deleteIntentSlot(name) in intents) projected[name] = null
+            else if (name !in projected || projected[name] != null) {
+                val action = stateAction(write)
+                val note = projected[name] ?: confirmed[name] ?: action.intent?.note
+                val draftState = drafts.firstOrNull { it.noteName == name }?.let { intents[draftIntentSlot(it.id)] }
+                if (draftState == null) projected[name] = note?.copy(state = action.visibleState)
+            }
+        }
+        return projected
+    }
+
+    private fun Map<String, Note?>.merge(rows: List<NoteEntity>, state: String): Sequence<Note> =
+        rows.asSequence().filterNot { it.name in this }.map { it.toNote() } +
+            values.asSequence().filterNotNull().filter { state == "ALL" || it.state == state }
+
+    private fun Sequence<Note>.notePage(limit: Int, offset: Int): Pair<List<Note>, Boolean> {
+        val page = sortedWith { a, b -> compareNoteOrder(a.createTime, a.name, b.createTime, b.name) }
+            .drop(offset).take(limit + 1).toList()
+        return page.take(limit) to (page.size > limit)
+    }
+
+    suspend fun localWalkNote(key: String, visited: List<String>): Note? = withLocalSnapshot {
+        val overlay = noteOverlay(key)
+        if (overlay.isEmpty()) return@withLocalSnapshot db.dao().walkNote(key, visited)?.toNote()
+        val local = overlay.values.filterNotNull().filter { it.state == "NORMAL" && it.name !in visited }
+        val skipped = visited + overlay.keys
+        val candidates = db.dao().walkCount(key, skipped) + local.size
+        if (candidates == 0) return@withLocalSnapshot null
+        val pick = kotlin.random.Random.nextInt(candidates)
+        local.getOrNull(pick) ?: db.dao().walkNote(key, skipped)?.toNote()
+    }
+
+    internal suspend fun effectiveNote(key: String, name: String): Note? = withLocalSnapshot {
+        val overlay = noteOverlay(key)
+        if (name in overlay) overlay[name] else localNote(key, name)
+    }
+
+    internal suspend fun localSearchSnapshot(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int) =
+        withLocalSnapshot { localSearch(key, query, timezone, limit, offset) to queuedNotes(key) }
+
+    internal suspend fun searchReplica(key: String, names: List<String>): SearchReplica = withLocalSnapshot {
+        val selected = names.toSet()
+        SearchReplica(localNotes(key, names), noteOverlay(key).filterKeys { it in selected })
+    }
 
     suspend fun localNote(key: String, name: String): Note? = db.dao().note(key, name)?.toNote()
     internal suspend fun localNotes(key: String, names: List<String>): Map<String, Note> =
@@ -464,22 +567,57 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     private suspend fun decodeNotes(rows: List<NoteEntity>): Map<String, Note> =
         withContext(Dispatchers.Default) { rows.associate { it.name to it.toNote() } }
 
-    suspend fun localNotesPage(key: String, state: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> {
-        val rows = db.dao().notesPage(key, state, limit + 1, offset)
-        val hasMore = rows.size > limit
-        return rows.take(limit).map { it.toNote() } to hasMore
+    suspend fun localNotesPage(key: String, state: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> = withLocalSnapshot {
+        val overlay = noteOverlay(key)
+        if (overlay.isEmpty() && state != "ALL") {
+            val rows = db.dao().notesPage(key, state, limit + 1, offset)
+            rows.take(limit).map { it.toNote() } to (rows.size > limit)
+        } else {
+            val rows = if (state == "ALL") db.dao().notesForState(key, state)
+                else db.dao().notesPage(key, state, offset + limit + overlay.size + 1, 0)
+            withContext(Dispatchers.Default) { overlay.merge(rows, state).notePage(limit, offset) }
+        }
     }
 
-    suspend fun localTagPage(key: String, state: String): TagPage =
-        TagPage(db.dao().tagCounts(key, state).map { TagCount(it.tag, it.count) })
+    suspend fun localTagPage(key: String, state: String): TagPage = withLocalSnapshot {
+        val counts = db.dao().tagCounts(key, state).associate { it.tag to it.count }.toMutableMap()
+        val overlay = noteOverlay(key)
+        fun countTags(note: Note, amount: Int) {
+            if (state == "ALL" || note.state == state) for (tag in note.tags.filter { it.isNotBlank() }.distinct()) {
+                counts[tag] = (counts[tag] ?: 0) + amount
+            }
+        }
+        noteRows(key, overlay.keys.toList()).forEach { countTags(it.toNote(), -1) }
+        overlay.values.filterNotNull().forEach { countTags(it, 1) }
+        TagPage(counts.filterValues { it > 0 }.map { TagCount(it.key, it.value) }
+            .sortedWith(compareByDescending<TagCount> { it.count }.thenBy { it.tag }))
+    }
 
-    internal suspend fun localWritingTags(key: String, now: Instant = Instant.now()): List<TagCount> {
+    internal suspend fun localWritingTags(key: String, now: Instant = Instant.now()): List<TagCount> = withLocalSnapshot {
         val cutoff = sortableTime(now.minus(Duration.ofDays(14)).toString())
-        return db.dao().writingTagCounts(key, cutoff).map { TagCount(it.tag, it.count) }
+        val overlay = noteOverlay(key)
+        if (overlay.isEmpty()) return@withLocalSnapshot db.dao().writingTagCounts(key, cutoff).map { TagCount(it.tag, it.count) }
+        val rows = db.dao().notesForState(key, "NORMAL")
+        withContext(Dispatchers.Default) {
+            val tags = mutableMapOf<String, WritingTag>()
+            for (note in overlay.merge(rows, "NORMAL")) {
+                val latest = maxOf(sortableTime(note.updateTime), sortableTime(note.createTime))
+                for (tag in note.tags.filter { it.isNotBlank() }.distinct()) {
+                    val stat = tags.getOrPut(tag, ::WritingTag)
+                    stat.count++
+                    stat.score += if (latest >= cutoff) 4 else 1
+                    stat.latest = maxOf(stat.latest, latest)
+                }
+            }
+            tags.entries.sortedWith(compareByDescending<Map.Entry<String, WritingTag>> { it.value.score }
+                .thenByDescending { it.value.latest }.thenBy { it.key }).map { TagCount(it.key, it.value.count) }
+        }
     }
+
+    private class WritingTag(var count: Int = 0, var score: Int = 0, var latest: String = "")
 
     @OptIn(ExperimentalTime::class)
-    suspend fun localCalendarPage(key: String, state: String, month: String, timezone: String): CalendarPage {
+    suspend fun localCalendarPage(key: String, state: String, month: String, timezone: String): CalendarPage = withLocalSnapshot {
         val yearMonth = YearMonth.parse(month)
         val zone = ZoneId.of(timezone)
         val start = yearMonth.atDay(1).atStartOfDay(zone).toInstant()
@@ -487,14 +625,24 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         val lower = sortableTime(start.toString())
         val upper = sortableTime(end.toString())
         val times = if (state == "ALL") db.dao().noteTimes(key, lower, upper) else db.dao().noteTimes(key, state, lower, upper)
-        val counts = times.groupingBy { time ->
+        fun date(time: String): String {
             val instant = parseSortableTime(time)
-            java.time.Instant.ofEpochSecond(instant.epochSeconds, instant.nanosecondsOfSecond.toLong()).atZone(zone).toLocalDate().toString()
-        }.eachCount()
-        return CalendarPage(month, counts.toSortedMap().map { (date, count) -> DayCount(date, count) })
+            return Instant.ofEpochSecond(instant.epochSeconds, instant.nanosecondsOfSecond.toLong()).atZone(zone).toLocalDate().toString()
+        }
+        val counts = times.groupingBy(::date).eachCount().toMutableMap()
+        fun countDay(noteState: String, time: String, amount: Int) {
+            if ((state == "ALL" || noteState == state) && time >= lower && time < upper) {
+                val day = date(time)
+                counts[day] = (counts[day] ?: 0) + amount
+            }
+        }
+        val overlay = noteOverlay(key)
+        noteRows(key, overlay.keys.toList()).forEach { countDay(it.state, it.createTime, -1) }
+        overlay.values.filterNotNull().forEach { countDay(it.state, sortableTime(it.createTime), 1) }
+        CalendarPage(month, counts.filterValues { it > 0 }.toSortedMap().map { (day, count) -> DayCount(day, count) })
     }
 
-    suspend fun localSearch(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> {
+    suspend fun localSearch(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> = withLocalSnapshot {
         val arguments = mutableListOf(key)
         val sql = buildString {
             append("SELECT notes.* FROM notes WHERE accountKey = ?")
@@ -503,7 +651,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
                 arguments += query.state
             }
             if (query.date.isNotEmpty()) {
-                val date = runCatching { LocalDate.parse(query.date) }.getOrNull() ?: return emptyList<Note>() to false
+                val date = runCatching { LocalDate.parse(query.date) }.getOrNull() ?: return@withLocalSnapshot emptyList<Note>() to false
                 val zone = ZoneId.of(timezone)
                 append(" AND createTime >= ? AND createTime < ?")
                 arguments += sortableTime(date.atStartOfDay(zone).toInstant().toString())
@@ -518,10 +666,16 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         val candidates = db.dao().searchCandidates(RoomRawQuery(sql) { statement ->
             arguments.forEachIndexed { index, value -> statement.bindText(index + 1, value) }
         })
-        return withContext(Dispatchers.Default) {
-            val filtered = candidates.asSequence().filter { it.content.contains(query.text.trim(), ignoreCase = true) }
-                .drop(offset).take(limit + 1).toList()
-            filtered.take(limit).map { it.toNote() } to (filtered.size > limit)
+        val overlay = noteOverlay(key)
+        withContext(Dispatchers.Default) {
+            val text = query.text.trim()
+            val matchingRows = candidates.filter { it.name !in overlay && it.content.contains(text, ignoreCase = true) }
+            if (overlay.isEmpty()) {
+                val page = matchingRows.drop(offset).take(limit + 1)
+                page.take(limit).map { it.toNote() } to (page.size > limit)
+            } else (matchingRows.asSequence().map { it.toNote() } + overlay.values.asSequence().filterNotNull().filter {
+                query.matchesScope(it, timezone) && query.matchesKeyword(it)
+            }).notePage(limit, offset)
         }
     }
 
@@ -556,28 +710,46 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
 
     private fun actionSlot(key: String, name: String) = "$key\u0000action:$name"
     private fun intentSlot(name: String) = "note-state-action:$name"
+    private fun draftIntentSlot(id: String) = "queued-note-action:$id"
+    private fun deleteIntentSlot(name: String) = "note-delete:$name"
+    private fun PendingWriteEntity.noteName() = "memos/${path.substringAfterLast('/')}"
 
     private suspend fun stateAction(write: PendingWriteEntity): StateAction {
-        val name = "memos/${write.path.substringAfterLast('/')}"
-        val intent = feature(write.accountKey, intentSlot(name))?.let { CoreJson.decodeFromString<StateActionIntent>(it) }
+        val intent = feature(write.accountKey, intentSlot(write.noteName()))?.let { CoreJson.decodeFromString<StateActionIntent>(it) }
         return StateAction(write, intent)
     }
 
+    private suspend fun actionWrites(key: String) = db.dao().noteActionWrites(key, "$key\u0000action:")
+
     internal suspend fun stateActions(key: String): List<StateAction> = transaction {
         recoverOnce(key)
-        db.dao().accountWrites(key).filter {
-            it.method == "PATCH" && it.draftId.startsWith("$key\u0000action:") && it.status != "conflict"
-        }.map { stateAction(it) }
+        actionWrites(key).filter { it.method == "PATCH" }.map { stateAction(it) }
     }
 
-    internal suspend fun unknownDeletions(key: String): List<PendingWriteEntity> = transaction {
+    internal suspend fun pendingDeletions(key: String): List<PendingWriteEntity> = transaction {
         recoverOnce(key)
-        db.dao().accountWrites(key).filter { it.method == "DELETE" && it.status == "unknown" }
+        actionWrites(key).filter { it.method == "DELETE" && it.status in setOf("prepared", "unknown") }
     }
 
     internal suspend fun hasUnsettledActions(key: String): Boolean = transaction {
         recoverOnce(key)
-        db.dao().hasUnsettledActions(key)
+        db.dao().hasUnsettledActions(key, "$key\u0000action:")
+    }
+
+    internal suspend fun claimDraftWrite(key: String): PendingWriteEntity? = transaction {
+        recoverOnce(key)
+        val blocked = actionWrites(key).filter { it.status != "prepared" }.map { it.path }.toSet()
+        val write = db.dao().queuedWrites(key).firstOrNull { it.path !in blocked } ?: return@transaction null
+        db.dao().writeStatus(write.id, key, "sending")
+        write
+    }
+
+    internal suspend fun claimAction(expected: PendingWriteEntity): PendingWriteEntity? = transaction {
+        val write = db.dao().pending(expected.draftId)?.takeIf { it.id == expected.id && it.status in setOf("prepared", "unknown") }
+            ?: return@transaction null
+        if (write.status == "prepared" && automaticDraft(write.accountKey, write.noteName()) != null) return@transaction null
+        db.dao().writeStatus(write.id, write.accountKey, "sending")
+        write
     }
 
     private fun stateWrite(key: String, note: Note, target: String) =
@@ -587,62 +759,249 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
                 put("state", target)
             }.toString(), 0)
 
-    internal suspend fun prepareStateAction(key: String, note: Note, target: String, undo: Boolean = false): StateAction = transaction {
-        recoverOnce(key)
-        require(note.instanceId == key.split('\u0000')[1] && Regex("^memos/[A-Za-z0-9_-]+$").matches(note.name))
-        val existing = db.dao().pending(actionSlot(key, note.name))
-        if (existing != null) {
-            require(!undo && existing.method == "PATCH") { "WRITE_OUTCOME_UNKNOWN" }
-            return@transaction stateAction(existing)
-        }
+    private suspend fun putStateAction(key: String, note: Note, target: String, intent: StateActionIntent): StateAction {
         val write = stateWrite(key, note, target)
-        val intent = StateActionIntent(note, undo)
         db.dao().putWrite(write)
         putFeature(key, intentSlot(note.name), CoreJson.encodeToString(intent))
-        StateAction(write, intent, fresh = true)
+        return StateAction(write, intent, fresh = true)
     }
 
-    internal suspend fun requestStateUndo(action: StateAction): StateAction? = transaction {
-        val write = db.dao().pending(action.write.draftId)?.takeIf { it.id == action.write.id } ?: return@transaction null
+    private suspend fun removeStateAction(action: StateAction) {
+        db.dao().deleteWrite(action.write.id)
+        db.dao().deleteFeature(action.write.accountKey, intentSlot(action.name))
+    }
+
+    private suspend fun automaticDraft(key: String, name: String): DraftEntity? = db.dao().drafts(key).firstOrNull {
+        it.noteName == name && it.conflictJson == null && (it.queuedRevisionJson != null || db.dao().pending(it.id) != null)
+    }
+
+    private fun validateRemote(key: String, note: Note) {
+        require(note.instanceId == key.split('\u0000')[1] && Regex("^memos/[A-Za-z0-9_-]+$").matches(note.name))
+    }
+
+    internal suspend fun prepareStateAction(key: String, note: Note, target: String, undo: Boolean = false): StateAction =
+        transaction(publishesNotes = true) {
+            recoverOnce(key)
+            validateRemote(key, note)
+            val existing = db.dao().pending(actionSlot(key, note.name))
+            if (existing == null) putStateAction(key, note, target, StateActionIntent(note, undo))
+            else {
+                require(!undo && existing.method == "PATCH") { "WRITE_OUTCOME_UNKNOWN" }
+                stateAction(existing)
+            }
+        }
+
+    internal suspend fun changeQueuedState(key: String, note: Note, target: String, token: String): StateChange =
+        transaction(publishesNotes = true, changed = { it.changed }) {
+            recoverOnce(key)
+            val queuedId = note.name.takeIf { it.startsWith("queued:") }?.removePrefix("queued:")
+            val draft = queuedId?.let { db.dao().draft(it)?.takeIf { row -> row.accountKey == key } }
+                ?: automaticDraft(key, note.name)
+            val name = draft?.targetName ?: note.name
+            val pending = db.dao().pending(actionSlot(key, name))
+            if (pending?.method == "DELETE" || feature(key, deleteIntentSlot(name)) != null) return@transaction StateChange(false)
+            if (name.startsWith("queued:") && draft == null) {
+                val receipt = draftReceipts[key to requireNotNull(queuedId)]
+                val remote = receipt?.let { localNote(key, it) } ?: return@transaction StateChange(false)
+                return@transaction changeRemoteState(key, remote, target, token)
+            }
+            if (draft != null && (pending == null || pending.status == "prepared")) {
+                val slot = draftIntentSlot(draft.id)
+                val intent = feature(key, slot)?.let { CoreJson.decodeFromString<QueuedNoteIntent>(it) }
+                val baseline = draft.targetName?.let { localNote(key, it) }?.state
+                    ?: draft.baselineJson?.let { CoreJson.decodeFromString<Note>(it).state } ?: "NORMAL"
+                val stateAction = pending?.let { stateAction(it) }
+                if (intent?.delete == true || target == (intent?.state ?: stateAction?.visibleState ?: baseline)) {
+                    return@transaction StateChange(false)
+                }
+                if (stateAction != null) removeStateAction(stateAction)
+                if (baseline == target) db.dao().deleteFeature(key, slot)
+                else putFeature(key, slot, CoreJson.encodeToString(QueuedNoteIntent(target, token = token)))
+                return@transaction StateChange(true)
+            }
+            changeRemoteState(key, localNote(key, name) ?: note, target, token)
+        }
+
+    private suspend fun changeRemoteState(key: String, note: Note, target: String, token: String): StateChange {
+        validateRemote(key, note)
+        val write = db.dao().pending(actionSlot(key, note.name))
+        if (write == null) {
+            return if (target == note.state) StateChange(false)
+            else StateChange(true, putStateAction(key, note, target, StateActionIntent(note, token = token)))
+        }
+        if (write.method != "PATCH") return StateChange(false)
+        val action = stateAction(write)
+        if (action.visibleState == target) return StateChange(false)
+        if (write.status == "prepared") {
+            removeStateAction(action)
+            return StateChange(true, if (target == note.state) null else putStateAction(key, note, target, StateActionIntent(note, token = token)))
+        }
+        val intent = (action.intent ?: StateActionIntent(note)).copy(nextState = target, undo = target == "NORMAL", token = token)
+        putFeature(key, intentSlot(note.name), CoreJson.encodeToString(intent))
+        return StateChange(true, action.copy(intent = intent))
+    }
+
+    internal suspend fun undoQueuedState(key: String, name: String, token: String): StateAction? = transaction(publishesNotes = true) {
+        val draft = if (name.startsWith("queued:")) db.dao().draft(name.removePrefix("queued:"))?.takeIf { it.accountKey == key }
+            else automaticDraft(key, name)
+        if (draft != null) {
+            val slot = draftIntentSlot(draft.id)
+            val intent = feature(key, slot)?.let { CoreJson.decodeFromString<QueuedNoteIntent>(it) }
+            if (intent?.token == token) {
+                db.dao().deleteFeature(key, slot)
+                return@transaction null
+            }
+        }
+        val action = actionWrites(key).filter { it.method == "PATCH" }.map { stateAction(it) }
+            .firstOrNull { it.intent?.token == token } ?: return@transaction null
+        requestStateUndoLocked(action)
+    }
+
+    internal suspend fun requestStateUndo(action: StateAction): StateAction? = transaction(publishesNotes = true) {
+        requestStateUndoLocked(action)
+    }
+
+    private suspend fun requestStateUndoLocked(action: StateAction): StateAction? {
+        val write = db.dao().pending(action.write.draftId)?.takeIf { it.id == action.write.id } ?: return null
         val state = stateAction(write)
-        val intent = (state.intent ?: action.intent ?: return@transaction null).copy(undo = true)
+        if (write.status == "prepared" && action.target == "ARCHIVED") {
+            removeStateAction(state)
+            return null
+        }
+        val intent = (state.intent ?: action.intent ?: return null).copy(undo = true, nextState = "NORMAL")
         putFeature(write.accountKey, intentSlot(action.name), CoreJson.encodeToString(intent))
-        state.copy(intent = intent)
+        return state.copy(intent = intent)
     }
 
     internal suspend fun settleStateAction(action: StateAction, remote: Note? = null): StateAction? =
-        transaction(publishesNotes = remote != null) {
+        transaction(publishesNotes = true) {
             val write = db.dao().pending(action.write.draftId)?.takeIf { it.id == action.write.id } ?: return@transaction null
             val key = write.accountKey
-            val intent = stateAction(write).intent
-            db.dao().deleteWrite(write.id)
-            db.dao().deleteFeature(key, intentSlot(action.name))
-            if (remote == null) return@transaction null
-            applyNote(key, remote)
-            if (action.target != "ARCHIVED" || remote.state != "ARCHIVED" || intent?.undo != true) return@transaction null
-            val restore = stateWrite(key, remote, "NORMAL")
-            val restoreIntent = StateActionIntent(remote, undo = true)
-            db.dao().putWrite(restore)
-            putFeature(key, intentSlot(action.name), CoreJson.encodeToString(restoreIntent))
-            StateAction(restore, restoreIntent)
+            val current = stateAction(write)
+            val intent = current.intent
+            removeStateAction(current)
+            if (remote != null) {
+                applyNote(key, remote)
+                rebasePreparedEdits(key, remote, intent?.note)
+            }
+            if (feature(key, deleteIntentSlot(action.name)) != null) {
+                db.dao().deleteFeature(key, deleteIntentSlot(action.name))
+                (remote ?: localNote(key, action.name) ?: intent?.note)?.let { putDeletion(key, it) }
+                return@transaction null
+            }
+            if (remote == null || remote.state == current.visibleState || current.visibleState == current.target) return@transaction null
+            putStateAction(key, remote, current.visibleState, StateActionIntent(remote, undo = intent?.undo == true, token = intent?.token))
         }
+
+    private suspend fun rebasePreparedEdits(key: String, remote: Note, original: Note?) {
+        if (original == null || original.content != remote.content || original.attachments != remote.attachments) return
+        val draft = automaticDraft(key, remote.name)?.takeIf { it.sourceHash == original.sourceHash } ?: return
+        val pending = db.dao().pending(draft.id)
+        if (pending != null && pending.status != "prepared") return
+        fun rebase(value: DraftEntity) = value.copy(sourceHash = remote.sourceHash, baselineJson = CoreJson.encodeToString(remote))
+        fun rebaseJson(body: String) = CoreJson.encodeToString(rebase(CoreJson.decodeFromString<DraftEntity>(body)))
+        db.dao().putDraft(rebase(draft).copy(queuedRevisionJson = draft.queuedRevisionJson?.let(::rebaseJson)))
+        if (pending != null) {
+            val body = CoreJson.parseToJsonElement(pending.body).jsonObject + ("source_hash" to JsonPrimitive(remote.sourceHash))
+            db.dao().putWrite(pending.copy(body = JsonObject(body).toString(), submittedDraftJson = pending.submittedDraftJson?.let(::rebaseJson)))
+        }
+    }
 
     suspend fun action(key: String, name: String): PendingWriteEntity? = transaction {
         recoverOnce(key)
         db.dao().pending(actionSlot(key, name))
     }
 
-    suspend fun prepareDeletion(key: String, note: Note): PendingWriteEntity = transaction {
+    internal suspend fun queueDeletion(key: String, note: Note) = transaction(publishesNotes = true) {
         recoverOnce(key)
-        require(note.instanceId == key.split('\u0000')[1] && Regex("^memos/[A-Za-z0-9_-]+$").matches(note.name))
-        val slot = actionSlot(key, note.name)
-        db.dao().pending(slot)?.let {
-            require(it.method == "DELETE") { "WRITE_OUTCOME_UNKNOWN" }
-            return@transaction it
+        val queuedId = note.name.takeIf { it.startsWith("queued:") }?.removePrefix("queued:")
+        val resolved = queuedId?.let { draftReceipts[key to it] } ?: note.name
+        val drafts = db.dao().drafts(key).filter { it.id == queuedId || it.targetName == resolved }
+        val inFlight = drafts.firstOrNull { db.dao().pending(it.id)?.status in setOf("sending", "unknown") }
+        for (draft in drafts) if (draft.id != inFlight?.id) removeDraft(key, draft.id)
+        if (inFlight != null) {
+            db.dao().putDraft(inFlight.copy(queuedRevisionJson = null))
+            putFeature(key, draftIntentSlot(inFlight.id), CoreJson.encodeToString(QueuedNoteIntent(delete = true)))
+        } else if (!resolved.startsWith("queued:")) {
+            val confirmed = localNote(key, resolved)
+            val visible = if (resolved == note.name) note else confirmed ?: return@transaction
+            val baseline = drafts.firstNotNullOfOrNull { it.baselineJson?.let { body -> CoreJson.decodeFromString<Note>(body) } }
+            val source = if (confirmed == null) baseline ?: visible else visible
+            enqueueRemoteDeletion(key, source)
+            if (confirmed == null) applyNote(key, source)
         }
+    }
+
+    private suspend fun removeDraft(key: String, id: String) {
+        db.dao().accountWrites(key).filter { it.draftId == id }.forEach { db.dao().deleteWrite(it.id) }
+        db.dao().deleteDraft(id)
+        db.dao().deleteFeature(key, draftIntentSlot(id))
+        clearActiveEditor(key, id)
+    }
+
+    private suspend fun enqueueRemoteDeletion(key: String, note: Note) {
+        validateRemote(key, note)
+        val write = db.dao().pending(actionSlot(key, note.name))
+        if (write?.method == "DELETE") return
+        if (write != null) {
+            if (write.status != "prepared") {
+                putFeature(key, deleteIntentSlot(note.name), "{}")
+                return
+            }
+            removeStateAction(stateAction(write))
+        }
+        putDeletion(key, note)
+    }
+
+    private suspend fun putDeletion(key: String, note: Note): PendingWriteEntity {
         val body = buildJsonObject { put("source_hash", note.sourceHash) }.toString()
-        PendingWriteEntity(newLocalId(), slot, key, newLocalId(), "DELETE",
+        return PendingWriteEntity(newLocalId(), actionSlot(key, note.name), key, newLocalId(), "DELETE",
             "/notes/${note.name.removePrefix("memos/")}", body, note.revision).also { db.dao().putWrite(it) }
+    }
+
+    suspend fun prepareDeletion(key: String, note: Note): PendingWriteEntity = transaction(publishesNotes = true) {
+        recoverOnce(key)
+        validateRemote(key, note)
+        val existing = db.dao().pending(actionSlot(key, note.name))
+        require(existing == null || existing.method == "DELETE") { "WRITE_OUTCOME_UNKNOWN" }
+        existing ?: putDeletion(key, note)
+    }
+
+    internal suspend fun settleWithdrawnDraft(write: PendingWriteEntity, remote: Note?, error: String?): Boolean =
+        transaction(publishesNotes = true, changed = { it }) {
+            val key = write.accountKey
+            val intent = feature(key, draftIntentSlot(write.draftId))?.let { CoreJson.decodeFromString<QueuedNoteIntent>(it) }
+            if (intent?.delete != true) return@transaction false
+            removeDraft(key, write.draftId)
+            val note = remote ?: if (write.method == "PATCH" && error !in setOf("SOURCE_NOT_FOUND", "NOT_FOUND")) localNote(key, write.noteName()) else null
+            if (note != null) {
+                applyNote(key, note)
+                enqueueRemoteDeletion(key, note)
+            } else if (write.method == "PATCH") applyNotes(key, deletions = listOf(write.noteName()))
+            true
+        }
+
+    private suspend fun promoteDraftAction(write: PendingWriteEntity, remote: Note) {
+        val key = write.accountKey
+        val slot = draftIntentSlot(write.draftId)
+        val intent = feature(key, slot)?.let { CoreJson.decodeFromString<QueuedNoteIntent>(it) }
+        if (write.method == "POST") {
+            draftReceipts[key to write.draftId] = remote.name
+            if (draftReceipts.size > 100) draftReceipts.remove(draftReceipts.keys.first())
+        }
+        db.dao().deleteFeature(key, slot)
+        val pending = db.dao().pending(actionSlot(key, remote.name))
+        val prepared = pending?.takeIf { it.method == "PATCH" && it.status == "prepared" }?.let { stateAction(it) }
+        if (prepared != null) removeStateAction(prepared)
+        val target = intent?.state ?: prepared?.visibleState ?: return
+        if (target != remote.state) {
+            val stateIntent = StateActionIntent(remote, token = intent?.token ?: prepared?.intent?.token)
+            putStateAction(key, remote, target, stateIntent)
+        }
+    }
+
+    internal suspend fun rejectDeletion(write: PendingWriteEntity) = transaction(publishesNotes = true) {
+        db.dao().deleteWrite(write.id)
     }
 
     suspend fun finishAction(write: PendingWriteEntity, remote: Note?, name: String) = transaction(publishesNotes = true) {

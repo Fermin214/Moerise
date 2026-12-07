@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.fermin214.moerise.data.CoreClient
+import io.github.fermin214.moerise.data.StagedAttachment
 import io.github.fermin214.moerise.domain.Note
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -48,27 +49,83 @@ import kotlinx.serialization.json.jsonPrimitive
 internal fun JsonObject.isImageAttachment() = (this["type"] as? JsonPrimitive)?.contentOrNull?.startsWith("image/") == true
 
 @Composable
-fun NoteAttachments(note: Note, core: CoreClient?, strings: Strings) {
-    if (core == null || note.attachments.isEmpty()) return
-    val (images, other) = note.attachments.partition(JsonObject::isImageAttachment)
+fun NoteAttachments(note: Note?, core: CoreClient?, strings: Strings, staged: List<StagedAttachment> = emptyList()) {
+    val remote = if (core != null) note?.attachments.orEmpty() else emptyList()
+    if (remote.isEmpty() && staged.isEmpty()) return
+    val (remoteImages, remoteFiles) = remote.partition(JsonObject::isImageAttachment)
+    val (localImages, localFiles) = staged.partition { it.type.startsWith("image/") }
+    val images = buildList<@Composable (Modifier, Boolean) -> Unit> {
+        if (note != null && core != null) for (item in remoteImages) add { modifier, square ->
+            key(item["name"], item["content_url"]) { ProtectedAttachmentImage(note, item, core, strings, modifier, square) }
+        }
+        for (item in localImages) add { modifier, square ->
+            key(item.id, item.sha256) { StagedAttachmentImage(item, strings, modifier, square) }
+        }
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (images.size == 1) ProtectedAttachmentImage(note, images.single(), core, strings,
-            Modifier.align(Alignment.Start).testTag("note_single_image"))
+        if (images.size == 1) images.single()(Modifier.align(Alignment.Start).testTag("note_single_image"), false)
         if (images.size > 1) {
             val columns = if (images.size == 2) 2 else 3
             Column(Modifier.align(Alignment.Start).widthIn(max = 360.dp).fillMaxWidth().testTag("note_image_grid"),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 images.chunked(columns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (item in row) key(item["name"], item["content_url"]) {
-                            ProtectedAttachmentImage(note, item, core, strings, Modifier.weight(1f), square = true)
-                        }
+                        for (image in row) image(Modifier.weight(1f), true)
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
         }
-        for (item in other) key(item["name"]) { OpenAttachmentButton(note, item, core, strings) }
+        if (note != null && core != null) for (item in remoteFiles) key(item["name"]) { OpenAttachmentButton(note, item, core, strings) }
+        for (item in localFiles) key(item.id) { AttachmentLabel(item.filename) }
+    }
+}
+
+@Composable
+private fun AttachmentLabel(filename: String, modifier: Modifier = Modifier) {
+    Text(filename, modifier.padding(horizontal = 6.dp, vertical = 4.dp), color = MoeriseColors.Muted,
+        maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+}
+
+@Composable
+private fun StagedAttachmentImage(item: StagedAttachment, strings: Strings, modifier: Modifier, square: Boolean) {
+    val context = LocalContext.current.applicationContext
+    var bitmap by remember { mutableStateOf(cachedStagedImage(item)) }
+    var loading by remember { mutableStateOf(bitmap == null) }
+    LaunchedEffect(item) {
+        if (bitmap == null) bitmap = loadStagedImage(context, item)
+        loading = false
+    }
+    val image = bitmap
+    when {
+        image != null -> AttachmentThumbnail(image, item.filename, strings, modifier, square)
+        loading -> AttachmentPlaceholder(modifier, square)
+        else -> AttachmentLabel(item.filename, modifier)
+    }
+}
+
+@Composable
+private fun AttachmentPlaceholder(modifier: Modifier, square: Boolean, placement: Modifier = Modifier) {
+    Box(modifier.widthIn(max = 320.dp).fillMaxWidth().then(if (square) Modifier.aspectRatio(1f) else Modifier.height(112.dp))
+        .clip(RoundedCornerShape(8.dp)).background(MoeriseColors.Line).then(placement))
+}
+
+@Composable
+private fun AttachmentThumbnail(bitmap: ImageBitmap, filename: String, strings: Strings, modifier: Modifier, square: Boolean,
+    onRatio: ((Float) -> Unit)? = null, saveImage: (suspend () -> Unit)? = null) {
+    var preview by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    BoxWithConstraints(modifier.widthIn(max = 320.dp).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
+        val ratio = bitmap.width.toFloat() / bitmap.height
+        if (onRatio != null) SideEffect { onRatio(ratio) }
+        val imageWidth = minOf(maxWidth, (220 * ratio).dp)
+        val size = if (square) Modifier.fillMaxWidth().aspectRatio(1f)
+            else Modifier.width(imageWidth).height((imageWidth / ratio).coerceIn(96.dp, 220.dp))
+        Image(bitmap, filename, size.clip(shape).background(MoeriseColors.Paper)
+            .border(0.5.dp, MoeriseColors.ImageBorder, shape)
+            .clickable { preview = true }.testTag("decoded_attachment_image"),
+            contentScale = if (square) ContentScale.Crop else ContentScale.Fit)
+        if (preview) ImagePreviewDialog(bitmap, filename, strings, saveImage) { preview = false }
     }
 }
 
@@ -79,7 +136,6 @@ internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreCl
     val epoch by ProtectedImageCache.epoch.collectAsState()
     key(epoch, core, note.name, item["name"], item["content_url"]) {
         var retry by remember { mutableIntStateOf(0) }
-        var preview by remember { mutableStateOf(false) }
         var visible by remember { mutableStateOf(false) }
         var result by remember {
             mutableStateOf<ProtectedImageResult?>(ProtectedImageCache.peek(core, note, item, epoch)?.let { ProtectedImageResult.Loaded(it) })
@@ -103,34 +159,22 @@ internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreCl
                     if (image.retryable) TextButton(onClick = { result = null; retry++ }) { Text(strings.text("重试", "Retry")) }
                 }
             }
-            is ProtectedImageResult.Loaded -> BoxWithConstraints(width.fillMaxWidth(), contentAlignment = Alignment.TopStart) {
-                val bitmap = image.bitmap
-                val ratio = bitmap.width.toFloat() / bitmap.height
-                if (onRatio != null) SideEffect { onRatio(ratio) }
-                val imageWidth = minOf(maxWidth, (220 * ratio).dp)
-                val size = if (square) Modifier.fillMaxWidth().aspectRatio(1f)
-                    else Modifier.width(imageWidth).height((imageWidth / ratio).coerceIn(96.dp, 220.dp))
-                Image(bitmap, filename, size.clip(shape).background(MoeriseColors.Paper)
-                    .border(0.5.dp, MoeriseColors.ImageBorder, shape)
-                    .clickable { preview = true }.testTag("decoded_attachment_image"),
-                    contentScale = if (square) ContentScale.Crop else ContentScale.Fit)
-                if (preview) ImagePreviewDialog(bitmap, filename, note, item, core, strings) { preview = false }
+            is ProtectedImageResult.Loaded -> AttachmentThumbnail(image.bitmap, filename, strings, modifier, square, onRatio) {
+                saveImageToGallery(context, note, item, core)
             }
-            null -> Box(width.fillMaxWidth().then(if (square) Modifier.aspectRatio(1f) else Modifier.height(112.dp))
-                .clip(shape).background(MoeriseColors.Line).onGloballyPositioned {
-                    val bounds = it.boundsInWindow()
-                    if (bounds.width > 0 && bounds.height > 0) visible = true
-                })
+            null -> AttachmentPlaceholder(modifier, square, Modifier.onGloballyPositioned {
+                val bounds = it.boundsInWindow()
+                if (bounds.width > 0 && bounds.height > 0) visible = true
+            })
         }
     }
 }
 
 @Composable
-private fun ImagePreviewDialog(bitmap: ImageBitmap, filename: String, note: Note, item: JsonObject, core: CoreClient,
-    strings: Strings, close: () -> Unit) {
+private fun ImagePreviewDialog(bitmap: ImageBitmap, filename: String, strings: Strings, saveImage: (suspend () -> Unit)?,
+    close: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Dialog({ if (menu) menu = false else close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val context = LocalContext.current.applicationContext
         val scope = rememberCoroutineScope()
         val haptic = rememberMoeriseHaptic()
         val saveLabel = strings.text("保存到相册", "Save to gallery")
@@ -138,13 +182,13 @@ private fun ImagePreviewDialog(bitmap: ImageBitmap, filename: String, note: Note
         var feedback by remember { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(feedback) { if (feedback != null) { delay(3_000); feedback = null } }
         fun save() {
-            if (saving) return
+            if (saving || saveImage == null) return
             saving = true
             menu = false
             feedback = null
             scope.launch {
                 try {
-                    saveImageToGallery(context, note, item, core)
+                    saveImage()
                     feedback = true
                     haptic()
                 } catch (failure: Exception) {
@@ -183,7 +227,7 @@ private fun ImagePreviewDialog(bitmap: ImageBitmap, filename: String, note: Note
                 }
                 .transformable(transforms)
                 .pointerInput(Unit) {
-                    detectTapGestures(onTap = { dismiss() }, onLongPress = { if (!saving) { haptic(); menu = true } }, onDoubleTap = {
+                    detectTapGestures(onTap = { dismiss() }, onLongPress = { if (!saving && saveImage != null) { haptic(); menu = true } }, onDoubleTap = {
                         zoom = if (zoom == 1f) 2.5f else 1f
                         pan = Offset.Zero
                     })
@@ -192,7 +236,7 @@ private fun ImagePreviewDialog(bitmap: ImageBitmap, filename: String, note: Note
                 .background(Color.Black.copy(alpha = .45f), CircleShape)) {
                 WebIcon(WebIcon.Close, strings.text("关闭图片", "Close image"), tint = MoeriseColors.OnImageOverlay)
             }
-            IconButton(onClick = ::save, enabled = !saving, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+            if (saveImage != null) IconButton(onClick = ::save, enabled = !saving, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
                 .background(Color.Black.copy(alpha = .45f), CircleShape).testTag("attachment_save")) {
                 WebIcon(WebIcon.Download, saveLabel, tint = MoeriseColors.OnImageOverlay.copy(alpha = if (saving) .55f else 1f))
             }

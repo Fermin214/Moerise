@@ -3,8 +3,10 @@ package io.github.fermin214.moerise.presentation
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.data.CoreJson
 import io.github.fermin214.moerise.data.NoteRepository
+import io.github.fermin214.moerise.data.PendingWriteEntity
 import io.github.fermin214.moerise.data.StateAction
 import io.github.fermin214.moerise.data.StateRequestNotSent
+import io.github.fermin214.moerise.data.newLocalId
 import io.github.fermin214.moerise.domain.CoreException
 import io.github.fermin214.moerise.domain.Note
 import io.ktor.http.HttpMethod
@@ -36,6 +38,8 @@ internal class NoteStateActions(
     private val onNotice: (String, (() -> Unit)?) -> Unit,
     private val onRefresh: () -> Unit,
     private val awaitReplica: suspend (String) -> Unit = {},
+    private val onEnqueued: (() -> Unit)? = null,
+    private val draftLock: Mutex = Mutex(),
 ) {
     private val boundary = Mutex()
     private val jobs = mutableMapOf<String, Job>()
@@ -43,12 +47,10 @@ internal class NoteStateActions(
     private val mutable = MutableStateFlow<Map<String, NoteStateProgress>>(emptyMap())
     val state = mutable.asStateFlow()
 
-    private inner class Undo(val original: StateAction, val hit: SearchHit?) {
+    private inner class Undo(val key: String, val name: String, val token: String, val hit: SearchHit?) {
         var receipt: Note? = null
         val notice = ArchiveUndo { undo(this) }
     }
-
-    fun owns(name: String): Boolean = name in jobs || name in state.value
 
     fun clear() {
         jobs.values.toList().forEach { it.cancel() }
@@ -78,25 +80,39 @@ internal class NoteStateActions(
         }
     }
 
+    suspend fun reconcile(key: String) {
+        for (action in repository().stateActions(key)) {
+            if (key != account()) return
+            show(action, unknown = action.write.status == "unknown")
+            send(action)
+        }
+    }
+
     fun change(note: Note, hit: SearchHit? = null) {
         val key = account() ?: return
-        launchAction(note.name) {
+        scope.launch {
             try {
-                val saved = boundary.withLock {
-                    if (key != account()) return@launchAction
-                    val target = if (note.state == "ARCHIVED") "NORMAL" else "ARCHIVED"
-                    val action = repository().prepareStateAction(key, note, target)
-                    if (key != account()) return@launchAction
-                    show(action, hit = hit)
-                    if (target == "ARCHIVED" && action.fresh &&
-                        action.target == target && action.intent?.undo != true && core() != null) {
-                        val token = Undo(action, hit)
-                        undoNotices[action.write.id] = token
-                        onNotice("NOTE_ARCHIVED", token.notice)
+                val target = if (note.state == "ARCHIVED") "NORMAL" else "ARCHIVED"
+                val token = newLocalId()
+                val action = boundary.withLock {
+                    if (key != account()) return@launch
+                    val changed = draftLock.withLock { repository().changeQueuedState(key, note, target, token) }
+                    if (key != account() || !changed.changed) return@launch
+                    val saved = changed.action
+                    if (saved != null) show(saved, unknown = saved.write.status == "unknown", hit = hit)
+                    else mutable.update { it - note.name }
+                    undoNotices.values.firstOrNull { it.name == note.name }?.let {
+                        undoNotices.remove(it.token)
+                        it.notice.reject()
                     }
-                    action
+                    if (target == "ARCHIVED") {
+                        val undo = Undo(key, note.name, token, hit)
+                        undoNotices[token] = undo
+                        onNotice("NOTE_ARCHIVED", undo.notice)
+                    }
+                    saved
                 }
-                send(saved)
+                dispatch(action)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (key == account()) onNotice(if (error is IllegalArgumentException) errorCode(error) else "LOCAL_WRITE_FAILED", null)
@@ -104,36 +120,39 @@ internal class NoteStateActions(
         }
     }
 
+    private fun dispatch(action: StateAction?) {
+        if (onEnqueued != null) onEnqueued.invoke()
+        else if (action != null && action.write.status != "sending" && core() != null) scope.launch {
+            jobs[action.name]?.join()
+            if (action.write.accountKey == account() && state.value[action.name]?.action?.write?.id == action.write.id) {
+                launchAction(action.name) { send(action) }
+            }
+        }
+    }
+
     private fun undo(token: Undo) {
-        val key = token.original.write.accountKey
         scope.launch {
             try {
-                val pending = boundary.withLock {
-                    if (key != account()) return@launch
+                val action = boundary.withLock {
+                    if (token.key != account()) return@launch
                     val repo = repository()
-                    val marked = repo.requestStateUndo(token.original)
-                    if (key != account()) return@launch
-                    if (marked != null) {
-                        val unknown = state.value[marked.name]?.unknown == true
-                        show(marked, unknown)
-                        marked.takeIf { unknown && core() != null }
-                    } else {
-                        val receipt = token.receipt ?: return@launch
-                        val restore = repo.prepareStateAction(key, receipt, "NORMAL", undo = true)
-                        if (key != account()) return@launch
-                        show(restore, hit = token.hit)
-                        restore
+                    val marked = draftLock.withLock {
+                        repo.undoQueuedState(token.key, token.name, token.token) ?: token.receipt?.let {
+                            val current = repo.effectiveNote(token.key, it.name)
+                            if (current?.state == "ARCHIVED") repo.changeQueuedState(token.key, current, "NORMAL", newLocalId()).action
+                            else null
+                        }
                     }
+                    undoNotices.remove(token.token)
+                    if (token.key != account()) return@launch
+                    if (marked != null) show(marked, unknown = marked.write.status == "unknown", hit = token.hit)
+                    else mutable.update { it - token.name }
+                    marked
                 }
-                if (pending != null) {
-                    jobs[pending.name]?.join()
-                    if (key == account() && state.value[pending.name]?.action?.write?.id == pending.write.id) {
-                        launchAction(pending.name) { send(pending) }
-                    }
-                }
+                dispatch(action)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (key == account()) onNotice("NOTE_UNDO_FAILED", null)
+                if (token.key == account()) onNotice("NOTE_UNDO_FAILED", null)
             }
         }
     }
@@ -159,15 +178,13 @@ internal class NoteStateActions(
         var next: StateAction? = initial
         while (next != null && key == account()) {
             val action = next
-            val write = action.write
-            val active = core()
-            val fresh = action.fresh && write.status == "prepared"
+            val active = core() ?: return
+            var claimed: PendingWriteEntity? = null
             try {
-                if (active == null) throw StateRequestNotSent()
-                boundary.withLock {
+                val write = boundary.withLock {
                     if (key != account()) return
-                    show(state.value[action.name]?.action ?: action)
-                    repo.status(write, "sending")
+                    withContext(NonCancellable) { claimed = repo.claimAction(action.write) }
+                    claimed ?: return
                 }
                 if (key != account() || core() !== active) throw StateRequestNotSent()
                 val remote = CoreJson.decodeFromString<Note>(
@@ -178,7 +195,7 @@ internal class NoteStateActions(
                 next = boundary.withLock {
                     val previous = repo.localNote(key, action.name) ?: action.intent?.note
                     val remainder = repo.settleStateAction(action, remote)
-                    val undo = undoNotices.remove(write.id)
+                    val undo = action.intent?.token?.let(undoNotices::remove)
                     if (key == account()) {
                         onChanged(action.name, previous, remote)
                         if (remainder == null) {
@@ -194,39 +211,39 @@ internal class NoteStateActions(
                     }
                 }
             } catch (error: Exception) {
+                val write = claimed ?: throw error
                 val cancelled = error is CancellationException && !currentCoroutineContext().isActive
                 val notSent = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<StateRequestNotSent>().firstOrNull()
                 val rejected = error is CoreException && error.status in 400..499 &&
-                    error.detail.code != "WRITE_OUTCOME_UNKNOWN" &&
-                    (write.status == "prepared" || error.status !in setOf(401, 403, 408, 429))
-                if (rejected || fresh && notSent != null) {
-                    boundary.withLock {
-                        repo.settleStateAction(action)
-                        undoNotices.remove(write.id)?.notice?.reject()
-                        if (key == account()) {
-                            mutable.update { it - action.name }
-                            val code = errorCode(notSent?.cause as? Exception ?: error)
-                            onNotice(when {
-                                code == "SOURCE_CHANGED" && action.intent?.undo == true -> "NOTE_UNDO_CONFLICT"
-                                code == "SOURCE_CHANGED" -> "NOTE_STATE_CONFLICT"
-                                code in setOf("SESSION_UNAUTHORIZED", "RATE_LIMITED") || notSent != null -> code
-                                else -> "NOTE_STATE_REJECTED"
-                            }, null)
+                    error.detail.code != "WRITE_OUTCOME_UNKNOWN" && error.status !in setOf(401, 403, 408, 429)
+                if (rejected) {
+                    withContext(NonCancellable) {
+                        boundary.withLock {
+                            repo.settleStateAction(action)
+                            action.intent?.token?.let { undoNotices.remove(it)?.notice?.reject() }
+                            if (key == account()) {
+                                mutable.update { it - action.name }
+                                val code = errorCode(error)
+                                onNotice(when {
+                                    code == "SOURCE_CHANGED" && action.intent?.undo == true -> "NOTE_UNDO_CONFLICT"
+                                    code == "SOURCE_CHANGED" -> "NOTE_STATE_CONFLICT"
+                                    else -> "NOTE_STATE_REJECTED"
+                                }, null)
+                            }
                         }
                     }
-                    if (rejected && active != null) refreshRejected(repo, action, active)
-                    else if (key == account()) onRefresh()
+                    refreshRejected(repo, action, active)
                 } else {
                     withContext(NonCancellable) {
                         boundary.withLock {
-                            if (active != null && notSent == null) runCatching { repo.status(write, "unknown") }
-                            else if (active != null) runCatching { repo.status(write, write.status) }
+                            repo.status(write, if (notSent == null) "unknown" else write.status)
                             if (key == account() && !cancelled)
-                                show(state.value[action.name]?.action ?: action, unknown = true)
+                                show(state.value[action.name]?.action ?: action, unknown = notSent == null)
                         }
                     }
                 }
                 if (cancelled) throw error
+                if (!rejected && onEnqueued != null) throw error
                 return
             }
         }

@@ -41,6 +41,23 @@ import kotlinx.serialization.json.*
 fun androidAttachmentFiles(context: android.content.Context) =
     AttachmentFiles(File(context.applicationContext.noBackupFilesDir, "attachments").absolutePath)
 
+private val stagedImages = object : android.util.LruCache<Pair<String, String>, ImageBitmap>(12 * 1024 * 1024) {
+    override fun sizeOf(key: Pair<String, String>, value: ImageBitmap): Int = value.width * value.height * 4
+}
+
+internal fun cachedStagedImage(file: StagedAttachment): ImageBitmap? = stagedImages.get(file.id to file.sha256)
+
+internal suspend fun loadStagedImage(context: Context, file: StagedAttachment): ImageBitmap? {
+    cachedStagedImage(file)?.let { return it }
+    return try {
+        val bytes = androidAttachmentFiles(context).bytes(file)
+        withContext(Dispatchers.Default) { decodeProtectedImage(bytes) }?.also { stagedImages.put(file.id to file.sha256, it) }
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        null
+    }
+}
+
 private object OpenFileCache {
     val lock = Mutex()
     val epoch = AtomicLong()

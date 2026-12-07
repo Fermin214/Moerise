@@ -743,41 +743,79 @@ class AndroidUiRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun disabledOnlineMenuItemsFadeBothInkColorsAndRecoverInPlace() {
+    fun localCardKeepsItsMenuAndPreviewsTheStagedImageOffline() {
         createHost()
-        val online = mutableStateOf(false)
-        compose.runOnUiThread {
-            host.get().setContent {
-                MoeriseTheme {
-                    TimelineNoteCard(TimelineEntry.Remote(Note("instance", "memos/test", "Remote body", "NORMAL", "hash")),
-                        "UTC", strings, null, {}, {}, onState = {}, onDelete = {}, online = online.value)
-                }
-            }
-        }
-        compose.onNodeWithTag("note_more_memos/test").performClick()
-        val archive = compose.onNodeWithTag("archive_note_memos/test")
-        val delete = compose.onNodeWithTag("delete_note_memos/test")
-        archive.assertIsNotEnabled()
-        delete.assertIsNotEnabled()
-        compose.onNodeWithTag("copy_note_memos/test").assertIsEnabled()
-        fun inkContrast(label: String): Float {
-            val popup = compose.runOnUiThread { WindowInspector.getGlobalWindowViews().single { it.javaClass.simpleName == "PopupLayout" } }
-            return withNodeBitmap(compose.onNodeWithText(label, useUnmergedTree = true), popup) { pixels ->
-                val paper = Color(pixels.getPixel(pixels.width - 1, 0)).luminance()
-                (0 until pixels.width).maxOf { column ->
-                    (0 until pixels.height).maxOf { row ->
-                        kotlin.math.abs(Color(pixels.getPixel(column, row)).luminance() - paper)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val files = androidAttachmentFiles(context)
+        val bitmap = Bitmap.createBitmap(240, 120, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF567A72.toInt()) }
+        val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        bitmap.recycle()
+        val file = runBlocking { files.stage("paper.png", "image/png", bytes) }
+        val draft = DraftEntity("waiting", "origin\u0000instance\u0000users/owner", "Queued body #trail\n\n#day", 1,
+            attachmentsJson = CoreJson.encodeToString(AttachmentEdits(staged = listOf(file))))
+        val note = Note("instance", "memos/test", draft.content, "NORMAL", "hash", tags = listOf("trail", "day"))
+        val entry = mutableStateOf<TimelineEntry>(TimelineEntry.Local(draft))
+        val online = mutableStateOf(true)
+        val dark = mutableStateOf(false)
+        val actions = mutableListOf<String>()
+        try {
+            compose.runOnUiThread {
+                host.get().setContent {
+                    MoeriseTheme(darkTheme = dark.value) {
+                        Box(Modifier.fillMaxSize().background(MoeriseColors.Paper).padding(horizontal = 14.dp)) {
+                            TimelineNoteCard(entry.value, "UTC", strings, null, { actions += it }, { actions += "edit" },
+                                onEdit = { actions += "edit" }, onState = { actions += "state" },
+                                onDelete = { actions += "delete" }, onWalk = { actions += "walk" }, online = online.value)
+                        }
                     }
                 }
             }
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("decoded_attachment_image").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("decoded_attachment_image").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("attachment_preview").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Close image").performClick()
+            val menu = compose.onNodeWithTag("note_more_waiting")
+            menu.performClick()
+            for (action in listOf("edit", "archive", "walk", "copy", "delete")) compose.onNodeWithTag("${action}_note_waiting").assertIsDisplayed()
+            compose.onNodeWithTag("walk_note_waiting").assertIsNotEnabled()
+            compose.runOnIdle { online.value = false }
+            compose.onNodeWithTag("archive_note_waiting").assertIsEnabled()
+            compose.onNodeWithTag("delete_note_waiting").assertIsEnabled()
+            val walk = compose.onNodeWithTag("walk_note_waiting").assertIsEnabled()
+            walk.performMouseInput { moveTo(center) }
+            walk.performClick()
+            menu.performClick()
+            compose.onNodeWithTag("delete_note_waiting").performClick()
+            compose.onNodeWithTag("delete_confirm_waiting").assertIsEnabled()
+            compose.onNodeWithTag("delete_cancel_waiting").performClick()
+            compose.runOnIdle { dark.value = true }
+            menu.performClick()
+            compose.onNodeWithTag("delete_note_waiting").assertIsDisplayed()
+            compose.onNodeWithTag("delete_note_waiting").performClick()
+            compose.onNodeWithTag("delete_confirm_waiting").assertIsEnabled()
+            compose.onNodeWithTag("delete_cancel_waiting").performClick()
+            compose.onNodeWithTag("decoded_attachment_image").performClick()
+            compose.onNodeWithTag("attachment_preview").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Close image").performClick()
+            compose.onNodeWithText("#day").performClick()
+            menu.performClick()
+            compose.runOnIdle { entry.value = TimelineEntry.Remote(note, entry.value.key) }
+            for (action in listOf("edit", "archive", "walk", "copy", "delete")) compose.onNodeWithTag("${action}_note_${note.name}").assertIsEnabled()
+            compose.onNodeWithTag("edit_note_${note.name}").performClick()
+            val existing = draft.copy(targetName = note.name, baselineJson = CoreJson.encodeToString(note), sourceHash = note.sourceHash)
+            compose.runOnIdle { entry.value = TimelineEntry.Local(existing, entry.value.key) }
+            menu.performClick()
+            for (action in listOf("edit", "archive", "walk", "copy", "delete")) compose.onNodeWithTag("${action}_note_waiting").assertIsEnabled()
+            compose.onNodeWithTag("archive_note_waiting").performClick()
+            compose.runOnIdle { entry.value = TimelineEntry.Local(existing, entry.value.key, note.copy(state = "ARCHIVED")) }
+            menu.performClick()
+            compose.onNodeWithTag("walk_note_waiting").assertDoesNotExist()
+            val restore = compose.onNodeWithTag("archive_note_waiting").assertTextEquals("Restore").assertIsEnabled()
+            restore.performClick()
+            assertEquals(listOf("walk", "day", "edit", "state", "state"), actions)
+        } finally {
+            runBlocking { files.remove(file) }
         }
-        val disabledArchive = inkContrast("Archive")
-        val disabledDelete = inkContrast("Delete")
-        compose.runOnIdle { online.value = true }
-        archive.assertIsEnabled()
-        delete.assertIsEnabled()
-        assertTrue(disabledArchive > 0f && disabledArchive < inkContrast("Archive") * .8f)
-        assertTrue(disabledDelete > 0f && disabledDelete < inkContrast("Delete") * .8f)
     }
 
     @Test
@@ -863,6 +901,10 @@ class AndroidUiRegressionTest {
                     "/api/app/v1/session" -> MockResponse().setBody("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
                     "/api/app/v1/sync/notes" -> MockResponse().setBody(CoreJson.encodeToString(SyncNotesResponse(
                         "delta", nextCursor = "cursor", syncGeneration = "generation")))
+                    "/api/app/v1/notes/second" -> {
+                        check(request.method == "DELETE")
+                        MockResponse().setResponseCode(404).setBody("""{"error":{"code":"SOURCE_NOT_FOUND"}}""")
+                    }
                     "/api/app/v1/notes/first" -> {
                         check(request.method == "DELETE")
                         val attempt = requests.getAndIncrement()
@@ -902,24 +944,32 @@ class AndroidUiRegressionTest {
                 compose.onNodeWithTag("delete_note_${first.name}").performClick()
                 compose.onNodeWithTag("delete_confirm_${first.name}").performClick()
                 waitForMainCondition("the background DELETE is awaiting its receipt") { requests.get() == attempt + 1 }
+                waitForMainCondition("the deleted card leaves the timeline") { mobile.timeline.state.value.notes.none { it.name == first.name } }
                 deleting.assertDoesNotExist()
-                assertTrue(following.getUnclippedBoundsInRoot().top < originalTop)
-                followingConfirm.assertIsNotEnabled()
-                followingMenu.performClick()
-                followingDelete.assertIsNotEnabled()
-                compose.onNodeWithTag("copy_note_${second.name}").assertIsEnabled()
-                compose.onNodeWithTag("copy_note_${second.name}").performClick()
-                assertEquals(attempt + 1, requests.get())
+                if (attempt == 0) {
+                    assertTrue(following.getUnclippedBoundsInRoot().top < originalTop)
+                    followingConfirm.assertIsEnabled()
+                    followingMenu.performClick()
+                    followingDelete.assertIsEnabled().performClick()
+                    followingConfirm.performClick()
+                    waitForMainCondition("the second card is deleted locally while the first is in flight") {
+                        mobile.timeline.state.value.notes.none { it.name == second.name }
+                    }
+                    following.assertDoesNotExist()
+                }
                 assertNotNull(runBlocking { repository.localNote(account, first.name) })
                 releases[attempt].countDown()
-                waitForMainCondition("the deletion settles") { !mobile.noteActions.state.value.busy }
-                followingConfirm.assertIsEnabled()
             }
             confirm(0)
+            waitForMainCondition("the rejected deletion restores the original card") { mobile.timeline.state.value.notes.any { it.name == first.name } }
             deleting.assertIsDisplayed()
             compose.onNodeWithText("The server note changed. Refresh before deleting.").assertIsDisplayed()
             confirm(1)
+            waitForMainCondition("both deletes settle") {
+                runBlocking { repository.action(account, first.name) == null && repository.action(account, second.name) == null }
+            }
             deleting.assertDoesNotExist()
+            assertNull(runBlocking { repository.localNote(account, second.name) })
             assertNull(runBlocking { repository.localNote(account, first.name) })
         } finally {
             releases.forEach { it.countDown() }
@@ -987,7 +1037,7 @@ class AndroidUiRegressionTest {
     }
 
     @Test
-    fun queuedTagsAreNotLinksAndBecomeInteractiveAfterConfirmation() {
+    fun queuedTagsCanBeSelectedBeforeAndAfterConfirmation() {
         createHost()
         val content = "正文 #日记\n\n#想法"
         val remote = Note("instance", "memos/tags", content, "NORMAL", "hash", tags = listOf("日记", "想法"))
@@ -1000,13 +1050,13 @@ class AndroidUiRegressionTest {
         }
         fun inlineLinks() = compose.onNodeWithText("正文 #日记", useUnmergedTree = true).fetchSemanticsNode()
             .config[SemanticsProperties.Text].flatMap { it.getLinkAnnotations(0, it.length) }
-        assertTrue(inlineLinks().isEmpty())
-        compose.onNodeWithText("#想法").assertHasNoClickAction()
-        compose.runOnIdle { entry.value = TimelineEntry.Remote(remote) }
-        val link = inlineLinks().single().item as LinkAnnotation.Clickable
-        compose.runOnIdle { requireNotNull(link.linkInteractionListener).onClick(link) }
-        compose.onNodeWithText("#想法").assertHasClickAction().performClick()
-        compose.runOnIdle { assertEquals(listOf("日记", "想法"), selected) }
+        for (confirmed in listOf(false, true)) {
+            if (confirmed) compose.runOnIdle { entry.value = TimelineEntry.Remote(remote) }
+            val link = inlineLinks().single().item as LinkAnnotation.Clickable
+            compose.runOnIdle { requireNotNull(link.linkInteractionListener).onClick(link) }
+            compose.onNodeWithText("#想法").assertHasClickAction().performClick()
+        }
+        compose.runOnIdle { assertEquals(listOf("日记", "想法", "日记", "想法"), selected) }
     }
 
     @Test
@@ -1327,7 +1377,9 @@ class AndroidUiRegressionTest {
                 compose.mainClock.autoAdvance = false
                 try {
                     action.performClick()
-                    waitForMainCondition("$label changes the visible list before the receipt") { original.name in mobile.stateActions.state.value }
+                    waitForMainCondition("$label changes the visible list before the receipt") {
+                        (if (label == "Archive") mobile.timeline else mobile.archive).state.value.notes.none { it.name == original.name }
+                    }
                     compose.mainClock.advanceTimeBy(32)
                     card.assertDoesNotExist()
                     assertTrue(peek.getUnclippedBoundsInRoot().top < before.top)
@@ -3020,14 +3072,16 @@ class AndroidUiRegressionTest {
             if (oldHomeDraft) closeCapture()
             release.complete(Unit)
             waitForMainCondition("both startup reads have completed") {
-                mobile.restoredEditors.value == account && mobile.timeline.state.value.notes == listOf(note)
+                mobile.restoredEditors.value == account && note in mobile.timeline.state.value.notes
             }
             compose.onNodeWithTag("note_editor_${note.name}").assertDoesNotExist()
             if (!oldHomeDraft) closeCapture()
             assertEquals(setOf(newContent, oldDraft.content),
                 runBlocking { repository.drafts(account).map { it.content }.toSet() })
             if (oldHomeDraft) {
-                compose.onNodeWithTag("note_more_${oldDraft.id}").assertIsDisplayed().performClick()
+                val menu = compose.onNodeWithTag("note_more_${oldDraft.id}")
+                compose.waitUntil(10_000) { menu.isDisplayed() }
+                menu.performClick()
                 compose.onNodeWithTag("edit_note_${oldDraft.id}").performClick()
                 val restored = compose.onNodeWithTag("note_editor_${oldDraft.id}")
                 compose.waitUntil(10_000) { restored.isDisplayed() }
@@ -3083,7 +3137,11 @@ class AndroidUiRegressionTest {
             val window = requireNotNull(ShadowDialog.getLatestDialog()?.window)
             val bars = WindowCompat.getInsetsController(window, window.decorView)
             fun sheetPaint() = withNodeBitmap(panel, window.decorView) { pixels ->
-                listOf(Color(pixels.getPixel(pixels.width / 2, pixels.height - 2)), Color(pixels.getPixel(pixels.width / 2, 0)))
+                val column = pixels.width / 2
+                val surface = Color(pixels.getPixel(column, pixels.height - 2))
+                val edge = (0..2).map { Color(pixels.getPixel(column, it)) }
+                    .maxBy { kotlin.math.abs(it.luminance() - surface.luminance()) }
+                listOf(surface, edge)
             }
             assertEquals(listOf(LightMoerisePalette.SheetSurface, LightMoerisePalette.CardBorder), sheetPaint())
             assertTrue(bars.isAppearanceLightStatusBars)
@@ -3437,10 +3495,9 @@ class AndroidUiRegressionTest {
             timeline.performScrollToKey(queuedKey)
             compose.onNodeWithText("Expand").performClick()
             val confirmed = note.copy(name = "memos/confirmed", content = queuedBody, tags = emptyList(), sourceHash = "confirmed")
-            runBlocking { repository.recordLocalNote(account, confirmed) }
+            runBlocking { repository.finishQueued(repository.queuedWrites(account).single { it.draftId == queued.id }, confirmed) }
             compose.runOnIdle {
-                mobile.timeline.acceptCreatedNote(account, confirmed, queuedKey)
-                mobile.sync.updateDraft(queued.id, null)
+                mobile.timeline.acceptChangedNote(account, queuedKey, confirmed, null, queuedKey)
             }
             waitForTag("note_card_${confirmed.name}")
             val confirmedCard = "note_card_${confirmed.name}"
@@ -3448,15 +3505,15 @@ class AndroidUiRegressionTest {
             toggle("Collapse", confirmedCard).performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             compose.waitUntil(10_000) { toggle("Expand", confirmedCard).isDisplayed() }
             assertTrue(compose.onNodeWithTag(confirmedCard).isDisplayed())
-            val edited = queued.copy(id = "edit-confirmed", targetName = confirmed.name, content = "$queuedBody\n\nEdited offline")
-            compose.runOnIdle { mobile.sync.publishEnqueued(edited) }
+            val edited = runBlocking {
+                val stored = repository.restore(account, confirmed).draft
+                repository.submit(stored.copy(content = "$queuedBody\n\nEdited offline", revision = stored.revision + 1)).frozen
+            }
             waitForTag("queued_note_${edited.id}")
             timeline.performScrollToKey(queuedKey)
             compose.waitUntil(10_000) { toggle("Expand", "queued_note_${edited.id}").isDisplayed() }
-            runBlocking { repository.recordLocalNote(account, confirmed.copy(content = edited.content, sourceHash = "edited")) }
-            compose.runOnIdle {
-                mobile.sync.updateDraft(edited.id, null)
-            }
+            runBlocking { repository.finishQueued(repository.queuedWrites(account).single { it.draftId == edited.id },
+                confirmed.copy(content = edited.content, sourceHash = "edited")) }
             waitForTag("note_card_${confirmed.name}")
             toggle("Expand", confirmedCard).assertExists()
 
@@ -3536,7 +3593,8 @@ class AndroidUiRegressionTest {
             closed()
             compose.onNodeWithTag("quick_editor").assertDoesNotExist()
             assertEquals(setOf("writing"), mobile.search.state.value.query.tags)
-            compose.onNodeWithText("Edited", useUnmergedTree = true).assertExists()
+            waitForMainCondition("the edit drops out of the active filter before confirmation") { mobile.search.state.value.notes.isEmpty() }
+            compose.onNodeWithText("Edited", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithText("Original", useUnmergedTree = true).assertDoesNotExist()
             val long = note.copy(name = "memos/long", content = "Long text\n".repeat(32))
             compose.runOnIdle { mobile.editNote(long) }

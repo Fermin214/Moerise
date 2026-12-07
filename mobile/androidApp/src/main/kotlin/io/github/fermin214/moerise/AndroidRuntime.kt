@@ -145,7 +145,8 @@ class AndroidRuntime(application: MoeriseApplication) {
             return
         }
         try {
-            val pending = repository.await().automaticWritesPending(key)
+            val repo = repository.await()
+            val pending = repo.automaticWritesPending(key) || repo.hasUnsettledActions(key)
             val latest = session.state.value
             if (latest.profile?.accountKey != key || latest.loading || latest.busy || mobile.clearing.value) return
             if (!latest.needsLogin && pending) ensureJobScheduled()
@@ -215,7 +216,7 @@ class AndroidRuntime(application: MoeriseApplication) {
         }
         val latest = session.state.value
         val activeKey = latest.profile?.accountKey
-        activeKey != null && !latest.needsLogin && repo.automaticWritesPending(activeKey)
+        activeKey != null && !latest.needsLogin && (repo.automaticWritesPending(activeKey) || repo.hasUnsettledActions(activeKey))
     } ?: true
 
     private fun observeNetwork(context: Context) {

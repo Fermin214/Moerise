@@ -129,12 +129,13 @@ class MobileController(
         scope.launch { if (settingsLists()?.let { it === lists } == true) lists.refreshNotes() }
     }
     val homeNote = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope)
-    val noteActions = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope,
-        awaitDeletionProjection = ::awaitStateActionProjection)
+    private val noteActions = NoteDeleteActions(repository,
+        { session.state.value.captureAccount?.takeIf(::accountVisible) }, { notice(it) }, ::awaitStateActionProjection)
     internal val stateActions = NoteStateActions(repository,
         { session.state.value.profile?.accountKey?.takeIf(::accountVisible) },
         { session.core?.takeIf { session.state.value.connected } }, scope, onNotice = ::notice,
-        onRefresh = { sync.request(SyncTrigger.ENQUEUED) }, awaitReplica = { awaitStateActionProjection(it) })
+        onRefresh = ::scheduleActions, awaitReplica = { awaitStateActionProjection(it) },
+        onEnqueued = ::scheduleActions, draftLock = editorLock)
     private fun settingsChanged(before: JsonObject, after: JsonObject, changedSecrets: Set<String>) {
         val key = session.state.value.profile?.accountKey ?: return
         val previous = before.getValue("settings").jsonObject
@@ -166,8 +167,8 @@ class MobileController(
         { session.state.value.captureAccount?.takeIf(::accountVisible) }, privacy, onCommitted = ::writeCommitted)
     val sync: SyncController = SyncController(session, repository, writes, scope, {}, initialForeground, privacy,
         draftLock = editorLock, reconcileActions = { key, client ->
-            stateActions.recover(key).joinAll()
-            noteActions.reconcileDeletions(key, client)
+            stateActions.reconcile(key)
+            noteActions.reconcile(key, client)
         })
 
     fun prefetchWalk() {
@@ -188,12 +189,20 @@ class MobileController(
         }
     }
 
-    private fun writeCommitted(key: String, remaining: DraftEntity?, write: PendingWriteEntity, remote: Note?) {
+    private suspend fun writeCommitted(key: String, remaining: DraftEntity?, write: PendingWriteEntity, remote: Note?) {
         if (!accountVisible(key)) return
-        if (write.method == "POST" && remote != null && remaining?.conflictJson == null) {
-            timeline.acceptCreatedNote(key, remote, "queued:${write.draftId}")
-        }
+        val previousName = if (write.method == "POST") "queued:${write.draftId}" else "memos/${write.path.substringAfterLast('/')}"
+        val name = remote?.name ?: remaining?.noteName ?: previousName
+        val note = repository().effectiveNote(key, name)
+        val stableKey = previousName.takeIf { it != name && write.method == "POST" }
+        publishLocalNote(key, previousName, note, remaining, stableKey)
         sync.updateDraft(write.draftId, remaining)
+    }
+
+    private fun publishLocalNote(key: String, previousName: String, note: Note?, draft: DraftEntity?, displayKey: String? = null) {
+        if (!accountVisible(key)) return
+        timeline.acceptChangedNote(key, previousName, note, draft, displayKey)
+        archive.acceptChangedNote(key, previousName, note, draft, displayKey)
     }
     private val mutableEditing = MutableStateFlow(false)
     val editing = mutableEditing.asStateFlow()
@@ -310,7 +319,6 @@ class MobileController(
                 settings.clear()
                 settingsLists = settingsLists?.takeIf { it.first == key && it.second.client === session.core }
                 homeNote.clear()
-                noteActions.clear()
                 stateActions.clear()
                 closeEditors()
                 if (editor.state.value.accountKey != key) editor.close()
@@ -329,7 +337,7 @@ class MobileController(
                                 walk.invalidatePrefetch()
                                 launch { search.projectionChanged(key, inForeground && visiblePage in setOf("home", "archive")) }
                                 launch { homeNote.projectionChanged(key) }
-                                launch { noteActions.projectionChanged(key) }
+                                sync.refreshQueue(key)
                                 launch { review.projectionChanged(key) }
                                 launch { stars.projectionChanged(key) }
                             }
@@ -490,6 +498,8 @@ class MobileController(
         val started = epochMillis()
         val queued = editor.enqueue(returnHome) { frozen ->
             sync.publishEnqueued(frozen)
+            val effective = repository().effectiveNote(frozen.accountKey, frozen.noteName)
+            publishLocalNote(frozen.accountKey, frozen.noteName, effective, frozen)
             runCatching { privacy.beginWrite("${frozen.id}:${frozen.revision}", started) }
         }
         val result = if (queued) "success" else "failure"
@@ -499,22 +509,40 @@ class MobileController(
         }
         return queued
     }
+    private fun scheduleActions() {
+        if (session.state.value.connected) sync.request(SyncTrigger.ENQUEUED)
+        onQueueChanged()
+    }
+
     fun changeNoteState(note: Note) {
-        val deletion = noteActions.state.value
-        if (clearing.value || deletion.name == note.name && (deletion.busy || deletion.pendingAction)) return
-        val searchState = search.state.value
-        val index = searchState.notes.indexOfFirst { it.name == note.name }
-        val hit = if (searchState.query.filtered && index >= 0) SearchHit(searchState.query, index) else null
-        stateActions.change(note, hit)
+        if (!clearing.value) stateActions.change(note)
     }
+
     fun deleteNote(note: Note) {
-        if (!clearing.value && !stateActions.owns(note.name)) noteActions.delete(note)
+        val key = session.state.value.captureAccount?.takeIf(::accountVisible) ?: return
+        scope.launch {
+            try {
+                registryLock.withLock {
+                    if (!accountVisible(key)) return@launch
+                    getNoteEditor(note.name.removePrefix("queued:"))?.let { removeEditor(it, persist = false) }
+                    editorLock.withLock {
+                        if (!accountVisible(key)) return@launch
+                        repository().queueDeletion(key, note)
+                    }
+                    if (homeNote.state.value.name == note.name) homeNote.clear()
+                }
+                scheduleActions()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (accountVisible(key)) notice("LOCAL_WRITE_FAILED")
+            }
+        }
     }
+
     fun checkNoteDeletion(name: String) {
-        if (clearing.value) return
-        if (noteActions.state.value.name == name) noteActions.checkDeletion()
-        else if (homeNote.state.value.name == name) homeNote.checkDeletion()
+        if (!clearing.value && homeNote.state.value.name == name) sync.userRequest()
     }
+
     fun timelineFrameReady(account: String) {
         if (accountVisible(account)) editorFrameAccount.value = account
     }
@@ -780,7 +808,7 @@ class MobileController(
                     updateDiscovery()
                     search.clear(); sidebar.clear(); filterReads.clear(); review.clear(); walk.clear(); settings.clear()
                     if (!closeEditors()) error("LOCAL_WRITE_FAILED")
-                    editor.stopForRemoval(); homeNote.stopForRemoval(); noteActions.stopForRemoval()
+                    editor.stopForRemoval(); homeNote.stopForRemoval()
                     stars.stopForRemoval()
                     timeline.stopForRemoval(); archive.stopForRemoval()
                     mutableEditing.value = false

@@ -6,6 +6,10 @@ import org.robolectric.annotation.Config
 
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.presentation.EditorController
+import io.github.fermin214.moerise.presentation.NoteDeleteActions
+import io.github.fermin214.moerise.presentation.NoteStateActions
+import io.github.fermin214.moerise.presentation.NoteWriteQueue
+import kotlinx.coroutines.sync.Mutex
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.io.IOException
@@ -22,6 +26,97 @@ class QueueSyncTest {
     private val identity = """{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}"""
     private fun note(content: String, name: String = "memos/one") =
         Note("one", name, content, "NORMAL", "hash-$content", "2026-11-15T00:00:00Z")
+
+    @Test
+    fun withdrawingAPreparedCreateLeavesNoRequestOrVisibleDraft() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-withdraw-create").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { error("Unexpected request: ${it.url}") })
+        try {
+            val draft = repo.submit(repo.restore(account).draft.copy(content = "撤回 #临时", revision = 1)).frozen
+            val pending = requireNotNull(repo.effectiveNote(account, draft.noteName))
+            val revision = repo.projection.value
+            repo.queueDeletion(account, pending)
+            assertTrue(repo.projection.value > revision)
+            assertNull(repo.storedDraftOrNull(account, draft.id))
+            assertTrue(repo.queuedNotes(account).isEmpty())
+            assertTrue(repo.localNotesPage(account, "NORMAL", 20, 0).first.isEmpty())
+            assertTrue(NoteWriteQueue({ repo }, Mutex(), { emptyList() }, { account }).drain(account, core).drained)
+            assertTrue(db.dao().accountWrites(account).isEmpty())
+        } finally {
+            core.close(); db.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test fun deletingAnInFlightCreateDoesNotRevealTheReceipt() = actOnInFlightWrite(delete = true, editing = false)
+    @Test fun archivingAnInFlightCreateUsesTheReceiptHash() = actOnInFlightWrite(delete = false, editing = false)
+    @Test fun archivingAnInFlightEditUsesTheReceiptHash() = actOnInFlightWrite(delete = false, editing = true)
+
+    private fun actOnInFlightWrite(delete: Boolean, editing: Boolean) = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-queued-action").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val requests = mutableListOf<Pair<HttpMethod, String>>()
+        val original = note("original #previous")
+        val receipt = original.copy(content = "queued #local", sourceHash = "receipt-hash", tags = listOf("local"), revision = 2)
+        val archived = receipt.copy(state = "ARCHIVED", sourceHash = "archived", revision = 3)
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/session")) respond(identity)
+            else {
+                val method = request.method
+                val body = request.body.toByteArray().decodeToString()
+                requests += method to body
+                when (requests.size) {
+                    1 -> {
+                        assertEquals(if (editing) HttpMethod.Patch else HttpMethod.Post, method)
+                        entered.complete(Unit)
+                        release.await()
+                        respond(CoreJson.encodeToString(receipt))
+                    }
+                    2 -> {
+                        assertEquals(if (delete) HttpMethod.Delete else HttpMethod.Patch, method)
+                        assertTrue("\"source_hash\":\"receipt-hash\"" in body)
+                        if (delete) respond("", HttpStatusCode.NoContent)
+                        else {
+                            assertTrue("\"state\":\"ARCHIVED\"" in body)
+                            respond(CoreJson.encodeToString(archived))
+                        }
+                    }
+                    else -> error("Unexpected request: ${request.url}")
+                }
+            }
+        })
+        try {
+            if (editing) repo.recordLocalNote(account, original)
+            val base = repo.restore(account, original.takeIf { editing }).draft
+            val draft = repo.submit(base.copy(content = receipt.content, revision = 1)).frozen
+            val queue = NoteWriteQueue({ repo }, Mutex(), { emptyList() }, { account })
+            val sending = scope.async { queue.drain(account, core) }
+            withTimeout(10_000) { entered.await() }
+            val projected = requireNotNull(repo.effectiveNote(account, draft.noteName))
+            if (delete) repo.queueDeletion(account, projected) else repo.changeQueuedState(account, projected, "ARCHIVED", "undo")
+            assertTrue(repo.localNotesPage(account, "NORMAL", 20, 0).first.isEmpty())
+            assertEquals(if (delete) null else "ARCHIVED", repo.effectiveNote(account, draft.noteName)?.state)
+            if (delete && !editing) assertEquals(SyncNotesOutcome.NO_CHANGES, repo.syncNotes(account, core))
+            release.complete(Unit)
+            assertTrue(withTimeout(10_000) { sending.await() }.drained)
+            assertTrue(repo.localNotesPage(account, "NORMAL", 20, 0).first.isEmpty())
+            assertEquals(if (delete) null else "ARCHIVED", repo.effectiveNote(account, receipt.name)?.state)
+            if (delete) NoteDeleteActions({ repo }, { account }, { error(it) }, { _, _ -> }).reconcile(account, core)
+            else NoteStateActions({ repo }, { account }, { core }, scope, onNotice = { code, _ -> error(code) }, onRefresh = {}).reconcile(account)
+            assertEquals(if (delete) null else archived, repo.localNote(account, receipt.name))
+            assertTrue(db.dao().accountWrites(account).isEmpty())
+            assertEquals(2, requests.size)
+        } finally {
+            release.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close(); db.close(); folder.deleteRecursively()
+        }
+    }
 
     @Test
     fun offlineSavesSurviveDatabaseReopenAndDrainWithoutUploadingUnfinishedInput() = runBlocking {

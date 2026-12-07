@@ -16,7 +16,7 @@ internal class NoteWriteQueue(
     private val editors: () -> Collection<EditorController>,
     private val account: () -> String?,
     private val privacy: PrivacyController? = null,
-    private val onCommitted: (String, DraftEntity?, PendingWriteEntity, Note?) -> Unit = { _, _, _, _ -> },
+    private val onCommitted: suspend (String, DraftEntity?, PendingWriteEntity, Note?) -> Unit = { _, _, _, _ -> },
 ) {
     private val sendLock = Mutex()
     private var received: WriteResult? = null
@@ -29,39 +29,43 @@ internal class NoteWriteQueue(
         var newConflict = false
         repeat(100) {
             if (key != account()) return@withLock DrainResult(false, committed, newConflict)
-            draftLock.withLock {
-                for (draft in repo.queuedNotes(key)) {
-                    val frozen = draft.queuedRevisionJson ?: continue
-                    if (draft.conflictJson == null && repo.storedDraft(key, draft.id).pending == null) {
-                        checkAccount(key)
-                        repo.prepare(CoreJson.decodeFromString<DraftEntity>(frozen), draft)
-                    }
-                }
-            }
-            val write = repo.queuedWrites(key).firstOrNull() ?: return@withLock DrainResult(!repo.automaticWritesPending(key), committed, newConflict)
-            checkAccount(key)
+            var claimed: PendingWriteEntity? = null
             try {
+                draftLock.withLock {
+                    for (draft in repo.queuedDrafts(key)) {
+                        val frozen = draft.queuedRevisionJson ?: continue
+                        if (draft.conflictJson == null && repo.storedDraft(key, draft.id).pending == null) {
+                            checkAccount(key)
+                            repo.prepare(CoreJson.decodeFromString<DraftEntity>(frozen), draft)
+                        }
+                    }
+                    withContext(NonCancellable) { claimed = repo.claimDraftWrite(key) }
+                }
+                val write = claimed ?: return@withLock DrainResult(!repo.automaticWritesPending(key), committed, newConflict)
+                checkAccount(key)
                 val result = received?.takeIf { it.write.id == write.id } ?: send(repo, client, write).also { received = it }
                 draftLock.withLock {
                     currentCoroutineContext().ensureActive()
                     withContext(NonCancellable) {
                         val next = commit(repo, result)
                         if (key == account()) {
-                            onCommitted(key, next, write, result.remote.takeIf { result.matches })
+                            onCommitted(key, next, write, result.remote.takeIf { result.matches && !result.withdrawn })
                         }
                         received = null
                     }
                 }
                 if (result.matches) committed++
-                if (!result.matches) newConflict = true
+                if (!result.matches && !result.withdrawn) newConflict = true
                 privacy?.endWrite("${write.draftId}:${write.draftRevision}", when {
                     result.matches -> "success"
                     result.error == null || result.error in setOf("WRITE_CONFLICT", "SOURCE_CHANGED", "IDEMPOTENCY_CONFLICT") -> "conflict"
                     else -> "failure"
                 })
             } catch (failure: Exception) {
-                privacy?.endWrite("${write.draftId}:${write.draftRevision}", if (failure is CancellationException) "unknown" else usageResult(failure), failure)
-                withContext(NonCancellable) { runCatching { repo.status(write, "unknown") } }
+                claimed?.let { write ->
+                    privacy?.endWrite("${write.draftId}:${write.draftRevision}", if (failure is CancellationException) "unknown" else usageResult(failure), failure)
+                    withContext(NonCancellable) { repo.status(write, "unknown") }
+                }
                 throw failure
             }
         }
@@ -75,7 +79,6 @@ internal class NoteWriteQueue(
     private suspend fun send(repo: NoteRepository, client: CoreClient, write: PendingWriteEntity): WriteResult {
         val saved = write.submittedDraftJson?.let { CoreJson.decodeFromString<DraftEntity>(it) }
             ?: repo.storedDraft(write.accountKey, write.draftId).draft
-        repo.status(write, "sending")
         checkAccount(write.accountKey)
         privacy?.sendingWrite("${write.draftId}:${write.draftRevision}")
         val response = try {
@@ -106,6 +109,10 @@ internal class NoteWriteQueue(
     private suspend fun commit(repo: NoteRepository, result: WriteResult): DraftEntity? {
         val write = result.write
         checkAccount(write.accountKey)
+        if (repo.settleWithdrawnDraft(write, result.remote, result.error)) {
+            result.withdrawn = true
+            return null
+        }
         val stored = repo.storedDraft(write.accountKey, write.draftId).draft
         checkAccount(write.accountKey)
         val holder = editors().firstOrNull {
@@ -143,6 +150,8 @@ private data class WriteResult(
     val matches: Boolean,
     val error: String? = null,
 ) {
+    var withdrawn = false
+
     fun rebase(draft: DraftEntity): DraftEntity =
         if (matches) completedDraft(draft, write, requireNotNull(remote))
         else draft.copy(targetName = remote?.name ?: draft.targetName, conflictJson = conflictBody(write, remote))

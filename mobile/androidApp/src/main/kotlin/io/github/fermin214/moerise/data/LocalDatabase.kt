@@ -139,6 +139,10 @@ interface LocalDao {
     @Upsert suspend fun putFeature(state: FeatureStateEntity)
     @Query("SELECT body FROM feature_states WHERE accountKey = :key AND feature = :feature")
     suspend fun feature(key: String, feature: String): String?
+    @Query("SELECT * FROM feature_states WHERE accountKey = :key AND (feature LIKE 'queued-note-action:%' OR feature LIKE 'note-delete:%')")
+    suspend fun noteIntents(key: String): List<FeatureStateEntity>
+    @Query("SELECT feature_states.body FROM feature_states JOIN drafts ON drafts.accountKey = feature_states.accountKey AND feature_states.feature = 'queued-note-action:' || drafts.id WHERE feature_states.accountKey = :key AND drafts.targetName IS NULL")
+    suspend fun unresolvedCreateIntents(key: String): List<String>
     @Query("SELECT accountKey FROM feature_states WHERE feature = :feature")
     suspend fun featureAccounts(feature: String): List<String>
     @Query("DELETE FROM feature_states WHERE accountKey = :key AND feature = :feature")
@@ -162,6 +166,10 @@ interface LocalDao {
     suspend fun notesPage(key: String, state: String, limit: Int, offset: Int): List<NoteEntity>
     @Query("SELECT * FROM notes WHERE accountKey = :key AND state = 'NORMAL' AND name NOT IN (:visited) ORDER BY RANDOM() LIMIT 1")
     suspend fun walkNote(key: String, visited: List<String>): NoteEntity?
+    @Query("SELECT * FROM notes WHERE accountKey = :key AND (:state = 'ALL' OR state = :state) ORDER BY createTime DESC, name DESC")
+    suspend fun notesForState(key: String, state: String): List<NoteEntity>
+    @Query("SELECT COUNT(*) FROM notes WHERE accountKey = :key AND state = 'NORMAL' AND name NOT IN (:visited)")
+    suspend fun walkCount(key: String, visited: List<String>): Int
     @Query("SELECT COUNT(*) FROM notes WHERE accountKey = :key AND state = :state") suspend fun countNotes(key: String, state: String): Int
     @RawQuery
     suspend fun searchCandidates(query: RoomRawQuery): List<NoteEntity>
@@ -171,8 +179,10 @@ interface LocalDao {
     suspend fun noteTimes(key: String, start: String, end: String): List<String>
     @Query("SELECT * FROM pending_writes WHERE accountKey = :key")
     suspend fun accountWrites(key: String): List<PendingWriteEntity>
-    @Query("SELECT EXISTS(SELECT 1 FROM pending_writes WHERE accountKey = :key AND status = 'unknown' AND NOT EXISTS (SELECT 1 FROM drafts WHERE id = pending_writes.draftId))")
-    suspend fun hasUnsettledActions(key: String): Boolean
+    @Query("SELECT * FROM pending_writes WHERE accountKey = :key AND status != 'conflict' AND instr(draftId, :prefix) = 1 ORDER BY rowid")
+    suspend fun noteActionWrites(key: String, prefix: String): List<PendingWriteEntity>
+    @Query("SELECT EXISTS(SELECT 1 FROM pending_writes WHERE accountKey = :key AND status IN ('prepared', 'sending', 'unknown') AND instr(draftId, :actionSlot) = 1)")
+    suspend fun hasUnsettledActions(key: String, actionSlot: String): Boolean
     @Query("SELECT note_tags.tag AS tag, COUNT(*) AS count FROM note_tags INNER JOIN notes ON notes.accountKey = note_tags.accountKey AND notes.name = note_tags.name WHERE notes.accountKey = :key AND (:state = 'ALL' OR notes.state = :state) GROUP BY note_tags.tag ORDER BY count DESC, note_tags.tag ASC")
     suspend fun tagCounts(key: String, state: String): List<LocalTagRow>
     @Query("""

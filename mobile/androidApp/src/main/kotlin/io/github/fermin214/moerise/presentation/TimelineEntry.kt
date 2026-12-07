@@ -3,6 +3,8 @@ package io.github.fermin214.moerise.presentation
 import io.github.fermin214.moerise.data.CoreJson
 import io.github.fermin214.moerise.data.DraftEntity
 import io.github.fermin214.moerise.data.compareNoteOrder
+import io.github.fermin214.moerise.data.noteName
+import io.github.fermin214.moerise.data.projectedNote
 import io.github.fermin214.moerise.domain.Note
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -10,7 +12,12 @@ import kotlin.time.Instant
 sealed interface TimelineEntry {
     val key: String
     data class Remote(val note: Note, override val key: String = note.name) : TimelineEntry
-    data class Local(val draft: DraftEntity, override val key: String = draft.targetName ?: "queued:${draft.id}") : TimelineEntry
+    data class Local(val draft: DraftEntity, override val key: String = draft.noteName, val projected: Note? = null) : TimelineEntry
+
+    val actionNote: Note get() = when (this) {
+        is Remote -> note
+        is Local -> projected ?: draft.projectedNote()
+    }
 }
 
 internal fun List<TimelineEntry>.withoutDeleting(action: NoteDetailState): List<TimelineEntry> {
@@ -53,10 +60,10 @@ internal fun applyStateActions(
 }
 
 internal fun filteredTimelineEntries(notes: List<Note>, queued: List<DraftEntity>, displayKeys: Map<String, String>): List<TimelineEntry> {
-    val byTarget = queued.filter { it.targetName != null }.distinctBy { it.targetName }.associateBy { it.targetName }
+    val byTarget = queued.distinctBy { it.noteName }.associateBy { it.noteName }
     return notes.map { note ->
         val key = displayKeys[note.name] ?: note.name
-        byTarget[note.name]?.let { TimelineEntry.Local(it, key) } ?: TimelineEntry.Remote(note, key)
+        byTarget[note.name]?.let { TimelineEntry.Local(it, key, note) } ?: TimelineEntry.Remote(note, key)
     }
 }
 

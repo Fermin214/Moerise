@@ -271,7 +271,7 @@ class EditorController(
         }
     }
 
-    suspend fun enqueue(returnHome: Boolean = true, onEnqueued: (DraftEntity) -> Unit = {}): Boolean {
+    suspend fun enqueue(returnHome: Boolean = true, onEnqueued: suspend (DraftEntity) -> Unit = {}): Boolean {
         val before = state.value
         if (before.busy || before.importing) return false
         val submitted = before.draft?.copy(queuedRevisionJson = null) ?: return false

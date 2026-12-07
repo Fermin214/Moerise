@@ -24,12 +24,14 @@ class AttachmentFiles constructor(private val root: String) {
         } finally { temporary.delete() }
         item
     }
-    suspend fun encoded(file: StagedAttachment): String = withContext(Dispatchers.IO) {
+    suspend fun encoded(file: StagedAttachment): String = Base64.getEncoder().encodeToString(bytes(file))
+
+    internal suspend fun bytes(file: StagedAttachment): ByteArray = withContext(Dispatchers.IO) {
         val source = file(file.id)
         require(source.length() == file.size && file.size in 1..8L * 1024 * 1024) { "ATTACHMENT_MISSING" }
         val bytes = source.readBytes()
         require(sha256(bytes) == file.sha256) { "ATTACHMENT_CHANGED" }
-        Base64.getEncoder().encodeToString(bytes)
+        bytes
     }
     suspend fun remove(file: StagedAttachment) = remove(file.id)
     internal suspend fun remove(id: String) = withContext(Dispatchers.IO) {

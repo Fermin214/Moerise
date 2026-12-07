@@ -106,8 +106,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val home by mobile.timeline.state.collectAsState()
     val archive by mobile.archive.state.collectAsState()
     val homeNote by mobile.homeNote.state.collectAsState()
-    val actions by mobile.noteActions.state.collectAsState()
-    val stateActions by mobile.stateActions.state.collectAsState()
     val clearing by mobile.clearing.collectAsState()
     val logout by mobile.logoutState.collectAsState()
     val localError by mobile.localError.collectAsState()
@@ -125,6 +123,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             val message = when (notice.code) {
                 "NOTE_ARCHIVED" -> labels.text("笔记已归档。", "Note archived.")
                 "NOTE_UNDO_CONFLICT" -> labels.text("笔记已在服务器上变化，无法撤销归档。", "The note changed on the server. Archiving could not be undone.")
+                "NOTE_DELETE_CONFLICT" -> labels.text("服务器笔记已变化，请刷新后再删除。", "The server note changed. Refresh before deleting.")
                 "NOTE_STATE_CONFLICT" -> labels.text("笔记已在服务器上变化，请刷新后重试。", "The note changed on the server. Refresh and try again.")
                 "NOTE_STATE_REJECTED" -> labels.text("服务器拒绝了笔记状态变更。", "The server rejected the note state change.")
                 "NOTE_UNDO_FAILED" -> labels.text("撤销归档失败，请刷新笔记后重试。", "Undo failed. Refresh the note and try again.")
@@ -180,18 +179,16 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val visibleQueue = remember(sync, account, connection.needsLogin, clearing) {
         sync.notesFor(account.takeUnless { connection.needsLogin || clearing })
     }
-    val entries = remember(timeline, visibleQueue, search.notes, query, page, homeNote, stateActions, timezone, actions) {
-        val notes = (if (filtered) search.notes else timeline.notes).toMutableList()
-        val listState = if (page == "archive") "ARCHIVED" else "NORMAL"
-        if (listState == "NORMAL" && !filtered) homeNote.note?.takeIf { note ->
-            notes.none { it.name == note.name }
-        }?.let { notes.add(0, it) }
-        val selected = applyStateActions(notes.map { note ->
-            homeNote.note?.takeIf { it.name == note.name && homeNote.snapshotAt >= timeline.snapshotAt } ?: note
-        }, stateActions, listState, query, timezone)
-        val visible = if (filtered || page == "archive") filteredTimelineEntries(selected, visibleQueue, timeline.displayKeys)
-            else timelineEntries(selected, visibleQueue, timeline.displayKeys)
-        visible.withoutDeleting(actions)
+    val entries = remember(timeline, visibleQueue, search, filtered, page, homeNote) {
+        val notes = if (filtered) search.notes else timeline.notes
+        val focused = homeNote.note?.takeIf { page == "home" && !filtered && it.state == "NORMAL" && !homeNote.pendingAction }
+        val visible = if (focused != null && notes.none { it.name == focused.name }) listOf(focused) + notes else notes
+        val drafts = when {
+            !filtered -> timeline.localDrafts
+            query.text.isBlank() || query.mode == "keyword" -> search.localDrafts
+            else -> visibleQueue
+        }
+        filteredTimelineEntries(visible, drafts, timeline.displayKeys)
     }
     if (page in setOf("home", "archive") && query.text.isNotBlank() && query.mode != "keyword") {
         val cardNames by rememberUpdatedState(remember(entries) {
@@ -414,12 +411,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             placementSpec = null,
                                             fadeOutSpec = null,
                                         )) {
-                                        val remote = (entry as? TimelineEntry.Remote)?.note
-                                        val stateAction = remote?.name?.let(stateActions::get)
-                                        val noteAction = if (remote != null) {
-                                            if (actions.name == remote.name && (actions.busy || actions.pendingAction || actions.error != null)) actions
-                                            else homeNote.takeIf { it.name == remote.name } ?: NoteDetailState()
-                                        } else NoteDetailState()
+                                        val noteAction = homeNote.takeIf { it.name == entry.actionNote.name } ?: NoteDetailState()
                                         val recent = !filtered && entry.key == newTimelineKey
                                         val entrance = if (recent) {
                                             val finish = { mobile.consumeNewTimelineKey(entry.key) }
@@ -449,17 +441,14 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             onEdit = { mobile.editNote(it) },
                                             onState = { mobile.changeNoteState(it) },
                                             onDelete = { mobile.deleteNote(it) },
-                                            deleteBusy = actions.busy,
                                             onWalk = { startWalk(it) },
-                                            onMenuOpen = mobile::recoverConnection,
                                             online = connection.connected,
                                             busy = noteAction.busy,
-                                            error = if (stateAction?.unknown == true) "WRITE_OUTCOME_UNKNOWN" else noteAction.error,
-                                            pendingAction = noteAction.pendingAction || stateAction != null,
-                                            stateActionSending = stateAction != null && !stateAction.unknown,
+                                            error = noteAction.error,
+                                            pendingAction = noteAction.pendingAction,
                                             deleteUnknown = noteAction.deleteUnknown,
                                             onCheckDeletion = { mobile.checkNoteDeletion(it.name) },
-                                            expanded = if (query.text.isBlank() && stateAction == null && !noteAction.pendingAction)
+                                            expanded = if (query.text.isBlank() && !noteAction.pendingAction)
                                                 expandedNotes[entry.key] == true else null,
                                             onExpand = { expanded ->
                                                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
