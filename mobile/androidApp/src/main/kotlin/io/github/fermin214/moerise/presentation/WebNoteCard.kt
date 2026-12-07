@@ -56,8 +56,6 @@ fun TimelineNoteCard(
     busy: Boolean = false,
     error: String? = null,
     pendingAction: Boolean = false,
-    deleteUnknown: Boolean = false,
-    onCheckDeletion: ((Note) -> Unit)? = null,
     expanded: Boolean? = null,
     onExpand: (Boolean) -> Unit = {},
     today: String = serviceToday(timezone),
@@ -88,7 +86,7 @@ fun TimelineNoteCard(
         )) else onEdit?.let { add(NoteMenuAction(strings.text("编辑", "Edit"), { it(note) }, !busy && !pendingAction, tag = "edit_note_$id")) }
         onState?.let { add(NoteMenuAction(
             if (note.state == "ARCHIVED") strings.text("恢复", "Restore") else strings.text("归档", "Archive"),
-            { it(note) }, !busy && !deleteUnknown, tag = "archive_note_$id")) }
+            { it(note) }, !busy, tag = "archive_note_$id")) }
         if (note.state == "NORMAL") onWalk?.let {
             add(NoteMenuAction(strings.text("从这条漫步", "Walk from this note"), { it(note) },
                 !busy && (!online || !note.name.startsWith("queued:")), tag = "walk_note_$id"))
@@ -101,9 +99,6 @@ fun TimelineNoteCard(
         }, tag = "copy_note_$id"))
         if (onDelete != null) add(NoteMenuAction(strings.text("删除", "Delete"), { confirmDelete = true },
             canDelete, danger = true, tag = "delete_note_$id"))
-        if (deleteUnknown) onCheckDeletion?.let {
-            add(NoteMenuAction(strings.text("检查删除结果", "Check deletion"), { it(note) }, online && !busy, tag = "check_delete_$id"))
-        }
     }
     NoteCardScaffold(
         date = date,

@@ -882,17 +882,20 @@ class AndroidUiRegressionTest {
     }
 
     @Test
-    fun deletionHidesTheCardBeforeTheReceiptAndRestoresItOnRejection() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun deletionRestoresTheCardOnConflictAndOffersACheckWhenTheReceiptIsLost() {
         createHost()
         val folder = Files.createTempDirectory("moerise-optimistic-delete").toFile()
         val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repository = NoteRepository(database)
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.Main.immediate)
-        val session = SessionController(MemorySecrets(), true, scope)
+        val session = SessionController(MemorySecrets(), true, scope, themeStore = MemoryUiThemeStore(UiTheme.LIGHT))
         val first = Note("instance", "memos/first", "Delete this card", "NORMAL", "first", createTime = "2026-11-26T12:00:00Z")
         val second = first.copy(name = "memos/second", content = "Following card", createTime = "2026-11-26T11:00:00Z")
         val requests = AtomicInteger()
+        val checks = AtomicInteger()
+        val releaseCheck = CountDownLatch(1)
         val releases = List(2) { CountDownLatch(1) }
         val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -906,11 +909,21 @@ class AndroidUiRegressionTest {
                         MockResponse().setResponseCode(404).setBody("""{"error":{"code":"SOURCE_NOT_FOUND"}}""")
                     }
                     "/api/app/v1/notes/first" -> {
-                        check(request.method == "DELETE")
-                        val attempt = requests.getAndIncrement()
-                        check(releases[attempt].await(10, TimeUnit.SECONDS))
-                        if (attempt == 0) MockResponse().setResponseCode(409).setBody("""{"error":{"code":"SOURCE_CHANGED"}}""")
-                        else MockResponse().setResponseCode(204)
+                        when (request.method) {
+                            "DELETE" -> {
+                                val attempt = requests.getAndIncrement()
+                                check(releases[attempt].await(10, TimeUnit.SECONDS))
+                                if (attempt == 0) MockResponse().setResponseCode(409).setBody(
+                                    """{"error":{"code":"SOURCE_CHANGED","message":"Source memo changed; reload the note before writing","retryable":true}}""")
+                                else MockResponse().setResponseCode(503).setBody("""{"error":{"code":"WRITE_OUTCOME_UNKNOWN","retryable":true}}""")
+                            }
+                            "GET" -> {
+                                checks.incrementAndGet()
+                                check(releaseCheck.await(10, TimeUnit.SECONDS))
+                                MockResponse().setResponseCode(404).setBody("""{"error":{"code":"SOURCE_NOT_FOUND"}}""")
+                            }
+                            else -> error("Unexpected ${request.method}")
+                        }
                     }
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -964,15 +977,32 @@ class AndroidUiRegressionTest {
             waitForMainCondition("the rejected deletion restores the original card") { mobile.timeline.state.value.notes.any { it.name == first.name } }
             deleting.assertIsDisplayed()
             compose.onNodeWithText("The server note changed. Refresh before deleting.").assertIsDisplayed()
+            waitForMainCondition("the rejected delete keeps sync connected") { mobile.sync.state.value.status == SyncStatus.CONNECTED }
             confirm(1)
+            waitForMainCondition("the missing receipt has a persisted check entry") {
+                mobile.uncertainDeletions.value?.second?.singleOrNull()?.name == first.name
+            }
+            val check = compose.onNodeWithTag("check_delete_${first.name}").assertIsDisplayed().assertIsEnabled()
+            deleting.assertDoesNotExist()
+            assertNull(mobile.homeNote.state.value.name)
+            assertTrue(check.getUnclippedBoundsInRoot().height >= 44.dp)
+            followingMenu.assertDoesNotExist()
+            check.performClick()
+            waitForMainCondition("the check uses the existing deletion reconciliation") { checks.get() == 1 }
+            check.assertIsDisplayed()
+            releaseCheck.countDown()
             waitForMainCondition("both deletes settle") {
                 runBlocking { repository.action(account, first.name) == null && repository.action(account, second.name) == null }
             }
             deleting.assertDoesNotExist()
+            waitForMainCondition("the settled check disappears") { mobile.uncertainDeletions.value?.second?.isEmpty() == true }
+            check.assertDoesNotExist()
+            assertEquals(2, requests.get())
             assertNull(runBlocking { repository.localNote(account, second.name) })
             assertNull(runBlocking { repository.localNote(account, first.name) })
         } finally {
             releases.forEach { it.countDown() }
+            releaseCheck.countDown()
             try {
                 try { compose.runOnUiThread { session.close(); job.cancel() } }
                 finally { server.shutdown() }

@@ -129,6 +129,8 @@ class MobileController(
         scope.launch { if (settingsLists()?.let { it === lists } == true) lists.refreshNotes() }
     }
     val homeNote = NoteDetailController(repository, { session.state.value.profile?.accountKey }, { session.core }, scope)
+    private val mutableUncertainDeletions = MutableStateFlow<Pair<String, List<UncertainDeletion>>?>(null)
+    internal val uncertainDeletions = mutableUncertainDeletions.asStateFlow()
     private val noteActions = NoteDeleteActions(repository,
         { session.state.value.captureAccount?.takeIf(::accountVisible) }, { notice(it) }, ::awaitStateActionProjection)
     internal val stateActions = NoteStateActions(repository,
@@ -164,7 +166,7 @@ class MobileController(
     }
     val editor = newEditor()
     private val writes = NoteWriteQueue(repository, editorLock, { listOf(editor) + mutableNoteEditors.value.values },
-        { session.state.value.captureAccount?.takeIf(::accountVisible) }, privacy, onCommitted = ::writeCommitted)
+        { session.state.value.captureAccount?.takeIf(::accountVisible) }, privacy, onNotice = { notice(it) }, onCommitted = ::writeCommitted)
     val sync: SyncController = SyncController(session, repository, writes, scope, {}, initialForeground, privacy,
         draftLock = editorLock, reconcileActions = { key, client ->
             stateActions.reconcile(key)
@@ -319,6 +321,7 @@ class MobileController(
                 settings.clear()
                 settingsLists = settingsLists?.takeIf { it.first == key && it.second.client === session.core }
                 homeNote.clear()
+                mutableUncertainDeletions.value = null
                 stateActions.clear()
                 closeEditors()
                 if (editor.state.value.accountKey != key) editor.close()
@@ -333,6 +336,9 @@ class MobileController(
                         val repo = repository()
                         repo.projection.collect { revision ->
                             if (!accountVisible(key)) return@collect
+                            val deletions = repo.uncertainDeletions(key)
+                            if (!accountVisible(key)) return@collect
+                            mutableUncertainDeletions.value = key to deletions
                             if (revision != 0L) {
                                 walk.invalidatePrefetch()
                                 launch { search.projectionChanged(key, inForeground && visiblePage in setOf("home", "archive")) }
@@ -540,7 +546,11 @@ class MobileController(
     }
 
     fun checkNoteDeletion(name: String) {
-        if (!clearing.value && homeNote.state.value.name == name) sync.userRequest()
+        val (key, deletions) = uncertainDeletions.value ?: return
+        if (accountVisible(key) && deletions.any { it.name == name }) {
+            noteActions.prioritizeCheck(key, name)
+            sync.userRequest()
+        }
     }
 
     fun timelineFrameReady(account: String) {

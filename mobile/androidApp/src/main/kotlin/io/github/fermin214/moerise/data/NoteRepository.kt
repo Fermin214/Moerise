@@ -60,7 +60,9 @@ internal fun DraftEntity.projectedNote(baseline: Note? = baselineJson?.let { Cor
         attachments = original.attachments.filterNot { it["name"]?.jsonPrimitive?.content in removed })
 }
 
-internal data class StateChange(val changed: Boolean, val action: StateAction? = null)
+internal data class StateChange(val changed: Boolean, val action: StateAction? = null, val cancelledRestore: Boolean = false)
+
+internal data class UncertainDeletion(val name: String, val content: String?, val createTime: String?)
 
 internal data class StateAction(val write: PendingWriteEntity, val intent: StateActionIntent?, val fresh: Boolean = false) {
     val name: String get() = "memos/${write.path.substringAfterLast('/')}"
@@ -97,7 +99,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     private val syncLock = Mutex()
     private val localWrites = AtomicLong()
     private val removalLock = Mutex()
-    private val draftReceipts = linkedMapOf<Pair<String, String>, String>()
+    private val draftReceipts = linkedMapOf<Pair<String, String>, Note>()
     private val pendingRemoval = "pending-account-attachment-removal"
     private val pendingLogout = "pending-account-logout"
     private val mutableProjection = MutableStateFlow(0L)
@@ -261,6 +263,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         db.dao().deleteWrite(write.id)
         db.dao().deleteDraft(write.draftId)
         applyNote(write.accountKey, remote)
+        recordDraftReceipt(write, remote)
         promoteDraftAction(write, remote)
     }
 
@@ -397,17 +400,28 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         )
     }
 
-    suspend fun status(write: PendingWriteEntity, status: String) { db.dao().writeStatus(write.id, write.accountKey, status) }
+    suspend fun status(write: PendingWriteEntity, status: String) {
+        if (write.method == "DELETE" && status == "unknown") {
+            transaction(publishesNotes = true, localWrite = false) { db.dao().writeStatus(write.id, write.accountKey, status) }
+        } else db.dao().writeStatus(write.id, write.accountKey, status)
+    }
 
     suspend fun confirm(write: PendingWriteEntity, next: DraftEntity, remote: Note?, conflict: Boolean) =
         transaction(publishesNotes = true) {
             require(next.accountKey == write.accountKey)
             if (write.draftId != next.id) db.dao().deleteDraft(write.draftId)
             db.dao().putDraft(next)
-            if (conflict) db.dao().putWrite(write.copy(status = "conflict"))
-            else db.dao().deleteWrite(write.id)
-            if (remote != null) applyNote(write.accountKey, remote)
-            if (!conflict && next.queuedRevisionJson == null && remote != null) promoteDraftAction(write, remote)
+            if (conflict) {
+                db.dao().putWrite(write.copy(status = "conflict"))
+                db.dao().deleteFeature(write.accountKey, draftIntentSlot(write.draftId))
+            } else db.dao().deleteWrite(write.id)
+            if (remote != null) {
+                applyNote(write.accountKey, remote)
+                if (!conflict) {
+                    recordDraftReceipt(write, remote)
+                    if (next.queuedRevisionJson == null) promoteDraftAction(write, remote)
+                }
+            }
         }
 
     private suspend fun applyNote(key: String, note: Note) =
@@ -731,6 +745,15 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         actionWrites(key).filter { it.method == "DELETE" && it.status in setOf("prepared", "unknown") }
     }
 
+    internal suspend fun uncertainDeletions(key: String): List<UncertainDeletion> = transaction {
+        recoverOnce(key)
+        actionWrites(key).filter { it.method == "DELETE" && it.status == "unknown" }.map { write ->
+            val name = write.noteName()
+            val note = localNote(key, name)
+            UncertainDeletion(name, note?.content?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim(), note?.createTime)
+        }
+    }
+
     internal suspend fun hasUnsettledActions(key: String): Boolean = transaction {
         recoverOnce(key)
         db.dao().hasUnsettledActions(key, "$key\u0000action:")
@@ -801,8 +824,8 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             val pending = db.dao().pending(actionSlot(key, name))
             if (pending?.method == "DELETE" || feature(key, deleteIntentSlot(name)) != null) return@transaction StateChange(false)
             if (name.startsWith("queued:") && draft == null) {
-                val receipt = draftReceipts[key to requireNotNull(queuedId)]
-                val remote = receipt?.let { localNote(key, it) } ?: return@transaction StateChange(false)
+                val receipt = draftReceipts[key to requireNotNull(queuedId)] ?: return@transaction StateChange(false)
+                val remote = localNote(key, receipt.name) ?: return@transaction StateChange(false)
                 return@transaction changeRemoteState(key, remote, target, token)
             }
             if (draft != null && (pending == null || pending.status == "prepared")) {
@@ -817,7 +840,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
                 if (stateAction != null) removeStateAction(stateAction)
                 if (baseline == target) db.dao().deleteFeature(key, slot)
                 else putFeature(key, slot, CoreJson.encodeToString(QueuedNoteIntent(target, token = token)))
-                return@transaction StateChange(true)
+                return@transaction StateChange(true, cancelledRestore = target == "ARCHIVED" && baseline == target)
             }
             changeRemoteState(key, localNote(key, name) ?: note, target, token)
         }
@@ -834,7 +857,8 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         if (action.visibleState == target) return StateChange(false)
         if (write.status == "prepared") {
             removeStateAction(action)
-            return StateChange(true, if (target == note.state) null else putStateAction(key, note, target, StateActionIntent(note, token = token)))
+            if (target == note.state) return StateChange(true, cancelledRestore = target == "ARCHIVED")
+            return StateChange(true, putStateAction(key, note, target, StateActionIntent(note, token = token)))
         }
         val intent = (action.intent ?: StateActionIntent(note)).copy(nextState = target, undo = target == "NORMAL", token = token)
         putFeature(key, intentSlot(note.name), CoreJson.encodeToString(intent))
@@ -915,8 +939,11 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     internal suspend fun queueDeletion(key: String, note: Note) = transaction(publishesNotes = true) {
         recoverOnce(key)
         val queuedId = note.name.takeIf { it.startsWith("queued:") }?.removePrefix("queued:")
-        val resolved = queuedId?.let { draftReceipts[key to it] } ?: note.name
-        val drafts = db.dao().drafts(key).filter { it.id == queuedId || it.targetName == resolved }
+        val accountDrafts = db.dao().drafts(key)
+        val localDraft = queuedId?.let { id -> accountDrafts.firstOrNull { it.id == id } }
+        val receipt = queuedId?.let { draftReceipts[key to it] }
+        val resolved = localDraft?.targetName ?: receipt?.name ?: note.name
+        val drafts = accountDrafts.filter { it.id == queuedId || it.targetName == resolved }
         val inFlight = drafts.firstOrNull { db.dao().pending(it.id)?.status in setOf("sending", "unknown") }
         for (draft in drafts) if (draft.id != inFlight?.id) removeDraft(key, draft.id)
         if (inFlight != null) {
@@ -924,9 +951,9 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             putFeature(key, draftIntentSlot(inFlight.id), CoreJson.encodeToString(QueuedNoteIntent(delete = true)))
         } else if (!resolved.startsWith("queued:")) {
             val confirmed = localNote(key, resolved)
-            val visible = if (resolved == note.name) note else confirmed ?: return@transaction
             val baseline = drafts.firstNotNullOfOrNull { it.baselineJson?.let { body -> CoreJson.decodeFromString<Note>(body) } }
-            val source = if (confirmed == null) baseline ?: visible else visible
+            val source = if (resolved != note.name) receipt ?: baseline ?: return@transaction
+                else if (confirmed == null) baseline ?: note else note
             enqueueRemoteDeletion(key, source)
             if (confirmed == null) applyNote(key, source)
         }
@@ -967,28 +994,31 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         existing ?: putDeletion(key, note)
     }
 
-    internal suspend fun settleWithdrawnDraft(write: PendingWriteEntity, remote: Note?, error: String?): Boolean =
+    internal suspend fun settleWithdrawnDraft(write: PendingWriteEntity, remote: Note?, matches: Boolean, missing: Boolean): Boolean =
         transaction(publishesNotes = true, changed = { it }) {
             val key = write.accountKey
             val intent = feature(key, draftIntentSlot(write.draftId))?.let { CoreJson.decodeFromString<QueuedNoteIntent>(it) }
             if (intent?.delete != true) return@transaction false
             removeDraft(key, write.draftId)
-            val note = remote ?: if (write.method == "PATCH" && error !in setOf("SOURCE_NOT_FOUND", "NOT_FOUND")) localNote(key, write.noteName()) else null
-            if (note != null) {
-                applyNote(key, note)
-                enqueueRemoteDeletion(key, note)
-            } else if (write.method == "PATCH") applyNotes(key, deletions = listOf(write.noteName()))
+            if (remote != null) {
+                applyNote(key, remote)
+                if (matches) enqueueRemoteDeletion(key, remote)
+            } else if (write.method == "PATCH" && missing) applyNotes(key, deletions = listOf(write.noteName()))
             true
         }
+
+    private fun recordDraftReceipt(write: PendingWriteEntity, remote: Note) {
+        val draft = write.accountKey to write.draftId
+        if (write.method == "POST" || draft in draftReceipts) {
+            draftReceipts[draft] = remote
+            if (draftReceipts.size > 100) draftReceipts.remove(draftReceipts.keys.first())
+        }
+    }
 
     private suspend fun promoteDraftAction(write: PendingWriteEntity, remote: Note) {
         val key = write.accountKey
         val slot = draftIntentSlot(write.draftId)
         val intent = feature(key, slot)?.let { CoreJson.decodeFromString<QueuedNoteIntent>(it) }
-        if (write.method == "POST") {
-            draftReceipts[key to write.draftId] = remote.name
-            if (draftReceipts.size > 100) draftReceipts.remove(draftReceipts.keys.first())
-        }
         db.dao().deleteFeature(key, slot)
         val pending = db.dao().pending(actionSlot(key, remote.name))
         val prepared = pending?.takeIf { it.method == "PATCH" && it.status == "prepared" }?.let { stateAction(it) }

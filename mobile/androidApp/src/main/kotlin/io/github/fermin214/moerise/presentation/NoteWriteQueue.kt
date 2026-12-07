@@ -16,6 +16,7 @@ internal class NoteWriteQueue(
     private val editors: () -> Collection<EditorController>,
     private val account: () -> String?,
     private val privacy: PrivacyController? = null,
+    private val onNotice: (String) -> Unit = {},
     private val onCommitted: suspend (String, DraftEntity?, PendingWriteEntity, Note?) -> Unit = { _, _, _, _ -> },
 ) {
     private val sendLock = Mutex()
@@ -109,8 +110,15 @@ internal class NoteWriteQueue(
     private suspend fun commit(repo: NoteRepository, result: WriteResult): DraftEntity? {
         val write = result.write
         checkAccount(write.accountKey)
-        if (repo.settleWithdrawnDraft(write, result.remote, result.error)) {
+        val missing = result.error in setOf("SOURCE_NOT_FOUND", "NOT_FOUND")
+        if (repo.settleWithdrawnDraft(write, result.remote, result.matches, missing)) {
             result.withdrawn = true
+            if (!result.matches && !missing && write.accountKey == account()) {
+                onNotice(when (result.error) {
+                    null, "SOURCE_CHANGED", "WRITE_CONFLICT", "IDEMPOTENCY_CONFLICT" -> "NOTE_DELETE_CONFLICT"
+                    else -> result.error
+                })
+            }
             return null
         }
         val stored = repo.storedDraft(write.accountKey, write.draftId).draft

@@ -47,7 +47,7 @@ internal class NoteStateActions(
     private val mutable = MutableStateFlow<Map<String, NoteStateProgress>>(emptyMap())
     val state = mutable.asStateFlow()
 
-    private inner class Undo(val key: String, val name: String, val token: String, val hit: SearchHit?) {
+    private inner class Undo(val key: String, val name: String, val token: String, val hit: SearchHit?, val cancelledRestore: Note?) {
         var receipt: Note? = null
         val notice = ArchiveUndo { undo(this) }
     }
@@ -106,7 +106,7 @@ internal class NoteStateActions(
                         it.notice.reject()
                     }
                     if (target == "ARCHIVED") {
-                        val undo = Undo(key, note.name, token, hit)
+                        val undo = Undo(key, note.name, token, hit, note.takeIf { changed.cancelledRestore })
                         undoNotices[token] = undo
                         onNotice("NOTE_ARCHIVED", undo.notice)
                     }
@@ -134,10 +134,12 @@ internal class NoteStateActions(
         scope.launch {
             try {
                 val action = boundary.withLock {
-                    if (token.key != account()) return@launch
+                    if (token.key != account() || token.notice.failed) return@launch
                     val repo = repository()
                     val marked = draftLock.withLock {
-                        repo.undoQueuedState(token.key, token.name, token.token) ?: token.receipt?.let {
+                        if (token.cancelledRestore != null) {
+                            repo.changeQueuedState(token.key, token.cancelledRestore, "NORMAL", newLocalId()).action
+                        } else repo.undoQueuedState(token.key, token.name, token.token) ?: token.receipt?.let {
                             val current = repo.effectiveNote(token.key, it.name)
                             if (current?.state == "ARCHIVED") repo.changeQueuedState(token.key, current, "NORMAL", newLocalId()).action
                             else null

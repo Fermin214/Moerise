@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -113,6 +114,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val manualSync by mobile.sync.manualSync.collectAsState()
     val search by mobile.search.state.collectAsState()
     val account = connection.profile?.accountKey
+    val uncertainDeletions by mobile.uncertainDeletions.collectAsState()
+    val deletionsToCheck = uncertainDeletions?.takeIf { it.first == account && !clearing }?.second.orEmpty()
     val newTimelineKey by mobile.newTimelineKey.collectAsState()
     val reducedMotion = rememberReducedMotion()
     val snackbar = remember(account) { SnackbarHostState() }
@@ -392,6 +395,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                         bottom = if (capsuleVisible) 34.dp else 24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                     if (page == "archive") item { Text(strings.text("归档", "Archive"),
                                         style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("archive_page")) }
+                                    items(deletionsToCheck, key = { "delete-check:${it.name}" }) { deletion ->
+                                        DeletionCheckRow(deletion, strings, timezone, serviceDay) { mobile.checkNoteDeletion(deletion.name) }
+                                    }
                                     if (query.tags.isNotEmpty() || query.date.isNotEmpty()) item { WebFilterBar(query, strings) { showFilter(it) } }
                                     if (filtered) item { SearchStatus(search, strings) }
                                     if (page == "home" && homeStatusVisible) item(key = "note_status") {
@@ -446,8 +452,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             busy = noteAction.busy,
                                             error = noteAction.error,
                                             pendingAction = noteAction.pendingAction,
-                                            deleteUnknown = noteAction.deleteUnknown,
-                                            onCheckDeletion = { mobile.checkNoteDeletion(it.name) },
                                             expanded = if (query.text.isBlank() && !noteAction.pendingAction)
                                                 expandedNotes[entry.key] == true else null,
                                             onExpand = { expanded ->
@@ -564,6 +568,22 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             }
         }
     }
+    }
+}
+
+@Composable
+private fun DeletionCheckRow(deletion: UncertainDeletion, strings: Strings, timezone: String, today: String, onCheck: () -> Unit) {
+    val preview = deletion.content ?: deletion.createTime?.takeIf { it.isNotBlank() }?.let {
+        displayTimelineTime(it, timezone, today, strings.text("zh", "en") == "en")
+    } ?: strings.text("笔记", "Note")
+    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(preview, Modifier.weight(1f).padding(end = 6.dp), color = MoeriseColors.Ink,
+                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            PaperPromptAction(strings.text("检查删除结果", "Check deletion"), onCheck,
+                Modifier.heightIn(min = 44.dp).testTag("check_delete_${deletion.name}"))
+        }
+        HorizontalDivider(color = MoeriseColors.Line)
     }
 }
 
