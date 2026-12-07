@@ -76,7 +76,7 @@ go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest cmd/moerise-desktop/
 
 导航、新窗口和宿主消息通过 WebView2 COM 事件接入。更新 Wails 或 WebView2 后，核对开场页、本机回环和 HTTPS 工作区的离开检查、主题和窗口控件，以及外链、附件预览、下载和首次加载失败后的重试。
 
-在安装了 WebView2 Runtime 的交互式 Windows 桌面上，可从仓库根目录用 PowerShell 执行原生回归，检查控制页、本机回环和 HTTPS 页面的主题消息、未登录时更换服务器、脏稿取消离开、关闭窗口时隐藏到托盘或退出，以及页面和预览窗的渲染器恢复。
+在安装了 WebView2 Runtime 的交互式 Windows 桌面上，可从仓库根目录用 PowerShell 执行原生回归。测试使用普通窗口快捷方式的启动参数，检查启动时恢复已保存的最大化状态，点击「还原」后回到记住的正常尺寸。测试还覆盖控制页、本机回环和 HTTPS 页面的主题消息、未登录时更换服务器、脏稿取消离开、关闭窗口时隐藏到托盘或退出，以及页面和预览窗的渲染器恢复。
 
 ```powershell
 $env:MOERISE_TEST_WEBVIEW2 = "1"

@@ -732,11 +732,18 @@ test('index status stays silent until needed and stops reading after recovery', 
   await status.filter({ hasText: '构建中，4/12 个片段' }).waitFor();
   assert.equal(await progress.isVisible(), true);
   assert.equal(await progress.getAttribute('value'), '4');
+  await disclosure(page).locator('summary').click();
+  assert.equal(await disclosure(page).getAttribute('open'), null);
+  assert.equal(await status.isVisible(), true);
+  assert.equal(await progress.isVisible(), true);
 
   state.index = 'unavailable';
   await page.clock.fastForward(5000);
   await status.filter({ hasText: '构建失败' }).waitFor();
   assert.equal(await disclosure(page).getAttribute('open'), '');
+  await disclosure(page).locator('summary').click();
+  assert.equal(await disclosure(page).getAttribute('open'), null);
+  assert.equal(await status.isVisible(), true);
   assert.equal(await progress.isVisible(), true);
   const unavailableReads = state.modelReads;
   await page.clock.fastForward(15_001);
@@ -748,6 +755,9 @@ test('index status stays silent until needed and stops reading after recovery', 
   await (await failed).finished();
   await status.waitFor();
   assert.equal(await disclosure(page).getAttribute('open'), '');
+  await disclosure(page).locator('summary').click();
+  assert.equal(await disclosure(page).getAttribute('open'), null);
+  assert.equal(await status.isVisible(), true);
   assert.doesNotMatch(await status.textContent(), /构建失败/);
 
   state.modelError = null;

@@ -272,11 +272,14 @@ test('wide paper layout, growing editors and explicit ordered list markers', asy
   const scroller = editor.locator('.cm-scroller');
   const originalHeight = (await scroller.boundingBox()).height;
   await replaceEditorText(field, '长篇正文\n'.repeat(150));
+  await page.waitForFunction(() => !document.documentElement.dataset.scrolling);
   assert.deepEqual(await scroller.evaluate(node => [
     node.offsetHeight > 400 && node.offsetHeight <= 520,
     node.scrollHeight > node.clientHeight,
     getComputedStyle(node).overscrollBehavior,
-  ]), [true, true, 'contain']);
+    getComputedStyle(node).scrollbarColor === getComputedStyle(document.body).scrollbarColor,
+    getComputedStyle(node).scrollbarColor !== getComputedStyle(document.documentElement).scrollbarColor,
+  ]), [true, true, 'contain', true, true]);
   const grownHeight = (await scroller.boundingBox()).height;
   assert.ok(grownHeight > originalHeight);
   assert.ok(await editor.locator('.bar').evaluate(node => node.getBoundingClientRect().bottom <= innerHeight));

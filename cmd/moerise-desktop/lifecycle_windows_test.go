@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,11 +27,25 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/w32"
 	"golang.org/x/sys/windows"
 	"moerise/cmd/moerise-desktop/internal/desktop"
+	moerise "moerise/internal"
 )
 
 func TestNativeDesktopLifecycle(t *testing.T) {
 	if os.Getenv("MOERISE_TEST_WEBVIEW2") != "1" {
 		t.Skip("requires an interactive Windows desktop with WebView2")
+	}
+	const normalShortcut = "MOERISE_TEST_NORMAL_SHORTCUT"
+	if os.Getenv(normalShortcut) != "1" {
+		t.Setenv(normalShortcut, "1")
+		runNativeDesktopFromNormalShortcut(t)
+		return
+	}
+	var startup windows.StartupInfo
+	if err := windows.GetStartupInfo(&startup); err != nil {
+		t.Fatal(err)
+	}
+	if startup.Flags&windows.STARTF_USESHOWWINDOW == 0 || startup.ShowWindow != windows.SW_SHOWNORMAL {
+		t.Fatal("missing normal window shortcut startup parameters")
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -90,12 +105,20 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 		}
 	})
 
-	host := &desktopHost{page: startingPage}
+	paths, err := moerise.DesktopDataPaths(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	placement := desktop.WindowPlacement{Bounds: desktop.WindowBounds{Width: 640, Height: 480}, Maximized: true}
+	if err := desktop.SaveSettings(paths.DesktopConfig, desktop.Settings{Window: placement.Geometry()}); err != nil {
+		t.Fatal(err)
+	}
+	host := &desktopHost{paths: paths, page: startingPage}
 	host.app = application.New(application.Options{
 		Name: "Moerise WebView2 regression",
 		Windows: application.WindowsOptions{
 			DisableQuitOnLastWindowClosed: true,
-			WebviewUserDataPath:           t.TempDir(),
+			WebviewUserDataPath:           paths.WebView,
 			WndProcInterceptor:            host.windowMessage,
 		},
 		Assets:     application.AssetOptions{Handler: assets, DisableLogging: true},
@@ -131,6 +154,9 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 	go func() {
 		select {
 		case err := <-started:
+			if err == nil {
+				err = verifyNativeWindowPlacement(ctx, host)
+			}
 			if err == nil {
 				err = verifyControlPageChrome(ctx, host)
 			}
@@ -171,6 +197,89 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 	if host.guard.lookup != nil || host.preview != nil || trayPreview == nil || trayPreview.guard.lookup != nil || len(host.closingViews) != 0 {
 		t.Fatal("desktop exit returned before closing both WebView2 windows")
 	}
+}
+
+func runNativeDesktopFromNormalShortcut(t *testing.T) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{
+		executable, "-test.run=^TestNativeDesktopLifecycle$", "-test.v", "-test.timeout=75s",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "desktop.log")
+	name, err := windows.UTF16PtrFromString(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributes := windows.SecurityAttributes{InheritHandle: 1}
+	attributes.Length = uint32(unsafe.Sizeof(attributes))
+	log, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ, &attributes, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(log)
+	startup := windows.StartupInfo{
+		Flags: windows.STARTF_USESHOWWINDOW | windows.STARTF_USESTDHANDLES, ShowWindow: windows.SW_SHOWNORMAL,
+		StdInput: log, StdOutput: log, StdErr: log,
+	}
+	startup.Cb = uint32(unsafe.Sizeof(startup))
+	var process windows.ProcessInformation
+	if err := windows.CreateProcess(nil, command, nil, nil, true, 0, nil, nil, &startup, &process); err != nil {
+		t.Fatal(err)
+	}
+	windows.CloseHandle(process.Thread)
+	defer windows.CloseHandle(process.Process)
+	if result, err := windows.WaitForSingleObject(process.Process, 80_000); err != nil || result != windows.WAIT_OBJECT_0 {
+		_ = windows.TerminateProcess(process.Process, 1)
+		_, _ = windows.WaitForSingleObject(process.Process, 2000)
+		t.Fatalf("waiting for normal window startup: result=%d, err=%v", result, err)
+	}
+	var exitCode uint32
+	if err := windows.GetExitCodeProcess(process.Process, &exitCode); err != nil || exitCode != 0 {
+		data, _ := os.ReadFile(logPath)
+		t.Fatalf("normal window startup: exit=%d, err=%v\n%s", exitCode, err, data)
+	}
+}
+
+func verifyNativeWindowPlacement(ctx context.Context, host *desktopHost) error {
+	expected, err := application.InvokeSyncWithResultAndError(func() (desktop.WindowBounds, error) {
+		settings, err := desktop.LoadSettings(host.paths.DesktopConfig)
+		if err != nil {
+			return desktop.WindowBounds{}, err
+		}
+		host.settings = settings
+		host.restoreWindow()
+		if !host.window.IsVisible() || !host.window.IsMaximised() {
+			return desktop.WindowBounds{}, errors.New("normal startup did not restore the saved maximized state")
+		}
+		host.mountChrome()
+		return host.windowPlacement.Bounds, nil
+	})
+	if err != nil {
+		return err
+	}
+	button, err := findNativeNode(ctx, &host.guard, "restore window button", func(node nativeDOMNode) bool {
+		return node.NodeName == "BUTTON" && node.hasAttribute("aria-label", "还原")
+	})
+	if err != nil {
+		return err
+	}
+	if err := clickNativeButton(ctx, &host.guard, button); err != nil {
+		return err
+	}
+	if err := waitNativeDesktop(ctx, "restore normal window", func() bool { return !host.window.IsMaximised() }); err != nil {
+		return err
+	}
+	bounds := application.InvokeSyncWithResult(host.window.Bounds)
+	if bounds.Width != expected.Width || bounds.Height != expected.Height {
+		return fmt.Errorf("restored normal size = %dx%d, want %dx%d", bounds.Width, bounds.Height, expected.Width, expected.Height)
+	}
+	return nil
 }
 
 func postNativeMessage(host *desktopHost, message desktopMessage) error {

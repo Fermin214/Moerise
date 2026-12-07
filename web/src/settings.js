@@ -904,13 +904,13 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
     general.append(data);
 
+    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
+    indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
+    general.append(indexText, indexProgress);
     advancedSettings = disclosure(general, l("高级设置"));
     const embeddingStatus = summary(advancedSettings, l("向量模型"), () => snapshot.settings.embedding.enabled ?
       snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
     embeddingStatus.id = 'settings-embedding-status';
-    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
-    indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
-    advancedSettings.append(indexText, indexProgress);
     summary(advancedSettings, l("访问令牌"), () => '', () => openData(openTokensDialog));
     summary(advancedSettings, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
     const timezone = summary(advancedSettings, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));

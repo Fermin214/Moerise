@@ -228,8 +228,13 @@ try {
     });
     firstChunk = [...fixture.successes.keys()][0];
     await settingPage();
-    await page.locator('#settings-index-status').filter({ hasText: '构建失败' }).waitFor();
+    const indexStatus = page.locator('#settings-index-status').filter({ hasText: '构建失败' });
+    await indexStatus.waitFor();
     assert.equal(await advancedSettings.getAttribute('open'), '');
+    await advancedSettings.locator('summary').click();
+    assert.equal(await advancedSettings.getAttribute('open'), null);
+    assert.equal(await indexStatus.isVisible(), true);
+    assert.equal(await page.locator('#settings-panel-general progress').isVisible(), true);
     fixture.failure = 401;
     await edit();
     await page.getByRole('button', { name: '检查 Embedding 连接', exact: true }).click();

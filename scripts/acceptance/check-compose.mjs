@@ -274,6 +274,7 @@ try {
       assert.deepEqual(reads, []);
       page.off('request', trackReads);
       await page.locator('#account-settings').press('Enter');
+      await page.locator('#settings-panel-general > details:not([open]) > summary').click();
       await page.getByRole('button', { name: '访问令牌' }).click();
       await page.getByRole('button', { name: '创建令牌' }).click();
       const form = page.getByRole('dialog', { name: '创建令牌' });

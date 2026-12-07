@@ -60,21 +60,21 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.leave-dialog)::ba
 #workspace > #empty, #workspace > .error { margin: 0; }
 #empty { text-align:center; }
 #page-end { height: 1px; }
-:root,.app * { --scrollbar-color:var(--scrollbar-thumb); scrollbar-width:thin; scrollbar-color:var(--scrollbar-contrast,var(--scrollbar-color)) transparent; }
+:root,body,.app * { --scrollbar-color:var(--scrollbar-thumb); scrollbar-width:thin; scrollbar-color:var(--scrollbar-contrast,var(--scrollbar-color)) transparent; }
 :root,.app .sidebar-body { --scrollbar-color:transparent; }
 :root:is([data-scrolling="1"],[data-scroll-edge]),.app .sidebar-body:is(:hover,:focus-within) { --scrollbar-color:var(--scrollbar-thumb); }
 @supports not (scrollbar-color:auto) {
-  :root,.app * { scrollbar-width:auto; }
+  :root,body,.app * { scrollbar-width:auto; }
   ::-webkit-scrollbar { width:6px; height:6px; }
   ::-webkit-scrollbar-track,::-webkit-scrollbar-corner { background:transparent; }
   ::-webkit-scrollbar-thumb { background:var(--scrollbar-contrast,var(--scrollbar-color,var(--scrollbar-thumb))); border-radius:8px; }
 }
 @media (prefers-contrast:more) {
   :root { --scrollbar-contrast:var(--ink-colophon); }
-  :root,.app * { scrollbar-width:auto; }
+  :root,body,.app * { scrollbar-width:auto; }
 }
 @media (forced-colors:active) {
-  :root,.app * { scrollbar-color:auto; scrollbar-width:auto; }
+  :root,body,.app * { scrollbar-color:auto; scrollbar-width:auto; }
   @supports not (scrollbar-color:auto) {
     ::-webkit-scrollbar { width:revert; height:revert; }
     ::-webkit-scrollbar-thumb,::-webkit-scrollbar-track { all:revert; }
@@ -373,6 +373,7 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-trash-row > span { flex:1; min-width:0; overflow-wrap:anywhere; }
 .settings-trash-row > .settings-inline-actions { flex:none; flex-wrap:nowrap; }
 .settings-data-group,.settings-card > .settings-advanced { margin-block-start:24px; }
+#settings-index-status { margin-block-start:16px; }
 .settings-danger.ghost { color:var(--danger); }
 .settings-advanced summary { display:flex; align-items:center; justify-content:space-between; min-block-size:44px; cursor:pointer; }
 .settings-advanced summary::-webkit-details-marker { display:none; }
