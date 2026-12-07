@@ -164,6 +164,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   let modelsVersion, modelsStatus;
   const modelsReadFailed = Symbol();
   let currentTab = 'general', queue = Promise.resolve(), pending = 0, conflict = false, reloading = null, disposed = false;
+  let pendingDestination;
   let verified = false, validating = false;
   let refreshView = () => {};
   let tabs = new Map(), panels = new Map(), summaries = new Map();
@@ -237,6 +238,8 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     const page = lifecycle;
     const owner = valid ? page : session;
     const active = () => !disposed && (!valid || !page.signal.aborted && valid());
+    const channel = intent.draft.channel;
+    if (channel?.kind !== undefined) pendingDestination = channel;
     pending++; stopPoll();
     const task = async () => {
       try {
@@ -282,6 +285,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         else if (page.signal.aborted) snackbar(l("设置保存失败，请重试。"));
         else failure(node, err);
       } finally {
+        if (pendingDestination === channel) pendingDestination = undefined;
         pending--;
         if (!pending && form && !disposed) { refreshView(); refresh(); }
       }
@@ -1032,7 +1036,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     unbindPrivacy = privacySettings(section('privacy', l("隐私")), entryRow);
 
     refreshView = () => {
-      const value = snapshot.settings, kind = value.channel.kind;
+      const value = snapshot.settings, kind = pendingDestination?.kind ?? value.channel.kind;
       const readOnly = !verified || !!reloading || conflict;
       timezoneEntry.disabled = stargazing.disabled = destination.disabled = readOnly;
       embeddingStatus.closest('button').disabled = readOnly;

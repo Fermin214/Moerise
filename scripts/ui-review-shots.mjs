@@ -127,6 +127,31 @@ try {
   const channelEditor = page.getByRole('dialog', { name: '飞书应用机器人' });
   await popupShot(channelEditor.getByRole('combobox', { name: '接收方式' }), '16b-channel-editor-picker');
   await channelEditor.getByRole('button', { name: '关闭', exact: true }).click();
+  const destination = page.locator('#settings-channel-kind');
+  const savedTelegram = page.waitForResponse(response => response.request().method() === 'PATCH' &&
+    response.request().postDataJSON()?.settings?.channel?.kind === 'telegram');
+  await selectPaperOption(destination, 'telegram');
+  await savedTelegram;
+  await page.getByText('等待建立私聊').waitFor();
+  const gate = Promise.withResolvers();
+  const savingFeishu = page.waitForRequest(request => request.method() === 'PATCH' &&
+    request.postDataJSON()?.settings?.channel?.kind === 'feishu-webhook');
+  state.hold = gate.promise;
+  try {
+    await selectPaperOption(destination, 'feishu-webhook');
+    await savingFeishu;
+    await page.locator('nav a[href="/"]').click();
+    await page.locator('#settings-page').waitFor({ state: 'detached' });
+    await settingsLink.click();
+    await selectTab('review');
+    await shot('16c-review-reopened-pending-destination');
+    await page.getByRole('switch', { name: '开启回顾推送' }).check();
+  } finally {
+    state.hold = null;
+    gate.resolve();
+  }
+  await page.getByText('最近发送记录', { exact: true }).waitFor();
+  await shot('16d-review-enabled-after-reopening');
   await selectTab('privacy');
   await shot('17-privacy-light');
   await selectTab('general');

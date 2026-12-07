@@ -884,6 +884,41 @@ test('review delivery uses a queued destination and stays off after a later dest
   assert.equal(await enabled.isChecked(), false);
 });
 
+test('review delivery keeps the pending destination after reopening settings', async t => {
+  const { page, state, url } = await fixture(t);
+  state.value.settings.channel.kind = 'telegram';
+  state.value.secrets.bot_token.configured = true;
+  state.value.secrets.webhook_url.configured = true;
+  await login(page, url); await tab(page, 'review');
+  const enabled = settingsField(page, 'notifications.enabled'), destination = settingsField(page, 'channel.kind');
+  const gate = Promise.withResolvers();
+  const destinationPatch = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
+  state.hold = gate.promise;
+  let reopenedDestination;
+  try {
+    await selectPaperOption(destination, 'feishu-webhook');
+    await destinationPatch;
+    await page.locator('nav a[href="/"]').click();
+    await page.locator('#settings-page').waitFor({ state: 'detached' });
+    await page.locator('#account-settings').click();
+    await tab(page, 'review');
+    reopenedDestination = await destination.evaluate(node => node.value);
+    await enabled.check();
+  } finally {
+    state.hold = null;
+    gate.resolve();
+  }
+  await page.getByText('最近发送记录', { exact: true }).waitFor();
+  assert.deepEqual(state.patches.map(({ version, settings }) => [version, settings]), [
+    [1, { channel: { kind: 'feishu-webhook' } }],
+    [2, { notifications: { enabled: true } }],
+  ]);
+  assert.equal(reopenedDestination, 'feishu-webhook');
+  assert.equal(await destination.evaluate(node => node.value), 'feishu-webhook');
+  assert.equal(state.value.settings.channel.kind, 'feishu-webhook');
+  assert.equal(state.value.settings.notifications.enabled, true);
+});
+
 test('channel checks are isolated and disabling the selected destination turns off review delivery atomically', async t => {
   const { page, state, url } = await fixture(t);
   state.value.settings.channel.kind = 'telegram';
