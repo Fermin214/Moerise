@@ -583,9 +583,33 @@ func verifyNativeMessageBridge(ctx context.Context, host *desktopHost, secure, l
 }
 
 func verifyNativeLeave(ctx context.Context, host *desktopHost, target, origin string) error {
+	if _, err := findNativeNode(ctx, &host.guard, "workspace chrome", func(node nativeDOMNode) bool {
+		return node.NodeName == "BUTTON" && node.hasAttribute("aria-label", "关闭")
+	}); err != nil {
+		return err
+	}
 	owner := application.InvokeSyncWithResult(func() w32.HWND { return w32.HWND(uintptr(host.window.NativeWindow())) })
 	if err := application.InvokeSyncWithError(func() error {
-		return host.guard.execJS(`window.__moeriseHasUnsavedChanges = () => true`)
+		host.hotkey = application.NewMenu().AddCheckbox("Ctrl+Alt+M", false)
+		return host.guard.execJS(`(() => {
+			const publish = window.__moeriseDesktopState;
+			window.preferenceReplies = new Promise(resolve => {
+				const replies = [];
+				window.__moeriseDesktopState = state => {
+					publish(state);
+					replies.push([state.closeAction, state.shortcutEnabled]);
+					if (replies.length === 2) {
+						window.__moeriseDesktopState = publish;
+						resolve(JSON.stringify(replies));
+					}
+				};
+			});
+			window.__moeriseHasUnsavedChanges = () => {
+				window.__moeriseDesktop.setCloseAction('tray');
+				window.__moeriseDesktop.setShortcut(true);
+				return true;
+			};
+		})()`)
 	}); err != nil {
 		return err
 	}
@@ -599,6 +623,16 @@ func verifyNativeLeave(ctx context.Context, host *desktopHost, target, origin st
 		return !host.busy && host.page == "" && host.guard.source() == target
 	}); err != nil {
 		return err
+	}
+	var replies struct {
+		Result struct{ Value string }
+	}
+	if err := readNativeDevTools(ctx, &host.guard, "Runtime.evaluate",
+		`{"expression":"window.preferenceReplies","awaitPromise":true}`, &replies); err != nil {
+		return err
+	}
+	if replies.Result.Value != `[["",false],["",false]]` {
+		return fmt.Errorf("busy workspace preference replies = %s", replies.Result.Value)
 	}
 
 	if err := application.InvokeSyncWithError(func() error {

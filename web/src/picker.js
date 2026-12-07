@@ -98,6 +98,7 @@ export function createPaperPicker(options, { align = 'end', display, onSelect } 
   function open() {
     if (opened || trigger.disabled || !entries.length) return;
     closePaperPicker();
+    trigger.focus({ preventScroll: true });
     activePicker = close;
     const { signal } = opened = new AbortController();
     trigger.after(popup);

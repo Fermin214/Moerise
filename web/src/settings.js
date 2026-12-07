@@ -164,7 +164,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   let modelsVersion, modelsStatus;
   const modelsReadFailed = Symbol();
   let currentTab = 'general', queue = Promise.resolve(), pending = 0, conflict = false, reloading = null, disposed = false;
-  let verified = false;
+  let verified = false, validating = false;
   let refreshView = () => {};
   let tabs = new Map(), panels = new Map(), summaries = new Map();
   const retrying = new Set();
@@ -798,7 +798,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   }
 
   async function refresh() {
-    if (!form || !verified || pending || reloading || conflict || poll || document.hidden || currentTab === 'privacy') return;
+    if (!form || !verified || validating || pending || reloading || conflict || poll || document.hidden || currentTab === 'privacy') return;
     const readModels = currentTab === 'general';
     if (readModels && (!snapshot.settings.embedding.enabled ||
         modelsVersion === snapshot.version && !retryIndexStatus())) return;
@@ -997,12 +997,18 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     showHistory([]);
     const available = () => Object.keys(channels).filter(kind => snapshot.secrets[channels[kind][1]]?.configured);
     let pickingDestination = false, previousChannelActivity = false, previousOptions, needsChannel = false;
+    function clearChannelGuidance() {
+      pickingDestination = needsChannel = false;
+      guidance.hidden = true;
+    }
     enabled.addEventListener('change', () => {
-      const kind = snapshot.settings.channel.kind, configured = available();
-      if (!enabled.checked || configured.includes(kind)) {
-        commit({ draft: { notifications: { enabled: enabled.checked } } });
-      } else if (configured.length === 1) {
-        commit({ draft: { channel: { kind: configured[0] }, notifications: { enabled: true } } });
+      const configured = available();
+      const kind = configured.includes(destination.value) ? destination.value : configured.length === 1 ? configured[0] : '';
+      if (!enabled.checked || kind) {
+        clearChannelGuidance();
+        const draft = { notifications: { enabled: enabled.checked } };
+        if (enabled.checked) draft.channel = { kind };
+        commit({ draft });
       } else {
         enabled.checked = false;
         pickingDestination = configured.length > 0;
@@ -1020,8 +1026,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       const kind = destination.value;
       const draft = { channel: { kind } };
       if (pickingDestination && kind !== 'none') draft.notifications = { enabled: true };
-      pickingDestination = false;
-      guidance.hidden = true;
+      clearChannelGuidance();
       commit({ draft });
     });
     unbindPrivacy = privacySettings(section('privacy', l("隐私")), entryRow);
@@ -1082,9 +1087,14 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         stopPoll(); resetIndexStatus(); onSaved(data, previous);
         editor?.rebase();
       }
-      refreshView(); refresh();
+      refreshView();
     } catch (err) {
       if (!owner.signal.aborted && err.status === 401) handleFailure(pageError, err);
+    } finally {
+      if (!owner.signal.aborted) {
+        validating = false;
+        refresh();
+      }
     }
   }
 
@@ -1153,6 +1163,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       const owner = lifecycle = new AbortController();
       currentTab = 'general';
       verified = !!snapshot && !conflict;
+      validating = verified;
       root = el('div', 'settings-page'); root.id = 'settings-page';
       account = accountSection;
       const signOut = account.querySelector('#logout');

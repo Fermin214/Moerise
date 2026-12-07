@@ -847,6 +847,43 @@ test('review delivery guides unconfigured, single-channel and multiple-channel a
   await page.getByText(/发送失败/).waitFor();
 });
 
+test('review delivery uses a queued destination and stays off after a later destination change', async t => {
+  const { page, state, url } = await fixture(t);
+  state.value.secrets.bot_token.configured = true;
+  state.value.secrets.webhook_url.configured = true;
+  await login(page, url); await tab(page, 'review');
+  const enabled = settingsField(page, 'notifications.enabled'), destination = settingsField(page, 'channel.kind');
+  const gate = Promise.withResolvers();
+  const destinationPatch = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/settings'));
+  state.hold = gate.promise;
+  try {
+    await selectPaperOption(destination, 'telegram');
+    await destinationPatch;
+    await enabled.click();
+    assert.equal(await enabled.isChecked(), true);
+    assert.equal(await page.getByText('请先选择发往渠道').isVisible(), false);
+  } finally {
+    state.hold = null;
+    gate.resolve();
+  }
+  const history = page.getByText('最近发送记录', { exact: true });
+  await history.waitFor();
+  await enabled.uncheck();
+  await history.waitFor({ state: 'hidden' });
+  const saved = page.waitForResponse(response => response.request().method() === 'PATCH' &&
+    response.request().postDataJSON()?.settings?.channel?.kind === 'feishu-webhook');
+  await selectPaperOption(destination, 'feishu-webhook');
+  assert.equal((await saved).ok(), true);
+  assert.deepEqual(state.patches.map(({ version, settings }) => [version, settings]), [
+    [1, { channel: { kind: 'telegram' } }],
+    [2, { notifications: { enabled: true } }],
+    [3, { notifications: { enabled: false } }],
+    [4, { channel: { kind: 'feishu-webhook' } }],
+  ]);
+  assert.equal(state.value.settings.notifications.enabled, false);
+  assert.equal(await enabled.isChecked(), false);
+});
+
 test('channel checks are isolated and disabling the selected destination turns off review delivery atomically', async t => {
   const { page, state, url } = await fixture(t);
   state.value.settings.channel.kind = 'telegram';
@@ -1461,8 +1498,11 @@ test('PaperPicker stays compact, handles keyboard navigation and carries the edi
   assert.equal(await theme.getAttribute('aria-expanded'), 'false');
   await edit(page, '向量模型');
   const protocol = settingsField(page, 'embedding.protocol');
+  await settingsField(page, 'embedding.enabled').focus();
+  await protocol.evaluate(node => node.addEventListener('mousedown', event => event.preventDefault(), { once: true }));
   await protocol.click(); await assertPaperPopup(protocol);
-  await protocol.press('Escape');
+  await page.keyboard.press('Escape');
+  assert.equal(await protocol.getAttribute('aria-expanded'), 'false');
   assert.equal(await protocol.evaluate(node => node === document.activeElement), true);
   await dialog(page).waitFor();
   await selectPaperOption(protocol, 'openai-compatible');
@@ -1497,6 +1537,9 @@ test('the desktop bridge renders four controls and sends changes through the act
     { action: 'desktop-close-action', closeAction: 'tray' }, { action: 'desktop-shortcut', shortcutEnabled: false },
     { action: 'desktop-open-data-dir' },
   ]);
+  await update(remote);
+  assert.equal(await action.textContent(), '每次询问');
+  assert.equal(await shortcut.isChecked(), true);
   await update({ ...remote, closeAction: 'tray', shortcutEnabled: false });
   assert.equal(await action.textContent(), '最小化到托盘');
   assert.equal(await shortcut.isChecked(), false);
@@ -1540,4 +1583,39 @@ test('idle route preheat paints settings and Bough while fresh reads are held', 
     assert.equal(await page.locator('#map-field').getAttribute('data-rendered'), 'true');
     assert.equal(await page.getByText('正在加载折枝…').count(), 0);
   });
+});
+
+test('cached settings stay editable and accept a newer version before polling model status', async t => {
+  const { page, state, url } = await fixture(t);
+  state.value.settings.embedding.enabled = true;
+  const settings = '**/api/app/v1/settings', models = '**/api/app/v1/models';
+  const warmed = [page.waitForResponse(settings), page.waitForResponse(models)];
+  await login(page, url, '/');
+  for (const response of await Promise.all(warmed)) await response.finished();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  state.value.version++;
+  state.value.settings.stargazing.enabled = false;
+  state.index = 'building';
+  const gate = Promise.withResolvers();
+  state.hold = gate.promise;
+  const order = [];
+  page.on('response', response => {
+    if (response.url().endsWith('/api/app/v1/settings')) order.push('settings');
+    if (response.url().endsWith('/api/app/v1/models')) order.push('models');
+  });
+  const index = page.waitForResponse(models);
+  try {
+    await Promise.all([page.waitForRequest(settings), page.locator('#account-settings').click()]);
+    const stargazing = settingsField(page, 'stargazing.enabled');
+    assert.equal(await stargazing.isEnabled(), true);
+    assert.equal(await stargazing.isChecked(), true);
+  } finally {
+    state.hold = null;
+    gate.resolve();
+  }
+  await index;
+  await page.getByText('语义索引构建中', { exact: false }).waitFor();
+  assert.deepEqual(order, ['settings', 'models']);
+  assert.equal(await settingsField(page, 'stargazing.enabled').isChecked(), false);
+  assert.equal(await page.getByRole('button', { name: '重新加载设置' }).isVisible(), false);
 });

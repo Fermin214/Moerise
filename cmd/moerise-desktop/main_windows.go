@@ -769,9 +769,10 @@ func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *
 			host.leave.Receive(message.RequestID, origin, *message.Dirty)
 		} else if window != host.window || !host.busy {
 			host.windowAction(window, message, workspace)
-			if window == host.window && workspace && host.page == "" {
-				host.workspaceAction(message)
-			}
+		}
+		if window == host.window && workspace && host.page == "" &&
+			(!host.busy || message.Action == "desktop-close-action" || message.Action == "desktop-shortcut") {
+			host.workspaceAction(message)
 		}
 		if control && !host.busy {
 			host.controlAction(message)

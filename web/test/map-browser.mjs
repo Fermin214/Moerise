@@ -275,6 +275,42 @@ test('a stale Bough snapshot draws immediately after a replica change', async t 
   await page.waitForFunction(frame => history.state.mapView.frame === frame, fresh.layout_frame);
 });
 
+test('an idle refresh after a replica change supplies the next Bough first frame', async t => {
+  const { page, state } = await fixture(t);
+  await ready(page);
+  await page.locator('nav.sidebar-nav a[href="/"]').click();
+  const note = page.locator('article[data-name="memos/n0"]');
+  await note.waitFor();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  const endpoint = '**/api/app/v1/map';
+  const fresh = { ...state.map, layout_version: 'd'.repeat(64), layout_frame: 'c'.repeat(64) };
+  const warmed = page.waitForResponse(async response => response.url().endsWith('/api/app/v1/map') &&
+    response.ok() && (await response.json()).layout_frame === fresh.layout_frame);
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    const response = await route.fetch();
+    state.map = fresh;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  state.notes[0] = { ...state.notes[0], content: '后台刷新后的笔记', source_hash: 'edited-in-background' };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await note.getByText(state.notes[0].content).waitFor();
+  await (await warmed).finished();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  const gate = Promise.withResolvers();
+  await page.route(endpoint, async route => {
+    await gate.promise;
+    await route.fulfill({ json: fresh });
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(endpoint), page.locator('nav.sidebar-nav a[href="/map"]').dispatchEvent('click')]);
+    assert.equal(await field(page).getAttribute('aria-busy'), 'false');
+    assert.equal(await field(page).getAttribute('data-rendered'), 'true');
+    assert.equal(await page.evaluate(() => history.state.mapView.frame), fresh.layout_frame);
+  } finally {
+    gate.resolve();
+  }
+});
+
 test('reconnecting refreshes a Bough opened offline without leaving the page', async t => {
   const { page, state } = await fixture(t, { width: 460 });
   await ready(page);
