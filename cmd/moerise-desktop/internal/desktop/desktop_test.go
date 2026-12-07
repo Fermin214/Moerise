@@ -48,6 +48,67 @@ func TestDesktopSettings(t *testing.T) {
 	}
 }
 
+func TestWindowGeometrySettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "desktop.json")
+	placement := WindowPlacement{Bounds: WindowBounds{X: -1280, Y: 72, Width: 970, Height: 640}, Maximized: true}
+	if err := SaveSettings(path, Settings{Mode: LocalMode, CloseAction: CloseToTray, Window: placement.Geometry()}); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := LoadSettings(path)
+	if err != nil || settings.Mode != LocalMode || settings.CloseAction != CloseToTray || settings.Window == nil {
+		t.Fatalf("saved window settings = %+v, %v", settings, err)
+	}
+	primary := WindowBounds{Width: 1920, Height: 1040}
+	left := WindowBounds{X: -1600, Width: 1600, Height: 900}
+	if got := RestoreWindow(settings.Window, primary, []WindowBounds{left}); got != placement {
+		t.Fatalf("restored placement = %+v, want %+v", got, placement)
+	}
+	for _, raw := range []string{
+		`{"mode":"local"}`,
+		`{"mode":"local","window":{"width":-12,"height":820}}`,
+		`{"mode":"local","window":{"width":1240,"height":0}}`,
+		`{"mode":"local","window":{"width":"1240","height":820}}`,
+		`{"mode":"local","window":{"width":1240,"height":9223372036854775808}}`,
+		`{"mode":"local","window":[]}`,
+	} {
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		settings, err := LoadSettings(path)
+		if err != nil || settings.Mode != LocalMode || settings.Window != nil {
+			t.Errorf("LoadSettings(%s) = %+v, %v", raw, settings, err)
+		}
+	}
+}
+
+func TestRestoreWindowWorkAreas(t *testing.T) {
+	primary := WindowBounds{Y: 40, Width: 1600, Height: 860}
+	left := WindowBounds{X: -800, Width: 800, Height: 600}
+	for _, test := range []struct {
+		name  string
+		saved *WindowGeometry
+		areas []WindowBounds
+		work  WindowBounds
+		want  WindowPlacement
+	}{
+		{"first start centered", nil, nil, primary, WindowPlacement{Bounds: WindowBounds{X: 180, Y: 60, Width: 1240, Height: 820}}},
+		{"small work area", nil, nil, WindowBounds{X: 10, Y: 40, Width: 500, Height: 380}, WindowPlacement{Bounds: WindowBounds{X: 10, Y: 40, Width: 500, Height: 380}}},
+		{"no saved position", &WindowGeometry{Width: 700, Height: 500}, nil, primary, WindowPlacement{Bounds: WindowBounds{X: 450, Y: 220, Width: 700, Height: 500}}},
+		{"cropped on secondary screen", (WindowPlacement{Bounds: WindowBounds{X: -780, Y: -50, Width: 950, Height: 800}}).Geometry(),
+			[]WindowBounds{left}, primary, WindowPlacement{Bounds: WindowBounds{X: -800, Width: 800, Height: 600}}},
+		{"disconnected monitor", (WindowPlacement{Bounds: WindowBounds{X: -780, Y: 60, Width: 700, Height: 500}, Maximized: true}).Geometry(),
+			nil, primary, WindowPlacement{Bounds: WindowBounds{X: 450, Y: 220, Width: 700, Height: 500}, Maximized: true}},
+		{"minimum on screen edge", (WindowPlacement{Bounds: WindowBounds{X: 1510, Y: 890, Width: 100, Height: 100}}).Geometry(),
+			nil, primary, WindowPlacement{Bounds: WindowBounds{X: 1040, Y: 480, Width: 560, Height: 420}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := RestoreWindow(test.saved, test.work, test.areas); got != test.want {
+				t.Fatalf("placement = %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestRemoteOrigin(t *testing.T) {
 	for _, item := range []struct{ input, want string }{
 		{"https://笔记.example/", "https://xn--uvz335a.example"},

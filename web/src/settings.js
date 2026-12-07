@@ -159,7 +159,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null,
   getIdentity, onNotesChanged = () => {}, onPasswordChanged = () => {}, onAccountChanged = () => {} }) {
   let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
-  let dataDialog;
+  let dataDialog, advancedSettings, pushSettings;
   const firstPages = new Map();
   let modelsVersion, modelsStatus;
   const modelsReadFailed = Symbol();
@@ -322,6 +322,15 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     return info;
   }
 
+  function disclosure(parent, title) {
+    const details = el('details', 'settings-advanced');
+    const summary = el('summary', '', title);
+    summary.append(icon('M6 9l6 6 6-6'));
+    details.append(summary);
+    parent.append(details);
+    return details;
+  }
+
   const passwordAction = () => getIdentity()?.desktop_local === true && getIdentity().password_configured === false
     ? l("设置访问密码") : l("修改密码");
 
@@ -333,11 +342,9 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
 
   function updateAccount() {
     if (!account) return;
-    const names = accountNames(getIdentity());
-    for (const entry of account.querySelectorAll('[data-account-name]')) {
-      entry.disabled = !verified;
-      setText(entry.querySelector('.sub'), names[entry.dataset.accountName]);
-    }
+    const entry = account.querySelector('#settings-account-names');
+    entry.disabled = !verified;
+    setText(entry.querySelector('.sub'), accountNames(getIdentity()).display_name);
     setText(account.querySelector('#settings-password > span'), passwordAction());
   }
 
@@ -597,11 +604,9 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       field('embedding.base_url', l("API 地址"), { type: 'url' });
       field('embedding.model', l("模型名称"));
       secret('embedding_api_key');
-      const advanced = el('details', 'settings-advanced');
-      const summary = el('summary', '', l("高级参数"));
-      summary.append(icon('M6 9l6 6 6-6'));
+      const advanced = disclosure(container, l("高级参数"));
       const advancedFields = el('div', 'paper-form-stack');
-      advanced.append(summary, advancedFields);
+      advanced.append(advancedFields);
       for (const [key, label, min, max, step] of [
         ['dimensions', l("向量维度"), 1, 16384], ['timeout_seconds', l("请求超时（秒）"), 1, 120, 'any'],
         ['max_concurrency', l("并发数"), 1, 8], ['max_retries', l("重试次数"), 0, 3], ['batch_size', l("批量大小"), 1, 20],
@@ -763,6 +768,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
 
   function showHistory(items) {
     const rows = items || [];
+    if (rows.some(item => ['pending', 'running', 'failed'].includes(item.status))) pushSettings.open = true;
     history.replaceChildren();
     if (!rows.length) history.append(el('p', 'sub', l("暂无发送记录")));
     for (const item of rows) {
@@ -810,6 +816,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
           building: l("语义索引构建中"), unavailable: l("语义索引构建失败，等待重试") };
         const generation = data.vector_index?.building;
         const showProgress = generation && ['building', 'unavailable'].includes(modelsStatus);
+        advancedSettings.open = true;
         indexText.hidden = false;
         indexProgress.hidden = !showProgress;
         if (showProgress) {
@@ -838,6 +845,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         modelsVersion = snapshot.version;
         modelsStatus = modelsReadFailed;
         hideIndexStatus();
+        advancedSettings.open = true;
       }
       failure(readModels ? indexText : pageError, err);
     } finally {
@@ -880,16 +888,33 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     const language = select([['auto', l("跟随浏览器")], ['zh-CN', '简体中文'], ['en', 'English']]);
     language.id = 'settings-language'; language.dataset.language = ''; language.value = languagePreference();
     language.addEventListener('change', () => setLanguage(language.value, { persist: true }));
-    row(general, l("语言"), language);
     const theme = select([['auto', l("跟随系统")], ['light', l("浅色")], ['dark', l("深色")]]);
     theme.id = 'settings-theme'; theme.value = themePreference();
     theme.addEventListener('change', () => setTheme(theme.value, { persist: true }));
     row(general, l("外观"), theme);
-    const timezone = summary(general, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
-    const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
+    row(general, l("语言"), language);
+    const stargazing = switchInput('settings-stargazing-enabled', snapshot.settings.stargazing.enabled);
+    stargazing.name = 'stargazing.enabled';
+    stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
+    row(general, l("显示折枝"), stargazing);
+    general.append(account);
+
     const data = el('div', 'settings-data-group');
-    data.append(el('h3', '', l("同步与数据")));
+    summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
+    summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
     general.append(data);
+
+    advancedSettings = disclosure(general, l("高级设置"));
+    const embeddingStatus = summary(advancedSettings, l("向量模型"), () => snapshot.settings.embedding.enabled ?
+      snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
+    embeddingStatus.id = 'settings-embedding-status';
+    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
+    indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
+    advancedSettings.append(indexText, indexProgress);
+    summary(advancedSettings, l("访问令牌"), () => '', () => openData(openTokensDialog));
+    summary(advancedSettings, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
+    const timezone = summary(advancedSettings, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
+    const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
     const syncButton = button(l("立即同步"), 'ghost settings-text-action action-link settings-sync', async () => {
       const page = lifecycle;
       syncButton.disabled = true;
@@ -897,54 +922,33 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         if (!page.signal.aborted) syncButton.disabled = false;
       }
     });
-    const synced = statusAction(data, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
+    const synced = statusAction(advancedSettings, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
     summaries.set(synced, () => lastSync() ? new Date(lastSync()).toLocaleString() : l("尚未同步"));
     window.addEventListener('moerisesync', () => { if (synced.isConnected) setText(synced, summaries.get(synced)()); }, { signal: lifecycle.signal });
-    summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
-    summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
-    const ai = el('div', 'settings-data-group');
-    ai.append(el('h3', '', l("数据与 AI")));
-    general.append(ai);
-    summary(ai, l("访问令牌"), () => '', () => openData(openTokensDialog));
-    summary(ai, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
-    general.append(account);
-
-    const search = el('div', 'settings-data-group');
-    general.insertBefore(search, data);
-    const embeddingStatus = summary(search, l("向量模型"), () => snapshot.settings.embedding.enabled ?
-      snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
-    embeddingStatus.id = 'settings-embedding-status';
-    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
-    indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
-    search.append(indexText, indexProgress);
-    const stargazing = switchInput('settings-stargazing-enabled', snapshot.settings.stargazing.enabled);
-    stargazing.name = 'stargazing.enabled';
-    stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
-    row(search, l("显示折枝"), stargazing);
-
     const review = section('review', l("回顾与推送"));
     summary(review, l("每日回顾"), () => l("{0} 条", { 0: snapshot.settings.review.count }), editReview);
     const enabled = switchInput('settings-notifications-enabled', snapshot.settings.notifications.enabled);
     enabled.name = 'notifications.enabled';
     enabled.addEventListener('change', () => commit({ draft: { notifications: { enabled: enabled.checked } } }));
     row(review, l("开启回顾推送"), enabled);
+    pushSettings = disclosure(review, l("消息渠道与推送设置"));
     const destination = select(destinations); destination.id = 'settings-channel-kind'; destination.name = 'channel.kind';
     destination.addEventListener('change', () => commit({ draft: { channel: { kind: destination.value } } }));
-    row(review, l("定时回顾发往"), destination);
-    const destinationHint = el('p', 'sub settings-hint'); review.append(destinationHint);
-    summary(review, l("推送时段"), () => () => snapshot.settings.notifications.times.join(locale() === 'en' ? ", " : "、"), editTimes);
-    review.append(el('h3', '', l("消息渠道")));
+    row(pushSettings, l("定时回顾发往"), destination);
+    const destinationHint = el('p', 'sub settings-hint'); pushSettings.append(destinationHint);
+    summary(pushSettings, l("推送时段"), () => () => snapshot.settings.notifications.times.join(locale() === 'en' ? ", " : "、"), editTimes);
+    pushSettings.append(el('h3', '', l("消息渠道")));
     const telegramLink = el('a', 'dlink action-link', l("打开机器人")); telegramLink.target = '_blank'; telegramLink.rel = 'noreferrer';
     for (const [kind, [label, secret]] of Object.entries(channels)) {
-      summary(review, label, () => {
+      summary(pushSettings, label, () => {
         const { state, detail, peer } = snapshot.channel_status?.[kind] || {};
         return [resolveText(connectionLabels[state] || (snapshot.secrets[secret]?.configured ? l("已配置") : l("未配置"))),
           resolveText(connectionLabels[detail] || detail), peer].filter(Boolean).join('，');
       }, () => editChannel(kind));
-      if (kind === 'telegram') review.append(telegramLink);
+      if (kind === 'telegram') pushSettings.append(telegramLink);
     }
     history = el('div');
-    review.append(el('h3', '', l("最近发送记录")), history);
+    pushSettings.append(el('h3', '', l("最近发送记录")), history);
     unbindPrivacy = privacySettings(section('privacy', l("隐私")), entryRow);
 
     refreshView = () => {
@@ -955,6 +959,10 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       review.querySelectorAll('.settings-entry').forEach(entry => { entry.disabled = readOnly; });
       stargazing.checked = value.stargazing.enabled;
       enabled.checked = value.notifications.enabled; enabled.disabled = readOnly || kind === 'none';
+      if (value.notifications.enabled || Object.entries(channels).some(([key, [, secret]]) => {
+        const status = snapshot.channel_status?.[key];
+        return snapshot.secrets[secret]?.configured || status?.detail || status?.state && status.state !== 'disabled';
+      })) pushSettings.open = true;
       destination.value = kind;
       const peer = (kind === 'telegram' ? value.channel.destination : kind === 'feishu-app' ? value.channel.user_open_id : '') ||
         snapshot.channel_status?.[kind]?.peer;
@@ -1036,11 +1044,8 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       root = el('div', 'settings-page'); root.id = 'settings-page';
       account = accountSection;
       const signOut = account.querySelector('#logout');
-      account.replaceChildren(el('h3', '', l("账号")));
-      for (const [name, title] of [['display_name', l("显示名称")], ['username', l("登录名")]]) {
-        const entry = entryRow(account, title, () => openData(options => openAccountDialog(options, name, title)));
-        entry.dataset.accountName = name;
-      }
+      account.replaceChildren();
+      entryRow(account, l("账号"), () => openData(openAccountDialog)).id = 'settings-account-names';
       entryRow(account, passwordAction(), () => openData(openPasswordDialog)).id = 'settings-password';
       if (getIdentity().desktop_local === true) {
         entryRow(account, l("手机连接指引"), () => openData(options =>
@@ -1060,6 +1065,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       resetIndexStatus();
       dataDialog?.destroy();
       root?.remove(); root = form = pageError = reload = history = indexText = indexProgress = unbindPrivacy = account = null;
+      advancedSettings = pushSettings = null;
       tabs.clear(); panels.clear(); summaries.clear();
       refreshView = () => {};
     },

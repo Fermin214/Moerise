@@ -327,10 +327,11 @@ test('writing live preview, original text and shortcuts work under the Core CSP'
   await field.focus();
   const focused = await form.evaluate(node => {
     const style = getComputedStyle(node);
-    return [style.borderTopWidth, style.borderTopColor, getComputedStyle(node.querySelector('.save')).backgroundColor,
+    const save = getComputedStyle(node.querySelector('.save'));
+    return [style.borderTopWidth, style.borderTopColor, save.backgroundColor, save.color, save.opacity,
       getComputedStyle(node.querySelector('.cm-content')).outlineStyle];
   });
-  assert.deepEqual(focused, ['1px', focused[2], focused[2], 'none']);
+  assert.deepEqual(focused, ['1px', 'rgb(47, 93, 98)', 'rgb(236, 234, 228)', 'rgb(117, 112, 105)', '1', 'none']);
   assert.notEqual(focused[1], paper[4]);
   await field.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'add-attachment');
@@ -927,8 +928,11 @@ test('large tag lists share sidebar scrolling and reveal account controls on upw
   const accountVisible = hidden => page.waitForFunction(hidden => {
     const side = document.getElementById('sidebar'), account = document.getElementById('account');
     const frame = document.querySelector('.sidebar-content').getBoundingClientRect();
-    return hidden ? side.classList.contains('account-hidden') && account.getBoundingClientRect().top >= frame.bottom - 1 :
-      !side.classList.contains('account-hidden') && getComputedStyle(account).transform === 'none';
+    const bounds = account.getBoundingClientRect(), sidebar = side.getBoundingClientRect();
+    return hidden ? side.classList.contains('account-hidden') && bounds.top >= frame.bottom - 1 :
+      !side.classList.contains('account-hidden') && getComputedStyle(account).transform === 'none' &&
+      bounds.bottom === sidebar.bottom && bounds.left === sidebar.left &&
+      bounds.right === sidebar.right - parseFloat(getComputedStyle(side).borderRightWidth);
   }, hidden);
   const metrics = () => body.evaluate(node => ({
     top: node.scrollTop, height: node.clientHeight, extent: node.scrollHeight, page: window.scrollY,
@@ -1208,7 +1212,7 @@ async function injectDesktopChrome(page, remote) {
   await page.evaluate(`${source}(${remote}, false)`);
 }
 
-async function clickDesktopServerReturn(page, caption = '← 更换服务器') {
+async function clickDesktopServerReturn(page, caption = '‹ 更换服务器') {
   const change = await page.evaluate(() => {
     const buttons = [...document.querySelectorAll('#change-server'), ...window.desktopShadow.querySelectorAll('#desktop-change-server')];
     const [button] = buttons;
@@ -1222,22 +1226,70 @@ async function clickDesktopServerReturn(page, caption = '← 更换服务器') {
 }
 
 async function assertDesktopLanguageClearance(page) {
+  await page.mouse.move(page.viewportSize().width / 2, 100);
   const controls = await page.locator('moerise-window').boundingBox();
   const language = page.locator('#auth .language-select');
   const bounds = await language.boundingBox();
   assert.equal(controls.width, 138);
   assert.equal(controls.height, 32);
   assert.ok(bounds.y >= controls.y + controls.height || bounds.x + bounds.width <= controls.x, JSON.stringify({ bounds, controls }));
+  const styles = await language.evaluate(node => {
+    const measure = control => {
+      const { y, height } = control.getBoundingClientRect();
+      const { fontSize, lineHeight, borderTopWidth, backgroundColor } = getComputedStyle(control);
+      return { y, height, fontSize, lineHeight, borderTopWidth, backgroundColor };
+    };
+    const server = window.desktopShadow.querySelector('#desktop-change-server');
+    return { language: measure(node), server: server ? measure(server) : null };
+  });
+  assert.deepEqual(styles.language, { y: 40, height: 44, fontSize: '14px', lineHeight: 'normal', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' });
+  if (styles.server) assert.deepEqual(styles.server, styles.language);
   await language.click();
   assert.equal(await language.evaluate(node => node === document.activeElement), true);
   await page.keyboard.press('Escape');
   return controls;
 }
 
+test('viewport and sidebar scrollbars appear with interaction and retain contrast preferences', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url);
+  await login(page);
+  const root = page.locator('html'), sidebar = page.locator('.sidebar-body');
+  const color = locator => locator.evaluate(node => getComputedStyle(node).scrollbarColor);
+  const transparent = 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)';
+  await page.mouse.move(420, 160);
+  await page.waitForFunction(() => !document.documentElement.dataset.scrolling);
+  assert.equal(await color(root), transparent);
+  assert.equal(await color(sidebar), transparent);
+  await sidebar.hover({ position: { x: 12, y: 12 } });
+  assert.notEqual(await color(sidebar), transparent);
+  assert.equal(await color(root), transparent);
+  await page.mouse.move(420, 160);
+  await page.mouse.wheel(0, 200);
+  await page.waitForFunction(() => document.documentElement.dataset.scrolling === '1');
+  assert.notEqual(await color(root), transparent);
+  await page.waitForFunction(() => !document.documentElement.dataset.scrolling);
+  assert.equal(await color(root), transparent);
+  await page.mouse.move(page.viewportSize().width - 14, 160);
+  assert.notEqual(await color(root), transparent);
+  await page.mouse.move(420, 160);
+  await page.emulateMedia({ contrast: 'more' });
+  assert.notEqual(await color(root), transparent);
+  assert.notEqual(await color(sidebar), transparent);
+  await page.emulateMedia({ forcedColors: 'active' });
+  assert.equal(await color(root), 'auto');
+  assert.equal(await color(sidebar), 'auto');
+});
+
 test('the desktop host adds one server return to the 0.6.0 login and removes it in the workspace', async t => {
   const { page, url } = await fixture(t);
   await page.goto(url);
   await page.locator('#login-form').waitFor();
+  assert.equal(await page.locator('#login-form input[placeholder]').count(), 0);
+  assert.deepEqual(await page.locator('#login').evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, style.color, style.opacity];
+  }), ['rgb(236, 234, 228)', 'rgb(117, 112, 105)', '1']);
   assert.equal(await page.locator('#change-server, moerise-window').count(), 0);
   await injectDesktopChrome(page, true);
   const controls = await assertDesktopLanguageClearance(page);
@@ -1270,10 +1322,23 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   await page.context().setOffline(false);
   await menu(page, 'n00', '编辑');
   await page.locator('form.editor').waitFor();
+  await page.waitForFunction(() => window.desktopShadow.querySelector('.controls').matches(':popover-open'));
+  assert.deepEqual(await page.evaluate(() => {
+    const controls = window.desktopShadow.querySelector('.controls'), dialog = document.querySelector('.note-edit-dialog');
+    const style = getComputedStyle(dialog);
+    return [getComputedStyle(controls).backgroundColor, style.borderRadius, style.padding];
+  }), ['rgba(0, 0, 0, 0)', '14px', '24px']);
   await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
   assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), 'window-close');
   await page.evaluate(() => window.__moeriseChooseClose('close-test'));
-  assert.equal(await page.evaluate(() => window.desktopShadow.querySelector('button[value="tray"]').textContent), '最小化到托盘');
+  assert.deepEqual(await page.evaluate(() => {
+    const shadow = window.desktopShadow, dialog = shadow.querySelector('dialog');
+    const actions = [...dialog.querySelector('.actions').children];
+    return [getComputedStyle(shadow.querySelector('.controls')).backgroundColor, getComputedStyle(dialog).borderRadius,
+      getComputedStyle(dialog).padding, dialog.querySelector('label').textContent,
+      actions.map(button => button.textContent), shadow.activeElement.value,
+      actions[0].getBoundingClientRect().top === actions[1].getBoundingClientRect().top];
+  }), ['rgba(0, 0, 0, 0)', '14px', '24px', '记住我的选择', ['直接退出', '最小化到托盘'], 'tray', true]);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'close-choice');
   assert.deepEqual(await page.evaluate(() => window.desktopMessages.at(-1)), {
@@ -1300,7 +1365,7 @@ test('the desktop host clears the caption area on 0.5.2 login and claim pages', 
         document.documentElement.lang = 'en';
       });
       await assertDesktopLanguageClearance(page);
-      await clickDesktopServerReturn(page, '← Change server');
+      await clickDesktopServerReturn(page, '‹ Change server');
       assert.equal(await page.locator('moerise-window').getAttribute('dark'), colorScheme === 'dark' ? '' : null);
     }
   }
@@ -1341,6 +1406,20 @@ test('the local chooser and offline page render live window controls with their 
     await page.mouse.click(bounds.x + 23, bounds.y + 16);
     assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), 'window-minimize');
     appResponse.resolve();
+    if (path === 'choose') {
+      await page.locator('#welcome h1').waitFor();
+      assert.equal(await page.locator('#welcome h1').innerText(), 'Moerise');
+      const width = await page.evaluate(() => 22 * parseFloat(getComputedStyle(document.documentElement).fontSize));
+      const left = (page.viewportSize().width - width) / 2;
+      assert.deepEqual(await page.locator('#choose button').evaluateAll(buttons => buttons.map(button => {
+        const style = getComputedStyle(button);
+        const { x, width } = button.getBoundingClientRect();
+        return [x, width, style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
+      })), [[left, width, '0px', '0px', '0px', '0px'], [left, width, '1px', '0px', '0px', '0px']]);
+      await page.getByRole('button', { name: /连接服务器/ }).click();
+      assert.equal(await page.locator('#origin').evaluate(input => input === document.activeElement), true);
+      await page.getByRole('button', { name: '返回' }).click();
+    }
     await page.getByRole('button', { name: path === 'choose' ? /本机使用/ : '重试连接' }).click();
     assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), action);
   }
@@ -2838,14 +2917,14 @@ test('sidebar hover and selection use distinct cool tones and retain the current
   assert.deepEqual(await page.locator('#tags .tag-row.on').evaluate(activeStyle), [accent, muted, '600']);
   const current = page.locator('#calendar .today');
   const marker = node => {
-    const { backgroundColor, width, height, borderRadius, left } = getComputedStyle(node, '::after');
-    return [backgroundColor, width, height, borderRadius,
+    const { backgroundColor, width, height, borderRadius, left, bottom } = getComputedStyle(node, '::after');
+    return [backgroundColor, width, height, borderRadius, bottom, getComputedStyle(node).paddingBlockEnd,
       Math.abs(parseFloat(left) + 1.5 - node.getBoundingClientRect().width / 2) <= 1];
   };
   assert.deepEqual(await current.evaluate(activeStyle), [accent, 'rgb(227, 231, 227)', '600']);
   assert.deepEqual(await page.locator('#calendar .h2').evaluate(activeStyle), [accent, 'rgb(204, 215, 211)', '500']);
   assert.equal(await current.evaluate(node => getComputedStyle(node).boxShadow), 'none');
-  assert.deepEqual(await current.evaluate(marker), [accent, '3px', '3px', '50%', true]);
+  assert.deepEqual(await current.evaluate(marker), [accent, '3px', '3px', '50%', '1.5px', '3px', true]);
   const luminance = values => values.map(value => value / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
     .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
@@ -2856,7 +2935,7 @@ test('sidebar hover and selection use distinct cool tones and retain the current
   const today = page.locator('#calendar .today.sel');
   await today.waitFor();
   assert.deepEqual(await today.evaluate(activeStyle), ['rgb(255, 255, 255)', accent, '600']);
-  assert.deepEqual(await today.evaluate(marker), ['rgb(255, 255, 255)', '3px', '3px', '50%', true]);
+  assert.deepEqual(await today.evaluate(marker), ['rgb(255, 255, 255)', '3px', '3px', '50%', '1.5px', '3px', true]);
   await page.locator('#account-settings').click();
   assert.deepEqual(await page.locator('#account-settings').evaluate(activeStyle), [accent, muted, '600']);
 });
@@ -2875,6 +2954,7 @@ test('primary actions retain white text and note lists sit close to top-level pa
   assert.deepEqual(await signIn.evaluate(primaryStyle), ['rgb(37, 75, 79)', 'rgb(255, 255, 255)']);
   await signIn.click();
   await page.locator('#content').fill('未保存正文');
+  assert.ok((await page.locator('#composer').boundingBox()).y >= 32);
   const save = page.locator('#save');
   assert.deepEqual(await save.evaluate(primaryStyle), ['rgb(47, 93, 98)', 'rgb(255, 255, 255)']);
   assert.equal(await save.textContent(), '保存');
@@ -2887,6 +2967,13 @@ test('primary actions retain white text and note lists sit close to top-level pa
   assert.ok(layout.gap >= 6 && layout.gap <= 8);
   assert.equal(layout.left, layout.ordinaryLeft);
   assert.match(await body.locator('p').last().innerText(), /^1\.有序列表\n2、普通写法$/);
+  const divider = page.locator('#notes > article.card + article.card').first();
+  assert.deepEqual(await divider.evaluate(node => {
+    const rule = getComputedStyle(node, '::before');
+    const text = node.querySelector('.note-content').getBoundingClientRect();
+    const card = node.getBoundingClientRect();
+    return [rule.left, rule.right, text.left === card.left, text.right === card.right];
+  }), ['0px', '0px', true, true]);
 });
 
 test('a failed foreground delta preserves cards, tags and calendar until a retry succeeds', async t => {
@@ -3076,6 +3163,7 @@ test('quiet success clears the read warning and a manual join reports the shared
   await status.waitFor({ state: 'hidden' });
   await page.locator('#list-error').waitFor({ state: 'hidden' });
   await page.locator('#account-settings').click();
+  await page.locator('#settings-panel-general > details > summary').click();
   const trigger = page.getByRole('button', { name: '立即同步' });
   await trigger.waitFor();
 

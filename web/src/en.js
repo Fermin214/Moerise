@@ -49,6 +49,8 @@ export const english = {
   "回收站": "Trash",
   "修改密码": "Change password",
   "账号": "Account",
+  "高级设置": "Advanced settings",
+  "消息渠道与推送设置": "Channels and delivery settings",
   "显示密码": "Show password",
   "当前密码": "Current password",
   "新密码": "New password",

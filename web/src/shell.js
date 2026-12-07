@@ -6,6 +6,21 @@ export function initShell(onOpenNavigation, onOpenSearch) {
   const searchToggle = document.getElementById('search-toggle'), query = document.getElementById('q');
   const toolbar = header.querySelector('.mobile-toolbar'), sidebarHeading = sidebar.querySelector('.sidebar-heading');
   const sidebarBody = sidebar.querySelector('.sidebar-body'), account = document.getElementById('account');
+  const root = document.documentElement;
+  let scrolling;
+  window.addEventListener('scroll', () => {
+    root.dataset.scrolling = '1';
+    clearTimeout(scrolling);
+    scrolling = setTimeout(() => { delete root.dataset.scrolling; }, 900);
+  }, { passive: true });
+  window.addEventListener('pointermove', event => {
+    root.toggleAttribute('data-scroll-edge', event.pointerType !== 'touch' && window.innerWidth - event.clientX <= 20);
+  }, { passive: true });
+  root.addEventListener('pointerleave', event => {
+    if (event.clientX < root.clientWidth || event.clientX >= window.innerWidth ||
+        event.clientY < 0 || event.clientY >= window.innerHeight) root.removeAttribute('data-scroll-edge');
+  });
+  window.addEventListener('blur', () => root.removeAttribute('data-scroll-edge'));
   const searchHome = document.createComment('search');
   search.before(searchHome);
   const compact = matchMedia('(max-width:960px)');

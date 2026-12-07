@@ -214,7 +214,15 @@ const tabs = page => page.getByRole('tablist');
 const tab = (page, id) => page.locator(`#settings-tab-${id}`).click();
 const settingsField = (page, path) => page.locator(`[name="${path}"]`);
 const timezoneRow = page => page.locator('#settings-timezone');
+const accountRow = page => page.locator('#settings-account-names');
+const disclosure = (page, panel = 'general') => page.locator(`#settings-panel-${panel} > details`);
+async function expand(page, panel) {
+  const details = disclosure(page, panel);
+  await details.locator('summary').waitFor();
+  if (await details.getAttribute('open') === null) await details.locator('summary').click();
+}
 async function chooseTimezone(page, zone, key = false) {
+  await expand(page);
   await timezoneRow(page).click();
   const picker = page.getByRole('dialog', { name: '时区' });
   const search = picker.getByRole('searchbox');
@@ -222,7 +230,13 @@ async function chooseTimezone(page, zone, key = false) {
   if (key) await search.press('Enter');
   else await picker.getByRole('button', { name: zone, exact: true }).click();
 }
-const edit = (page, title) => page.locator('button.settings-entry').filter({ hasText: title }).click();
+async function edit(page, title) {
+  const entry = page.locator('button.settings-entry').filter({ hasText: title });
+  await entry.waitFor({ state: 'attached' });
+  const summary = entry.locator('xpath=ancestor::details[not(@open)]/summary');
+  if (await summary.count()) await summary.click();
+  await entry.click();
+}
 const dialog = page => page.locator('dialog.settings-edit[open]');
 const save = page => dialog(page).locator('button.save').click();
 const credential = (page, label) => dialog(page).getByLabel(label, { exact: true });
@@ -303,7 +317,7 @@ test('settings request failure leaves the account and logout usable', async t =>
   await login(page, url);
   await page.locator('#settings-page').getByRole('alert').waitFor();
   await page.locator('#settings-account').getByText('设置测试').waitFor();
-  assert.equal(await page.locator('[data-account-name="display_name"]').isDisabled(), true);
+  assert.equal(await accountRow(page).isDisabled(), true);
   await page.locator('#logout').click();
   await page.locator('#login-form').waitFor();
   assert.equal(state.sessions.size, 0);
@@ -322,6 +336,15 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
     }), ['rgba(0, 0, 0, 0)', 'rgb(31, 30, 28)', '0px']);
   }
   const timezone = timezoneRow(page);
+  assert.equal(await disclosure(page).getAttribute('open'), null);
+  assert.equal(await timezone.isVisible(), false);
+  for (const label of ['外观', '语言', '显示折枝', '账号', '修改密码', '回收站', '导入与导出']) {
+    await page.locator('#settings-panel-general').getByText(label, { exact: true }).waitFor();
+  }
+  await expand(page);
+  for (const label of ['向量模型', '访问令牌', 'AI 修改记录', '时区', '立即同步']) {
+    await disclosure(page).getByText(label, { exact: true }).waitFor();
+  }
   await timezone.waitFor();
   const choiceStyles = await page.locator('#settings-language, #settings-theme, #settings-timezone .sub').evaluateAll(nodes =>
     nodes.map(node => {
@@ -336,7 +359,7 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   }
   assert.equal(await page.locator('#settings-panel-general').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
   const logout = page.locator('#settings-account #logout');
-  assert.equal(await logout.evaluate(node => node.closest('.settings-data-group').querySelector('h3').textContent === '账号' &&
+  assert.equal(await logout.evaluate(node => node.parentElement.querySelector('#settings-account-names > span').textContent === '账号' &&
     node.getBoundingClientRect().right === node.parentElement.getBoundingClientRect().right), true);
   const model = page.locator('#settings-embedding-status');
   assert.deepEqual(await tabs(page).getByRole('tab').allTextContents(), ['通用', '回顾与推送', '隐私']);
@@ -410,32 +433,34 @@ test('desktop account can change names and set its first access password without
   });
   await login(page, url);
   assert.equal(await page.locator('#logout').isHidden(), true);
-  const displayName = page.locator('[data-account-name="display_name"]');
-  const signInName = page.locator('[data-account-name="username"]');
-  await displayName.waitFor();
-  assert.equal(await displayName.isDisabled(), true);
-  await displayName.evaluate(button => button.click());
+  const account = accountRow(page);
+  await account.waitFor();
+  assert.equal(await account.isDisabled(), true);
+  await account.evaluate(button => button.click());
   assert.equal(await dialog(page).count(), 0);
   settingsRead.resolve(); state.hold = null;
-  await displayName.click();
-  assert.equal(await dialog(page).locator('input').count(), 1);
-  await dialog(page).getByLabel('显示名称', { exact: true }).fill('纸上笔记');
+  await account.click();
+  const displayName = dialog(page).getByLabel('显示名称', { exact: true });
+  const signInName = dialog(page).getByLabel('登录名', { exact: true });
+  assert.equal(await displayName.evaluate(input => input === document.activeElement), true);
+  assert.equal(await signInName.isVisible(), false);
+  await displayName.fill('纸上笔记');
   await save(page);
-  await displayName.getByText('纸上笔记').waitFor();
+  await account.getByText('纸上笔记').waitFor();
   assert.equal(await page.locator('#account-name').innerText(), '纸上笔记');
-  assert.equal(await signInName.locator('.sub').innerText(), 'owner');
-  await signInName.click();
-  assert.equal(await dialog(page).locator('input').count(), 1);
-  await dialog(page).getByLabel('登录名', { exact: true }).fill('new-owner');
+  await account.click();
+  await dialog(page).locator('summary').click();
+  assert.equal(await signInName.inputValue(), 'owner');
+  await signInName.fill('new-owner');
   await save(page);
-  await signInName.getByText('new-owner').waitFor();
-  assert.equal(await displayName.locator('.sub').innerText(), '纸上笔记');
+  await dialog(page).waitFor({ state: 'hidden' });
+  assert.equal(await account.locator('.sub').innerText(), '纸上笔记');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
   await edit(page, '手机连接指引');
   const guide = page.getByRole('dialog', { name: '手机连接指引' });
   await guide.waitFor();
   assert.equal(await guide.locator('ol li').count(), 3);
-  await guide.getByRole('link', { name: '完整连接说明' }).waitFor();
+  assert.match(await guide.getByRole('link', { name: '完整连接说明' }).getAttribute('href'), /\/blob\/main\/docs\/WINDOWS.md#/);
   await guide.getByRole('button', { name: '复制登录名' }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'new-owner');
   await guide.getByRole('button', { name: '复制本机服务地址' }).click();
@@ -601,10 +626,8 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
   const { page, state, url } = await fixture(t);
   state.account.username = 'owner';
   await login(page, url);
-  const displayName = page.locator('[data-account-name="display_name"]');
-  const signInName = page.locator('[data-account-name="username"]');
+  const displayName = accountRow(page);
   await displayName.getByText('设置测试', { exact: true }).waitFor();
-  await signInName.getByText('owner', { exact: true }).waitFor();
   state.account.user.display_name = '纸上设置';
   state.account.username = 'renamed-owner';
   state.csrf = true;
@@ -612,7 +635,9 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
   await confirmation(page, '设置已保存。');
   assert.equal(await page.locator('#account-name').textContent(), '纸上设置');
   assert.equal(await displayName.locator('.sub').textContent(), '纸上设置');
-  assert.equal(await signInName.locator('.sub').textContent(), 'renamed-owner');
+  await displayName.click();
+  assert.equal(await dialog(page).getByLabel('登录名', { exact: true }).inputValue(), 'renamed-owner');
+  await dialog(page).getByRole('button', { name: '关闭', exact: true }).click();
   assert.equal(await dialog(page).count(), 0);
   await tab(page, 'review');
   assert.equal(await settingsField(page, 'notifications.enabled').isDisabled(), true);
@@ -647,6 +672,7 @@ test('disabled embeddings skip settings polling after session preheat and tab ch
   const { page, state, url } = await fixture(t);
   await page.clock.install();
   await login(page, url);
+  await expand(page);
   await page.locator('#settings-embedding-status').getByText('已关闭').waitFor();
   await tab(page, 'privacy'); await tab(page, 'general');
   await page.clock.fastForward(10_001);
@@ -676,11 +702,12 @@ test('index status stays silent until needed and stops reading after recovery', 
   state.holdModels = gate.promise;
   t.after(() => gate.resolve());
   await page.clock.install();
-  await login(page, url); await page.locator('#settings-embedding-status').waitFor();
+  await login(page, url); await disclosure(page).waitFor();
   const status = page.locator('#settings-index-status');
   const progress = page.locator('#settings-panel-general progress');
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
+  assert.equal(await disclosure(page).getAttribute('open'), null);
   const initial = page.waitForResponse('**/api/app/v1/models');
   gate.resolve();
   await (await initial).finished();
@@ -693,10 +720,11 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
 
-  const reopenSettings = async () => { await page.reload(); await page.locator('#settings-embedding-status').waitFor(); };
+  const reopenSettings = async () => { await page.reload(); await disclosure(page).waitFor(); };
   state.index = 'waiting';
   await reopenSettings();
   await status.filter({ hasText: '等待同步或构建' }).waitFor();
+  assert.equal(await disclosure(page).getAttribute('open'), '');
   assert.equal(await progress.isVisible(), false);
 
   state.index = 'building';
@@ -708,6 +736,7 @@ test('index status stays silent until needed and stops reading after recovery', 
   state.index = 'unavailable';
   await page.clock.fastForward(5000);
   await status.filter({ hasText: '构建失败' }).waitFor();
+  assert.equal(await disclosure(page).getAttribute('open'), '');
   assert.equal(await progress.isVisible(), true);
   const unavailableReads = state.modelReads;
   await page.clock.fastForward(15_001);
@@ -717,14 +746,15 @@ test('index status stays silent until needed and stops reading after recovery', 
   const failed = page.waitForResponse(response => response.url().endsWith('/models') && response.status() === 503);
   await reopenSettings();
   await (await failed).finished();
-  await progress.waitFor({ state: 'hidden' });
-  assert.equal(await status.isVisible(), true);
+  await status.waitFor();
+  assert.equal(await disclosure(page).getAttribute('open'), '');
   assert.doesNotMatch(await status.textContent(), /构建失败/);
 
   state.modelError = null;
   state.index = 'ready';
   await reopenSettings();
   await status.waitFor({ state: 'hidden' });
+  assert.equal(await disclosure(page).getAttribute('open'), null);
   assert.equal(await status.textContent(), '');
   assert.equal(await progress.isVisible(), false);
   const recoveredReads = state.modelReads;
@@ -961,6 +991,38 @@ test('settings conflicts preserve secrets across reload and require confirmation
   await dialog(page).waitFor({ state: 'hidden' });
   assert.equal(await page.getByLabel('QQ AppSecret', { exact: true }).count(), 0);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /uncommitted-credential/);
+});
+
+test('review delivery settings unfold for configured channels, enabled push and failed deliveries', async t => {
+  const { page, state, url } = await fixture(t);
+  await login(page, url); await tab(page, 'review');
+  const details = disclosure(page, 'review');
+  const delivery = details.getByText('最近发送记录', { exact: true });
+  await page.getByRole('button', { name: /每日回顾/ }).waitFor();
+  assert.equal(await settingsField(page, 'notifications.enabled').isVisible(), true);
+  assert.equal(await settingsField(page, 'channel.kind').isVisible(), false);
+  assert.equal(await details.getAttribute('open'), null);
+  await expand(page, 'review');
+  await delivery.waitFor();
+  await settingsField(page, 'channel.kind').selectOption('telegram');
+  await confirmation(page, '设置已保存。');
+  await details.locator('summary').click();
+  await settingsField(page, 'notifications.enabled').check();
+  await delivery.waitFor();
+  assert.equal(await details.getAttribute('open'), '');
+
+  state.value.settings.notifications.enabled = false;
+  state.value.settings.channel.kind = 'none';
+  state.value.secrets.bot_token.configured = true;
+  await page.reload(); await tab(page, 'review');
+  await delivery.waitFor();
+  assert.equal(await details.getAttribute('open'), '');
+
+  state.value.secrets.bot_token.configured = false;
+  state.deliveries.push({ id: 'delivery', status: 'failed', date: '2026-11-25', clock: '09:00', channel_kind: 'telegram' });
+  await page.reload(); await tab(page, 'review');
+  await details.getByText(/发送失败/).waitFor();
+  assert.equal(await details.getAttribute('open'), '');
 });
 
 test('channel checks are isolated and disabling the selected destination turns off review delivery atomically', async t => {
@@ -1204,6 +1266,7 @@ test('time zone search rejects Local before writing, permits IANA aliases, and k
   const { page, state, url } = await fixture(t);
   state.value.settings.timezone = 'Etc/GMT+5';
   await login(page, url);
+  await expand(page);
   await timezoneRow(page).getByText('Etc/GMT+5').waitFor();
   await chooseTimezone(page, 'UTC');
   await timezoneRow(page).getByText('UTC', { exact: true }).waitFor();
@@ -1230,6 +1293,7 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   await login(page, url, '/'); await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   state.notesFail = 503;
   await page.locator('#account-settings').click();
+  await expand(page);
   const sync = page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' });
   await sync.click();
   await page.locator('#sync-status[data-sync="failure"]').waitFor();
@@ -1243,6 +1307,7 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   release(); state.holdNotes = null;
   await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   await page.locator('#account-settings').click();
+  await expand(page);
   state.notesFail = 401;
   await sync.click();
   await page.locator('#login-form').waitFor();
@@ -1364,6 +1429,7 @@ test('settings sync updates the shared replica for offline history return', asyn
   await card.getByText('Old archived content').waitFor();
   await page.locator('#account-settings').click();
   state.notes = [{ ...note, content: 'Refreshed archived content', source_hash: 'next-hash' }];
+  await expand(page);
   await page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' }).click();
   await confirmation(page, '已从 Core 刷新笔记。');
   assert.ok(state.notesReads.at(-1).cursor);
@@ -1381,6 +1447,7 @@ test('settings and list dialogs display their previous data while validating aga
   state.revisions.push({ id: 1, name: 'memos/edited', title: '已读修改', actor_name: '客户端',
     operation: 'edit', created_at: '2026-11-24T01:02:03Z' });
   await login(page, url);
+  await expand(page);
   for (const [name, text, endpoint] of [
     ['访问令牌', '已读令牌', '/ai/tokens'], ['AI 修改记录', '已读修改', '/ai/revisions'], ['回收站', '已读回收项目', '/trash'],
   ]) {
@@ -1403,6 +1470,7 @@ test('settings and list dialogs display their previous data while validating aga
   t.after(() => validation.resolve());
   state.hold = validation.promise;
   await page.locator('#account-settings').click();
+  await expand(page);
   await timezoneRow(page).getByText('Asia/Hong_Kong').waitFor();
   assert.equal(await timezoneRow(page).isDisabled(), true);
   validation.resolve();
@@ -1425,7 +1493,7 @@ test('trash restore and both kinds of AI rollback sync even when refreshing the 
   await page.getByText('AI 编辑后的内容').waitFor();
   await page.locator('#account-settings').click();
   async function change(name, endpoint, action) {
-    await page.getByRole('button', { name, exact: true }).click();
+    await edit(page, name);
     const dialog = page.getByRole('dialog', { name });
     await action(dialog).waitFor();
     const gate = Promise.withResolvers();

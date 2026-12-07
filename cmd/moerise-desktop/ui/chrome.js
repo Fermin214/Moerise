@@ -17,47 +17,62 @@
       color: var(--window-ink, #1f1e1c);
       font: .9375rem/1.6 'PingFang SC','Noto Sans SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
     }
-    :host([dark]) { --window-ink: #e3e0d8; --window-paper: #161614; --window-accent: #73acae; color-scheme: dark; }
+    :host([dark]) {
+      --window-ink: #e3e0d8; --window-muted: #a6a299; --window-accent: #73acae; --window-on-accent: #161614;
+      --window-sheet: #262521; --window-line: rgb(235 230 218 / .08); --window-shadow: 0 8px 24px rgb(10 10 9 / .3);
+      --window-scrim: rgb(10 10 9 / .52); --window-heading: 500; --window-danger: #ffaaa2; color-scheme: dark;
+    }
     :host(:not([dark])) { color-scheme: light; }
-    .controls { display: flex; pointer-events: auto; background: var(--window-paper, #f7f6f2); }
+    .controls { display: flex; pointer-events: auto; background: transparent; }
     .controls[popover] {
       position: fixed; inset: 0 0 auto auto; margin: 0; padding: 0; border: 0;
       color: inherit;
     }
-    button { font: inherit; color: inherit; background: transparent; cursor: pointer; }
+    button { font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; }
     button:focus-visible, input:focus-visible { outline: 2px solid var(--window-accent, #2f5d62); outline-offset: -2px; }
     .change-server {
-      position: fixed; inset-block-start: 40px; inset-inline-start: 16px; min-block-size: 44px;
-      padding: 0 12px; border: 0; border-radius: 8px; pointer-events: auto;
+      position: fixed; inset-block-start: var(--desktop-auth-top); inset-inline-start: max(16px, env(safe-area-inset-left));
+      block-size: 44px; padding: 0 8px; border-radius: 8px; pointer-events: auto;
+      font: var(--desktop-auth-font); color: var(--window-muted, #68645e);
     }
-    .change-server:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+    .change-server:hover { color: var(--window-ink, #1f1e1c); background: color-mix(in srgb, currentColor 7%, transparent); }
     .change-server:disabled { opacity: .65; cursor: default; }
     .controls button { display: grid; place-items: center; width: 46px; height: 32px; padding: 0; border: 0; }
     .controls button:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
     .controls button:last-child:hover { background: #a63833; color: #fff; }
     svg { width: 14px; height: 14px; fill: none; stroke: currentColor; }
     dialog {
-      box-sizing: border-box; width: min(390px, calc(100% - 48px)); padding: 24px; border-radius: 16px;
-      border: 1px solid color-mix(in srgb, currentColor 18%, transparent); color: inherit;
-      background: var(--window-paper, #f7f6f2); box-shadow: 0 16px 56px #0003; pointer-events: auto;
+      box-sizing: border-box; width: min(390px, calc(100% - 32px)); padding: 24px; border-radius: 14px;
+      border: 1px solid var(--window-line, #e4e1d8); color: inherit;
+      background: var(--window-sheet, #fcfbf8); box-shadow: var(--window-shadow, 0 8px 24px rgb(31 30 28 / .08)); pointer-events: auto;
     }
     dialog:modal { overscroll-behavior: contain; }
-    dialog::backdrop { background: #0005; overflow: hidden; overscroll-behavior: contain; }
-    h1 { font-size: 1rem; font-weight: var(--window-heading, 600); margin: 0 0 20px; }
-    :host([dark]) { --window-heading: 500; }
-    label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+    dialog::backdrop { background: var(--window-scrim, rgb(31 30 28 / .32)); overflow: hidden; overscroll-behavior: contain; }
+    h1 { font-size: 1rem; font-weight: var(--window-heading, 600); margin: 0 0 12px; }
+    label { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--window-muted, #68645e); cursor: pointer; }
     input { accent-color: var(--window-accent, #2f5d62); margin: 0; }
-    .choice {
-      display: block; text-align: start; width: 100%; min-height: 44px; margin-block: 6px; padding: 9px 12px;
-      border-radius: 8px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    .actions { display: flex; justify-content: flex-end; gap: 8px; margin-block-start: 16px; }
+    .actions button { min-height: 44px; padding: 0 12px; border-radius: 8px; }
+    .actions [value="quit"]:hover {
+      color: var(--window-danger, #b42318); background: color-mix(in srgb, currentColor 8%, transparent);
     }
-    .choice:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+    .actions [value="tray"] { background: var(--window-accent, #2f5d62); color: var(--window-on-accent, white); }
+    .actions [value="tray"]:hover { background: color-mix(in srgb, var(--window-accent, #2f5d62) 88%, var(--window-ink, #1f1e1c)); }
+    .actions [value="tray"]:focus-visible { outline-offset: 3px; }
   `);
   shadow.adoptedStyleSheets = [sheet];
   const pageSheet = new CSSStyleSheet();
   pageSheet.replaceSync(`
+    html[data-desktop-frameless="1"] {
+      --desktop-auth-top: calc(40px + env(safe-area-inset-top));
+      --desktop-auth-font: .875rem var(--font-body, 'PingFang SC','Noto Sans SC','Hiragino Sans GB','Microsoft YaHei',sans-serif);
+    }
     html[data-desktop-frameless="1"] #auth.memos-auth > .language-select {
-      inset-block-start: calc(40px + env(safe-area-inset-top));
+      inset-block-start: var(--desktop-auth-top); block-size: 44px; padding: 0 8px;
+      border: 0; background: transparent; border-radius: 8px; font: var(--desktop-auth-font); color: var(--muted, #68645e);
+    }
+    html[data-desktop-frameless="1"] #auth.memos-auth > .language-select:hover {
+      color: var(--ink, #1f1e1c); background: color-mix(in srgb, currentColor 7%, transparent);
     }
     html[data-desktop-remote="1"] #auth > #change-server { display: none; }
   `);
@@ -109,20 +124,31 @@
   }
   shadow.append(controls);
   const modalOpen = () => shadow.querySelector('dialog:modal');
-  function placeControls() {
-    if (modalOpen()) return;
-    const modal = [...document.querySelectorAll('dialog:modal')].at(-1);
-    const parent = modal ?? document.fullscreenElement ?? document.body;
-    if (host.parentNode === parent) return;
+  function placeButtons(parent, topLayer) {
+    if (controls.parentNode === parent && controls.hasAttribute('popover') === topLayer) return;
     if (controls.hasAttribute('popover')) {
       controls.hidePopover();
       controls.removeAttribute('popover');
     }
-    parent.append(host);
-    if (modal) {
+    parent.append(controls);
+    if (topLayer) {
       controls.popover = 'manual';
       controls.showPopover();
     }
+  }
+  function placeControls() {
+    const closeDialog = modalOpen();
+    if (closeDialog) {
+      placeButtons(closeDialog, true);
+      return;
+    }
+    const modal = [...document.querySelectorAll('dialog:modal')].at(-1);
+    const parent = modal ?? document.fullscreenElement ?? document.body;
+    if (host.parentNode !== parent) {
+      placeButtons(shadow, false);
+      parent.append(host);
+    }
+    placeButtons(shadow, !!modal);
   }
 
   const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -147,7 +173,7 @@
         button.setAttribute('aria-label', labels[icon]);
       }
     }
-    changeServer.textContent = english() ? '← Change server' : '← 更换服务器';
+    changeServer.textContent = english() ? '‹ Change server' : '‹ 更换服务器';
   };
   window.__moeriseWindowMaximized = value => {
     if (maximized === value) return;
@@ -203,26 +229,28 @@
     const form = document.createElement('form');
     form.method = 'dialog';
     const tray = document.createElement('button');
-    tray.className = 'choice';
     tray.value = 'tray';
     tray.autofocus = true;
     tray.textContent = en ? 'Minimize to tray' : '最小化到托盘';
     const quit = document.createElement('button');
-    quit.className = 'choice';
     quit.value = 'quit';
     quit.textContent = en ? 'Quit' : '直接退出';
     const label = document.createElement('label');
     const remember = document.createElement('input');
     remember.type = 'checkbox';
     label.append(remember, en ? 'Remember my choice' : '记住我的选择');
-    form.append(tray, quit, label);
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    actions.append(quit, tray);
+    form.append(label, actions);
     dialog.append(title, form);
     dialog.addEventListener('close', () => {
       post('close-choice', { requestId, choice: dialog.returnValue, remember: remember.checked });
-      dialog.remove();
       placeControls();
+      dialog.remove();
     }, { once: true });
     shadow.append(dialog);
     dialog.showModal();
+    placeControls();
   };
 })

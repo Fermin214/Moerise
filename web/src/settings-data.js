@@ -1,4 +1,4 @@
-import { el, button } from './dom.js';
+import { el, button, icon } from './dom.js';
 import { l, setAttr, setText } from './i18n.js';
 import { createModal } from './modal.js';
 import { errorMessage } from './errors.js';
@@ -94,27 +94,41 @@ export function accountNames(identity) {
   return { username, display_name: identity.user.display_name?.trim() || username };
 }
 
-export function openAccountDialog(options, name, title) {
+export function openAccountDialog(options) {
   let saving = false;
-  const { modal, body, error, fail, request, close } = createDataModal(title, { ...options, canClose: () => !saving });
+  const { modal, body, error, fail, request, close } = createDataModal(l("账号"), { ...options, canClose: () => !saving });
   const form = el('form', 'paper-form-stack');
-  const original = accountNames(options.identity)[name];
-  const field = el('div', 'paper-field'), label = el('label', '', title), input = el('input');
-  label.htmlFor = input.id = `account-${name}`;
-  input.name = name; input.value = original; input.required = true; input.maxLength = 256;
-  input.autocomplete = name === 'username' ? 'username' : 'nickname';
-  field.append(label, input); form.append(field);
+  const original = accountNames(options.identity);
+  function field(name, title, autocomplete) {
+    const wrapper = el('div', 'paper-field'), label = el('label', '', title), input = el('input');
+    label.htmlFor = input.id = `account-${name}`;
+    input.name = name; input.value = original[name]; input.required = true; input.maxLength = 256;
+    input.autocomplete = autocomplete;
+    wrapper.append(label, input);
+    return wrapper;
+  }
+  const display = field('display_name', l("显示名称"), 'nickname');
+  display.querySelector('input').autofocus = true;
+  const secondary = el('details', 'settings-advanced account-login-name');
+  const summary = el('summary', '', l("登录名"));
+  summary.append(icon('M6 9l6 6 6-6'));
+  const login = field('username', l("登录名"), 'username');
+  login.firstChild.classList.add('sr');
+  login.querySelector('input').addEventListener('invalid', () => { secondary.open = true; });
+  secondary.append(summary, login);
+  form.append(display, secondary);
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   const save = el('button', 'save', l("保存")); save.type = 'submit';
   actions.append(close, save); form.append(actions);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (saving) return;
-    if (input.value.trim() === original) { modal.close(); return; }
+    const patch = Object.fromEntries([...new FormData(form)].filter(([name, value]) => value.trim() !== original[name]));
+    if (!Object.keys(patch).length) { modal.close(); return; }
     saving = save.disabled = close.disabled = true; error.hidden = true;
     options.onDirtyChange();
     try {
-      const identity = await request('/account', { method: 'PATCH', body: { [name]: input.value } });
+      const identity = await request('/account', { method: 'PATCH', body: patch });
       modal.close(true); options.onAccountChanged(identity);
     } catch (err) { fail(err); }
     finally { saving = save.disabled = close.disabled = false; options.onDirtyChange(); }
@@ -162,7 +176,7 @@ export function openMobileGuide(options, setPassword) {
     l("在 Android 客户端输入 HTTPS 地址、登录名和密码。"),
   ]) steps.append(el('li', '', step));
   const docs = el('a', 'dlink action-link', l("完整连接说明"));
-  docs.href = 'https://github.com/Fermin214/Moerise/blob/5e4898b8f68b8e116c43e742b72395f87f68a74c/docs/WINDOWS.md#让-android-连接本机模式';
+  docs.href = 'https://github.com/Fermin214/Moerise/blob/main/docs/WINDOWS.md#让-android-连接本机模式';
   docs.target = '_blank'; docs.rel = 'noopener noreferrer';
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   const close = button(l("关闭"), ghost, () => modal.close());

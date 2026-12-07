@@ -17,10 +17,11 @@ const (
 )
 
 type Settings struct {
-	Mode          SourceMode `json:"mode"`
-	RemoteOrigin  string     `json:"remote_origin,omitempty"`
-	DisableHotkey bool       `json:"disable_hotkey,omitempty"`
-	CloseAction   string     `json:"close_action,omitempty"`
+	Mode          SourceMode      `json:"mode"`
+	RemoteOrigin  string          `json:"remote_origin,omitempty"`
+	DisableHotkey bool            `json:"disable_hotkey,omitempty"`
+	CloseAction   string          `json:"close_action,omitempty"`
+	Window        *WindowGeometry `json:"window,omitempty"`
 }
 
 func (settings Settings) validated() (Settings, error) {
@@ -40,6 +41,9 @@ func (settings Settings) validated() (Settings, error) {
 	case "", CloseToTray, CloseToQuit:
 	default:
 		return Settings{}, errors.New("关闭窗口的选项无效")
+	}
+	if settings.Window != nil && !settings.Window.validSize() {
+		settings.Window = nil
 	}
 	return settings, nil
 }

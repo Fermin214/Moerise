@@ -46,7 +46,7 @@ docker compose up -d --build moerise
 
 打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN` 或 `/data/state/.setup-token` 中的令牌认领实例并设置本地用户名和密码。也可按[部署与账号](docs/OPERATIONS.md#1-部署与账号)停服，通过 Compose 创建账号。Android 使用同一账号；远程访问请配置 HTTPS，并将 `MOERISE_PUBLIC_ORIGIN` 设为实际访问的源地址。
 
-在「设置 → 通用 → 同步与数据」可导出 ZIP、预览并导入存档，以及恢复或永久删除回收站笔记。已有 Memos 实例可按[迁移指南](docs/OPERATIONS.md#五从-memos-迁移与回退)单向导入历史数据。
+在「设置 → 通用」可导出 ZIP、预览并导入存档，以及恢复或永久删除回收站笔记。Android 将这些入口放在「同步与数据」。已有 Memos 实例可按[迁移指南](docs/OPERATIONS.md#五从-memos-迁移与回退)单向导入历史数据。
 
 ## 文档导航
 

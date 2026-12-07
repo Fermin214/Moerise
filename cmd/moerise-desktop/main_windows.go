@@ -33,33 +33,37 @@ const desktopWebMessage = 0x8000 + 0x4d
 const desktopBoundsMessage = desktopWebMessage + 1
 
 type desktopHost struct {
-	root         string
-	paths        moerise.DesktopPaths
-	app          *application.App
-	window       *application.WebviewWindow
-	guard        guardedWebView
-	preview      *attachmentPreview
-	settings     desktop.Settings
-	page         string
-	returnPage   string
-	leave        desktop.LeaveCheck
-	busy         bool
-	applying     bool
-	sourceReady  func()
-	hotkey       *application.MenuItem
-	closeMenu    map[string]*application.MenuItem
-	closeRequest string
-	webMessages  []func()
-	browser      *application.MenuItem
-	shortcut     bool
-	dark         *bool
-	closing      atomic.Bool
-	quitPending  bool
-	closingViews map[uintptr]*guardedWebView
-	ready        atomic.Bool
-	startup      sync.Once
-	coreMu       sync.Mutex
-	core         *localService
+	root                 string
+	paths                moerise.DesktopPaths
+	app                  *application.App
+	window               *application.WebviewWindow
+	guard                guardedWebView
+	preview              *attachmentPreview
+	settings             desktop.Settings
+	settingsMu           sync.Mutex
+	savedSettings        desktop.Settings
+	windowPlacement      desktop.WindowPlacement
+	windowPlacementReady bool
+	page                 string
+	returnPage           string
+	leave                desktop.LeaveCheck
+	busy                 bool
+	applying             bool
+	sourceReady          func()
+	hotkey               *application.MenuItem
+	closeMenu            map[string]*application.MenuItem
+	closeRequest         string
+	webMessages          []func()
+	browser              *application.MenuItem
+	shortcut             bool
+	dark                 *bool
+	closing              atomic.Bool
+	quitPending          bool
+	closingViews         map[uintptr]*guardedWebView
+	ready                atomic.Bool
+	startup              sync.Once
+	coreMu               sync.Mutex
+	core                 *localService
 }
 
 type attachmentPreview struct {
@@ -134,7 +138,8 @@ func runDesktop(instance *singleInstance) error {
 	})
 	host.window = host.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "main", Title: "Moerise", URL: startingPage,
-		Width: 1100, Height: 780, MinWidth: 560, MinHeight: 420,
+		Width: desktop.DefaultWidth, Height: desktop.DefaultHeight, MinWidth: desktop.MinWidth, MinHeight: desktop.MinHeight,
+		Hidden:           true,
 		Frameless:        true,
 		BackgroundColour: windowPaper(w32.IsSystemCurrentlyDarkMode()),
 		Permissions:      map[application.PermissionType]application.Permission{application.PermissionClipboardRead: application.PermissionDefault},
@@ -239,6 +244,7 @@ func (host *desktopHost) webViewReady() {
 		return
 	}
 	host.settings = settings
+	host.restoreWindow()
 	host.updateCloseMenu()
 	if !settings.DisableHotkey {
 		if err := host.setShortcut(true); err != nil {
@@ -330,7 +336,7 @@ func (host *desktopHost) toggleShortcut() {
 		next.DisableHotkey = host.shortcut
 		if err := host.setShortcut(!next.DisableHotkey); err != nil {
 			host.report(err)
-		} else if err := desktop.SaveSettings(host.paths.DesktopConfig, next); err != nil {
+		} else if err := host.savePreferences(next); err != nil {
 			host.report(errors.Join(err, host.setShortcut(!host.settings.DisableHotkey)))
 		} else {
 			host.settings = next
@@ -484,7 +490,7 @@ func (host *desktopHost) prepareSource(previous, next desktop.Settings, persist 
 		return "", "", context.Canceled
 	}
 	if persist {
-		if err := desktop.SaveSettings(host.paths.DesktopConfig, next); err != nil {
+		if err := host.savePreferences(next); err != nil {
 			return "", "", err
 		}
 	}
@@ -496,7 +502,7 @@ func (host *desktopHost) prepareSource(previous, next desktop.Settings, persist 
 		service, err := startLocalService(host.root)
 		if err != nil {
 			if persist {
-				err = errors.Join(err, desktop.SaveSettings(host.paths.DesktopConfig, previous))
+				err = errors.Join(err, host.savePreferences(previous))
 			}
 			return "", "", fmt.Errorf("无法启动本机模式：%w", err)
 		}
@@ -555,6 +561,7 @@ func (host *desktopHost) quitFromTray() {
 func (host *desktopHost) shouldQuit() bool {
 	if !host.quitPending {
 		host.quitPending = true
+		host.flushWindowGeometry()
 		host.shutdown()
 		host.closePreview()
 		host.beginWindowClose(host.window, &host.guard)
@@ -583,7 +590,7 @@ func (host *desktopHost) saveCloseAction(action string) {
 	}
 	next := host.settings
 	next.CloseAction = action
-	if err := desktop.SaveSettings(host.paths.DesktopConfig, next); err != nil {
+	if err := host.savePreferences(next); err != nil {
 		host.report(err)
 		return
 	}
@@ -596,7 +603,7 @@ func (host *desktopHost) requestClose() {
 	}
 	switch host.settings.CloseAction {
 	case desktop.CloseToTray:
-		host.window.Hide()
+		host.hideWindow()
 	case desktop.CloseToQuit:
 		host.quitFromTray()
 	default:
@@ -620,10 +627,22 @@ func (host *desktopHost) beginWindowClose(window *application.WebviewWindow, gua
 }
 
 func (host *desktopHost) windowMessage(hwnd uintptr, msg uint32, wParam, _ uintptr) (uintptr, bool) {
+	mainWindow := host.window != nil && hwnd == uintptr(host.window.NativeWindow())
 	switch msg {
+	case w32.WM_WINDOWPOSCHANGED:
+		if mainWindow && !host.closing.Load() && host.recordWindow(hwnd) {
+			w32.SetTimer(w32.HWND(hwnd), windowGeometryTimer, 400, 0)
+		}
+		return 0, false
+	case w32.WM_TIMER:
+		if mainWindow && wParam == windowGeometryTimer {
+			host.flushWindowGeometry()
+			return 0, true
+		}
+		return 0, false
 	case w32.WM_SIZE, desktopBoundsMessage:
 		var guard *guardedWebView
-		if host.window != nil && hwnd == uintptr(host.window.NativeWindow()) {
+		if mainWindow {
 			guard = &host.guard
 		} else if host.preview != nil && hwnd == uintptr(host.preview.window.NativeWindow()) {
 			guard = &host.preview.guard
@@ -661,6 +680,7 @@ func (host *desktopHost) windowMessage(hwnd uintptr, msg uint32, wParam, _ uintp
 		return 1, true
 	case w32.WM_ENDSESSION:
 		if wParam != 0 && !host.closing.Swap(true) {
+			host.flushWindowGeometry()
 			host.shutdown()
 			go application.InvokeAsync(host.app.Quit)
 		}
@@ -751,7 +771,7 @@ func (host *desktopHost) windowAction(window *application.WebviewWindow, message
 			host.saveCloseAction(message.Choice)
 		}
 		if message.Choice == desktop.CloseToTray {
-			host.window.Hide()
+			host.hideWindow()
 		} else {
 			host.quitFromTray()
 		}

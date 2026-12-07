@@ -165,8 +165,11 @@ function preview() {
     try { await navigator.clipboard.writeText(area.value); snackbar(l("已复制")); }
     catch { area.focus(); area.select(); }
   });
+  const actions = el('div', 'dialog-actions'), links = el('div', 'privacy-links');
+  links.append(issues());
+  actions.append(links, button(l("关闭"), 'ghost', () => modal.close()), copy);
   modal.dialog.append(el('h2', '', l("诊断摘要")), el('p', '', l("公开 GitHub Issue 的内容会被其他人看到。请先检查，可删减后复制。")),
-    area, copy, issues(), button(l("关闭"), 'ghost', () => modal.close()));
+    area, actions);
   modal.show();
 }
 function showWelcome() {
@@ -176,13 +179,16 @@ function showWelcome() {
   const details = button(l("查看统计说明"), 'dlink action-link', () => {
     const info = createModal({ parent: document.body, className: 'card privacy-dialog', label: l("统计说明") });
     info.dialog.append(el('h2', '', l("统计说明"))); information(info.dialog);
-    info.dialog.append(button(l("关闭"), 'ghost', () => info.close())); info.show();
+    const actions = el('div', 'dialog-actions');
+    actions.append(button(l("关闭"), 'ghost', () => info.close()));
+    info.dialog.append(actions); info.show();
   });
   const enter = button(l("进入 Moerise"), 'save', () => { choose(control.checked); prepareBatch(); modal.close(); });
   modal.dialog.append(el('h2', '', l("欢迎使用 Moerise")), label, el('p', 'sub', explanation));
   if (!allowed) modal.dialog.append(el('p', 'sub', l("此实例无法发送统计。")));
   const links = el('div', 'privacy-links'); links.append(issues(), details);
-  modal.dialog.append(enter, links); modal.show(); enter.focus();
+  const actions = el('div', 'dialog-actions'); actions.append(links, enter);
+  modal.dialog.append(actions); modal.show(); enter.focus();
 }
 export function privacySettings(parent, entryRow) {
   const { label, control } = toggle(on => { choose(on); prepareBatch(); });
