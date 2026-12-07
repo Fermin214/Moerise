@@ -219,7 +219,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
       controls.hidden = !controls.childElementCount;
       if (failure && failure.code !== 'EMBEDDING_DISABLED') {
         message(discoveryText(failure), true);
-        if (retry) content.append(button(l("重试"), 'ghost action-link discovery-retry', () => retry?.()));
+        if (retry) content.append(button(l("重试"), 'ghost discovery-retry', () => retry?.()));
       }
       if (scroll) content.querySelector('.discovery-note')?.scrollTo({ top: scroll, behavior: 'instant' });
     }
@@ -339,7 +339,7 @@ export function createDiscovery({ request, sessionRequest, getIdentity, localTod
     function renderWalk() {
       if (modelHint || failure?.code === 'EMBEDDING_DISABLED') {
         message(modelHint || discoveryText(failure));
-        const settings = el('a', 'dlink action-link', l("打开设置")); settings.href = '/settings'; settings.dataset.route = ''; content.append(settings);
+        const settings = el('a', 'dlink', l("打开设置")); settings.href = '/settings'; settings.dataset.route = ''; content.append(settings);
         return;
       }
       const result = currentWalk(), exhausted = walkView?.exhausted && walkView.cursor === walkView.history.length - 1;

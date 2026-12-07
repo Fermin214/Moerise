@@ -1,3 +1,4 @@
+import { selectPaperOption } from '../../web/test/browser-helpers.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
@@ -168,7 +169,7 @@ try {
         status: response.status(), code: body.error?.code || body.status, version: body.version });
     } catch {}
   });
-  const field = path => page.locator(`[name="${path}"]`);
+  const field = path => page.locator(`[name="${path}"]:not([type="hidden"])`);
   const settingPage = async () => {
     await page.goto(`${url}/settings`);
     await page.locator('#settings-tab-general').click();
@@ -216,7 +217,7 @@ try {
   let initialID, firstChunk;
   await check('通用 Embedding 保存、部分构建与连接错误', async () => {
     await edit(true);
-    await field('embedding.protocol').selectOption('openai-compatible');
+    await selectPaperOption(field('embedding.protocol'), 'openai-compatible');
     await fillEmbedding('embedding-a', embeddingKey);
     await field('embedding.dimensions').fill('3'); await field('embedding.batch_size').fill('1');
     await field('embedding.max_retries').fill('0'); await field('embedding.timeout_seconds').fill('5');

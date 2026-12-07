@@ -1,6 +1,7 @@
 import { el, button, icon } from './dom.js';
 import { l, setText, setAttr, resolveText, languagePreference, setLanguage, locale } from './i18n.js';
 import { setTheme, themePreference } from './theme.js';
+import { createPaperPicker, closePaperPicker } from './picker.js';
 import { createModal } from './modal.js';
 import { passwordVisibility } from './forms.js';
 import { privacySettings } from './privacy.js';
@@ -84,23 +85,22 @@ export function buildSettingsPatch(snapshot, draft, operations = {}) {
   return { version: snapshot.version, settings, secrets };
 }
 
-function select(options) {
-  const control = el('select');
-  for (const [value, text] of options) {
-    const option = el('option', '', text); option.value = value; control.append(option);
-  }
-  return control;
-}
-
 function row(parent, label, control, hint = '') {
   const wrapper = el('div', 'row settings-row'), title = el('div', 'settings-label');
-  const associated = control.id && control.matches('input, select, textarea');
+  const associated = control.id && control.matches('input, textarea, .paper-picker');
   const caption = el(associated ? 'label' : 'span', '', label);
   if (associated) caption.htmlFor = control.id;
   title.append(caption);
   if (hint) title.append(el('span', 'sub', hint));
   wrapper.append(title, control); parent.append(wrapper);
-  if (control.tagName === 'SELECT') wrapper.classList.add('settings-choice');
+  if (control.matches('.paper-picker')) {
+    wrapper.classList.add('settings-choice');
+    wrapper.addEventListener('click', event => {
+      if (!event.target.closest('button, label, [role=listbox]') && !control.disabled) {
+        control.focus(); control.click();
+      }
+    });
+  }
   return wrapper;
 }
 
@@ -159,7 +159,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null,
   getIdentity, onNotesChanged = () => {}, onPasswordChanged = () => {}, onAccountChanged = () => {} }) {
   let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
-  let dataDialog, advancedSettings, pushSettings;
+  let dataDialog, advancedSettings, historySection;
   const firstPages = new Map();
   let modelsVersion, modelsStatus;
   const modelsReadFailed = Symbol();
@@ -292,6 +292,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
 
   function selectTab(id, focus = false) {
     const previous = currentTab;
+    if (previous !== id) closePaperPicker();
     currentTab = id;
     for (const [key, tab] of tabs) {
       tab.classList.toggle('on', key === id);
@@ -405,7 +406,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     container.method = 'post';
     const error = el('p', 'error sub');
     error.setAttribute('role', 'alert'); error.hidden = true;
-    const reloadButton = button(l("重新加载设置"), 'ghost settings-text-action action-link', reloadSettings);
+    const reloadButton = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
     reloadButton.hidden = !conflict;
     const inputs = new Map(), secrets = new Map(), onRebase = [];
     let revision = 0, busy = false, closing = false, locked = [];
@@ -427,7 +428,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       const original = fieldValue(snapshot.settings, keys);
       const id = `settings-${path.replaceAll('.', '-')}`;
       const input = type === 'checkbox' ? switchInput(id, original === true) :
-        options ? select(options) : el(type === 'textarea' ? 'textarea' : 'input');
+        options ? createPaperPicker(options, { align: 'start' }) : el(type === 'textarea' ? 'textarea' : 'input');
       input.id = id; input.name = path;
       if (!options && input.tagName === 'INPUT') input.type = type;
       if (type !== 'checkbox') input.value = original ?? '';
@@ -555,7 +556,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         await commit({ draft, operations }, {
           target, node: error, deferred, valid: () => editor?.modal === modal && revision === stamp,
           lock: () => {
-            locked = [...container.querySelectorAll('input, select, textarea, button')].filter(control => !control.disabled);
+            locked = [...container.querySelectorAll('input:not([type=hidden]), textarea, button')].filter(control => !control.disabled);
             for (const control of locked) control.disabled = true;
           },
           saved: () => modal.close(true),
@@ -768,7 +769,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
 
   function showHistory(items) {
     const rows = items || [];
-    if (rows.some(item => ['pending', 'running', 'failed'].includes(item.status))) pushSettings.open = true;
+    historySection.hidden = !rows.length && !snapshot.settings.notifications.enabled;
     history.replaceChildren();
     if (!rows.length) history.append(el('p', 'sub', l("暂无发送记录")));
     for (const item of rows) {
@@ -776,7 +777,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       line.append(el('span', '', () => [item.date, item.clock, resolveText(channels[item.channel_kind]?.[0]),
         resolveText(deliveryLabels[item.status] || item.status), item.last_error].filter(Boolean).join('，')));
       if (item.status === 'failed') {
-        const retry = button(l("重试"), 'ghost action-link', async () => {
+        const retry = button(l("重试"), 'ghost', async () => {
           if (retrying.has(item.id)) return;
           const page = lifecycle;
           retrying.add(item.id); retry.disabled = true;
@@ -858,6 +859,45 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     }
   }
 
+  function mountDesktopSettings() {
+    let group, mode, closeAction, shortcut, state;
+    const refreshDesktop = () => {
+      const desktop = window.__moeriseDesktop;
+      const next = desktop?.getState();
+      if (!next) return;
+      state = next;
+      if (!group) {
+        group = el('section', 'settings-data-group settings-desktop');
+        group.append(el('h3', '', l("桌面应用")));
+        mode = createPaperPicker([
+          ['local', l("本机使用")], ['remote', l("连接服务器")],
+        ], { display: () => state.mode === 'local' ? l("本机使用") : new URL(state.remoteOrigin).hostname,
+          onSelect: value => {
+            mode.value = state.mode;
+            if (value === 'local') desktop.useLocal();
+            else desktop.chooseServer();
+          },
+        });
+        mode.id = 'settings-desktop-mode';
+        closeAction = createPaperPicker([['', l("每次询问")], ['tray', l("最小化到托盘")], ['quit', l("直接退出")]]);
+        closeAction.id = 'settings-desktop-close';
+        closeAction.addEventListener('change', () => desktop.setCloseAction(closeAction.value));
+        shortcut = switchInput('settings-desktop-shortcut', state.shortcutEnabled);
+        shortcut.addEventListener('change', () => desktop.setShortcut(shortcut.checked));
+        row(group, l("使用方式"), mode);
+        row(group, l("关闭窗口时"), closeAction);
+        row(group, l("全局快捷键 Ctrl+Alt+M"), shortcut);
+        entryRow(group, l("打开数据目录"), () => desktop.openDataDir());
+        account.after(group);
+      }
+      mode.value = state.mode;
+      closeAction.value = state.closeAction;
+      shortcut.checked = state.shortcutEnabled;
+    };
+    window.addEventListener('moerisedesktopstate', refreshDesktop, { signal: lifecycle.signal });
+    refreshDesktop();
+  }
+
   function render() {
     unbindPrivacy?.();
     tabs = new Map(); panels = new Map(); summaries = new Map();
@@ -881,14 +921,14 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       return card;
     }
     pageError = el('p', 'error sub'); pageError.hidden = true; pageError.setAttribute('role', 'alert');
-    reload = button(l("重新加载设置"), 'ghost settings-text-action action-link', reloadSettings); reload.hidden = true;
+    reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings); reload.hidden = true;
     form.append(pageError, reload);
 
     const general = section('general', l("通用"));
-    const language = select([['auto', l("跟随浏览器")], ['zh-CN', '简体中文'], ['en', 'English']]);
-    language.id = 'settings-language'; language.dataset.language = ''; language.value = languagePreference();
+    const language = createPaperPicker([['auto', l("跟随浏览器")], ['zh-CN', '简体中文'], ['en', 'English']]);
+    language.id = 'settings-language'; language.dataset.language = ''; language.dataset.languageAuto = ''; language.value = languagePreference();
     language.addEventListener('change', () => setLanguage(language.value, { persist: true }));
-    const theme = select([['auto', l("跟随系统")], ['light', l("浅色")], ['dark', l("深色")]]);
+    const theme = createPaperPicker([['auto', l("跟随系统")], ['light', l("浅色")], ['dark', l("深色")]]);
     theme.id = 'settings-theme'; theme.value = themePreference();
     theme.addEventListener('change', () => setTheme(theme.value, { persist: true }));
     row(general, l("外观"), theme);
@@ -898,6 +938,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
     row(general, l("显示折枝"), stargazing);
     general.append(account);
+    mountDesktopSettings();
 
     const data = el('div', 'settings-data-group');
     summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
@@ -915,7 +956,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     summary(advancedSettings, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
     const timezone = summary(advancedSettings, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
     const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
-    const syncButton = button(l("立即同步"), 'ghost settings-text-action action-link settings-sync', async () => {
+    const syncButton = button(l("立即同步"), 'ghost settings-text-action settings-sync', async () => {
       const page = lifecycle;
       syncButton.disabled = true;
       try { await sync(); } finally {
@@ -929,26 +970,60 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     summary(review, l("每日回顾"), () => l("{0} 条", { 0: snapshot.settings.review.count }), editReview);
     const enabled = switchInput('settings-notifications-enabled', snapshot.settings.notifications.enabled);
     enabled.name = 'notifications.enabled';
-    enabled.addEventListener('change', () => commit({ draft: { notifications: { enabled: enabled.checked } } }));
     row(review, l("开启回顾推送"), enabled);
-    pushSettings = disclosure(review, l("消息渠道与推送设置"));
-    const destination = select(destinations); destination.id = 'settings-channel-kind'; destination.name = 'channel.kind';
-    destination.addEventListener('change', () => commit({ draft: { channel: { kind: destination.value } } }));
-    row(pushSettings, l("定时回顾发往"), destination);
-    const destinationHint = el('p', 'sub settings-hint'); pushSettings.append(destinationHint);
-    summary(pushSettings, l("推送时段"), () => () => snapshot.settings.notifications.times.join(locale() === 'en' ? ", " : "、"), editTimes);
-    pushSettings.append(el('h3', '', l("消息渠道")));
-    const telegramLink = el('a', 'dlink action-link', l("打开机器人")); telegramLink.target = '_blank'; telegramLink.rel = 'noreferrer';
+    const guidance = el('p', 'sub settings-hint');
+    guidance.setAttribute('role', 'status'); guidance.hidden = true;
+    review.append(guidance);
+    const schedule = el('div'); review.append(schedule);
+    const destination = createPaperPicker(destinations);
+    destination.id = 'settings-channel-kind'; destination.name = 'channel.kind';
+    row(schedule, l("定时回顾发往"), destination);
+    const destinationHint = el('p', 'sub settings-hint'); schedule.append(destinationHint);
+    summary(schedule, l("推送时段"), () => () => snapshot.settings.notifications.times.join(locale() === 'en' ? ", " : "、"), editTimes);
+    const channelGroup = disclosure(review, l("消息渠道"));
+    channelGroup.classList.add('settings-channels');
+    const telegramLink = el('a', 'dlink settings-description-link', l("打开机器人"));
+    telegramLink.target = '_blank'; telegramLink.rel = 'noreferrer';
     for (const [kind, [label, secret]] of Object.entries(channels)) {
-      summary(pushSettings, label, () => {
+      summary(channelGroup, label, () => {
         const { state, detail, peer } = snapshot.channel_status?.[kind] || {};
         return [resolveText(connectionLabels[state] || (snapshot.secrets[secret]?.configured ? l("已配置") : l("未配置"))),
           resolveText(connectionLabels[detail] || detail), peer].filter(Boolean).join('，');
       }, () => editChannel(kind));
-      if (kind === 'telegram') pushSettings.append(telegramLink);
+      if (kind === 'telegram') channelGroup.append(telegramLink);
     }
-    history = el('div');
-    pushSettings.append(el('h3', '', l("最近发送记录")), history);
+    history = el('div'); historySection = el('section', 'settings-deliveries');
+    historySection.append(el('h3', '', l("最近发送记录")), history); review.append(historySection);
+    showHistory([]);
+    const available = () => Object.keys(channels).filter(kind => snapshot.secrets[channels[kind][1]]?.configured);
+    let pickingDestination = false, previousChannelActivity = false, previousOptions, needsChannel = false;
+    enabled.addEventListener('change', () => {
+      const kind = snapshot.settings.channel.kind, configured = available();
+      if (!enabled.checked || configured.includes(kind)) {
+        commit({ draft: { notifications: { enabled: enabled.checked } } });
+      } else if (configured.length === 1) {
+        commit({ draft: { channel: { kind: configured[0] }, notifications: { enabled: true } } });
+      } else {
+        enabled.checked = false;
+        pickingDestination = configured.length > 0;
+        needsChannel = !pickingDestination;
+        setText(guidance, pickingDestination ? l("请先选择发往渠道") : l("请先配置任一消息渠道"));
+        guidance.hidden = false;
+        if (pickingDestination) destination.focus();
+        else {
+          channelGroup.open = true;
+          channelGroup.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    });
+    destination.addEventListener('change', () => {
+      const kind = destination.value;
+      const draft = { channel: { kind } };
+      if (pickingDestination && kind !== 'none') draft.notifications = { enabled: true };
+      pickingDestination = false;
+      guidance.hidden = true;
+      commit({ draft });
+    });
     unbindPrivacy = privacySettings(section('privacy', l("隐私")), entryRow);
 
     refreshView = () => {
@@ -958,16 +1033,23 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       embeddingStatus.closest('button').disabled = readOnly;
       review.querySelectorAll('.settings-entry').forEach(entry => { entry.disabled = readOnly; });
       stargazing.checked = value.stargazing.enabled;
-      enabled.checked = value.notifications.enabled; enabled.disabled = readOnly || kind === 'none';
-      if (value.notifications.enabled || Object.entries(channels).some(([key, [, secret]]) => {
-        const status = snapshot.channel_status?.[key];
-        return snapshot.secrets[secret]?.configured || status?.detail || status?.state && status.state !== 'disabled';
-      })) pushSettings.open = true;
-      destination.value = kind;
+      enabled.checked = value.notifications.enabled; enabled.disabled = readOnly;
+      const configured = available();
+      const channelActivity = configured.length > 0 || Object.values(snapshot.channel_status || {}).some(status =>
+        status?.detail || status?.state && status.state !== 'disabled');
+      if (channelActivity && !previousChannelActivity) channelGroup.open = true;
+      previousChannelActivity = channelActivity;
+      if (configured.length && needsChannel) { needsChannel = false; guidance.hidden = true; }
+      schedule.hidden = !configured.length && !value.notifications.enabled;
+      historySection.hidden = !history.querySelector('.row') && !value.notifications.enabled;
+      const options = destinations.filter(([key]) => key === 'none' || key === kind || configured.includes(key));
+      const optionsKey = options.map(([key]) => key).join(',');
+      if (optionsKey !== previousOptions) { destination.setOptions(options); previousOptions = optionsKey; }
+      if (destination.value !== kind) destination.value = kind;
       const peer = (kind === 'telegram' ? value.channel.destination : kind === 'feishu-app' ? value.channel.user_open_id : '') ||
         snapshot.channel_status?.[kind]?.peer;
-      setText(destinationHint, kind === 'none' ? l("请先选择定时推送渠道。") : peer ? l("接收会话：{0}", { 0: peer }) :
-        kind !== 'feishu-webhook' ? l("等待建立私聊") : '');
+      destinationHint.hidden = kind === 'none' || kind === 'feishu-webhook' && !peer;
+      setText(destinationHint, peer ? l("接收会话：{0}", { 0: peer }) : kind !== 'feishu-webhook' ? l("等待建立私聊") : '');
       const link = snapshot.channel_status?.telegram?.link || '';
       telegramLink.hidden = !/^https:\/\/t\.me\/[a-z\d_]+(?:\?start=[a-z\d_-]{1,64})?$/i.test(link);
       if (telegramLink.hidden) telegramLink.removeAttribute('href');
@@ -979,6 +1061,33 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     selectTab(currentTab);
   }
 
+  async function readSettings(owner, options) {
+    const data = await requestWhile(owner, '/settings', options), value = data?.settings;
+    if (!Number.isSafeInteger(data?.version) || !value?.channel || !value.embedding || !value.review ||
+        typeof value.stargazing?.enabled !== 'boolean' || typeof value.notifications?.enabled !== 'boolean' ||
+        !Array.isArray(value.notifications.times) || !data.secrets) {
+      throw invalid(l("服务返回的设置不完整，请重新加载。"));
+    }
+    return data;
+  }
+
+  async function revalidate(owner) {
+    const previous = snapshot;
+    try {
+      const data = await readSettings(owner, { priority: 'low' });
+      if (owner.signal.aborted || pending || reloading || conflict || snapshot !== previous || data.version < snapshot.version) return;
+      if (data.version !== previous.version && hasChanges()) { markConflict(); refreshView(); return; }
+      snapshot = data;
+      if (data.version !== previous.version) {
+        stopPoll(); resetIndexStatus(); onSaved(data, previous);
+        editor?.rebase();
+      }
+      refreshView(); refresh();
+    } catch (err) {
+      if (!owner.signal.aborted && err.status === 401) handleFailure(pageError, err);
+    }
+  }
+
   async function reloadSettings() {
     if (pending || reloading) return;
     const owner = lifecycle;
@@ -986,17 +1095,14 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     const triggers = [reload, editor?.reload].filter(Boolean);
     for (const trigger of triggers) trigger.disabled = true;
     stopPoll();
+    const loading = setTimeout(() => {
+      if (!snapshot && !owner.signal.aborted && !form) root.prepend(el('p', 'sub settings-loading', l("正在加载设置…")));
+    }, 250);
     if (snapshot && !form) render();
     refreshView();
     try {
-      const data = await requestWhile(owner, '/settings');
+      const data = await readSettings(owner);
       if (owner.signal.aborted) return;
-      const value = data?.settings;
-      if (!Number.isSafeInteger(data?.version) || !value?.channel || !value.embedding || !value.review ||
-          typeof value.stargazing?.enabled !== 'boolean' || typeof value.notifications?.enabled !== 'boolean' ||
-          !Array.isArray(value.notifications.times) || !data.secrets) {
-        throw invalid(l("服务返回的设置不完整，请重新加载。"));
-      }
       const previous = snapshot;
       if (previous && data.version < previous.version) {
         verified = true;
@@ -1014,7 +1120,6 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
           editor.error.hidden = editor.reload.hidden = true;
           editor.save.disabled = false;
         }
-        refreshView(); refresh();
       }
     } catch (err) {
       if (owner.signal.aborted) return;
@@ -1022,12 +1127,13 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         form = null;
         pageError = el('p', 'error sub');
         pageError.setAttribute('role', 'alert');
-        reload = button(l("重新加载设置"), 'ghost settings-text-action action-link', reloadSettings);
+        reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
         root.replaceChildren(pageError, reload, account);
       }
       reload.hidden = false;
       failure(editor?.error || pageError, err);
     } finally {
+      clearTimeout(loading);
       if (reloading === owner) {
         reloading = null;
         for (const trigger of triggers) trigger.disabled = false;
@@ -1037,10 +1143,16 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   }
   return {
     updateAccount,
+    async preheat(owner) {
+      if (snapshot) return;
+      const data = await readSettings(owner, { priority: 'low' });
+      if (!disposed && !owner.signal.aborted && !snapshot) snapshot = data;
+    },
+    hasSnapshot: () => !!snapshot,
     async mount(container, accountSection) {
       const owner = lifecycle = new AbortController();
       currentTab = 'general';
-      verified = false;
+      verified = !!snapshot && !conflict;
       root = el('div', 'settings-page'); root.id = 'settings-page';
       account = accountSection;
       const signOut = account.querySelector('#logout');
@@ -1053,19 +1165,18 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       }
       account.append(signOut);
       updateAccount();
-      if (!snapshot) root.append(el('p', 'sub', l("正在加载设置…")));
       root.append(account); container.append(root);
       if (snapshot) render();
       document.addEventListener('visibilitychange', () => document.hidden ? stopPoll() : refresh(), { signal: lifecycle.signal });
       if (pending) await queue;
-      if (!owner.signal.aborted) return reloadSettings();
+      if (!owner.signal.aborted) return verified ? revalidate(owner) : reloadSettings();
     },
     destroy() {
       lifecycle?.abort(); reloading = null; stopPoll(); editor?.modal.destroy(); timezonePicker?.destroy(); unbindPrivacy?.();
       resetIndexStatus();
       dataDialog?.destroy();
       root?.remove(); root = form = pageError = reload = history = indexText = indexProgress = unbindPrivacy = account = null;
-      advancedSettings = pushSettings = null;
+      advancedSettings = historySection = null;
       tabs.clear(); panels.clear(); summaries.clear();
       refreshView = () => {};
     },

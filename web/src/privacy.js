@@ -139,8 +139,15 @@ export async function connectPrivacy(identity, request, editorReadyAt, readCapab
   window.dispatchEvent(new Event('moeriseprivacy'));
 }
 function issues() {
-  const link = el('a', 'dlink action-link', l("反馈问题"));
+  const link = el('a', 'dlink settings-description-link', l("反馈问题"));
   link.href = 'https://github.com/Fermin214/Moerise/issues'; link.target = '_blank'; link.rel = 'noopener noreferrer';
+  return link;
+}
+function issuesRow() {
+  const link = issues();
+  link.className = 'row settings-row settings-entry';
+  const title = el('span', '', l("反馈问题"));
+  link.replaceChildren(title, el('span', 'settings-value'));
   return link;
 }
 function toggle(onChange) {
@@ -168,7 +175,7 @@ function preview() {
   const actions = el('div', 'dialog-actions'), links = el('div', 'privacy-links');
   links.append(issues());
   actions.append(links, button(l("关闭"), 'ghost', () => modal.close()), copy);
-  modal.dialog.append(el('h2', '', l("诊断摘要")), el('p', '', l("公开 GitHub Issue 的内容会被其他人看到。请先检查，可删减后复制。")),
+  modal.dialog.append(el('h2', '', l("诊断摘要")), el('p', '', l("复制前可删减敏感信息。")),
     area, actions);
   modal.show();
 }
@@ -176,7 +183,7 @@ function showWelcome() {
   const modal = welcome = createModal({ parent: document.body, className: 'card privacy-dialog', label: l("欢迎使用 Moerise"),
     onClose: () => { if (!choice()) choose(false); welcome = null; } });
   const { label, control } = toggle();
-  const details = button(l("查看统计说明"), 'dlink action-link', () => {
+  const details = button(l("查看统计说明"), 'dlink settings-description-link', () => {
     const info = createModal({ parent: document.body, className: 'card privacy-dialog', label: l("统计说明") });
     info.dialog.append(el('h2', '', l("统计说明"))); information(info.dialog);
     const actions = el('div', 'dialog-actions');
@@ -192,17 +199,16 @@ function showWelcome() {
 }
 export function privacySettings(parent, entryRow) {
   const { label, control } = toggle(on => { choose(on); prepareBatch(); });
+  label.classList.add('row', 'settings-row');
   const unavailable = el('p', 'sub', l("此实例无法发送统计。"));
   function update() {
     control.checked = allowed && choice() === 'on'; control.disabled = !allowed; unavailable.hidden = allowed;
   }
   window.addEventListener('moeriseprivacy', update); update();
   parent.append(label, unavailable,
-    el('p', '', l("Moerise 项目维护者接收按日汇总的使用与故障统计，保留 30 天。不含笔记、搜索词、提问和回答正文。关闭后清除未发送的计数。")),
-    el('p', 'sub', l("提交反馈前可检查、删改诊断摘要。")));
+    el('p', 'sub settings-privacy-copy', l("仅发送按日汇总的使用与故障计数（保留 30 天），不含笔记与搜索内容。")));
   entryRow(parent, l("查看诊断摘要"), preview);
-  const links = el('div', 'privacy-links privacy-feedback');
-  links.append(issues()); parent.append(links);
+  parent.append(issuesRow());
   return () => window.removeEventListener('moeriseprivacy', update);
 }
 if (typeof window !== 'undefined') {

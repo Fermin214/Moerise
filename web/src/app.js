@@ -21,6 +21,7 @@ import { syncStatus } from './sync-status.js';
 import { dismissSnackbar, snackbar } from './snackbar.js';
 import { animateMotion, motionPositions, moveFrom } from './motion.js';
 import { serviceDate, nextServiceDay, timelineTime } from './timeline-time.js';
+import { createPaperPicker, closePaperPicker } from './picker.js';
 import { initTheme } from './theme.js';
 
 const $ = id => document.getElementById(id);
@@ -101,6 +102,7 @@ let settingsPage = null, sessionSettings = null;
 let settingsAccount = null;
 let mapPage = null, mapView = null, mapSnapshot = null;
 let mapReplicaRevision = 0, mapSnapshotRevision = -1;
+let settingsModule, mapModule, warmController, cancelWarmIdle;
 let discoveryPage = null, discovery = null;
 const client = createClient({
   generation: () => epoch, session: () => identity,
@@ -187,6 +189,7 @@ function aborted() { return new DOMException('Stale request', 'AbortError'); }
 function stale(generation) { if (generation !== epoch) throw aborted(); }
 function invalidate() {
   epoch++; viewSequence++;
+  cancelRoutePreheat();
   noteRefreshes.clear();
   syncStatus.reset();
   dismissSnackbar(); lastSyncAt = null;
@@ -216,7 +219,7 @@ function invalidate() {
 function updateStargazing(enabled = identity?.stargazing_enabled !== false) {
   if (identity) identity.stargazing_enabled = enabled;
   document.querySelectorAll('a[data-route][href="/map"]').forEach(link => { link.hidden = !enabled; });
-  if (enabled) return;
+  if (enabled) { scheduleRoutePreheat(); return; }
   mapView = mapSnapshot = null;
   if (identity && location.pathname === '/map') {
     mapPage?.destroy(); mapPage = null;
@@ -279,7 +282,7 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   clearTimeout(serviceDayTimer);
   month = serviceDay = ''; identity = null; routeReturnKey = null;
   lastTimeline = { path: '/', values: filters('') };
-  closeMenus(); leaveGuard.update();
+  closeMenus(); closePaperPicker(); leaveGuard.update();
   return discardedDraft;
 }
 function loginReady() { return !!$('username').value.trim() && !!$('password').value; }
@@ -432,6 +435,7 @@ function renderDetail() {
 }
 function replicaChanged(change) {
   mapReplicaRevision++;
+  scheduleRoutePreheat();
   composerEditor.refreshTags();
   for (const editor of editors.values()) editor.refreshTags();
   const visible = timeline?.update(change);
@@ -795,7 +799,7 @@ function renderNoteWriteState(note, card = visibleNoteCard(note.name)) {
   if (!err) return;
   const box = el('div', 'note-error'), message = el('p', 'error');
   message.setAttribute('role', 'alert'); showError(message, err); box.append(message);
-  if (operation) box.append(button(l("重试原提交"), 'ghost action-link', () => performWrite(note)));
+  if (operation) box.append(button(l("重试原提交"), 'ghost', () => performWrite(note)));
   box.append(button(l("刷新笔记"), 'ghost', async () => {
     if (operation?.editAttempt && err.code === 'SOURCE_CHANGED' && !(await leaveGuard.confirm(true))) return;
     if (card.isConnected) await refreshNote(note);
@@ -1149,7 +1153,58 @@ function reopenTimeline() {
   });
   return timeline.open();
 }
-async function showRoute({ focus = false } = {}) {
+function cancelRoutePreheat() {
+  cancelWarmIdle?.(); cancelWarmIdle = null;
+  warmController?.abort(); warmController = null;
+}
+
+function scheduleRoutePreheat() {
+  if (!identity || document.hidden || !navigator.onLine || cancelWarmIdle || warmController) return;
+  const settings = location.pathname !== '/settings' && !sessionSettings?.hasSnapshot();
+  const map = location.pathname !== '/map' && identity.stargazing_enabled !== false &&
+    (!mapSnapshot || mapSnapshotRevision !== mapReplicaRevision);
+  if (!settings && !map) return;
+  const generation = epoch, sequence = viewSequence;
+  const run = async () => {
+    cancelWarmIdle = null;
+    if (generation !== epoch || sequence !== viewSequence || document.hidden || !navigator.onLine) return;
+    const owner = warmController = new AbortController();
+    const revision = mapReplicaRevision;
+    await Promise.allSettled([
+      settings && (async () => {
+        settingsModule ||= await import('./settings.js');
+        if (!owner.signal.aborted) await getSettings(settingsModule).preheat(owner);
+      })(),
+      map && (async () => {
+        mapModule ||= await import('./map.js');
+        if (owner.signal.aborted || identity.stargazing_enabled === false) return;
+        mapModule.preheatMapInk();
+        const data = await sessionRequest('/map', { controller: owner, priority: 'low' });
+        if (owner.signal.aborted || identity.stargazing_enabled === false || !mapModule.validMap(data)) return;
+        mapSnapshot = data; mapSnapshotRevision = revision;
+      })(),
+    ]);
+    if (warmController !== owner) return;
+    warmController = null;
+    if (revision !== mapReplicaRevision) scheduleRoutePreheat();
+  };
+  if ('requestIdleCallback' in window) {
+    const id = requestIdleCallback(run);
+    cancelWarmIdle = () => cancelIdleCallback(id);
+  } else {
+    const id = setTimeout(run, 150);
+    cancelWarmIdle = () => clearTimeout(id);
+  }
+}
+
+async function showRoute(options) {
+  cancelRoutePreheat();
+  const opened = mountRoute(options), sequence = viewSequence;
+  await opened;
+  if (sequence === viewSequence) scheduleRoutePreheat();
+}
+
+async function mountRoute({ focus = false } = {}) {
   if (!identity) return;
   shell.closeNavigation();
   timeline?.destroy(); timeline = null;
@@ -1166,7 +1221,7 @@ async function showRoute({ focus = false } = {}) {
   if (mapRoute) shell.closeSearch();
   moduleReload = false;
   $('notes').setAttribute('aria-busy', 'false');
-  $('notes').replaceChildren(); closeMenus();
+  $('notes').replaceChildren(); closeMenus(); closePaperPicker();
   observeFoldedBodies($('notes'));
   $('notes').hidden = $('page-end').hidden = ['/settings', '/review', '/walk', '/map'].includes(location.pathname);
   for (const id of ['back', 'view-title', 'capability', 'empty', 'list-retry', 'filters', 'load-more']) $(id).hidden = true;
@@ -1218,7 +1273,8 @@ async function showRoute({ focus = false } = {}) {
       setText($('capability'), l("折枝已关闭。")); $('capability').hidden = false;
       return;
     }
-    const module = await routeModule(() => import('./map.js'), generation, sequence);
+    const module = mapModule || await routeModule(() => import('./map.js'), generation, sequence);
+    if (module) mapModule = module;
     if (!module || identity.stargazing_enabled === false) return;
     const owner = sessionOwner(identity);
     const saved = history.state?.mapView?.owner === owner ? history.state.mapView :
@@ -1228,7 +1284,6 @@ async function showRoute({ focus = false } = {}) {
       renderNote: note => discoveryCard(note, 'card map-note', false),
       initialView: saved, pushLayer: router.pushLayer,
       initialData: mapSnapshot,
-      initialStale: mapSnapshotRevision !== mapReplicaRevision,
       replicaRevision: () => mapReplicaRevision,
       onData: (value, revision) => {
         if (identity && generation === epoch && sequence === viewSequence) {
@@ -1252,52 +1307,56 @@ async function showRoute({ focus = false } = {}) {
     signOut.hidden = identity.desktop_local === true;
     account.append(signOut);
     $('workspace').append(account);
-    const module = await routeModule(() => import('./settings.js'), generation, sequence);
+    const module = settingsModule || await routeModule(() => import('./settings.js'), generation, sequence);
+    if (module) settingsModule = module;
     if (!module) return;
-    settingsPage = sessionSettings ||= module.createSettingsPage({
-      sessionRequest, changePassword: client.changePassword, handleFailure, onDirtyChange: () => leaveGuard.update(),
-      confirmDiscard: dirty => leaveGuard.confirm(dirty),
-      getIdentity: () => identity,
-      onAccountChanged(value) {
-        identity = validIdentity(value);
-        updateAccountName();
-      },
-      onPasswordChanged(value) {
-        if (!value) expire({ code: 'PASSWORD_CHANGED' });
-      },
-      sync: synchronize, lastSync: () => lastSyncAt,
-      onNotesChanged() {
-        const current = store;
-        if (!current) return;
-        current.markPendingSync();
-        syncReplica().then(synced => {
-          if (synced && store === current && current.pendingSync) syncReplica();
-        });
-      },
-      onSaved: (data, previous, body) => {
-        const before = previous.settings;
-        identity.timezone = data.settings.timezone;
-        updateStargazing(data.settings.stargazing.enabled);
-        if (body?.secrets.embedding_api_key || JSON.stringify(before.embedding) !== JSON.stringify(data.settings.embedding) ||
-            JSON.stringify(previous.secrets.embedding_api_key) !== JSON.stringify(data.secrets.embedding_api_key)) {
-          discovery?.settingsChanged();
-          searchModels = null;
-          setEmbeddingAvailability(data.settings.embedding.enabled === false ? false : null);
-          if (embeddingAvailable === false || !$('search-panel').hidden) updateSearchModes();
-        }
-        if (before.timezone !== data.settings.timezone) {
-          refreshServiceDay(true);
-          month = sourceTimeline().values.date?.slice(0, 7) || localToday().slice(0, 7);
-          loadSidebar();
-        }
-      },
-    });
+    settingsPage = getSettings(module);
     await settingsPage.mount($('workspace'), account);
   } else {
     setText($('view-title'), pages.get(location.pathname) || l("页面不存在")); $('view-title').hidden = false;
     setText($('capability'), pages.has(location.pathname) ? l("{0}尚未开放。", { 0: pages.get(location.pathname) }) : l("请从侧栏打开主页。"));
     $('capability').hidden = false; window.scrollTo(0, 0);
   }
+}
+function getSettings(module) {
+  return sessionSettings ||= module.createSettingsPage({
+    sessionRequest, changePassword: client.changePassword, handleFailure, onDirtyChange: () => leaveGuard.update(),
+    confirmDiscard: dirty => leaveGuard.confirm(dirty),
+    getIdentity: () => identity,
+    onAccountChanged(value) {
+      identity = validIdentity(value);
+      updateAccountName();
+    },
+    onPasswordChanged(value) {
+      if (!value) expire({ code: 'PASSWORD_CHANGED' });
+    },
+    sync: synchronize, lastSync: () => lastSyncAt,
+    onNotesChanged() {
+      const current = store;
+      if (!current) return;
+      current.markPendingSync();
+      syncReplica().then(synced => {
+        if (synced && store === current && current.pendingSync) syncReplica();
+      });
+    },
+    onSaved: (data, previous, body) => {
+      const before = previous.settings;
+      identity.timezone = data.settings.timezone;
+      updateStargazing(data.settings.stargazing.enabled);
+      if (body?.secrets.embedding_api_key || JSON.stringify(before.embedding) !== JSON.stringify(data.settings.embedding) ||
+          JSON.stringify(previous.secrets.embedding_api_key) !== JSON.stringify(data.secrets.embedding_api_key)) {
+        discovery?.settingsChanged();
+        searchModels = null;
+        setEmbeddingAvailability(data.settings.embedding.enabled === false ? false : null);
+        if (embeddingAvailable === false || !$('search-panel').hidden) updateSearchModes();
+      }
+      if (before.timezone !== data.settings.timezone) {
+        refreshServiceDay(true);
+        month = sourceTimeline().values.date?.slice(0, 7) || localToday().slice(0, 7);
+        loadSidebar();
+      }
+    },
+  });
 }
 function updateComposer() {
   $('save').disabled = readingFiles || !identity || (!draft.content.trim() && !draft.attachments.length);
@@ -1561,7 +1620,7 @@ function renderCreateFailures() {
         if (await leaveGuard.confirm(true)) removeCreate(task);
       }));
     } else {
-      actions.append(button(l("重试原提交"), 'ghost action-link', () => {
+      actions.append(button(l("重试原提交"), 'ghost', () => {
         task.status = 'queued'; renderCreateFailures(); sendCreates();
       }));
     }
@@ -1637,14 +1696,20 @@ for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout',
 window.addEventListener('pagehide', () => { clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
 window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
 window.addEventListener('focus', syncOnFocus);
+window.addEventListener('online', scheduleRoutePreheat);
 document.addEventListener('focusout', releaseReplicaWhenIdle);
 document.addEventListener('close', releaseReplicaWhenIdle, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopForegroundSync();
-  else { startForegroundSync(); releaseReplicaWhenIdle(); }
+  else { startForegroundSync(); releaseReplicaWhenIdle(); scheduleRoutePreheat(); }
   syncOnFocus();
 });
 document.addEventListener('visibilitychange', monitorLoginAutofill);
 initTheme();
+const authLanguage = createPaperPicker([['zh-CN', '简体中文'], ['en', 'English']]);
+authLanguage.classList.add('language-select');
+authLanguage.dataset.language = '';
+setAttr(authLanguage, 'aria-label', l("语言"));
+$('auth-language').replaceWith(authLanguage);
 initI18n();
 restore();

@@ -191,7 +191,7 @@ function drawWatercolorPetal(g, rx, ry, innerRgb, midRgb, rimRgb, rand, isLight)
   g.restore();
 }
 
-export function buildAssets(themeKey, mainCtx) {
+export function buildAssets(themeKey) {
   if (assetCache.theme === themeKey && assetCache.paperPattern) return assetCache;
   const pal = THEMES[themeKey];
   const isLight = themeKey === 'light';
@@ -236,7 +236,7 @@ export function buildAssets(themeKey, mainCtx) {
       }
     }
   }
-  assetCache.paperPattern = mainCtx.createPattern(pCan, 'repeat');
+  assetCache.paperPattern = pCtx.createPattern(pCan, 'repeat');
 
   const tCan = document.createElement('canvas');
   tCan.width = 240;
@@ -262,7 +262,7 @@ export function buildAssets(themeKey, mainCtx) {
     tCtx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
     tCtx.stroke();
   }
-  assetCache.paperToothPattern = mainCtx.createPattern(tCan, 'repeat');
+  assetCache.paperToothPattern = tCtx.createPattern(tCan, 'repeat');
 
   assetCache.washDabs = [
     createInkDabSprite(pal.inkWash, 0.34, false, 1001),

@@ -86,6 +86,31 @@
     if (!element || element.hidden || !element.getClientRects().length) return false;
     return getComputedStyle(element).visibility === 'visible';
   };
+  let desktopState;
+  const desktopBridge = Object.freeze({
+    getState: () => ({ ...desktopState }),
+    useLocal: () => post('desktop-use-local'),
+    chooseServer: () => post('desktop-choose-server'),
+    setCloseAction: closeAction => {
+      if (['', 'tray', 'quit'].includes(closeAction)) post('desktop-close-action', { closeAction });
+    },
+    setShortcut: shortcutEnabled => {
+      if (typeof shortcutEnabled === 'boolean') post('desktop-shortcut', { shortcutEnabled });
+    },
+    openDataDir: () => post('desktop-open-data-dir'),
+  });
+  function syncDesktopBridge() {
+    const bridge = desktopState && visible(document.getElementById('app')) ? desktopBridge : undefined;
+    if (window.__moeriseDesktop === bridge) return false;
+    if (bridge) window.__moeriseDesktop = bridge;
+    else delete window.__moeriseDesktop;
+    window.dispatchEvent(new Event('moerisedesktopstate'));
+    return true;
+  }
+  window.__moeriseDesktopState = state => {
+    desktopState = state;
+    if (!syncDesktopBridge() && window.__moeriseDesktop) window.dispatchEvent(new Event('moerisedesktopstate'));
+  };
   function syncChangeServer() {
     if (!remote) return;
     const auth = document.getElementById('auth');
@@ -189,8 +214,9 @@
     if (records.some(record => record.attributeName === 'open' || [...record.removedNodes].some(node => node.contains(host)))) {
       placeControls();
     }
-    if (remote && records.some(record => record.target === document.body || record.target.matches?.('#auth,#login-form,#setup-form,#app'))) {
+    if (records.some(record => record.target === document.body || record.target.matches?.('#auth,#login-form,#setup-form,#app'))) {
       syncChangeServer();
+      if (desktopState) syncDesktopBridge();
     }
   }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'hidden', 'aria-busy'] });
   sync();

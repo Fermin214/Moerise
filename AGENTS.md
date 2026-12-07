@@ -36,6 +36,7 @@ Moerise 是单用户自托管笔记系统。`internal/` 是按业务前缀组织
 - 配置与设置变化一起检查 `internal/config*.go`、`internal/settings*.go`、前端设置页、配置模板和配置文档，覆盖热更新与版本冲突。
 - 前端修改落在 `web/src/`，`web/dist/` 由构建生成。界面文案同时维护中文源文案、`web/src/en.js` 和相关浏览器流程。
 - 客户端布局、手势与动效遵循 [Moerise 视觉美学与界面红线](.agents/skills/moerise-client-ui/SKILL.md)。改重连、写作入场、删除或发现页取数时，在对应功能 PR 抽检受影响的用户动作，观察首次可操作帧、请求在途与恢复结果。修改 Gradle 依赖时同步校验第三方许可，修改控件时核对验收脚本。
+- Web 或 Windows 界面改动须运行 `node scripts/ui-review-shots.mjs`，由实现者用图像查看工具逐张检查 `.local/tmp/ui-review/` 中的 PNG，修复错位、截断、遮挡或配色异常后复截确认，提交前清理截图目录。
 - 行为变化同步更新对应文档和配置示例，新增文档在[文档导航](docs/README.md)登记。功能说明描述实际行为，规划集中写入路线图。
 - 公开文档只保留产品、接口、配置、架构和必要开发说明。内部计划、过程记录、验收结果、凭据与临时产物放在 Git 忽略的 `.local/` 中。
 

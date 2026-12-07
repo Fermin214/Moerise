@@ -2,6 +2,13 @@ import { l, setAttr, setText } from './i18n.js';
 import { createBoughScene, echoBend, fitBounds, flowerCenter, flowerRadius, lodBucket, pointAppearance, transformMapView, visiblePoints } from './bough-scene.js';
 import { usage, resultOf } from './privacy.js';
 
+import { buildAssets } from './bough-ink.js';
+
+export function preheatMapInk() {
+  const theme = getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'dark' : 'light';
+  buildAssets(theme);
+}
+
 const resource = /^memos\/[A-Za-z0-9_-]+$/;
 const digest = /^[a-f0-9]{64}$/;
 const finite = (object, keys) => object && keys.every(key => Number.isFinite(object[key]));
@@ -95,27 +102,8 @@ function iconButton(parent, label, path, action) {
   return control;
 }
 
-export function stageMapFallback(data, stale, online, show) {
-  let timer;
-  const fallback = () => {
-    if (!data) return;
-    show(data);
-    data = null;
-  };
-  const delayed = !!data && stale && online;
-  if (delayed) timer = setTimeout(fallback, 180);
-  else fallback();
-  return {
-    delayed,
-    finish(useCache = false) {
-      clearTimeout(timer);
-      if (useCache) fallback();
-    },
-  };
-}
-
 export function createMapPage({ request, handleFailure, getNote, hydrated, renderNote, initialView, onViewChange, pushLayer,
-  initialData, initialStale, replicaRevision, onData }) {
+  initialData, replicaRevision, onData }) {
   const lifecycle = new AbortController(), signal = lifecycle.signal;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const root = node('div', 'map-page');
@@ -128,7 +116,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   const status = node('div', 'map-status');
   const message = node('p', 'sub'), preview = node('div', 'map-preview');
   const reader = node('aside', 'map-reader');
-  const retry = button('ghost action-link map-retry', l("重试"), () => load());
+  const retry = button('ghost map-retry', l("重试"), () => load());
   field.id = 'map-field';
   field.tabIndex = 0;
   field.setAttribute('role', 'group');
@@ -491,7 +479,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     }, 120);
   }
 
-  function apply(next) {
+  function apply(next, immediate = false) {
     const previousFrame = data?.layout_frame;
     const sameFrame = previousFrame === next.layout_frame;
     data = next;
@@ -550,7 +538,8 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     const restored = history.state?.mapView?.selected;
     if (!readerName && history.state?.mapReader && points.has(restored)) readPoint(restored);
     saveView();
-    scheduleDraw();
+    if (immediate) { cancelAnimationFrame(displayFrame); draw(); }
+    else scheduleDraw();
   }
 
   function fail(error) {
@@ -560,27 +549,27 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     retry.hidden = false;
   }
 
-  async function load() {
+  async function load({ background = false } = {}) {
     if (signal.aborted) return;
     requestController?.abort();
     const controller = requestController = new AbortController();
     const revision = replicaRevision();
-    const online = navigator.onLine;
-    const cached = !data && validMap(initialData) ? initialData : null;
-    const fallback = stageMapFallback(cached, initialStale, online, value => {
-      if (!controller.signal.aborted) apply(value);
-    });
-    if (!online && data) {
+    if (!navigator.onLine && data) {
       refreshOnReconnect = true;
       requestController = null;
       field.setAttribute('aria-busy', 'false');
       return;
     }
     refreshOnReconnect = false;
-    field.setAttribute('aria-busy', 'true');
-    if (!data && !fallback.delayed) setMessage(l("正在加载折枝…"));
+    field.setAttribute('aria-busy', String(!background));
+    const loading = !data && setTimeout(() => {
+      if (!signal.aborted && controller === requestController) {
+        setMessage(l("正在加载折枝…"));
+        message.classList.add('map-loading');
+      }
+    }, 250);
     try {
-      const next = await request('/map', { controller });
+      const next = await request('/map', { controller, priority: background ? 'low' : undefined });
       if (signal.aborted || controller !== requestController) return;
       if (next?.algorithm !== 'bough-v1') throw Object.assign(new Error('Incompatible Bough layout'), { code: 'MAP_INCOMPATIBLE' });
       if (!validMap(next)) throw Object.assign(new Error('Invalid Bough layout'), { code: 'MAP_RESPONSE_INVALID' });
@@ -592,12 +581,12 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       if (openedAt != null) { usage('stars', 'success', performance.now() - openedAt); openedAt = null; }
     } catch (error) {
       if (controller === requestController && !signal.aborted && error.name !== 'AbortError') {
-        fallback.finish(true);
-        fail(error);
+        if (!background || error.status === 401) fail(error);
+        else refreshOnReconnect = !navigator.onLine;
         if (openedAt != null) { usage('stars', resultOf(error), performance.now() - openedAt); openedAt = null; }
       }
     } finally {
-      fallback.finish();
+      clearTimeout(loading);
       if (controller === requestController) {
         requestController = null;
         field.setAttribute('aria-busy', 'false');
@@ -753,7 +742,8 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       resize.observe(field);
       readerResize.observe(reader);
       theme.observe(document.documentElement, { attributes: true });
-      await load();
+      if (initialData) apply(initialData, true);
+      await load({ background: !!initialData });
     },
     updateNote,
     destroy() {

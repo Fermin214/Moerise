@@ -6,6 +6,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { selectPaperOption } from '../../web/test/browser-helpers.mjs';
 import { runProcess } from '../lib/process.mjs';
 
 const flags = new Set(process.argv.slice(2));
@@ -251,6 +252,10 @@ try {
       await imported.getByRole('button', { name: '删除', exact: true }).click();
       await imported.waitFor({ state: 'detached' });
       await page.locator('#account-settings').press('Enter');
+      const appearance = page.getByRole('combobox', { name: '外观' });
+      await selectPaperOption(appearance, 'dark');
+      assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+      await selectPaperOption(appearance, 'auto');
       await page.getByRole('button', { name: '回收站' }).click();
       const trash = page.getByRole('dialog', { name: '回收站' });
       const restore = trash.locator('.settings-trash-row').filter({ hasText: '导入后编辑' }).getByRole('button', { name: '恢复' });

@@ -1,218 +1,13 @@
+import { injectDesktopChrome } from './desktop-browser-helpers.mjs';
 import { boughFixture } from './bough-fixture.mjs';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { once } from 'node:events';
-import { text as readRequestText } from 'node:stream/consumers';
-import { pathToFileURL, fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { returningBrowser, syncFixture } from './browser-helpers.mjs';
-import { createWebServer } from './fixture-server.mjs';
-
-const runtime = process.env.MOERISE_PLAYWRIGHT_MODULE;
-const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = runtime
-  ? await import(pathToFileURL(runtime).href) : await import('playwright');
-const dates = ['09:00'];
-
-function settings() {
-  return {
-    version: 1,
-    settings: {
-      timezone: 'Asia/Hong_Kong',
-      review: { count: 3, min_age_hours: 72, recent_days: 7, include_archived: false },
-      notifications: { enabled: false, times: [...dates] },
-      embedding: { enabled: false, provider: 'bailian', protocol: 'dashscope', base_url: null,
-        model: 'qwen3.7-text-embedding', dimensions: 1024, send_dimensions: false, batch_size: 20,
-        timeout_seconds: 30, max_concurrency: 2, max_retries: 2, query_instruction: null },
-      channel: { kind: 'none', app_id: null, user_open_id: null, destination: null, feishu_mode: 'websocket',
-        qq_app_id: null, webhook_images: false, webhook_app_id: null },
-      stargazing: { enabled: true },
-    },
-    secrets: Object.fromEntries(['embedding_api_key', 'app_secret', 'verification_token', 'encrypt_key', 'webhook_url',
-      'webhook_secret', 'bot_token', 'qq_app_secret', 'webhook_app_secret'].map(name => [name, { configured: false }])),
-    channel_status: {}, channel_capabilities: { text: false, images: false, record: false },
-  };
-}
-
-async function fixture(t, { language = 'zh-CN', mobile = false, returning = true } = {}) {
-  const state = { value: settings(), sessions: new Map(), sessionRequests: [], sessionReadUnavailable: false,
-    account: { user: { name: 'users/1', display_name: '设置测试' } },
-    gets: 0, patches: [], checks: [], telemetry: false, batches: [],
-    index: 'disabled', modelReads: 0, modelError: null, holdModels: null,
-    mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
-    hold: null, holdCheck: null, holdNotes: null, notesFail: null, nextSettingsRead: null, csrf: false,
-    notes: [], notesReads: [], trash: [], revisions: [], tokens: [], importGate: null,
-    mapData: null, modelVersion: null, holdLogout: null };
-  const sync = syncFixture();
-  const core = http.createServer(async (req, res) => {
-    const path = new URL(req.url, 'http://localhost').pathname;
-    const raw = await readRequestText(req);
-    const json = (data, status = 200) => {
-      if (res.destroyed) return;
-      res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data));
-    };
-    const error = (code, status) => json({ error: { code } }, status);
-    let sessionId = /(?:^|;\s*)settings-session=(\d+)/.exec(req.headers.cookie || '')?.[1];
-    let csrf = state.sessions.get(sessionId);
-    if (path === '/api/app/v1/session') {
-      state.sessionRequests.push({ method: req.method, sessionId, csrf: req.headers['x-csrf-token'] });
-      if (req.method === 'POST') {
-        sessionId = String(state.sessionRequests.filter(request => request.method === 'POST').length);
-        csrf = `csrf-settings-${sessionId}`;
-        state.sessions.set(sessionId, csrf);
-        res.setHeader('Set-Cookie', `settings-session=${sessionId}; HttpOnly; SameSite=Lax; Path=/`);
-      }
-      if (req.method === 'DELETE') {
-        if (state.holdLogout) await state.holdLogout;
-        if (csrf && req.headers['x-csrf-token'] !== csrf) { error('CSRF_REJECTED', 403); return; }
-        state.sessions.delete(sessionId);
-        res.setHeader('Set-Cookie', 'settings-session=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/');
-        res.writeHead(204); res.end(); return;
-      }
-      if (!csrf) { error('SESSION_UNAUTHORIZED', 401); return; }
-      if (req.method === 'GET' && state.sessionReadUnavailable) { error('SOURCE_UNAVAILABLE', 503); return; }
-      json({ ...state.account, timezone: state.value.settings.timezone,
-        stargazing_enabled: state.value.settings.stargazing.enabled, csrf_token: csrf });
-      return;
-    }
-    if (!csrf) { error('SESSION_UNAUTHORIZED', 401); return; }
-    if (path === '/api/app/v1/capabilities') {
-      json({ version: '1.2.3', telemetry: { schema: 1, allowed: state.telemetry } }); return;
-    }
-    if (path === '/api/app/v1/telemetry') {
-      assert.equal(req.headers['x-csrf-token'], csrf);
-      state.batches.push(JSON.parse(raw)); res.writeHead(204); res.end(); return;
-    }
-    if (path === '/api/app/v1/models') {
-      state.modelReads++;
-      await state.holdModels;
-      if (state.modelError) { error(state.modelError, 503); return; }
-      json({ version: state.modelVersion ?? state.value.version, embedding: state.value.settings.embedding, index_status: state.index,
-        vector_index: { building: ['building', 'unavailable'].includes(state.index) ? { chunks: 12, completed_chunks: 4 } : null } }); return;
-    }
-    if (path === '/api/app/v1/reviews/daily') {
-      json({ id: 'settings-review', date: '2026-10-30', timezone: state.value.settings.timezone, items: [] }); return;
-    }
-    if (path === '/api/app/v1/walks/start') {
-      json({ mode: 'random', path: [], exhausted: true, warnings: [] }); return;
-    }
-    if (path === '/api/app/v1/map') {
-      state.mapReads++;
-      json(state.mapData || boughFixture('disabled')); return;
-    }
-    if (path === '/api/app/v1/map/rebuild') {
-      assert.equal(req.headers['x-csrf-token'], csrf);
-      state.rebuilds++; json({ status: 'queued' }); return;
-    }
-    if (['/api/app/v1/models/embedding/check', '/api/app/v1/channels/check'].includes(path)) {
-      assert.equal(req.headers['x-csrf-token'], csrf);
-      const body = JSON.parse(raw);
-      state.checks.push({ path, ...body });
-      if (body.version !== state.value.version) { error('SETTINGS_CONFLICT', 409); return; }
-      await state.holdCheck;
-      if (state.checkFail) { error(state.checkFail, 503); return; }
-      json({ version: body.version, status: 'ok', duration_ms: 17 }); return;
-    }
-    if (path === '/api/app/v1/sync/notes') {
-      const params = new URL(req.url, 'http://localhost').searchParams;
-      state.notesReads.push(Object.fromEntries(params));
-      await state.holdNotes;
-      if (state.notesFail) { error('NOTE_LIST_INVALID', state.notesFail); return; }
-      json(sync(params, state.notes)); return;
-    }
-    if (path === '/api/app/v1/trash') { json({ notes: state.trash }); return; }
-    if (path === '/api/app/v1/trash/archived/restore') {
-      state.notes.push(state.trash.shift());
-      res.writeHead(204); res.end(); return;
-    }
-    if (path === '/api/app/v1/ai/tokens') { json({ tokens: state.tokens }); return; }
-    if (path === '/api/app/v1/ai/revisions') { json({ revisions: state.revisions, next_before: 0 }); return; }
-    if (path === '/api/app/v1/ai/revisions/rollback') {
-      const { revision_id: id } = JSON.parse(raw);
-      const revision = state.revisions.find(item => item.id === id);
-      if (revision.operation === 'create') state.notes = state.notes.filter(note => note.name !== revision.name);
-      else {
-        const note = state.notes.find(note => note.name === revision.name);
-        note.content = '回滚后的原文'; note.source_hash = 'rolled-back'; note.revision++;
-      }
-      revision.rolled_back_at = new Date().toISOString();
-      json({ rolled_back: [{ id, name: revision.name }], skipped_deleted: [], skipped_modified: [] }); return;
-    }
-    if (path === '/api/app/v1/import/preview') {
-      json({ preview_id: 'browser-import', notes: 1, attachments: 0, conflicts: [], warnings: [] }); return;
-    }
-    if (path === '/api/app/v1/import/commit') {
-      await state.importGate;
-      state.notes.push({ name: 'memos/imported', content: '关闭弹窗时完成导入', state: 'NORMAL',
-        source_hash: 'imported', revision: 1, create_time: '2026-11-24T01:02:03Z', tags: [], attachments: [] });
-      json({ created: 1, skipped: 0 }); return;
-    }
-    if (path === '/api/app/v1/admin/notifications') { json({ notifications: state.deliveries }); return; }
-    if (path.endsWith('/retry')) {
-      const id = path.split('/').at(-2);
-      state.retries.push(id); state.deliveries.find(item => item.id === id).status = 'pending';
-      json({ notification: state.deliveries.find(item => item.id === id) }); return;
-    }
-    if (path !== '/api/app/v1/settings') { error('SOURCE_NOT_FOUND', 404); return; }
-    if (req.method === 'GET') {
-      state.gets++;
-      const reply = structuredClone(state.nextSettingsRead || state.value);
-      state.nextSettingsRead = null;
-      await state.hold;
-      json(reply); return;
-    }
-    assert.equal(req.method, 'PATCH');
-    assert.equal(req.headers['x-csrf-token'], csrf);
-    if (state.csrf) { state.csrf = false; error('CSRF_REJECTED', 403); return; }
-    const body = JSON.parse(raw);
-    state.patches.push(body);
-    if (state.fail) {
-      const code = state.fail; state.fail = null;
-      error(code, code === 'SETTINGS_CONFLICT' ? 409 : code === 'SETTINGS_BUSY' ? 503 : 422); return;
-    }
-    if (body.version !== state.value.version) { error('SETTINGS_CONFLICT', 409); return; }
-    for (const [key, value] of Object.entries(body.settings)) {
-      if (typeof value === 'object') Object.assign(state.value.settings[key], value);
-      else state.value.settings[key] = value;
-    }
-    for (const [key, operation] of Object.entries(body.secrets)) {
-      if (operation.action !== 'keep') state.value.secrets[key].configured = operation.action === 'replace';
-    }
-    state.value.version++;
-    const reply = structuredClone(state.value);
-    await state.hold;
-    json(reply);
-  });
-  core.listen(0, '127.0.0.1'); await once(core, 'listening');
-  const probe = http.createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
-  const port = probe.address().port;
-  await new Promise(resolve => probe.close(resolve));
-  const url = `http://127.0.0.1:${port}`;
-  const web = createWebServer({ coreOrigin: `http://127.0.0.1:${core.address().port}`, publicOrigin: url,
-    dist: fileURLToPath(new URL('../dist/', import.meta.url)) });
-  web.listen(port, '127.0.0.1'); await once(web, 'listening');
-  let browser;
-  t.after(async () => {
-    await browser?.close();
-    await Promise.all([web, core].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
-  });
-  browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
-  const context = await browser.newContext({ locale: language, viewport: mobile ? { width: 390, height: 844 } : { width: 1360, height: 960 } });
-  const page = await context.newPage(), errors = [];
-  if (returning) await returningBrowser(page);
-  page.on('pageerror', err => errors.push(err.message));
-  return { page, state, url, errors };
-}
-
-async function login(page, url, path = '/settings') {
-  await page.goto(url + path);
-  await page.locator('#username').fill('test'); await page.locator('#password').fill('test');
-  await page.locator('#login').click();
-  await page.locator('#workspace').waitFor();
-}
+import { returningBrowser, selectPaperOption, assertPaperPopup } from './browser-helpers.mjs';
+import { settingsFixture as fixture, loginSettings as login } from './settings-fixture.mjs';
 
 const tabs = page => page.getByRole('tablist');
 const tab = (page, id) => page.locator(`#settings-tab-${id}`).click();
-const settingsField = (page, path) => page.locator(`[name="${path}"]`);
+const settingsField = (page, path) => page.locator(`[name="${path}"]:not([type="hidden"])`);
 const timezoneRow = page => page.locator('#settings-timezone');
 const accountRow = page => page.locator('#settings-account-names');
 const disclosure = (page, panel = 'general') => page.locator(`#settings-panel-${panel} > details`);
@@ -360,7 +155,7 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   assert.equal(await page.locator('#settings-panel-general').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
   const logout = page.locator('#settings-account #logout');
   assert.equal(await logout.evaluate(node => node.parentElement.querySelector('#settings-account-names > span').textContent === '账号' &&
-    node.getBoundingClientRect().right === node.parentElement.getBoundingClientRect().right), true);
+    node.getBoundingClientRect().right - parseFloat(getComputedStyle(node).paddingRight) === node.parentElement.getBoundingClientRect().right), true);
   const model = page.locator('#settings-embedding-status');
   assert.deepEqual(await tabs(page).getByRole('tab').allTextContents(), ['通用', '回顾与推送', '隐私']);
   assert.equal(await model.innerText(), 'qwen3.7-text-embedding');
@@ -510,7 +305,8 @@ test('the desktop leave check protects queued settings after returning to the ti
 });
 
 test('settings editors separate fields with space and retain a single control underline', async t => {
-  const { page, url } = await fixture(t);
+  const { page, url, state } = await fixture(t);
+  state.value.secrets.bot_token.configured = true;
   await login(page, url);
   await tab(page, 'review');
   const rule = page.locator('#settings-panel-review .settings-entry').first();
@@ -539,7 +335,7 @@ test('settings editors separate fields with space and retain a single control un
       const gap = fields[index].top - fields[index - 1].bottom;
       assert.ok(gap >= 20 && gap > fields[index].innerGap, title);
     }
-    const control = form.locator('input:not([type=checkbox]), select').filter({ visible: true }).first();
+    const control = form.locator('input:not([type=checkbox],[type=hidden]), .paper-picker').filter({ visible: true }).first();
     assert.deepEqual(await control.evaluate(node => {
       const style = getComputedStyle(node);
       return [style.borderTopWidth, style.borderBottomWidth];
@@ -555,8 +351,8 @@ test('appearance changes immediately, persists locally and follows the system wh
   const select = page.locator('#settings-theme');
   await select.waitFor();
   assert.equal(await page.getByLabel('Appearance', { exact: true }).getAttribute('id'), 'settings-theme');
-  assert.equal(await select.inputValue(), 'auto');
-  await select.selectOption('dark');
+  assert.equal(await select.evaluate(node => node.value), 'auto');
+  await selectPaperOption(select, 'dark');
   const palette = await page.evaluate(() => {
     const root = getComputedStyle(document.documentElement);
     const color = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
@@ -567,11 +363,11 @@ test('appearance changes immediately, persists locally and follows the system wh
   assert.equal(await page.evaluate(() => localStorage.getItem('moerise-theme')), 'dark');
   await page.reload();
   await select.waitFor();
-  assert.equal(await select.inputValue(), 'dark');
-  await select.selectOption('light');
+  assert.equal(await select.evaluate(node => node.value), 'dark');
+  await selectPaperOption(select, 'light');
   await page.emulateMedia({ colorScheme: 'dark' });
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
-  await select.selectOption('auto');
+  await selectPaperOption(select, 'auto');
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
   await page.emulateMedia({ colorScheme: 'light' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
@@ -608,9 +404,10 @@ for (const language of ['zh-CN', 'en-US']) for (const mobile of [false, true]) {
     assert.equal(await link.evaluate(node => node.hidden), true);
     assert.deepEqual(state.patches[0], { version: 1, settings: { stargazing: { enabled: false } }, secrets: {} });
     assert.equal(await page.locator('#settings-rebuild-map').isVisible(), false);
+    const mapReads = state.mapReads;
     await page.goto(`${url}/map`);
     await page.locator('#capability').filter({ hasText: language === 'zh-CN' ? '折枝已关闭。' : 'Bough is disabled.' }).waitFor();
-    assert.equal(state.mapReads, 0);
+    assert.equal(state.mapReads, mapReads);
     await page.goto(`${url}/settings`); await tab(page, 'general');
     await settingsField(page, 'stargazing.enabled').check();
     await confirmation(page, saved);
@@ -640,11 +437,13 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
   await dialog(page).getByRole('button', { name: '关闭', exact: true }).click();
   assert.equal(await dialog(page).count(), 0);
   await tab(page, 'review');
-  assert.equal(await settingsField(page, 'notifications.enabled').isDisabled(), true);
+  assert.equal(await settingsField(page, 'notifications.enabled').isEnabled(), true);
+  state.value.secrets.bot_token.configured = true;
   await edit(page, '每日回顾');
   await settingsField(page, 'review.count').fill('5');
   await settingsField(page, 'review.include_archived').check();
   await save(page); await dialog(page).waitFor({ state: 'hidden' });
+  await page.getByRole('combobox', { name: '定时回顾发往' }).waitFor();
   await edit(page, '推送时段');
   await page.getByRole('button', { name: '添加时段' }).click();
   await page.getByLabel('推送时段 2').fill('18:00');
@@ -823,7 +622,7 @@ test('embedding tests a frozen candidate, preserves an edited draft and disables
   const { page, state, url, errors } = await fixture(t, { mobile: true });
   await login(page, url); await edit(page, '向量模型');
   await settingsField(page, 'embedding.enabled').check();
-  await settingsField(page, 'embedding.protocol').selectOption('openai-compatible');
+  await selectPaperOption(settingsField(page, 'embedding.protocol'), 'openai-compatible');
   await settingsField(page, 'embedding.base_url').fill('https://embedding.example/v1');
   await settingsField(page, 'embedding.model').fill('fixture-embedding');
   await credential(page, 'Embedding API Key').fill('candidate-key');
@@ -877,9 +676,10 @@ test('settings use private credential fields and report connection checks where 
   assert.equal(await key.inputValue(), '');
   assert.equal(await check.evaluate(button => {
     const dialog = button.closest('dialog');
-    return button.getBoundingClientRect().left === dialog.querySelector('label[for="settings-embedding-base_url"]').getBoundingClientRect().left &&
-      button.getBoundingClientRect().left === dialog.querySelector('summary').getBoundingClientRect().left &&
-      getComputedStyle(button).paddingInlineStart === '0px';
+    const range = document.createRange(); range.selectNodeContents(button);
+    const start = range.getBoundingClientRect().left;
+    return start === dialog.querySelector('label[for="settings-embedding-base_url"]').getBoundingClientRect().left &&
+      start === dialog.querySelector('summary').getBoundingClientRect().left;
   }), true);
   assert.equal(await summary.locator('svg').evaluate(svg => getComputedStyle(svg).transform), 'none');
   await summary.press('Enter');
@@ -1003,36 +803,48 @@ test('settings conflicts preserve secrets across reload and require confirmation
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /uncommitted-credential/);
 });
 
-test('review delivery settings unfold for configured channels, enabled push and failed deliveries', async t => {
+test('review delivery guides unconfigured, single-channel and multiple-channel accounts', async t => {
   const { page, state, url } = await fixture(t);
   await login(page, url); await tab(page, 'review');
   const details = disclosure(page, 'review');
-  const delivery = details.getByText('最近发送记录', { exact: true });
-  await page.getByRole('button', { name: /每日回顾/ }).waitFor();
-  assert.equal(await settingsField(page, 'notifications.enabled').isVisible(), true);
-  assert.equal(await settingsField(page, 'channel.kind').isVisible(), false);
+  const enabled = settingsField(page, 'notifications.enabled'), destination = settingsField(page, 'channel.kind');
+  const history = page.getByText('最近发送记录', { exact: true });
   assert.equal(await details.getAttribute('open'), null);
-  await expand(page, 'review');
-  await delivery.waitFor();
-  await settingsField(page, 'channel.kind').selectOption('telegram');
-  await confirmation(page, '设置已保存。');
-  await details.locator('summary').click();
-  await settingsField(page, 'notifications.enabled').check();
-  await delivery.waitFor();
+  await enabled.click();
+  await page.getByText('请先配置任一消息渠道').waitFor();
+  await details.getByText('Telegram').waitFor();
+  assert.equal(await enabled.isChecked(), false);
+  assert.equal(await destination.isVisible(), false);
+  assert.equal(await history.isVisible(), false);
+  assert.deepEqual(state.patches, []);
+
+  state.value.secrets.bot_token.configured = true;
+  await page.reload(); await tab(page, 'review');
   assert.equal(await details.getAttribute('open'), '');
+  await enabled.click();
+  await history.waitFor();
+  assert.deepEqual(state.patches.at(-1).settings, { channel: { kind: 'telegram' }, notifications: { enabled: true } });
+  assert.equal(await destination.evaluate(node => node.value), 'telegram');
+  await destination.click();
+  await assertPaperPopup(destination);
+  await page.keyboard.press('Escape');
 
   state.value.settings.notifications.enabled = false;
   state.value.settings.channel.kind = 'none';
-  state.value.secrets.bot_token.configured = true;
+  state.value.secrets.webhook_url.configured = true;
   await page.reload(); await tab(page, 'review');
-  await delivery.waitFor();
-  assert.equal(await details.getAttribute('open'), '');
+  await enabled.click();
+  await page.getByText('请先选择发往渠道').waitFor();
+  assert.equal(await destination.evaluate(node => node === document.activeElement), true);
+  await selectPaperOption(destination, 'feishu-webhook');
+  await history.waitFor();
+  assert.deepEqual(state.patches.at(-1).settings, { channel: { kind: 'feishu-webhook' }, notifications: { enabled: true } });
 
-  state.value.secrets.bot_token.configured = false;
+  state.value.settings.notifications.enabled = false;
   state.deliveries.push({ id: 'delivery', status: 'failed', date: '2026-11-25', clock: '09:00', channel_kind: 'telegram' });
   await page.reload(); await tab(page, 'review');
-  await details.getByText(/发送失败/).waitFor();
-  assert.equal(await details.getAttribute('open'), '');
+  await history.waitFor();
+  await page.getByText(/发送失败/).waitFor();
 });
 
 test('channel checks are isolated and disabling the selected destination turns off review delivery atomically', async t => {
@@ -1076,12 +888,12 @@ test('local language and privacy stay local and diagnostics can still be edited 
     return [style.textDecorationLine, style.fontSize, style.fontFamily === getComputedStyle(document.body).fontFamily];
   };
   for (const action of [welcome.getByRole('link', { name: '反馈问题' }), welcome.getByRole('button', { name: '查看统计说明' })]) {
-    assert.deepEqual(await action.evaluate(linkStyle), ['underline', '15px', true]);
+    assert.deepEqual(await action.evaluate(linkStyle), ['none', '13px', true]);
   }
   assert.equal(await welcomeSwitch.isChecked(), false);
   assert.equal(await welcomeSwitch.evaluate(capsule), true);
   await page.keyboard.press('Escape');
-  await page.locator('#settings-language').selectOption('en');
+  await selectPaperOption(page.locator('#settings-language'), 'en');
   await tabs(page).getByRole('tab', { name: 'Privacy' }).click();
   const sharing = page.getByRole('switch', { name: 'Share usage and error statistics' });
   assert.equal(await sharing.isChecked(), false);
@@ -1089,7 +901,7 @@ test('local language and privacy stay local and diagnostics can still be edited 
   assert.equal(state.patches.length, 0);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
   await page.context().setOffline(true);
-  assert.deepEqual(await page.getByRole('link', { name: 'Give feedback' }).evaluate(linkStyle), ['underline', '15px', true]);
+  assert.deepEqual(await page.getByRole('link', { name: 'Give feedback' }).evaluate(linkStyle), ['none', '15px', true]);
   await page.getByRole('button', { name: 'View diagnostic summary' }).click();
   const preview = page.getByRole('dialog', { name: 'Diagnostic summary' });
   assert.doesNotMatch(await preview.locator('textarea').inputValue(), /users\/1|https?:\/\//);
@@ -1478,13 +1290,14 @@ test('settings and list dialogs display their previous data while validating aga
   await page.locator('nav a[href="/"]').click();
   const validation = Promise.withResolvers();
   t.after(() => validation.resolve());
+  state.value.settings.timezone = 'UTC'; state.value.version++;
   state.hold = validation.promise;
   await page.locator('#account-settings').click();
   await expand(page);
   await timezoneRow(page).getByText('Asia/Hong_Kong').waitFor();
-  assert.equal(await timezoneRow(page).isDisabled(), true);
+  assert.equal(await timezoneRow(page).isEnabled(), true);
   validation.resolve();
-  await timezoneRow(page).and(page.locator(':enabled')).waitFor();
+  await timezoneRow(page).getByText('UTC', { exact: true }).waitFor();
 });
 
 test('trash restore and both kinds of AI rollback sync even when refreshing the dialog fails', async t => {
@@ -1558,6 +1371,7 @@ test('import keeps committing after the dialog closes and updates the replica', 
 test('saving a queued stargazing disable immediately removes the already open map', async t => {
   const { page, state, url, errors } = await fixture(t);
   state.mapData = boughFixture();
+  await page.addInitScript(() => { window.requestIdleCallback = () => 1; });
   await login(page, url);
   await tab(page, 'general');
   let release;
@@ -1573,4 +1387,157 @@ test('saving a queued stargazing disable immediately removes the already open ma
   assert.equal(await page.locator('nav a[href="/map"]').isHidden(), true);
   assert.equal(state.mapReads, 1);
   assert.deepEqual(errors, []);
+});
+
+async function assertSymmetricHover(trigger) {
+  await trigger.hover();
+  await trigger.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const { left, right, decoration, hover, background } = await trigger.evaluate(button => {
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    const text = range.getBoundingClientRect(), box = button.getBoundingClientRect(), styles = getComputedStyle(button);
+    return { left: text.left - box.left, right: box.right - text.right, decoration: styles.textDecorationLine,
+      hover: button.matches(':hover'), background: styles.backgroundColor };
+  });
+  assert.ok(left >= 6 && right >= 6 && Math.abs(left - right) <= 1.5, JSON.stringify({ left, right }));
+  assert.equal(decoration, 'none');
+  assert.equal(hover, true);
+  assert.notEqual(background, 'rgba(0, 0, 0, 0)');
+}
+
+test('settings text actions have symmetric real hover bounds across dialogs', async t => {
+  const { page, url, state } = await fixture(t);
+  state.value.settings.embedding.enabled = true;
+  state.value.secrets.embedding_api_key.configured = true;
+  state.index = 'ready';
+  state.tokens = [{ id: 'one', name: '客户端', scopes: ['notes:read'] }];
+  state.trash = [{ name: 'memos/trash', content: '回收站里的笔记' }];
+  await login(page, url);
+  const close = () => dialog(page).getByRole('button', { name: '关闭', exact: true }).click();
+  await assertSymmetricHover(page.locator('#logout'));
+  await expand(page);
+  await assertSymmetricHover(page.getByRole('button', { name: '立即同步' }));
+  await edit(page, '访问令牌');
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '删除', exact: true }));
+  await close();
+  await edit(page, '回收站');
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '永久删除' }));
+  await close();
+  await edit(page, '向量模型');
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '检查 Embedding 连接' }));
+  const clear = dialog(page).getByRole('button', { name: '清除', exact: true });
+  await assertSymmetricHover(clear);
+  await clear.click();
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '恢复', exact: true }));
+  await dialog(page).getByRole('button', { name: '恢复', exact: true }).click();
+  await close();
+  state.account.desktop_local = true;
+  state.account.password_configured = false;
+  await page.reload();
+  await edit(page, '手机连接指引');
+  const copies = await dialog(page).getByRole('button', { name: /^复制/ }).all();
+  assert.equal(copies.length, 2);
+  for (const copy of copies) await assertSymmetricHover(copy);
+  await assertSymmetricHover(dialog(page).getByRole('button', { name: '设置访问密码' }));
+});
+
+test('PaperPicker stays compact, handles keyboard navigation and carries the edit form value in both themes', async t => {
+  const { page, url } = await fixture(t);
+  await login(page, url);
+  const theme = page.getByRole('combobox', { name: '外观' });
+  await theme.press('End');
+  const options = await assertPaperPopup(theme);
+  assert.equal(await options.getByRole('option', { name: '跟随系统' }).getAttribute('aria-selected'), 'true');
+  await theme.press('Enter');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  await theme.press('ArrowDown');
+  await assertPaperPopup(theme);
+  await theme.press('Home');
+  await theme.press('ArrowDown');
+  await theme.press('Space');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+  await theme.click();
+  await page.locator('#view-title').click();
+  assert.equal(await theme.getAttribute('aria-expanded'), 'false');
+  await edit(page, '向量模型');
+  const protocol = settingsField(page, 'embedding.protocol');
+  await protocol.click(); await assertPaperPopup(protocol);
+  await protocol.press('Escape');
+  assert.equal(await protocol.evaluate(node => node === document.activeElement), true);
+  await dialog(page).waitFor();
+  await selectPaperOption(protocol, 'openai-compatible');
+  assert.deepEqual(await protocol.evaluate(node => new FormData(node.form).getAll(node.name)), ['openai-compatible']);
+  assert.equal(await page.locator('select').count(), 0);
+  await dialog(page).getByRole('button', { name: '关闭' }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
+});
+
+test('the desktop bridge renders four controls and sends changes through the actual window script', async t => {
+  const { page, url } = await fixture(t);
+  await login(page, url);
+  const group = page.locator('.settings-desktop');
+  await page.getByRole('combobox', { name: '外观' }).waitFor();
+  assert.equal(await group.count(), 0);
+  await injectDesktopChrome(page, true);
+  const update = state => page.evaluate(value => window.__moeriseDesktopState(value), state);
+  const remote = { mode: 'remote', remoteOrigin: 'https://notes.example.org', closeAction: '', shortcutEnabled: true };
+  await update(remote);
+  const mode = group.getByRole('combobox', { name: '使用方式' });
+  const action = group.getByRole('combobox', { name: '关闭窗口时' });
+  const shortcut = group.getByRole('switch', { name: '全局快捷键 Ctrl+Alt+M' });
+  const directory = group.getByRole('button', { name: '打开数据目录' });
+  assert.equal(await mode.textContent(), 'notes.example.org');
+  await selectPaperOption(mode, 'local');
+  await selectPaperOption(mode, 'remote');
+  await selectPaperOption(action, 'tray');
+  await shortcut.uncheck();
+  await directory.click();
+  assert.deepEqual(await page.evaluate(() => window.desktopMessages.filter(message => message.action.startsWith('desktop-'))), [
+    { action: 'desktop-use-local' }, { action: 'desktop-choose-server' },
+    { action: 'desktop-close-action', closeAction: 'tray' }, { action: 'desktop-shortcut', shortcutEnabled: false },
+    { action: 'desktop-open-data-dir' },
+  ]);
+  await update({ ...remote, closeAction: 'tray', shortcutEnabled: false });
+  assert.equal(await action.textContent(), '最小化到托盘');
+  assert.equal(await shortcut.isChecked(), false);
+  await update({ ...remote, mode: 'local', closeAction: 'quit' });
+  assert.equal(await mode.textContent(), '本机使用');
+  assert.equal(await action.textContent(), '直接退出');
+  assert.equal(await shortcut.isChecked(), true);
+});
+
+test('idle route preheat paints settings and Bough while fresh reads are held', async t => {
+  const { page, url, state } = await fixture(t);
+  state.mapData = boughFixture();
+  const endpoints = ['**/api/app/v1/settings', '**/api/app/v1/map'];
+  const warmed = endpoints.map(path => page.waitForResponse(path));
+  await login(page, url, '/');
+  for (const response of await Promise.all(warmed)) await response.finished();
+  await page.evaluate(() => new Promise(resolve => requestIdleCallback(resolve)));
+  const reads = [];
+  for (const path of endpoints) {
+    const gate = Promise.withResolvers(); t.after(gate.resolve);
+    await page.route(path, async route => {
+      const response = await route.fetch();
+      await gate.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    reads.push([path, gate]);
+  }
+  const check = async ([path, gate], link, assertFirstFrame) => {
+    const response = page.waitForResponse(path);
+    try {
+      await Promise.all([page.waitForRequest(path), link.click()]);
+      await assertFirstFrame();
+    } finally { gate.resolve(); }
+    await response;
+  };
+  await check(reads[0], page.locator('#account-settings'), async () => {
+    assert.equal(await page.getByRole('switch', { name: '显示折枝' }).isEnabled(), true);
+    assert.equal(await page.getByText('正在加载设置…').count(), 0);
+  });
+  await check(reads[1], page.locator('nav a[href="/map"]'), async () => {
+    assert.equal(await page.locator('#map-field').getAttribute('data-rendered'), 'true');
+    assert.equal(await page.getByText('正在加载折枝…').count(), 0);
+  });
 });

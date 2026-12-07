@@ -53,6 +53,7 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   const browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
   t.after(() => browser.close());
   const page = await browser.newPage({ locale: 'zh-CN' }), failures = [];
+  await page.addInitScript(() => { window.requestIdleCallback = () => 1; });
   const errors = await observeBrowserErrors(page);
   page.on('response', response => {
     if (response.status() === 404) failures.push(new URL(response.url()).pathname);

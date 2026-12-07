@@ -151,7 +151,7 @@ export function openMobileGuide(options, setPassword) {
     credentials.append(row);
   }
   function copy(label, value) {
-    const action = button(l("复制"), `${ghost} action-link`, async () => {
+    const action = button(l("复制"), ghost, async () => {
       try {
         await navigator.clipboard.writeText(value);
         setText(status, l("已复制"));
@@ -164,7 +164,7 @@ export function openMobileGuide(options, setPassword) {
   const origin = window.location.origin;
   const unset = options.identity.password_configured === false;
   detail(l("登录名"), username, copy(l("复制登录名"), username));
-  detail(l("访问密码"), unset ? l("未设置") : l("已设置"), unset ? button(l("设置访问密码"), `${ghost} action-link`, () => {
+  detail(l("访问密码"), unset ? l("未设置") : l("已设置"), unset ? button(l("设置访问密码"), ghost, () => {
     modal.close();
     setPassword();
   }) : null);
@@ -175,7 +175,7 @@ export function openMobileGuide(options, setPassword) {
     l("用 Cloudflare Tunnel 或 Tailscale Serve 将本机地址映射为 HTTPS，把 HTTPS 地址加入数据目录 config.json 的 web.extra_origins，然后重启 Moerise。"),
     l("在 Android 客户端输入 HTTPS 地址、登录名和密码。"),
   ]) steps.append(el('li', '', step));
-  const docs = el('a', 'dlink action-link', l("完整连接说明"));
+  const docs = el('a', 'dlink settings-description-link', l("完整连接说明"));
   docs.href = 'https://github.com/Fermin214/Moerise/blob/main/docs/WINDOWS.md#让-android-连接本机模式';
   docs.target = '_blank'; docs.rel = 'noopener noreferrer';
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
@@ -194,7 +194,7 @@ export function openDataDialog(options) {
       method: 'POST', body: { preview_id: previewID },
     }).catch(() => {});
   });
-  const exportLink = el('a', 'ghost settings-text-action action-link', l("导出 ZIP"));
+  const exportLink = el('a', 'ghost settings-text-action', l("导出 ZIP"));
   exportLink.href = '/api/app/v1/export'; exportLink.download = 'moerise-notes.zip';
   const form = el('form', 'paper-form-stack');
   const field = el('div', 'paper-field');

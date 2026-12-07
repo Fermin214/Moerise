@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 export function syncFixture() {
   const cursors = new Map();
   let sequence = 0;
@@ -50,4 +52,27 @@ export async function observeBrowserErrors(page) {
     if (message.type() === 'error') errors.consoleErrors.push({ url: message.location().url, text: message.text() });
   });
   return errors;
+}
+
+export async function selectPaperOption(trigger, value) {
+  await trigger.click();
+  const id = await trigger.getAttribute('aria-controls');
+  await trigger.page().locator(`#${id} [data-value=${JSON.stringify(value)}]`).click();
+}
+
+export async function assertPaperPopup(trigger) {
+  const popup = trigger.page().locator(`#${await trigger.getAttribute('aria-controls')}`);
+  await popup.waitFor();
+  const geometry = await popup.evaluate(node => {
+    const rect = node.getBoundingClientRect(), row = node.closest('.settings-row, .paper-field');
+    return { width: rect.width, row: row?.offsetWidth, left: rect.left, right: rect.right,
+      top: rect.top, bottom: rect.bottom, viewport: [innerWidth, innerHeight],
+      background: getComputedStyle(node).backgroundColor, sheet: getComputedStyle(node).getPropertyValue('--sheet-surface').trim() };
+  });
+  assert.ok(geometry.width <= 320 && (!geometry.row || geometry.width < geometry.row), JSON.stringify(geometry));
+  assert.ok(geometry.left >= 7 && geometry.right <= geometry.viewport[0] - 7 &&
+    geometry.top >= 7 && geometry.bottom <= geometry.viewport[1] - 7, JSON.stringify(geometry));
+  const rgb = geometry.sheet.slice(1).match(/../g).map(hex => parseInt(hex, 16)).join(', ');
+  assert.equal(geometry.background, `rgb(${rgb})`);
+  return popup;
 }

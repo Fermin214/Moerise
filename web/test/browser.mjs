@@ -1,3 +1,4 @@
+import { injectDesktopChrome, installDesktopProbe } from './desktop-browser-helpers.mjs';
 import { boughFixture } from './bough-fixture.mjs';
 import { observeBrowserErrors, setUILanguage, returningBrowser, syncFixture } from './browser-helpers.mjs';
 import assert from 'node:assert/strict';
@@ -1192,27 +1193,6 @@ for (const mode of ['semantic', 'hybrid']) {
     assert.deepEqual(searches[0].body, { query: '笔记 42', mode, tags: ['灵感'], date: '2026-10-29',
       state: 'NORMAL', page_size: 20, page_token: '' });
   });
-}
-
-function installDesktopProbe() {
-  window.desktopMessages = [];
-  window.chrome ??= {};
-  window.chrome.webview = { postMessage: raw => window.desktopMessages.push(JSON.parse(raw)), addEventListener() {} };
-  const attach = Element.prototype.attachShadow;
-  Element.prototype.attachShadow = function (options) {
-    const shadow = attach.call(this, options);
-    if (this.localName === 'moerise-window') {
-      window.desktopShadow = shadow;
-      Element.prototype.attachShadow = attach;
-    }
-    return shadow;
-  };
-}
-
-async function injectDesktopChrome(page, remote) {
-  const source = await readFile(new URL('../../cmd/moerise-desktop/ui/chrome.js', import.meta.url), 'utf8');
-  await page.evaluate(installDesktopProbe);
-  await page.evaluate(`${source}(${remote}, false)`);
 }
 
 async function clickDesktopServerReturn(page, caption = '‹ 更换服务器') {
@@ -2920,14 +2900,12 @@ test('sidebar hover and selection use distinct cool tones and retain the current
   assert.deepEqual(await page.locator('#tags .tag-row.on').evaluate(activeStyle), [accent, muted, '600']);
   const current = page.locator('#calendar .today');
   const marker = node => {
-    const { backgroundColor, width, height, borderRadius, left, bottom } = getComputedStyle(node, '::after');
-    return [backgroundColor, width, height, borderRadius, bottom, getComputedStyle(node).paddingBlockEnd,
-      Math.abs(parseFloat(left) + 1.5 - node.getBoundingClientRect().width / 2) <= 1];
+    const { boxShadow, paddingBlockEnd } = getComputedStyle(node);
+    return [boxShadow, paddingBlockEnd, getComputedStyle(node, '::after').content];
   };
   assert.deepEqual(await current.evaluate(activeStyle), [accent, 'rgb(227, 231, 227)', '600']);
   assert.deepEqual(await page.locator('#calendar .h2').evaluate(activeStyle), [accent, 'rgb(204, 215, 211)', '500']);
-  assert.equal(await current.evaluate(node => getComputedStyle(node).boxShadow), 'none');
-  assert.deepEqual(await current.evaluate(marker), [accent, '3px', '3px', '50%', '1.5px', '3px', true]);
+  assert.deepEqual(await current.evaluate(marker), [`${accent} 0px 0px 0px 1px inset`, '0px', 'none']);
   const luminance = values => values.map(value => value / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
     .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
@@ -2938,7 +2916,10 @@ test('sidebar hover and selection use distinct cool tones and retain the current
   const today = page.locator('#calendar .today.sel');
   await today.waitFor();
   assert.deepEqual(await today.evaluate(activeStyle), ['rgb(255, 255, 255)', accent, '600']);
-  assert.deepEqual(await today.evaluate(marker), ['rgb(255, 255, 255)', '3px', '3px', '50%', '1.5px', '3px', true]);
+  const selectedMarker = await today.evaluate(marker);
+  assert.match(selectedMarker[0], /1px inset$/);
+  assert.notEqual(selectedMarker[0], `${accent} 0px 0px 0px 1px inset`);
+  assert.deepEqual(selectedMarker.slice(1), ['0px', 'none']);
   await page.locator('#account-settings').click();
   assert.deepEqual(await page.locator('#account-settings').evaluate(activeStyle), [accent, muted, '600']);
 });

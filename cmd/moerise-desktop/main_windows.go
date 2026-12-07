@@ -201,7 +201,12 @@ func (host *desktopHost) mountChrome() {
 	generation := host.guard.generation
 	go application.InvokeAsync(func() {
 		if !host.closing.Load() && host.guard.generation == generation && host.guard.current() != nil {
-			runWindowScript(&host.guard, mountWindowChrome(host.window, &host.guard, host.page == "" && host.settings.Mode == desktop.RemoteMode))
+			workspace := host.page == "" && host.guard.origin != ""
+			script := mountWindowChrome(host.window, &host.guard, workspace && host.settings.Mode == desktop.RemoteMode)
+			if workspace {
+				script += host.desktopStateScript()
+			}
+			runWindowScript(&host.guard, script)
 		}
 	})
 }
@@ -279,11 +284,7 @@ func (host *desktopHost) setupTray() {
 	}
 	host.browser = add(menu, "在浏览器中打开", host.openBrowser)
 	host.browser.SetEnabled(false)
-	add(menu, "打开数据目录", func() {
-		if err := openDataDir(host.root); err != nil {
-			host.report(err)
-		}
-	})
+	add(menu, "打开数据目录", host.openDataDirectory)
 	host.hotkey = menu.AddCheckbox("启用 Ctrl+Alt+M 快捷键", true).OnClick(func(*application.Context) {
 		application.InvokeAsync(host.toggleShortcut)
 	})
@@ -331,10 +332,15 @@ func (host *desktopHost) setShortcut(enabled bool) error {
 }
 
 func (host *desktopHost) toggleShortcut() {
-	next := host.settings
-	if host.ready.Load() && !host.busy && !host.closing.Load() {
-		next.DisableHotkey = host.shortcut
-		if err := host.setShortcut(!next.DisableHotkey); err != nil {
+	host.saveShortcut(!host.shortcut)
+}
+
+func (host *desktopHost) saveShortcut(enabled bool) {
+	defer host.publishDesktopState()
+	if host.ready.Load() && !host.busy && !host.closing.Load() && enabled != host.shortcut {
+		next := host.settings
+		next.DisableHotkey = !enabled
+		if err := host.setShortcut(enabled); err != nil {
 			host.report(err)
 		} else if err := host.savePreferences(next); err != nil {
 			host.report(errors.Join(err, host.setShortcut(!host.settings.DisableHotkey)))
@@ -343,6 +349,29 @@ func (host *desktopHost) toggleShortcut() {
 		}
 	}
 	host.hotkey.SetChecked(host.shortcut)
+}
+
+func (host *desktopHost) openDataDirectory() {
+	if err := openDataDir(host.root); err != nil {
+		host.report(err)
+	}
+}
+
+func (host *desktopHost) publishDesktopState() {
+	if host.page != "" || host.guard.origin == "" || host.closing.Load() || host.guard.current() == nil {
+		return
+	}
+	runWindowScript(&host.guard, host.desktopStateScript())
+}
+
+func (host *desktopHost) desktopStateScript() string {
+	state, _ := json.Marshal(struct {
+		Mode            desktop.SourceMode `json:"mode"`
+		RemoteOrigin    string             `json:"remoteOrigin"`
+		CloseAction     string             `json:"closeAction"`
+		ShortcutEnabled bool               `json:"shortcutEnabled"`
+	}{host.settings.Mode, host.settings.RemoteOrigin, host.settings.CloseAction, host.shortcut})
+	return fmt.Sprintf(`window.__moeriseDesktopState?.(%s)`, state)
 }
 
 func (host *desktopHost) report(err error) {
@@ -584,6 +613,7 @@ func (host *desktopHost) updateCloseMenu() {
 }
 
 func (host *desktopHost) saveCloseAction(action string) {
+	defer host.publishDesktopState()
 	defer host.updateCloseMenu()
 	if !host.ready.Load() || host.busy || host.closing.Load() || action == host.settings.CloseAction {
 		return
@@ -691,13 +721,15 @@ func (host *desktopHost) windowMessage(hwnd uintptr, msg uint32, wParam, _ uintp
 }
 
 type desktopMessage struct {
-	Action    string `json:"action"`
-	Origin    string `json:"origin"`
-	RequestID string `json:"requestId"`
-	Dirty     *bool  `json:"dirty"`
-	Dark      *bool  `json:"dark"`
-	Choice    string `json:"choice"`
-	Remember  bool   `json:"remember"`
+	Action          string  `json:"action"`
+	Origin          string  `json:"origin"`
+	RequestID       string  `json:"requestId"`
+	Dirty           *bool   `json:"dirty"`
+	Dark            *bool   `json:"dark"`
+	Choice          string  `json:"choice"`
+	Remember        bool    `json:"remember"`
+	CloseAction     *string `json:"closeAction"`
+	ShortcutEnabled *bool   `json:"shortcutEnabled"`
 }
 
 func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *guardedWebView, source, raw string) {
@@ -737,6 +769,9 @@ func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *
 			host.leave.Receive(message.RequestID, origin, *message.Dirty)
 		} else if window != host.window || !host.busy {
 			host.windowAction(window, message, workspace)
+			if window == host.window && workspace && host.page == "" {
+				host.workspaceAction(message)
+			}
 		}
 		if control && !host.busy {
 			host.controlAction(message)
@@ -782,6 +817,28 @@ func (host *desktopHost) windowAction(window *application.WebviewWindow, message
 				host.showPage("/server", true)
 			})
 		}
+	}
+}
+
+func (host *desktopHost) workspaceAction(message desktopMessage) {
+	switch message.Action {
+	case "desktop-use-local":
+		host.useLocal()
+	case "desktop-choose-server":
+		host.chooseServer()
+	case "desktop-close-action":
+		if message.CloseAction != nil {
+			switch *message.CloseAction {
+			case "", desktop.CloseToTray, desktop.CloseToQuit:
+				host.saveCloseAction(*message.CloseAction)
+			}
+		}
+	case "desktop-shortcut":
+		if message.ShortcutEnabled != nil {
+			host.saveShortcut(*message.ShortcutEnabled)
+		}
+	case "desktop-open-data-dir":
+		host.openDataDirectory()
 	}
 }
 

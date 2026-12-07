@@ -1,0 +1,158 @@
+import { mkdir, readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { settingsFixture } from '../web/test/settings-fixture.mjs';
+import { assertPaperPopup, selectPaperOption } from '../web/test/browser-helpers.mjs';
+import { injectDesktopChrome, installDesktopProbe } from '../web/test/desktop-browser-helpers.mjs';
+import { boughFixture } from '../web/test/bough-fixture.mjs';
+
+const output = new URL('../.local/tmp/ui-review/', import.meta.url);
+const desktop = new URL('../cmd/moerise-desktop/', import.meta.url);
+const cleanups = [];
+await mkdir(output, { recursive: true });
+try {
+  const { page, state, url, errors } = await settingsFixture({ after: action => cleanups.push(action) }, {
+    viewport: { width: 1200, height: 920 },
+  });
+  const shot = async name => {
+    await page.evaluate(() => document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(resolve))));
+    await page.screenshot({ path: fileURLToPath(new URL(`${name}.png`, output)), animations: 'disabled' });
+  };
+  const files = {
+    '/choose': ['ui/desktop.html', 'text/html'], '/desktop.css': ['ui/desktop.css', 'text/css'],
+    '/desktop.js': ['ui/desktop.js', 'text/javascript'], '/window-chrome.js': ['ui/chrome.js', 'text/javascript'],
+    '/Moerise.ico': ['resources/Moerise.ico', 'image/x-icon'],
+  };
+  await page.addInitScript(installDesktopProbe);
+  await page.route(request => request.origin === url && Object.hasOwn(files, request.pathname), async route => {
+    const path = new URL(route.request().url()).pathname;
+    const [file, contentType] = files[path], body = await readFile(new URL(file, desktop));
+    await route.fulfill({ contentType, body: path === '/window-chrome.js' ? `${body}(false, false);` : body });
+  });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto(`${url}/choose`);
+  await page.getByRole('button', { name: /本机使用/ }).waitFor();
+  await shot('01-start');
+
+  await page.clock.setFixedTime(new Date('2026-12-07T09:30:00Z'));
+  state.telemetry = true;
+  state.mapData = boughFixture();
+  state.notes = state.mapData.points.map((point, index) => ({
+    name: point.name, content: index ? `旧日的随笔 ${index}，${point.tags.join(' ')}` :
+      '午后读完了那本旅行笔记。窗边的桂花刚开，合上书时想起去海边的路。\n\n#阅读 #散步',
+    state: 'NORMAL', source_hash: `review-${index}`, revision: 1, create_time: new Date(Date.parse('2026-12-07T09:00:00Z') - index * 600_000).toISOString(),
+    tags: point.tags.map(tag => tag.replace(/^#/, '')), attachments: [],
+  }));
+  state.value.settings.embedding.enabled = true;
+  state.value.secrets.embedding_api_key.configured = true;
+  state.index = 'ready';
+  state.tokens = [{ id: 'reading-client', name: '阅读客户端', scopes: ['notes:read'] }];
+  state.trash = [{ name: 'memos/trash', content: '回收站里的旧草稿' }];
+  const pushDesktop = () => page.evaluate(() => window.__moeriseDesktopState({
+    mode: 'remote', remoteOrigin: 'https://notes.example.org', closeAction: '', shortcutEnabled: true,
+  }));
+  const popupShot = async (trigger, name) => {
+    await trigger.click();
+    await assertPaperPopup(trigger);
+    await shot(name);
+    await trigger.press('Escape');
+  };
+  const hoverShot = async (trigger, name) => {
+    await trigger.hover();
+    if (!await trigger.evaluate(node => node.matches(':hover'))) throw new Error(`Hover missed ${name}`);
+    await shot(name);
+  };
+  const theme = page.locator('#settings-theme');
+  const selectTab = id => page.locator(`#settings-tab-${id}`).click();
+  await page.goto(url);
+  await injectDesktopChrome(page, true);
+  await page.locator('#username').waitFor();
+  await shot('02-login');
+  await popupShot(page.locator('.language-select'), '03-login-language-light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await popupShot(page.locator('.language-select'), '04-login-language-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.locator('#username').fill('test'); await page.locator('#password').fill('test');
+  await page.locator('#login').click();
+  await page.locator('#notes article').first().waitFor();
+  await pushDesktop();
+  await shot('05-home-light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await shot('06-home-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  const note = page.locator('#notes article').first();
+  await note.hover();
+  await note.locator('.more').click();
+  await page.getByRole('menuitem', { name: '编辑', exact: true }).click();
+  await page.locator('.note-edit-dialog[open]').waitFor();
+  await shot('07-note-editor');
+  await page.keyboard.press('Escape');
+  await page.locator('.note-edit-dialog').waitFor({ state: 'hidden' });
+
+  const settingsLink = page.locator('#account-settings');
+  const settings = page.locator('#settings-panel-general');
+  await settingsLink.click();
+  await settings.locator('.settings-desktop').waitFor();
+  await shot('08-settings-desktop');
+  await popupShot(theme, '09-appearance');
+  await popupShot(page.locator('#settings-language'), '10-settings-language');
+  await popupShot(page.locator('#settings-desktop-close'), '11-desktop-close-picker');
+  await popupShot(page.locator('#settings-desktop-mode'), '11b-desktop-mode-picker');
+  await page.locator('#view-title').click();
+  await hoverShot(page.locator('#logout'), '12-sign-out-hover');
+  await settings.locator('details > summary').click();
+  await hoverShot(settings.getByRole('button', { name: '立即同步' }), '13-sync-hover');
+  await settings.getByRole('button', { name: /向量模型/ }).click();
+  const edit = page.getByRole('dialog', { name: '向量模型' });
+  const editorBounds = await edit.boundingBox();
+  if (editorBounds.y < 8 || editorBounds.y + editorBounds.height > page.viewportSize().height - 8) {
+    throw new Error('Settings dialog is clipped by the viewport');
+  }
+  await popupShot(edit.getByRole('combobox'), '14-settings-editor-picker');
+  await edit.getByRole('button', { name: '关闭' }).click();
+
+  await selectTab('review');
+  await page.getByRole('switch', { name: '开启回顾推送' }).click();
+  await page.getByText('请先配置任一消息渠道').waitFor();
+  await shot('15-review-channel-guidance');
+  state.value.secrets.bot_token.configured = true;
+  state.value.secrets.webhook_url.configured = true;
+  state.value.version++;
+  await page.reload();
+  await injectDesktopChrome(page, true);
+  await page.locator('#settings-theme').waitFor();
+  await pushDesktop();
+  await selectTab('review');
+  await popupShot(page.locator('#settings-channel-kind'), '16-review-destination');
+  await page.getByRole('button', { name: /飞书应用机器人/ }).click();
+  const channelEditor = page.getByRole('dialog', { name: '飞书应用机器人' });
+  await popupShot(channelEditor.getByRole('combobox', { name: '接收方式' }), '16b-channel-editor-picker');
+  await channelEditor.getByRole('button', { name: '关闭', exact: true }).click();
+  await selectTab('privacy');
+  await shot('17-privacy-light');
+  await selectTab('general');
+  await selectPaperOption(theme, 'dark');
+  await selectTab('privacy');
+  await shot('18-privacy-dark');
+  await page.evaluate(() => window.__moeriseChooseClose('ui-review'));
+  await page.waitForFunction(() => window.desktopShadow.querySelector('dialog:modal'));
+  await shot('19-close-dialog-dark');
+  await page.keyboard.press('Escape');
+  await selectTab('general');
+  await selectPaperOption(theme, 'light');
+  await page.locator('nav a[href="/map"]').click();
+  await page.locator('#map-field[data-rendered="true"]').waitFor();
+  await shot('20-bough');
+  await page.evaluate(() => window.__moeriseChooseClose('ui-review'));
+  await page.waitForFunction(() => window.desktopShadow.querySelector('dialog:modal'));
+  await shot('21-close-dialog-light');
+  await page.keyboard.press('Escape');
+  await settingsLink.click();
+  await selectPaperOption(theme, 'dark');
+  await page.locator('nav a[href="/map"]').click();
+  await page.locator('#map-field[data-rendered="true"]').waitFor();
+  await shot('22-bough-dark');
+  if (errors.length) throw new Error(errors.join('\n'));
+  console.log(fileURLToPath(output));
+} finally {
+  for (const cleanup of cleanups.reverse()) await cleanup();
+}
