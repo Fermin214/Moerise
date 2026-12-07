@@ -61,7 +61,7 @@ class ScopeTest(unittest.TestCase):
             "skills/moerise/SKILL.md": [],
             "docs/Android guide\n说明.md": [],
             "docs/OPERATIONS.md": [],
-            "docs/STARGAZING.md": [],
+            "docs/FEATURES.md": [],
             "docs/WINDOWS.md": ["go"],
             "docs/android/INSTALL.md": [],
             "docs/android/RELEASE-CHECKLIST.md": [],
@@ -159,7 +159,7 @@ class ScopeTest(unittest.TestCase):
         ))
         self.assertEqual(guards["run"], "python3 -B -m unittest discover -s scripts/release -p 'test_*.py'")
         self.assertEqual(JOBS["scope"]["steps"][-2]["run"],
-                         "test -f docs/OPERATIONS.md && test -f docs/STARGAZING.md && test -f docs/WINDOWS.md")
+                         "test -f docs/OPERATIONS.md && test -f docs/WINDOWS.md")
         for name, flag in (("go-suites", "go"), ("web", "web"), ("android-pr", "android"),
                            ("linux-preview", "linux_release")):
             with self.subTest(job=name):

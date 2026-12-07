@@ -2,14 +2,14 @@
 
 Moerise 是一款素纸风格的随手记。用 Web、Android 和 Windows 记录与同步笔记，在每日回顾和折枝中重读往事。Windows 无需配置即可离线使用，也可连接自托管服务器。Android 支持离线记录，联网后自动同步。
 
-[English](README.en.md) · [快速上手](docs/GETTING-STARTED.md) · [运行与恢复](docs/OPERATIONS.md) · [API 文档](docs/API-V1.md) · [参与贡献](CONTRIBUTING.md)
+[English](README.en.md) · [运行与恢复](docs/OPERATIONS.md) · [Windows 桌面](docs/WINDOWS.md) · [API 文档](docs/API-V1.md) · [参与贡献](CONTRIBUTING.md)
 
 ## 核心功能
 
 - **多端记录与阅读**：三端均支持 Markdown、`#标签` 和附件。Web 与 Windows 在会话内载入笔记副本用于翻页、筛选和阅读。Android 在设备上保存草稿和待发笔记。
 - **每日回顾 (Review)**：按成熟等待期与近期去重规则随机抽取历史笔记，生成固定的全天计划并分配到各时段。不设未读红点或打卡计数，可定时推送至 QQ 私聊、Telegram、飞书应用私聊或飞书群 Webhook。
 - **漫步 (Walk)**：从指定笔记或随机起点出发，按向量相似度与受控随机抽样在历史笔记间跳转，单次路径自动去重；Android 离线时可从本机正常笔记中随机抽取。
-- **折枝 (Bough)**：以一株水墨古梅展开全部正常笔记，支持点花阅读、年份与主枝聚焦。Core 直接生成布局，已有向量可丰富「岁月回响」。详见[折枝指南](docs/STARGAZING.md)。
+- **折枝 (Bough)**：以一株水墨古梅展开全部正常笔记，支持点花阅读、年份与主枝聚焦。Core 直接生成布局，已有向量可丰富「岁月回响」。详见[功能与原理](docs/FEATURES.md#四折枝-bough)。
 - **全文与语义检索**：支持关键词检索，配置 Embedding 后可使用语义和混合搜索。
 - **机器人私聊速记**：通过 QQ、Telegram 和飞书应用机器人私聊保存笔记，也可在私聊中查询当天回顾。
 - **只读 REST 与分级 MCP**：`/api/ext/v1` 提供只读查询；`/mcp` 提供检索与主题梳理，创建、整理和编辑分别授权。可在 Web 或 Android 创建与吊销令牌、查看 AI 修改并回滚，接入方法见 [Moerise Skill](skills/moerise/SKILL.md)。
@@ -54,27 +54,15 @@ docker compose up -d --build moerise
 
 | 领域 | 文档 | 说明 |
 | --- | --- | --- |
-| **入门与运维** | [快速上手](docs/GETTING-STARTED.md) | 安装、实例认领和首次登录 |
-| | [运行与恢复](docs/OPERATIONS.md) | 配置、资源档位、备份、恢复与回退 |
+| **使用与运维** | [运行与恢复](docs/OPERATIONS.md) | 部署、配置分层、备份恢复与 Memos 迁移 |
+| | [Windows 桌面](docs/WINDOWS.md) | 本机/远程双模式、快捷键、备份与手机连接 |
 | | [Android 安装与升级](docs/android/INSTALL.md) | APK 校验、安装和覆盖升级 |
-| **功能说明** | [Web 界面](docs/WEB.md) | 页面交互、双语切换、折枝操作和本地构建 |
-| | [折枝](docs/STARGAZING.md) | 水墨古梅、年份聚焦和岁月回响 |
-| | [每日回顾](docs/DAILY-REVIEW.md) | 抽取规则、全天计划和时段分配 |
-| | [通知与推送](docs/NOTIFICATIONS.md) | 调度、发送记录、重试和机器人收发 |
-| | [飞书接入](docs/FEISHU.md) | 应用机器人私聊与群 Webhook |
-| | [QQ 接入](docs/QQ.md) | 私聊速记与回顾 |
-| | [Telegram 接入](docs/TELEGRAM.md) | 私聊速记与定时回顾 |
-| | [向量模型](docs/EMBEDDING.md) | Embedding 协议、分块和索引代次 |
-| | [检索与漫步](docs/SEARCH.md) | FTS5 分词、向量检索、RRF 和随机漫步 |
-| | [系统设置](docs/SETTINGS.md) | 分层配置、凭据加密和版本化更新 |
+| | [机器人与定时推送](docs/BOTS.md) | QQ、Telegram、飞书私聊速记与定时回顾调度 |
+| | [功能与原理](docs/FEATURES.md) | 每日回顾、检索与向量模型、漫步与折枝 |
 | | [隐私与统计](docs/PRIVACY.md) | 可选统计的字段、保留期和关闭方式 |
-| **架构与开发** | [产品与架构](docs/PRODUCT-ARCHITECTURE.md) | 组件职责、数据流和权限 |
-| | [代码导览](docs/CODEBASE.md) | 源码入口、目录职责和修改清单 |
-| | [系统设计](docs/DESIGN.md) | Web 集成、通信契约和前端模块 |
-| | [API 规范](docs/API-V1.md) | `/api/app/v1`、只读 `/api/ext/v1` 和分级 `/mcp` |
-| | [开发指南](docs/DEVELOPMENT.md) | 开发环境、测试和发布 |
-| | [Android 开发](docs/ANDROID.md) | 工程结构、工具链、性能和发行 |
-| | [开发脚本](scripts/README.md) | 联合验收、性能基准和质量评测 |
+| **接口与开发** | [API v1 规范](docs/API-V1.md) | `/api/app/v1`、只读 `/api/ext/v1` 和分级 `/mcp` |
+| | [架构与源码导览](docs/ARCHITECTURE.md) | 双库边界、认证幂等、目录索引与改动清单 |
+| | [开发、测试与发布](docs/DEVELOPMENT.md) | Go、Web、Android 构建测试与发布（验收脚本见[scripts/README.md](scripts/README.md)） |
 | | [路线图](docs/ROADMAP.md) | 已交付能力和后续规划 |
 
 ## 开源协议

@@ -8,7 +8,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 完整接口契约以服务内置的 `/openapi.json` 及交互式文档页面 `/docs` 为准。
 
-`GET /api/app/v1/settings` 返回独立的 `channel_status`。`PATCH` 用 `settings.channel.kind` 选择定时回顾目的地，用 `secrets.qq_app_secret`、`secrets.app_secret`、`secrets.webhook_app_secret` 分别更换 QQ、飞书应用和 Webhook 图片上传密钥。读写都返回密钥配置状态。字段和增量更新示例见[系统设置](SETTINGS.md)。
+`GET /api/app/v1/settings` 返回设置版本 `version`、产品设置、凭据配置状态和独立的 `channel_status`。`PATCH` 携带 `version` 增量提交，用 `settings.channel.kind` 选择定时回顾目的地，密钥支持 `{"action":"keep"}`、`{"action":"replace","value":"..."}` 或 `{"action":"clear"}`（分别对应 `secrets.embedding_api_key`、`secrets.qq_app_secret`、`secrets.app_secret`、`secrets.webhook_app_secret` 等），冲突时返回 `409 SETTINGS_CONFLICT`。配置分层见[运行与恢复](OPERATIONS.md#一配置分层与环境变量)。
 
 ---
 
@@ -66,7 +66,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/map` | 读取 `bough-v1` 快照，包含 `years`、`bounds`、`branches`、`moss`、`labels`、`points` 和 `links`。点位对应所有正常笔记，含花形、可见档位、摘要及创建时间。 |
 | `POST` | `/api/app/v1/map/rebuild` | 清除快照并增加内存重建代次，返回 `202 {"status":"queued"}`；要求本人会话、同源与 CSRF 校验。 |
 
-`status` 为 `ready`、`empty` 或 `disabled`。快照按已提交的 `projection_revision`、向量代及其投影修订、服务时区自然日和重建代次失效。`layout_frame` 随主枝集合、分组方式或手动重建变化，`layout_version` 标识完整快照。字段定义见 `/openapi.json`，布局见[折枝](STARGAZING.md)。
+`status` 为 `ready`、`empty` 或 `disabled`。快照按已提交的 `projection_revision`、向量代及其投影修订、服务时区自然日和重建代次失效。`layout_frame` 随主枝集合、分组方式或手动重建变化，`layout_version` 标识完整快照。字段定义见 `/openapi.json`，布局见[折枝](FEATURES.md#四折枝-bough)。
 
 关闭 `stargazing.enabled` 时，返回 `disabled_reason: stargazing` 与空点集，刷新返回 `409 STARGAZING_DISABLED`。关闭 Embedding 后，折枝继续提供正常笔记及关联和关键词回响。
 
@@ -152,5 +152,5 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 - 创建或编辑结果不明时，保留相同 `Idempotency-Key` 和完整请求体重试。命中幂等账本时返回笔记现存状态与 `revision`，版本保持不变；同键不同内容返回冲突。删除要求来源摘要匹配。
 - 客户端处理同步时，同一 `sync_generation` 内只应应用 `revision` 大于或等于本地版本的实体，旧实体缺少 `revision` 时按 0 处理。备份恢复、成功导入新笔记或重建索引后，应用 `reset` 快照替换已确认笔记，另行保留未发草稿和待发任务。如果拉取期间收到本端写入回执，丢弃在途批次并从原游标重拉。
 - 模型连接检查需提交设置 `version`；设置修改后先重新读取版本。
-- `GET /api/app/v1/admin/notifications` 可按 `kind`（`review` 或 `reply`）和 `status` 组合筛选。筛选后优先返回失败记录，同一状态按创建时间倒序，最多 100 条。状态为 `pending`、`running`、`sent`、`failed`；失败记录通过 `POST /api/app/v1/admin/notifications/{id}/retry` 和空对象请求体重试，见[通知调度](NOTIFICATIONS.md)。
+- `GET /api/app/v1/admin/notifications` 可按 `kind`（`review` 或 `reply`）和 `status` 组合筛选。筛选后优先返回失败记录，同一状态按创建时间倒序，最多 100 条。状态为 `pending`、`running`、`sent`、`failed`；失败记录通过 `POST /api/app/v1/admin/notifications/{id}/retry` 和空对象请求体重试，见[机器人与推送](BOTS.md#一定时调度与重试机制)。
 - REST 错误响应为 `{"error":{"code":"...","message":"...","retryable":false,"request_id":"..."}}`。MCP 工具的业务错误带 `isError: true`，协议错误使用 JSON-RPC `error`。外部读接口在来源不可用时不返回缓存正文；当日回顾未生成时返回 `REVIEW_NOT_FOUND`。

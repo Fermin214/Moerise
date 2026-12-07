@@ -43,7 +43,7 @@ go run . serve --host 127.0.0.1 --port 3000 --web-dir web/dist
 
 ## 代码结构
 
-完整模块分组与阅读顺序见[代码导览](docs/CODEBASE.md)。
+完整模块分组与阅读顺序见[架构与源码导览](docs/ARCHITECTURE.md)。
 
 | 路径 | 职责 |
 | --- | --- |
@@ -83,7 +83,7 @@ npm --prefix web test
 cd web && npx playwright install chromium && npm run test:browser
 ```
 
-修改同步、Memos 迁移或备份恢复时，先按[原生与迁移集成测试](docs/DEVELOPMENT.md#五原生与迁移集成测试)准备两个发行版基线、布局服务及 Docker，再执行：
+修改同步、Memos 迁移或备份恢复时，先按[原生与迁移集成测试](docs/DEVELOPMENT.md#三原生与迁移集成测试)准备两个发行版基线及 Docker，再执行：
 
 ```bash
 MOERISE_V040_BINARY=/path/to/moerise_0.4.0_linux_amd64/moerise \

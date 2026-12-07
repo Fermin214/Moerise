@@ -3,12 +3,9 @@
   "sources": [
     "docs/OPERATIONS.md",
     "docs/API-V1.md",
-    "docs/DAILY-REVIEW.md",
-    "docs/FEISHU.md",
-    "docs/NOTIFICATIONS.md",
-    "docs/EMBEDDING.md",
-    "docs/SEARCH.md",
-    "docs/PRODUCT-ARCHITECTURE.md"
+    "docs/BOTS.md",
+    "docs/FEATURES.md",
+    "docs/ARCHITECTURE.md"
   ],
   "questions": [
     {
@@ -21,7 +18,7 @@
       "query": "只想备份那些不能从搜索索引重建的数据，具体要保存什么？",
       "expected": [
         "docs/OPERATIONS.md#四、备份、恢复和索引重建",
-        "docs/PRODUCT-ARCHITECTURE.md#一、架构设计原则"
+        "docs/ARCHITECTURE.md#一、架构设计原则"
       ]
     },
     {
@@ -33,107 +30,106 @@
     {
       "query": "请求超时后再次保存，怎么避免出现两条一样的笔记？",
       "expected": [
-        "docs/PRODUCT-ARCHITECTURE.md#2. 笔记读写与幂等保障"
+        "docs/ARCHITECTURE.md#2. 笔记读写与幂等保障"
       ]
     },
     {
       "query": "机器人说发送结果不明，为什么不能直接重发？",
       "expected": [
-        "docs/NOTIFICATIONS.md#发送与重试"
+        "docs/BOTS.md#发送与重试"
       ]
     },
     {
       "query": "我想每天早上九点收到旧笔记，需要配置哪里？",
       "expected": [
-        "docs/FEISHU.md#四、定时回顾推送规格",
-        "docs/NOTIFICATIONS.md#调度"
+        "docs/BOTS.md#调度",
+        "docs/BOTS.md#2. 私聊速记与定时推送规格"
       ]
     },
     {
       "query": "怎么避免回顾刚写的笔记和最近已经看过的内容？",
       "expected": [
-        "docs/DAILY-REVIEW.md#二、候选选取与去重规则",
-        "docs/DAILY-REVIEW.md#选取流程"
+        "docs/FEATURES.md#候选选取与去重规则"
       ]
     },
     {
       "query": "同一天反复点击回顾会一直换内容吗？",
       "expected": [
-        "docs/DAILY-REVIEW.md#三、全天固定计划与多端分发"
+        "docs/FEATURES.md#全天固定计划与多端分发"
       ]
     },
     {
       "query": "没有向量模型能不能继续用笔记搜索？",
       "expected": [
-        "docs/SEARCH.md#一、三种检索模式"
+        "docs/FEATURES.md#三种检索模式"
       ]
     },
     {
       "query": "只要关键词不要调用模型该怎么查？",
       "expected": [
-        "docs/SEARCH.md#一、三种检索模式"
+        "docs/FEATURES.md#三种检索模式"
       ]
     },
     {
       "query": "为什么管理员令牌也看不到别人的笔记？",
       "expected": [
-        "docs/PRODUCT-ARCHITECTURE.md#1. 认证与会话安全体系",
-        "docs/PRODUCT-ARCHITECTURE.md#一、架构设计原则"
+        "docs/ARCHITECTURE.md#1. 认证与会话安全体系",
+        "docs/ARCHITECTURE.md#一、架构设计原则"
       ]
     },
     {
       "query": "我只记得意思，表达跟原文不一样，应该用哪种检索？",
       "expected": [
-        "docs/SEARCH.md#一、三种检索模式"
+        "docs/FEATURES.md#三种检索模式"
       ]
     },
     {
       "query": "找一条笔记的相似内容会再调用查询模型吗？",
       "expected": [
-        "docs/SEARCH.md#四、随机漫步 (Random Walk)"
+        "docs/FEATURES.md#随机漫步"
       ]
     },
     {
       "query": "长笔记的命中结果怎么定位回原文具体几行？",
       "expected": [
-        "docs/EMBEDDING.md#1. 文本分块规则 (`paragraph-v1-2048`)",
-        "docs/SEARCH.md#3. 多通道 RRF 排名融合 (Reciprocal Rank Fusion)"
+        "docs/FEATURES.md#分块与索引代次",
+        "docs/FEATURES.md#多通道召回与混合排序"
       ]
     },
     {
       "query": "换向量模型时，旧索引要不要先删掉？",
       "expected": [
-        "docs/EMBEDDING.md#2. 索引代次（Generation）与空间隔离"
+        "docs/FEATURES.md#分块与索引代次"
       ]
     },
     {
       "query": "消息渠道鉴权失败能靠自动重试恢复吗？",
       "expected": [
-        "docs/NOTIFICATIONS.md#发送与重试"
+        "docs/BOTS.md#发送与重试"
       ]
     },
     {
       "query": "怎样沿着正在看的内容探索，同时不重复走过的笔记？",
       "expected": [
-        "docs/SEARCH.md#四、随机漫步 (Random Walk)"
+        "docs/FEATURES.md#随机漫步"
       ]
     },
     {
       "query": "想离开已有路径，重新随机挑一篇作为起点，该怎么做？",
       "expected": [
-        "docs/SEARCH.md#四、随机漫步 (Random Walk)"
+        "docs/FEATURES.md#随机漫步"
       ]
     },
     {
       "query": "只是展示给我的内容也会算读过吗？",
       "expected": [
-        "docs/DAILY-REVIEW.md#一、核心设计哲学：无压力重温"
+        "docs/FEATURES.md#一、每日回顾"
       ]
     },
     {
       "query": "搜索时原文刚被删除或改给别的作者，会不会还返回旧内容？",
       "expected": [
-        "docs/SEARCH.md#三、来源复查保障 (Source Verification)"
+        "docs/FEATURES.md#来源复查保障"
       ]
     }
   ],

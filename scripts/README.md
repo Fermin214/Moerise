@@ -76,7 +76,7 @@ node --test scripts/lib/*.test.mjs
 
 ## 四、Android 构建、联调与发行
 
-Android 工程文件与生成产物的归属见[Android 文件与产物](../docs/ANDROID.md#文件与产物)。
+Android 工程文件与生成产物的归属见[Android 文件与产物](../docs/DEVELOPMENT.md#文件与产物)。
 
 GitHub Actions 运行 JVM 测试、Lint、APK 构建和真实 Core API 联调。`Main CI` 构建正式签名 APK，发布前按[真机检查清单](../docs/android/RELEASE-CHECKLIST.md)验证覆盖升级与交互。安装与升级见[安装说明](../docs/android/INSTALL.md)。
 
