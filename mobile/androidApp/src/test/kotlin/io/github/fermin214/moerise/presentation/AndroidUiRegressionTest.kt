@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -3145,6 +3146,8 @@ class AndroidUiRegressionTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun switchingThemeRecolorsRenderedTagsAndTheOpenComposer() {
         createHost()
+        val resolver = host.get().contentResolver
+        val animationScale = Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
         val folder = Files.createTempDirectory("moerise-theme-editor").toFile()
         val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repository = NoteRepository(database)
@@ -3162,6 +3165,7 @@ class AndroidUiRegressionTest {
         }
         val session = SessionController(secrets, true, scope, themeStore = MemoryUiThemeStore(UiTheme.LIGHT))
         try {
+            Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
             val mobile = MobileController(session, { repository }, scope, initialForeground = true)
             compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
             val rendered = compose.onNodeWithText("正文 加粗 #tag", useUnmergedTree = true)
@@ -3202,6 +3206,7 @@ class AndroidUiRegressionTest {
         } finally {
             compose.runOnUiThread { job.cancel(); session.close() }
             waitForMainCondition("theme fixture closes") { job.isCompleted }
+            Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, animationScale)
             database.close(); folder.deleteRecursively()
         }
     }
