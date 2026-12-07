@@ -1,52 +1,115 @@
-# Moerise
+<div align="center">
+  <img src="web/src/icon-192.png" width="76" height="76" alt="Moerise">
+  <h1>Moerise</h1>
+  <p><strong>素纸风格的跨端随手记 —— 轻松写下当下，也与旧日念头自然重逢。</strong></p>
+  <p>
+    <a href="README.en.md">English</a> ·
+    <a href="https://github.com/Fermin214/Moerise/releases/latest">下载发行版</a> ·
+    <a href="#快速开始">快速开始</a> ·
+    <a href="#文档导航">文档导航</a> ·
+    <a href="CONTRIBUTING.md">参与贡献</a>
+  </p>
+</div>
 
-Moerise 是一款素纸风格的随手记。用 Web、Android 和 Windows 记录与同步笔记，在每日回顾和折枝中重读往事。Windows 无需配置即可离线使用，也可连接自托管服务器。Android 支持离线记录，联网后自动同步。
+<br>
 
-[English](README.en.md) · [运行与恢复](docs/OPERATIONS.md) · [Windows 桌面](docs/WINDOWS.md) · [API 文档](docs/API-V1.md) · [参与贡献](CONTRIBUTING.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/home-dark.png">
+  <img src="docs/assets/home-light.png" alt="Moerise 素纸随笔主页" width="100%">
+</picture>
 
-## 核心功能
+大多数随手记写完就沉在时间线最底端。Moerise 想做一沓克制的素纸：没有文件夹负担，没有未读红点与打卡焦虑；随手记下 Markdown、标签与附件后，在**每日回顾**、**漫步**和**折枝**里重新遇见它们。
 
-- **多端记录与阅读**：三端均支持 Markdown、`#标签` 和附件。Web 与 Windows 在会话内载入笔记副本用于翻页、筛选和阅读。Android 在设备上保存草稿和待发笔记。
-- **每日回顾 (Review)**：按成熟等待期与近期去重规则随机抽取历史笔记，生成固定的全天计划并分配到各时段。不设未读红点或打卡计数，可定时推送至 QQ 私聊、Telegram、飞书应用私聊或飞书群 Webhook。
-- **漫步 (Walk)**：从指定笔记或随机起点出发，按向量相似度与受控随机抽样在历史笔记间跳转，单次路径自动去重；Android 离线时可从本机正常笔记中随机抽取。
-- **折枝 (Bough)**：以一株水墨古梅展开全部正常笔记，支持点花阅读、年份与主枝聚焦。Core 直接生成布局，已有向量可丰富「岁月回响」。详见[功能与原理](docs/FEATURES.md#四折枝-bough)。
-- **全文与语义检索**：支持关键词检索，配置 Embedding 后可使用语义和混合搜索。
-- **机器人私聊速记**：通过 QQ、Telegram 和飞书应用机器人私聊保存笔记，也可在私聊中查询当天回顾。
-- **只读 REST 与分级 MCP**：`/api/ext/v1` 提供只读查询；`/mcp` 提供检索与主题梳理，创建、整理和编辑分别授权。可在 Web 或 Android 创建与吊销令牌、查看 AI 修改并回滚，接入方法见 [Moerise Skill](skills/moerise/SKILL.md)。
-- **本地双库存储**：`state.sqlite3` 保存笔记正文、附件清单、账号、设置与回顾计划，附件文件单独存放在状态目录；Core 提交写入后同步刷新 `index.sqlite3` 中的可重建索引。
+支持 **Web、Android 与 Windows**。数据保存在你自己的本地目录中——Windows 解压即可离线使用，也能连接自托管服务器；Android 支持离线写作，联网后自动增量同步。
 
-记录、阅读、关键词检索、每日回顾和折枝不依赖外部模型。语义检索和在线语义漫步需要 Embedding；启用向量功能后，Core 会将相关笔记正文发送至你配置的 Embedding 服务。
+---
 
-## 系统架构
+## 折枝：让散落的随笔长成一株古梅
+
+把所有历史随笔按主题或季节长成一株水墨古梅。按年份回看思绪脉络，点选枝头花朵即可直接阅读原文与关联记录。完全在本地生成，无需任何外部模型；配置向量服务后，还能串联跨年的「岁月回响」。
+
+<img src="docs/assets/bough-growth.gif" alt="Moerise 折枝生长与点花阅读动画" width="100%">
+
+---
+
+## 每日回顾与漫步：无压重读往事
+
+- **每日回顾 (Review)**：从沉淀了一段时间的旧笔记里随机挑出几条，生成固定的全天回顾计划，不设未读红点或打卡计数。
+- **漫步 (Walk)**：从任意一条笔记或随机起点出发，沿着语义关联与适度随机在历史随笔间自由跳转，单次路径不走回头路。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/review-dark.png">
+  <img src="docs/assets/review-light.png" alt="Moerise 每日回顾页面" width="100%">
+</picture>
+
+---
+
+## 跨端同源：随时落笔，离线可用
+
+Web、Windows 与 Android 共享同一套素纸视觉与浅/深色主题。手机端本地保存草稿与待发队列，没有网络也能打开即写、离线漫步。
+
+<img src="docs/assets/android-showcase.png" alt="Moerise Android 随笔、折枝、漫步与深色模式" width="100%">
+
+---
+
+## 恰到好处的扩展能力
+
+- **全文与语义检索**：内置本地关键词检索；需要时可配置任意兼容 Embedding 服务，开启语义与混合搜索（不配置也能完整使用全部核心功能）。
+- **常用聊天软件私聊速记与推送**：接入你自己的 QQ、Telegram 或飞书应用，即可在私聊窗口直接发消息存笔记，或定时接收每日回顾推送（也支持飞书群 Webhook）。详见[机器人与定时推送](docs/BOTS.md)。
+- **分级 MCP 与只读 REST**：`/api/ext/v1` 提供只读查询；`/mcp` 将检索、创建、整理、编辑拆分为独立权限令牌，每次 AI 改动都保留完整修订历史并支持一键回滚。详见 [Moerise Skill](skills/moerise/SKILL.md)。
+- **数据完全掌握在自己手里**：内置 ZIP 一键导出、预览导入与回收站恢复，并支持从已有 Memos 实例单向迁移历史笔记与附件。
+
+---
+
+## 快速开始
+
+### 1. Windows 桌面版（零配置，离线即用）
+
+前往 [Releases](https://github.com/Fermin214/Moerise/releases/latest) 下载 `moerise_*_windows_amd64.zip`，解压后直接运行即可选择「本机使用」开始记录，也可随时切换到远程自托管服务器。支持全局快捷键（`Ctrl+Alt+M`）与托盘常驻，详见[Windows 桌面指南](docs/WINDOWS.md)。
+
+### 2. Docker Compose 自托管（Web + 多端同步）
+
+克隆仓库后复制环境变量模板，生成密钥填入 `.env` 并启动：
+
+```bash
+cp .env.example .env
+openssl rand -hex 32     # 填入 MOERISE_CURSOR_SECRET
+openssl rand -base64 32  # 填入 MOERISE_STATE_ENCRYPTION_KEY
+docker compose up -d moerise
+```
+
+打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN`（或 `/data/state/.setup-token` 中自动生成的令牌）认领实例并设置本地账号密码。远程访问请配置 HTTPS，并将 `MOERISE_PUBLIC_ORIGIN` 设为实际访问地址。完整部署、备份与 Memos 迁移见[运行与恢复](docs/OPERATIONS.md)。
+
+### 3. Android 客户端
+
+前往 [Releases](https://github.com/Fermin214/Moerise/releases/latest) 下载最新 APK，安装后填写自托管服务地址并使用同一账号登录。校验与升级说明见[Android 安装与升级](docs/android/INSTALL.md)。
+
+---
+
+<details>
+<summary><strong>技术架构与存储设计</strong></summary>
+
+<br>
+
+`state.sqlite3` 保存需备份的权威笔记、附件清单、账号会话、设置与回顾计划，附件原文独立存放在状态目录；每笔写入提交后同步刷新 `index.sqlite3` 中的全文、向量与折枝索引（索引库可随时重建）。
 
 ```mermaid
 flowchart LR
     Web["Web 浏览器"] -->|"内嵌网页 / 同源会话 API"| Core["Moerise Core"]
-    Android["Android 客户端"] -->|"HTTPS / 会话 API 与增量同步"| Core
+    Android["Android 客户端"] -->|"HTTPS / 增量同步"| Core
     Windows["Windows 桌面应用"] -->|"本机回环 / 远程 HTTPS"| Core
     Clients["外部 REST / MCP 客户端"] -->|"分级 Bearer 令牌"| Core
-    Bots["QQ / Telegram / 飞书机器人"] <-->|"私聊速记与回顾"| Core
+    Bots["QQ / Telegram / 飞书"] <-->|"私聊速记与定时回顾"| Core
 
-    Core --> State["state.sqlite3（权威笔记与应用状态）"]
+    Core --> State["state.sqlite3（权威状态）"]
     Core --> Attachments["附件目录"]
     Core --> Index["index.sqlite3（可重建索引）"]
     Core -.-> Embedding["Embedding 服务（可选）"]
 ```
 
-## 快速开始
+</details>
 
-在仓库根目录复制配置模板，分别生成游标签名密钥和状态加密密钥，填入 `.env` 后启动 Core：
-
-```bash
-cp .env.example .env
-openssl rand -hex 32     # MOERISE_CURSOR_SECRET
-openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
-docker compose up -d --build moerise
-```
-
-打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN` 或 `/data/state/.setup-token` 中的令牌认领实例并设置本地用户名和密码。也可按[部署与账号](docs/OPERATIONS.md#1-部署与账号)停服，通过 Compose 创建账号。Android 使用同一账号；远程访问请配置 HTTPS，并将 `MOERISE_PUBLIC_ORIGIN` 设为实际访问的源地址。
-
-在「设置 → 通用」可导出 ZIP、预览并导入存档，以及恢复或永久删除回收站笔记。Android 将这些入口放在「同步与数据」。已有 Memos 实例可按[迁移指南](docs/OPERATIONS.md#五从-memos-迁移与回退)单向导入历史数据。
+---
 
 ## 文档导航
 
@@ -62,7 +125,7 @@ docker compose up -d --build moerise
 | | [隐私与统计](docs/PRIVACY.md) | 可选统计的字段、保留期和关闭方式 |
 | **接口与开发** | [API v1 规范](docs/API-V1.md) | `/api/app/v1`、只读 `/api/ext/v1` 和分级 `/mcp` |
 | | [架构与源码导览](docs/ARCHITECTURE.md) | 双库边界、认证幂等、目录索引与改动清单 |
-| | [开发、测试与发布](docs/DEVELOPMENT.md) | Go、Web、Android 构建测试与发布（验收脚本见[scripts/README.md](scripts/README.md)） |
+| | [开发、测试与发布](docs/DEVELOPMENT.md) | Go、Web、Android 构建测试与发布（脚本见 [scripts/README.md](scripts/README.md)） |
 | | [路线图](docs/ROADMAP.md) | 已交付能力和后续规划 |
 
 ## 开源协议
