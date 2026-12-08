@@ -25,7 +25,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const maxTransferEntry = 64 << 20
 const importPreviewLifetime = time.Hour
 
 type transferManifest struct {
@@ -346,7 +345,7 @@ func openImportPackage(filename, kind string, maxBytes int64) (*importPackage, f
 		}
 		if kind == "flomo" {
 			info, statErr := os.Stat(filename)
-			if statErr == nil && info.Size() <= maxTransferEntry {
+			if statErr == nil && (maxBytes <= 0 || info.Size() <= maxBytes) {
 				result.warnings = append(result.warnings, "flomo_html")
 				return result, func() {}, nil
 			}
@@ -380,11 +379,12 @@ func (p *importPackage) indexArchive(files []*zip.File, maxBytes int64) error {
 		if file.Mode().IsDir() {
 			continue
 		}
-		if !file.Mode().IsRegular() || file.UncompressedSize64 > maxTransferEntry ||
-			file.UncompressedSize64 > uint64(maxBytes)-total {
+		if !file.Mode().IsRegular() || maxBytes > 0 && file.UncompressedSize64 > uint64(maxBytes)-total {
 			return errors.New("ZIP contains a special file or exceeds the expansion limit")
 		}
-		total += file.UncompressedSize64
+		if maxBytes > 0 {
+			total += file.UncompressedSize64
+		}
 		p.entries[name] = file
 		p.paths = append(p.paths, name)
 	}
@@ -453,7 +453,7 @@ func readZipEntry(member *zip.File) ([]byte, error) {
 		return nil, err
 	}
 	defer input.Close()
-	return io.ReadAll(io.LimitReader(input, maxTransferEntry+1))
+	return io.ReadAll(input)
 }
 
 func parseTransferMarkdown(data []byte) (transferHeader, string, error) {
@@ -620,10 +620,10 @@ func (s *Store) importFiles(ctx context.Context, pkg *importPackage, notePath st
 		}
 		var key string
 		if persist {
-			key, size, err = s.saveAttachmentBlob(input, maxTransferEntry, file.SHA256)
+			key, size, err = s.saveAttachmentBlob(contextReader{input, ctx}, 0, file.SHA256)
 		} else {
 			digest := sha256.New()
-			size, err = io.Copy(digest, io.LimitReader(input, maxTransferEntry+1))
+			size, err = io.Copy(digest, contextReader{input, ctx})
 			key = hex.EncodeToString(digest.Sum(nil))
 		}
 		if err := errors.Join(err, input.Close()); err != nil {
@@ -1052,8 +1052,10 @@ func (a *ClientAPI) previewImport(w http.ResponseWriter, r *http.Request, identi
 	if err != nil {
 		return nil, 0, err
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, store.Settings.MaxImportBytes)
-	_, err = io.Copy(file, r.Body)
+	if store.Settings.MaxImportBytes > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, store.Settings.MaxImportBytes)
+	}
+	_, err = io.Copy(file, contextReader{r.Body, r.Context()})
 	if err := errors.Join(err, file.Close()); err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {

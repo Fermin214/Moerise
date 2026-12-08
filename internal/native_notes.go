@@ -3,7 +3,9 @@ package moerise
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -188,6 +190,9 @@ func (s *Store) publishNativeNotes(ctx context.Context, notes []storedNote) erro
 }
 
 func (s *Store) checkAttachmentQuota(ctx context.Context, tx *sql.Tx) error {
+	if s.Settings.AttachmentQuota <= 0 {
+		return nil
+	}
 	var size int64
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(size_bytes),0) FROM
 		(SELECT max(size_bytes) AS size_bytes FROM (
@@ -207,37 +212,47 @@ func (s *Store) attachmentDirectory() string {
 	return filepath.Join(s.Settings.StateDir, "attachments")
 }
 
-func (s *Store) saveAttachmentBlob(data io.Reader, limit int64, expectedHash string) (key string, size int64, result error) {
-	if err := os.MkdirAll(s.attachmentDirectory(), 0700); err != nil {
+func (s *Store) saveAttachmentBlob(data io.Reader, limit int64, expectedHash string) (string, int64, error) {
+	return saveAttachmentBlob(s.attachmentDirectory(), data, limit, expectedHash, func(tmp, target string) error {
+		info, err := os.Stat(tmp)
+		if err != nil {
+			return err
+		}
+		if exists, err := os.Lstat(target); err == nil && exists.Mode().IsRegular() && exists.Size() == info.Size() {
+			return nil
+		}
+		return os.Rename(tmp, target)
+	})
+}
+
+func saveAttachmentBlob(dir string, data io.Reader, limit int64, expectedHash string, publish func(string, string) error) (string, int64, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", 0, err
 	}
-	tmp, err := os.CreateTemp(s.attachmentDirectory(), ".partial-")
+	tmp, err := os.CreateTemp(dir, ".partial-")
 	if err != nil {
 		return "", 0, err
 	}
 	defer os.Remove(tmp.Name())
-	size, err = io.Copy(tmp, io.LimitReader(data, limit+1))
-	if err := errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+	if limit > 0 {
+		data = io.LimitReader(data, limit+1)
+	}
+	digest := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, digest), data)
+	if err == nil && limit > 0 && size > limit {
+		err = failure("ATTACHMENT_QUOTA", "Attachment exceeds the size limit", 413, false)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
 		return "", 0, err
 	}
-	if size > limit {
-		return "", 0, failure("ATTACHMENT_QUOTA", "Attachment exceeds the size limit", 413, false)
-	}
-	key, err = fileHash(tmp.Name())
-	if err != nil {
-		return "", 0, err
-	}
+	key := hex.EncodeToString(digest.Sum(nil))
 	if expectedHash != "" && key != expectedHash {
 		return "", 0, errors.New("attachment SHA-256 mismatch")
 	}
-	target := filepath.Join(s.attachmentDirectory(), key)
-	if exists, err := os.Lstat(target); err == nil && exists.Mode().IsRegular() && exists.Size() == size {
-		return key, size, nil
-	}
-	if err := os.Rename(tmp.Name(), target); err != nil {
-		if exists, statErr := os.Lstat(target); statErr == nil && exists.Mode().IsRegular() && exists.Size() == size {
-			return key, size, nil
-		}
+	if err := publish(tmp.Name(), filepath.Join(dir, key)); err != nil {
 		return "", 0, err
 	}
 	return key, size, nil
@@ -297,8 +312,8 @@ func (s *Store) collectOrphanAttachments(ctx context.Context) error {
 	return s.collectAttachmentBlobs(ctx, keys)
 }
 
-func (s *Store) appendNativeAttachments(note *storedNote, ledgerKey string, files []CreateAttachment) ([]string, error) {
-	keys := make([]string, 0, len(files))
+func (s *Store) appendNativeAttachments(note *storedNote, ledgerKey string, files []CreateAttachment, uploads []attachmentUploadMetadata) ([]string, error) {
+	keys := make([]string, 0, len(files)+len(uploads))
 	for position, file := range files {
 		attachment, err := s.saveNativeAttachment(s.nativeAttachmentName(ledgerKey, position), note.UpdateTime, file)
 		if err != nil {
@@ -307,11 +322,16 @@ func (s *Store) appendNativeAttachments(note *storedNote, ledgerKey string, file
 		note.Files = append(note.Files, attachment)
 		keys = append(keys, attachment.Key)
 	}
+	for position, file := range uploads {
+		note.Files = append(note.Files, storedAttachment{s.nativeAttachmentName(ledgerKey, position), file.Filename, file.Type,
+			file.Size, file.SHA256, file.SHA256, note.UpdateTime})
+		keys = append(keys, file.SHA256)
+	}
 	return keys, nil
 }
 
 func (s *Store) saveNativeAttachment(name, created string, file CreateAttachment) (storedAttachment, error) {
-	key, size, err := s.saveAttachmentBlob(bytes.NewReader(file.Content), 8<<20, "")
+	key, size, err := s.saveAttachmentBlob(bytes.NewReader(file.Content), s.Settings.AttachmentQuota, "")
 	return storedAttachment{name, file.Filename, file.Type, size, key, key, created}, err
 }
 
@@ -347,21 +367,28 @@ func (s *Store) writeLedger(ctx context.Context, tx *sql.Tx, key, hash, resource
 }
 
 func (s *Store) writeNativeMutation(ctx context.Context, note *storedNote, key, hash, resource string, newFiles []storedAttachment, revisions ...noteRevisionWrite) error {
+	return s.writeNativeMutationWithUploads(ctx, note, key, hash, resource, newFiles, nil, revisions...)
+}
+
+func (s *Store) writeNativeMutationWithUploads(ctx context.Context, note *storedNote, key, hash, resource string, newFiles []storedAttachment, uploads []attachmentUploadMetadata, revisions ...noteRevisionWrite) error {
 	names := make([]string, 0, len(newFiles))
 	for _, file := range newFiles {
 		names = append(names, file.Name)
 	}
 	if err := transactionContext(ctx, s.state, func(tx *sql.Tx) error {
+		if err := s.linkAttachmentUploads(uploads); err != nil {
+			return err
+		}
 		if err := s.writeNativeNote(ctx, tx, note); err != nil {
 			return err
 		}
-		if len(newFiles) > 0 {
-			if err := s.checkAttachmentQuota(ctx, tx); err != nil {
+		for _, revision := range revisions {
+			if err := s.recordNoteRevision(ctx, tx, revision, *note); err != nil {
 				return err
 			}
 		}
-		for _, revision := range revisions {
-			if err := s.recordNoteRevision(ctx, tx, revision, *note); err != nil {
+		if len(newFiles) > 0 {
+			if err := s.checkAttachmentQuota(ctx, tx); err != nil {
 				return err
 			}
 		}
@@ -372,15 +399,26 @@ func (s *Store) writeNativeMutation(ctx context.Context, note *storedNote, key, 
 	}); err != nil {
 		return err
 	}
-	return s.publishNativeNotes(ctx, []storedNote{*note})
+	var cleanup error
+	for _, file := range uploads {
+		if err := os.Remove(filepath.Join(s.uploadDirectory(), file.SHA256)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanup = errors.Join(cleanup, err)
+		}
+	}
+	return errors.Join(s.publishNativeNotes(ctx, []storedNote{*note}), cleanup)
 }
 
 func (s *RecordService) createNative(ctx context.Context, key string, input CreateNote, kind, createTime string, revisions ...noteRevisionWrite) (Note, int, error) {
 	store := s.Store
-	_, hash, err := prepareNote(input)
+	if err := prepareNote(input); err != nil {
+		return Note{}, 0, err
+	}
+	uploads, err := store.resolveAttachmentUploads(input.UploadedAttachments)
 	if err != nil {
 		return Note{}, 0, err
 	}
+	hash := noteRequestHash(input, uploads, kind)
+	digests := attachmentDigests(input.Attachments, uploads)
 	if len(revisions) > 0 {
 		revision := revisions[0]
 		hash = hashBytes(canonicalJSON([]string{hash, createTime, revision.BatchID, revision.Reason}))
@@ -418,7 +456,7 @@ func (s *RecordService) createNative(ctx context.Context, key string, input Crea
 		note := saved.memo().Note(store.Settings)
 		note.AttachmentReceipts, err = buildReplayAttachmentReceipts(func(position int) (string, bool, error) {
 			return s.existingAttachmentName(key, position)
-		}, key, input.Attachments, note.Attachments)
+		}, key, digests, note.Attachments)
 		return note, 200, err
 	}
 	if saved != nil || status == "succeeded" || sourceCreated {
@@ -431,18 +469,18 @@ func (s *RecordService) createNative(ctx context.Context, key string, input Crea
 	note := storedNote{Memo: Memo{Name: name, Creator: author, Content: input.Content,
 		State: "NORMAL", Visibility: "PRIVATE", CreateTime: createTime, UpdateTime: stamp,
 		Tags: nativeTags(input.Content), Relations: []map[string]any{}}, Extras: "{}", SourceKind: kind}
-	keys, err := store.appendNativeAttachments(&note, key, input.Attachments)
+	keys, err := store.appendNativeAttachments(&note, key, input.Attachments, uploads)
 	if err != nil {
 		return Note{}, 0, errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))
 	}
 	refreshNativeHash(&note)
-	if err := store.writeNativeMutation(ctx, &note, key, hash, name, note.Files, revisions...); err != nil {
+	if err := store.writeNativeMutationWithUploads(ctx, &note, key, hash, name, note.Files, uploads, revisions...); err != nil {
 		return Note{}, 0, errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))
 	}
 	result := note.memo().Note(store.Settings)
 	result.AttachmentReceipts, err = buildAttachmentReceipts(func(position int) (string, error) {
 		return note.Files[position].Name, nil
-	}, key, input.Attachments, result.Attachments)
+	}, key, digests, result.Attachments)
 	return result, 201, err
 }
 
@@ -469,7 +507,18 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 		return Note{}, missingNote()
 	}
 	writeKey := "~update:" + hashBytes([]byte(key))
-	hash := hashBytes(canonicalJSON(map[string]any{"name": name, "input": input}))
+	uploads, err := store.resolveAttachmentUploads(input.UploadedAttachments)
+	if err != nil {
+		return Note{}, err
+	}
+	payload := map[string]any{"name": name, "input": input}
+	if len(uploads) > 0 {
+		hashInput := input
+		hashInput.UploadedAttachments = nil
+		payload["input"], payload["uploaded_attachments"] = hashInput, uploads
+	}
+	hash := hashBytes(canonicalJSON(payload))
+	digests := attachmentDigests(files, uploads)
 	var saved, status, resource string
 	var checkpoint sql.NullString
 	err = store.state.QueryRowContext(ctx, `SELECT request_hash,status,memo_name,last_error FROM note_writes
@@ -486,7 +535,7 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 		records := RecordService{Store: store}
 		result.AttachmentReceipts, err = buildReplayAttachmentReceipts(func(position int) (string, bool, error) {
 			return records.existingAttachmentName(writeKey, position)
-		}, key, files, result.Attachments)
+		}, key, digests, result.Attachments)
 		return result, err
 	}
 	var legacyNames []string
@@ -504,7 +553,7 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 		return Note{}, sourceChanged()
 	}
 	memo := note.memo()
-	if err := validateUpdateParent(&memo, input, files[completed:]); err != nil {
+	if err := validateUpdateParent(&memo, input, len(files)-completed+len(uploads)); err != nil {
 		return Note{}, err
 	}
 	if input.Content != nil {
@@ -550,7 +599,7 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 	if saved != "" {
 		linked, keys, err = store.resumeLegacyAttachments(note, legacyNames, files, completed)
 	} else {
-		keys, err = store.appendNativeAttachments(note, writeKey, files)
+		keys, err = store.appendNativeAttachments(note, writeKey, files, uploads)
 		linked = note.Files[firstFile:]
 		resource = "memos/" + derivedID(store.Settings.CursorSecret, "memo", store.Settings.Memos.InstanceID, store.Settings.Memos.User, writeKey)
 	}
@@ -558,7 +607,7 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 		return Note{}, errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), keys))
 	}
 	refreshNativeHash(note)
-	err = store.writeNativeMutation(ctx, note, writeKey, hash, resource, linked)
+	err = store.writeNativeMutationWithUploads(ctx, note, writeKey, hash, resource, linked, uploads)
 	err = errors.Join(err, store.collectAttachmentBlobs(context.WithoutCancel(ctx), append(removed, keys...)))
 	if err != nil {
 		return Note{}, err
@@ -566,7 +615,7 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 	result := note.memo().Note(store.Settings)
 	result.AttachmentReceipts, err = buildAttachmentReceipts(func(position int) (string, error) {
 		return linked[position].Name, nil
-	}, key, files, result.Attachments)
+	}, key, digests, result.Attachments)
 	return result, err
 }
 

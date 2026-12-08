@@ -49,6 +49,7 @@ func TestOpenAPIOperationIDsAreUnique(t *testing.T) {
 	}
 	for _, tc := range []struct{ path, method, code, media string }{
 		{"/api/app/v1/notes", "get", "200", "application/json"},
+		{"/api/app/v1/attachments", "post", "201", "application/json"},
 		{"/api/app/v1/sync/notes", "get", "200", "application/json"},
 		{"/api/app/v1/models/embedding/check", "post", "200", "application/json"},
 		{"/api/app/v1/channels/check", "post", "200", "application/json"},

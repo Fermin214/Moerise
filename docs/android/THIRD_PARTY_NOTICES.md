@@ -63,6 +63,7 @@ SQLite 原始引擎属于公有领域，说明见 [licenses/SQLite.txt](licenses
 | `androidx.savedstate:savedstate-compose-android:1.3.3` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.savedstate:savedstate-ktx:1.3.3` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.sqlite:sqlite-android:2.6.1` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| `androidx.sqlite:sqlite-bundled-android:2.6.1` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.sqlite:sqlite-framework-android:2.6.1` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.startup:startup-runtime:1.2.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | `androidx.tracing:tracing:1.2.0` | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -103,7 +104,12 @@ func (s *TelegramDelivery) request(ctx context.Context, method, contentType stri
 		return result.Result, failure("CHANNEL_PROTOCOL", "Invalid Telegram request", 422, false)
 	}
 	request.Header.Set("Content-Type", contentType)
-	response, err := s.http.Do(request)
+	client := s.http
+	if file, ok := body.(multipartStream); ok {
+		request.ContentLength = file.size
+		client = attachmentHTTPClient(client)
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		// HTTP errors include the credential-bearing URL; never propagate them.
 		return result.Result, unknown
@@ -111,6 +117,9 @@ func (s *TelegramDelivery) request(ctx context.Context, method, contentType stri
 	defer response.Body.Close()
 	if response.StatusCode >= 500 || response.StatusCode >= 300 && response.StatusCode < 400 {
 		return result.Result, unknown
+	}
+	if method == "sendDocument" && response.StatusCode == http.StatusRequestEntityTooLarge {
+		return result.Result, failure("CHANNEL_IMAGE_SIZE", "File exceeds the Telegram limit", 422, false)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
 	valid := err == nil && len(data) <= 1<<20 && json.Unmarshal(data, &result) == nil && result.OK != nil
@@ -197,27 +206,26 @@ func (s *TelegramDelivery) sendReviewText(ctx context.Context, _ Notification, t
 	return s.receipt(message), nil
 }
 
-func (s *TelegramDelivery) downloadImage(ctx context.Context, part reviewDeliveryPart, note Note) (CreateAttachment, error) {
+func (s *TelegramDelivery) downloadImage(ctx context.Context, part reviewDeliveryPart, note Note) (AttachmentStream, error) {
 	for _, attachment := range note.Attachments {
 		if attachment["name"] != part.Attachment {
 			continue
 		}
-		source, ok := s.Reviews.Source.(interface {
-			DownloadAttachment(context.Context, map[string]any) (CreateAttachment, error)
-		})
+		source, ok := s.Reviews.Source.(attachmentStreamSource)
 		if !ok {
-			return CreateAttachment{}, upstreamError("UPSTREAM_PROTOCOL", "Source cannot download images")
+			return AttachmentStream{}, upstreamError("UPSTREAM_PROTOCOL", "Source cannot download images")
 		}
 		image, err := source.DownloadAttachment(ctx, attachment)
 		if err != nil {
-			return CreateAttachment{}, err
+			return AttachmentStream{}, err
 		}
-		if len(image.Content) == 0 || len(image.Content) > 10*1024*1024 {
-			return CreateAttachment{}, failure("CHANNEL_IMAGE_SIZE", "Image must contain 1 byte to 10 MiB", 422, false)
+		if image.Size <= 0 || image.Size > 50_000_000 {
+			image.Content.Close()
+			return AttachmentStream{}, failure("CHANNEL_IMAGE_SIZE", "File exceeds the Telegram limit or is empty", 422, false)
 		}
 		return image, nil
 	}
-	return CreateAttachment{}, failure("SOURCE_NOT_FOUND", "Review image is unavailable", 404, false)
+	return AttachmentStream{}, failure("SOURCE_NOT_FOUND", "Review image is unavailable", 404, false)
 }
 
 func (s *TelegramDelivery) reviewImageKey(ctx context.Context, _ string, part reviewDeliveryPart, note Note) (string, error) {
@@ -225,40 +233,36 @@ func (s *TelegramDelivery) reviewImageKey(ctx context.Context, _ string, part re
 		return part.ImageKey, nil
 	}
 	// Telegram uploads send immediately. Check availability before the title without sending.
-	_, err := s.downloadImage(ctx, part, note)
+	image, err := s.downloadImage(ctx, part, note)
 	if err != nil {
 		return "", err
 	}
-	return part.Attachment, nil
+	return part.Attachment, image.Content.Close()
 }
 
 func (s *TelegramDelivery) sendReviewImage(ctx context.Context, item Notification, part reviewDeliveryPart, note Note) (string, error) {
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("chat_id", configured(s.config.Destination)); err != nil {
-		return "", err
-	}
+	var message telegramMessage
+	var err error
 	if part.ImageKey != "" {
-		if err := writer.WriteField("document", part.ImageKey); err != nil {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := errors.Join(writer.WriteField("chat_id", configured(s.config.Destination)),
+			writer.WriteField("document", part.ImageKey), writer.Close()); err != nil {
 			return "", err
 		}
+		message, err = s.request(ctx, "sendDocument", writer.FormDataContentType(), &body)
 	} else {
-		image, err := s.downloadImage(ctx, part, note)
-		if err != nil {
-			return "", err
+		image, openErr := s.downloadImage(ctx, part, note)
+		if openErr != nil {
+			return "", openErr
 		}
-		file, err := writer.CreateFormFile("document", image.Filename)
-		if err != nil {
-			return "", err
+		defer image.Content.Close()
+		body, bodyErr := attachmentMultipart("chat_id", configured(s.config.Destination), "document", image)
+		if bodyErr != nil {
+			return "", bodyErr
 		}
-		if _, err := file.Write(image.Content); err != nil {
-			return "", err
-		}
+		message, err = s.request(ctx, "sendDocument", body.contentType, body)
 	}
-	if err := writer.Close(); err != nil {
-		return "", err
-	}
-	message, err := s.request(ctx, "sendDocument", writer.FormDataContentType(), &body)
 	if err != nil {
 		return "", err
 	}

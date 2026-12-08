@@ -11,34 +11,30 @@ import (
 var idempotencyPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 var tagPattern = regexp.MustCompile(`^[\p{L}\p{Nd}_-]+(/[\p{L}\p{Nd}_-]+)*$`)
 
-func prepareNote(input CreateNote) (string, string, error) {
-	if (strings.TrimSpace(input.Content) == "" && len(input.Attachments) == 0) || len(input.Content) > 65536 {
-		return "", "", failure("INVALID_ARGUMENT", "A note requires content or attachments; content cannot exceed 65536 UTF-8 bytes", 422, false)
+const maxNoteWriteJSON = 16 << 20
+
+func prepareNote(input CreateNote) error {
+	if input.Attachments != nil && input.UploadedAttachments != nil {
+		return failure("INVALID_ARGUMENT", "Use only one attachment field", 422, false)
 	}
-	if err := validateAttachments(input.Attachments); err != nil {
-		return "", "", err
+	if strings.TrimSpace(input.Content) == "" && len(input.Attachments)+len(input.UploadedAttachments) == 0 {
+		return failure("INVALID_ARGUMENT", "A note requires content or attachments", 422, false)
 	}
-	return input.Content, noteRequestHash(input), nil
+	return validateAttachments(input.Attachments)
 }
 
 func validateAttachments(files []CreateAttachment) error {
-	if len(files) > 10 {
-		return failure("INVALID_ARGUMENT", "At most 10 attachments are allowed", 422, false)
-	}
-	total := 0
-	for _, attachment := range files {
-		mediaType, parameters, err := mime.ParseMediaType(attachment.Type)
-		if !safeAttachmentFilename(attachment.Filename) ||
-			err != nil || len(parameters) != 0 || mediaType != attachment.Type ||
-			!strings.Contains(mediaType, "/") || len(attachment.Content) == 0 {
+	for _, file := range files {
+		if !validAttachmentMetadata(file.Filename, file.Type) || len(file.Content) == 0 {
 			return failure("INVALID_ARGUMENT", "Invalid attachment filename, MIME type or content", 422, false)
 		}
-		total += len(attachment.Content)
-	}
-	if total > 8*1024*1024 {
-		return failure("INVALID_ARGUMENT", "Attachments exceed 8 MiB in total", 422, false)
 	}
 	return nil
+}
+
+func validAttachmentMetadata(filename, kind string) bool {
+	media, params, err := mime.ParseMediaType(kind)
+	return safeAttachmentFilename(filename) && err == nil && len(params) == 0 && media == kind && strings.Contains(media, "/")
 }
 
 func safeAttachmentFilename(name string) bool {
@@ -46,7 +42,7 @@ func safeAttachmentFilename(name string) bool {
 		!strings.ContainsFunc(name, unicode.IsControl) && strings.TrimSpace(name) == name && name != "." && name != ".."
 }
 
-func noteRequestHash(input CreateNote) string {
+func noteRequestHash(input CreateNote, uploads []attachmentUploadMetadata, kind string) string {
 	// Hash file digests rather than retaining their bytes in product state.
 	payload := map[string]any{"content": input.Content}
 	if len(input.Attachments) > 0 {
@@ -56,6 +52,17 @@ func noteRequestHash(input CreateNote) string {
 				"sha256": hashBytes(attachment.Content)})
 		}
 		payload["attachments"] = files
+	}
+	if len(uploads) > 0 {
+		if kind == "bot" {
+			files := make([]map[string]string, 0, len(uploads))
+			for _, file := range uploads {
+				files = append(files, map[string]string{"filename": file.Filename, "type": file.Type, "sha256": file.SHA256})
+			}
+			payload["attachments"] = files
+		} else {
+			payload["uploaded_attachments"] = uploads
+		}
 	}
 	return hashBytes(canonicalJSON(payload))
 }

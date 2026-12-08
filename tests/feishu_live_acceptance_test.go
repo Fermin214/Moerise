@@ -161,7 +161,8 @@ func TestFeishuLiveReviewAcceptance(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						decoded, _, err := image.Decode(bytes.NewReader(file.Content))
+						decoded, _, err := image.Decode(file.Content)
+						file.Content.Close()
 						if err != nil || decoded.Bounds() != picture.Bounds() {
 							t.Fatalf("platform image cannot be read at original dimensions: %v", err)
 						}

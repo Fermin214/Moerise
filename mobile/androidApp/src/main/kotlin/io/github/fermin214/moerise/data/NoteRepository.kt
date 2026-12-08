@@ -40,6 +40,14 @@ internal data class QueuedDraft(val frozen: DraftEntity, val home: RestoredDraft
 
 internal data class SearchReplica(val notes: Map<String, Note>, val overlay: Map<String, Note?>)
 
+private const val MAX_NOTE_JSON_BYTES = 16 * 1024 * 1024
+
+internal class NoteRequestTooLarge : IllegalArgumentException("NOTE_REQUEST_TOO_LARGE")
+
+internal fun checkNoteWriteSize(body: String) {
+    if (body.encodeToByteArray().size > MAX_NOTE_JSON_BYTES) throw NoteRequestTooLarge()
+}
+
 internal const val ACTIVE_NOTE_EDITOR = "active-note-editor"
 
 @Serializable
@@ -188,6 +196,10 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     }
 
     suspend fun persist(draft: DraftEntity) { db.dao().putDraft(draft) }
+
+    internal suspend fun persistEditableDraft(draft: DraftEntity) = transaction(publishesNotes = true) {
+        persist(draft)
+    }
 
     internal suspend fun persistActiveCapture(draft: DraftEntity): List<DraftEntity> =
         transaction(publishesNotes = true, changed = { it.isNotEmpty() }) {
@@ -412,32 +424,31 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         val baseline = draft.baselineJson?.let { CoreJson.decodeFromString<Note>(it) }
         require(draft.content.isNotBlank() || edits.staged.isNotEmpty() ||
             baseline?.attachments?.any { it["name"]?.jsonPrimitive?.content !in edits.removed } == true) { "CONTENT_EMPTY" }
-        require(draft.content.encodeToByteArray().size <= 65_536) { "CONTENT_TOO_LARGE" }
-        require(edits.staged.size <= 10 && edits.staged.sumOf { it.size } <= 8 * 1024 * 1024) { "ATTACHMENTS_TOO_LARGE" }
         val target = draft.targetName
         if (target != null) require(Regex("^memos/[A-Za-z0-9_-]+$").matches(target) && !draft.sourceHash.isNullOrBlank())
-        val encodedFiles = edits.staged.map { file ->
-            val content = requireNotNull(files).encoded(file)
-            buildJsonObject {
-                put("filename", file.filename); put("type", file.type)
-                put("content", content)
-            }
-        }
         val body = buildJsonObject {
             put("content", draft.content)
             if (target != null) put("source_hash", draft.sourceHash)
-            if (encodedFiles.isNotEmpty()) put("attachments", JsonArray(encodedFiles))
+            if (edits.staged.isNotEmpty()) put("uploaded_attachments", JsonArray(edits.staged.map { JsonNull }))
             if (edits.removed.isNotEmpty()) {
                 require(target != null)
                 put("remove_attachments", JsonArray(edits.removed.map(::JsonPrimitive)))
             }
         }.toString()
-        require(body.encodeToByteArray().size <= 12 * 1024 * 1024) { "ATTACHMENTS_TOO_LARGE" }
+        checkNoteWriteSize(body)
         PendingWriteEntity(newLocalId(), draft.id, draft.accountKey, newLocalId(),
                 if (target == null) "POST" else "PATCH", if (target == null) "/notes" else "/notes/${target.removePrefix("memos/")}",
                 body, draft.revision,
                 submittedDraftJson = CoreJson.encodeToString(draft.copy(queuedRevisionJson = null)),
         )
+    }
+
+    internal suspend fun uploadAttachment(core: CoreClient, attachment: StagedAttachment): String =
+        core.uploadAttachment(attachment) { requireNotNull(files).original(attachment).inputStream() }
+
+    internal suspend fun checkpointUploads(write: PendingWriteEntity, body: String) {
+        checkNoteWriteSize(body)
+        check(db.dao().checkpointWriteBody(write.id, write.accountKey, body) == 1) { "LOCAL_WRITE_FAILED" }
     }
 
     suspend fun status(write: PendingWriteEntity, status: String) {

@@ -5,7 +5,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 import android.content.Context
-import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.test.core.app.ApplicationProvider
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -589,7 +588,7 @@ class LocalDraftRecoveryTest {
             withTimeout(5_000) { purge.join(); cancelAfterCommit.join() }
             assertTrue(purge.isCancelled)
             assertNull(db.dao().draft("remove"))
-            assertEquals("AQ==", files.encoded(removed))
+            assertContentEquals(byteArrayOf(1), files.original(removed).readBytes())
             db.close()
             db = testDatabase(path)
             val reopened = NoteRepository(db, files)
@@ -602,7 +601,7 @@ class LocalDraftRecoveryTest {
             reopened.resumeAttachmentRemovals()
             reopened.resumeAttachmentRemovals()
             assertFalse(staged.exists())
-            assertEquals("Ag==", files.encoded(shared))
+            assertContentEquals(byteArrayOf(2), files.original(shared).readBytes())
             assertNotNull(db.dao().draft("keep"))
         } finally { db.close(); folder.deleteRecursively() }
     }
@@ -666,7 +665,7 @@ class LocalDraftRecoveryTest {
             assertEquals("未提交草稿", db.dao().homeDraft(key)?.content)
             assertEquals("write", repository.queuedWrites(key).single().id)
             assertEquals(confirmed, repository.localNote(key, confirmed.name))
-            assertEquals("AQ==", files.encoded(file))
+            assertContentEquals(byteArrayOf(1), files.original(file).readBytes())
 
             withContext(dispatcher) {
                 secrets.write("selected-profile", CoreJson.encodeToString(profile))
@@ -700,7 +699,7 @@ class LocalDraftRecoveryTest {
             repository.resumeAttachmentRemovals()
             assertFalse(blockedFile.exists())
             assertEquals("另一个账号", db.dao().homeDraft(other)?.content)
-            assertEquals("Ag==", files.encoded(otherFile))
+            assertContentEquals(byteArrayOf(2), files.original(otherFile).readBytes())
         } finally {
             withContext(dispatcher) { session.close() }
             scope.coroutineContext[Job]!!.cancelAndJoin()
@@ -779,21 +778,15 @@ class LocalDraftRecoveryTest {
             assertEquals(setOf(home.id, conflict.id, forked.id), repo.drafts(first).map { it.id }.toSet())
             assertEquals("原主页草稿", repo.storedDraft(first, home.id).draft.content)
             assertFailsWith<IllegalArgumentException> { repo.storedDraft(second, conflict.id) }
-            AndroidSQLiteDriver().open(path).use { connection ->
-                connection.prepare("SELECT body, status FROM pending_writes WHERE id = 'write'").use { statement ->
-                    assertTrue(statement.step())
-                    assertEquals(originalBody, statement.getText(0))
-                    assertEquals("conflict", statement.getText(1))
-                }
-            }
+            assertEquals(write, db.dao().accountWrites(first).single())
             repo.clearAccount(first)
             assertTrue(repo.drafts(first).isEmpty())
             assertNull(repo.feature(first, "map-rebuild"))
             assertEquals(other, repo.storedDraft(second, other.id).draft)
             assertEquals("kept", repo.feature(second, "insights"))
-            assertFails { files.encoded(file) }
-            assertEquals("dW5ib3VuZA==", files.encoded(orphan))
-            assertEquals("c2Vjb25k", files.encoded(otherFile))
+            assertFails { files.original(file) }
+            assertContentEquals("unbound".encodeToByteArray(), files.original(orphan).readBytes())
+            assertContentEquals("second".encodeToByteArray(), files.original(otherFile).readBytes())
             db.close(); db = testDatabase(path); repo = NoteRepository(db, files)
             assertTrue(repo.drafts(first).isEmpty())
             assertEquals(other, repo.storedDraft(second, other.id).draft)
@@ -822,7 +815,7 @@ class LocalDraftRecoveryTest {
             val copyingFile = withTimeout(5000) { started.await() }
             withContext(dispatcher) { editor.stopForRemoval() }
             assertTrue(copying.isCompleted && cleaned.isCompleted)
-            assertFails { files.encoded(copyingFile) }
+            assertFails { files.original(copyingFile) }
 
             val accepted = files.stage("accepted.txt", "text/plain", "accepted".encodeToByteArray())
             withContext(dispatcher) {
@@ -833,7 +826,7 @@ class LocalDraftRecoveryTest {
             }
             assertTrue(repository.drafts("account").any { accepted in it.attachmentEdits().staged })
             repository.clearAccount("account")
-            assertFails { files.encoded(accepted) }
+            assertFails { files.original(accepted) }
             assertTrue(repository.drafts("account").isEmpty())
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()

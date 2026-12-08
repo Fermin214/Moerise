@@ -3,6 +3,7 @@ package io.github.fermin214.moerise.presentation
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.Note
 import kotlinx.serialization.json.*
+import java.security.MessageDigest
 
 data class EditorUiState(
     val accountKey: String? = null,
@@ -37,10 +38,11 @@ suspend fun expectedSubmittedResult(draft: DraftEntity, write: PendingWriteEntit
     if (remote.content != submitted.getValue("content").jsonPrimitive.content ||
         remote.state != (submitted["state"]?.jsonPrimitive?.content ?: baseline?.state ?: "NORMAL")) return false
     val edits = draft.attachmentEdits()
-    val kept = (baseline?.attachments ?: emptyList()).filter { it["name"]?.jsonPrimitive?.content !in edits.removed }
-    val keptNames = kept.map { it["name"]?.jsonPrimitive?.content }.toSet()
-    if (remote.attachments.filter { it["name"]?.jsonPrimitive?.content in keptNames } != kept) return false
-    val added = remote.attachments.filter { it["name"]?.jsonPrimitive?.content !in keptNames }.toMutableList()
+    fun name(item: JsonObject) = item["name"]?.jsonPrimitive?.content
+    val kept = baseline?.attachments.orEmpty().filter { name(it) !in edits.removed }.associateBy(::name)
+    val (retained, addedFiles) = remote.attachments.partition { name(it) in kept }
+    if (retained.size != kept.size || retained.associateBy(::name) != kept) return false
+    val added = addedFiles.toMutableList()
     if (added.size != edits.staged.size) return false
     if (edits.staged.isEmpty()) return true
     if (remote.attachmentReceipts.isNotEmpty()) {
@@ -59,8 +61,9 @@ suspend fun expectedSubmittedResult(draft: DraftEntity, write: PendingWriteEntit
         for (item in added) {
             if (item["filename"]?.jsonPrimitive?.content != file.filename || item["type"]?.jsonPrimitive?.content != file.type ||
                 item["size"]?.jsonPrimitive?.longOrNull != file.size) continue
-            val bytes = core.attachmentBytes(remote, item, 8 * 1024 * 1024)
-            if (sha256(bytes) == file.sha256) { match = item; break }
+            val digest = MessageDigest.getInstance("SHA-256")
+            core.downloadAttachment(remote, item) { buffer, count -> digest.update(buffer, 0, count) }
+            if (digest.digest().hexDigest() == file.sha256) { match = item; break }
         }
         if (match == null) return false
         added.remove(match)

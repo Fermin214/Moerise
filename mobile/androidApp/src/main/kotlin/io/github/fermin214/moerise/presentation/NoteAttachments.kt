@@ -98,7 +98,9 @@ private fun StagedAttachmentImage(item: StagedAttachment, strings: Strings, modi
     }
     val image = bitmap
     when {
-        image != null -> AttachmentThumbnail(image, item.filename, strings, modifier, square)
+        image != null -> AttachmentThumbnail(image, item.filename, strings, modifier, square, previewImage = {
+            loadStagedImage(context, item, ATTACHMENT_PREVIEW_EDGE)
+        })
         loading -> AttachmentPlaceholder(modifier, square)
         else -> AttachmentLabel(item.filename, modifier)
     }
@@ -112,7 +114,7 @@ private fun AttachmentPlaceholder(modifier: Modifier, square: Boolean, placement
 
 @Composable
 private fun AttachmentThumbnail(bitmap: ImageBitmap, filename: String, strings: Strings, modifier: Modifier, square: Boolean,
-    onRatio: ((Float) -> Unit)? = null, saveImage: (suspend () -> Unit)? = null) {
+    onRatio: ((Float) -> Unit)? = null, previewImage: suspend () -> ImageBitmap?, saveImage: (suspend () -> Unit)? = null) {
     var preview by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(8.dp)
     BoxWithConstraints(modifier.widthIn(max = 320.dp).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
@@ -125,7 +127,11 @@ private fun AttachmentThumbnail(bitmap: ImageBitmap, filename: String, strings: 
             .border(0.5.dp, MoeriseColors.ImageBorder, shape)
             .clickable { preview = true }.testTag("decoded_attachment_image"),
             contentScale = if (square) ContentScale.Crop else ContentScale.Fit)
-        if (preview) ImagePreviewDialog(bitmap, filename, strings, saveImage) { preview = false }
+        if (preview) {
+            var display by remember(bitmap) { mutableStateOf(bitmap) }
+            LaunchedEffect(bitmap) { previewImage()?.let { display = it } }
+            ImagePreviewDialog(display, filename, strings, saveImage) { preview = false }
+        }
     }
 }
 
@@ -159,7 +165,10 @@ internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreCl
                     if (image.retryable) TextButton(onClick = { result = null; retry++ }) { Text(strings.text("重试", "Retry")) }
                 }
             }
-            is ProtectedImageResult.Loaded -> AttachmentThumbnail(image.bitmap, filename, strings, modifier, square, onRatio) {
+            is ProtectedImageResult.Loaded -> AttachmentThumbnail(image.bitmap, filename, strings, modifier, square, onRatio, previewImage = {
+                val full = ProtectedImageCache.load(context, core, note, item, epoch, target = ATTACHMENT_PREVIEW_EDGE)
+                (full as? ProtectedImageResult.Loaded)?.bitmap
+            }) {
                 saveImageToGallery(context, note, item, core)
             }
             null -> AttachmentPlaceholder(modifier, square, Modifier.onGloballyPositioned {

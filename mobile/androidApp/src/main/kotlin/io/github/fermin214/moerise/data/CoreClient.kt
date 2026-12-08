@@ -8,6 +8,7 @@ import io.ktor.client.plugins.timeout
 import io.ktor.client.plugins.cookies.HttpCookies
 import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsText
+import kotlinx.serialization.Serializable
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
@@ -355,6 +356,55 @@ class CoreClient(
         }
     }
 
+    @Serializable
+    private data class AttachmentUpload(val token: String, val filename: String, val type: String, val size: Long, val sha256: String)
+
+    internal suspend fun uploadAttachment(file: StagedAttachment, open: () -> InputStream): String {
+        val current = sessionLock.withLock { sessionState.get().identity ?: refreshSession() }
+        val generation = sessionGeneration
+        val boundary = "moerise-${newLocalId()}"
+        val quoted = file.filename.replace("\"", "\\\"")
+        val prefix = ("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$quoted\"\r\n" +
+            "Content-Type: ${file.type}\r\n\r\n").encodeToByteArray()
+        val suffix = "\r\n--$boundary--\r\n".encodeToByteArray()
+        suspend fun sendUpload(identity: SessionIdentity): AttachmentUpload {
+            onRequest()
+            val response = client.preparePost("$origin/api/app/v1/attachments") {
+                timeout { requestTimeoutMillis = Long.MAX_VALUE }
+                header(HttpHeaders.Origin, origin)
+                header("X-CSRF-Token", identity.csrfToken)
+                setBody(object : OutgoingContent.WriteChannelContent() {
+                    override val contentType = ContentType.MultiPart.FormData.withParameter("boundary", boundary)
+                    override val contentLength = prefix.size + file.size + suffix.size
+                    override suspend fun writeTo(channel: ByteWriteChannel) = withContext(Dispatchers.IO) {
+                        channel.writeFully(prefix)
+                        open().use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                ensureActive()
+                                if (!isSessionCurrent(generation)) throw CancellationException("Session changed")
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                channel.writeFully(buffer, 0, count)
+                            }
+                        }
+                        channel.writeFully(suffix)
+                    }
+                })
+            }.execute { checkedTransferReply(it) }
+            if (!isSessionCurrent(generation)) throw CancellationException("Session changed")
+            return CoreJson.decodeFromString(response)
+        }
+        val uploaded = try { sendUpload(current) }
+        catch (failure: CoreException) {
+            if (failure.detail.code != "CSRF_REJECTED") throw failure
+            sendUpload(session())
+        }
+        require(uploaded.filename == file.filename && uploaded.type == file.type && uploaded.size == file.size &&
+            uploaded.sha256 == file.sha256 && uploaded.token.isNotBlank()) { "ATTACHMENT_CHANGED" }
+        return uploaded.token
+    }
+
     private fun attachmentResource(note: Note, attachment: JsonObject): String {
         require(noteResource.matches(note.name))
         val name = attachment["name"]?.jsonPrimitive?.content ?: error("INVALID_ATTACHMENT")
@@ -366,7 +416,6 @@ class CoreClient(
     suspend fun downloadAttachment(
         note: Note,
         attachment: JsonObject,
-        maximumBytes: Long = 128L * 1024 * 1024,
         onChunk: suspend (ByteArray, Int) -> Unit,
     ) = attachmentDownloads.withPermit {
         val name = attachmentResource(note, attachment)
@@ -374,7 +423,10 @@ class CoreClient(
         require(note.instanceId == current.instanceId)
         val path = "/notes/${note.name.removePrefix("memos/")}/attachments/${name.removePrefix("attachments/")}/content"
         onRequest()
-        client.prepareGet("$origin/api/app/v1$path").execute { response ->
+        val generation = sessionGeneration
+        client.prepareGet("$origin/api/app/v1$path") {
+            timeout { requestTimeoutMillis = Long.MAX_VALUE }
+        }.execute { response ->
             if (response.status.value == 401) invalidateSession()
             if (response.status.value !in 200..299) {
                 val detail = runCatching { CoreJson.decodeFromString<ErrorEnvelope>(response.bodyAsText()).error }
@@ -382,7 +434,6 @@ class CoreClient(
                 throw CoreException(response.status.value, detail)
             }
             val length = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-            require(length == null || length in 0..maximumBytes) { "ATTACHMENT_DOWNLOAD_TOO_LARGE" }
             val channel = response.bodyAsChannel()
             val buffer = ByteArray(16 * 1024)
             var total = 0L
@@ -391,24 +442,11 @@ class CoreClient(
                 if (count < 0) break
                 if (count == 0) continue
                 total += count
-                require(total <= maximumBytes) { "ATTACHMENT_DOWNLOAD_TOO_LARGE" }
+                if (!isSessionCurrent(generation)) throw CancellationException("Session changed")
                 onChunk(buffer, count)
             }
             require(length == null || total == length) { "ATTACHMENT_DOWNLOAD_INCOMPLETE" }
         }
-    }
-
-    suspend fun attachmentBytes(note: Note, attachment: JsonObject, maximumBytes: Int): ByteArray {
-        val chunks = mutableListOf<ByteArray>()
-        var size = 0
-        downloadAttachment(note, attachment, maximumBytes.toLong()) { buffer, count ->
-            chunks += buffer.copyOf(count)
-            size += count
-        }
-        val result = ByteArray(size)
-        var offset = 0
-        for (chunk in chunks) { chunk.copyInto(result, offset); offset += chunk.size }
-        return result
     }
 
     private suspend fun send(method: HttpMethod, path: String, body: String? = null, csrf: String? = null,

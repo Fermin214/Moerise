@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,16 +21,25 @@ import (
 
 type fullReviewPlatform struct {
 	feishuPlatform
-	texts      []string
-	sendCounts map[string]int
-	loseAt     int
-	uploads    [][]byte
-	images     map[string]string
-	loseImage  bool
+	texts        []string
+	sendCounts   map[string]int
+	loseAt       int
+	uploads      [][]byte
+	images       map[string]string
+	loseImage    bool
+	skippedImage int
 }
 
-func (p *fullReviewPlatform) UploadImage(_ context.Context, image moerise.CreateAttachment) (string, error) {
-	p.uploads = append(p.uploads, bytes.Clone(image.Content))
+func (p *fullReviewPlatform) UploadImage(_ context.Context, image moerise.AttachmentStream) (string, error) {
+	if image.Size > 10<<20 {
+		p.skippedImage++
+		return "", &moerise.ServiceError{Code: "CHANNEL_IMAGE_SIZE", Status: 422}
+	}
+	data, err := io.ReadAll(image.Content)
+	if err != nil {
+		return "", err
+	}
+	p.uploads = append(p.uploads, data)
 	return fmt.Sprintf("img_%d", len(p.uploads)), nil
 }
 
@@ -97,6 +107,7 @@ func TestFeishuFullReviewDeliveryAcceptance(t *testing.T) {
 		Content: content, Attachments: []moerise.CreateAttachment{
 			{Filename: "first.png", Type: "image/png", Content: pngBytes.Bytes()},
 			{Filename: "second.png", Type: "image/png", Content: pngBytes.Bytes()},
+			{Filename: "over-platform.png", Type: "image/png", Content: bytes.Repeat([]byte{1}, 11<<20)},
 			{Filename: "file.txt", Type: "text/plain", Content: []byte("not a review image")},
 		}})
 	if err != nil {
@@ -167,8 +178,8 @@ func TestFeishuFullReviewDeliveryAcceptance(t *testing.T) {
 	if len(platform.texts) < 6 || joined.String() != content || titles != 1 || footers != 2 {
 		t.Fatal("full body was truncated, repeated or reordered")
 	}
-	if len(platform.images) != 3 || len(platform.uploads) != 3 {
-		t.Fatalf("missing or repeated image upload: sent=%d uploads=%d", len(platform.images), len(platform.uploads))
+	if len(platform.images) != 3 || len(platform.uploads) != 3 || platform.skippedImage != 1 {
+		t.Fatalf("missing or repeated image upload: sent=%d uploads=%d skipped=%d", len(platform.images), len(platform.uploads), platform.skippedImage)
 	}
 	for _, data := range platform.uploads {
 		if !bytes.Equal(data, pngBytes.Bytes()) {

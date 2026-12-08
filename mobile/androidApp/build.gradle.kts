@@ -15,9 +15,9 @@ android {
         applicationId = "io.github.fermin214.moerise"
         minSdk = providers.gradleProperty("moerise.minSdk").get().toInt()
         targetSdk = 36
-        versionCode = providers.gradleProperty("moeriseVersionCode").orElse("127").get().toInt()
+        versionCode = providers.gradleProperty("moeriseVersionCode").orElse("128").get().toInt()
             .also { require(it > 0) { "moeriseVersionCode 必须为正整数" } }
-        versionName = "0.6.1"
+        versionName = "0.6.2"
         manifestPlaceholders["appLabel"] = "Moerise"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("boolean", "ALLOW_LOOPBACK_HTTP", "false")
@@ -77,7 +77,9 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
     implementation(libs.markdown)
-    implementation(libs.sqlite.framework)
+    implementation(libs.sqlite.bundled)
+    testImplementation(libs.sqlite.framework)
+    testRuntimeOnly("androidx.sqlite:sqlite-bundled-jvm:${libs.versions.sqlite.get()}")
     implementation(libs.coroutines.core)
     implementation(libs.serialization.json)
     implementation(libs.ktor.client.core)
@@ -129,6 +131,10 @@ tasks.register("exportReleaseDependencies") {
             }.distinct().sorted().joinToString("\n", postfix = "\n"))
         }
     }
+}
+
+configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    exclude(group = "androidx.sqlite", module = "sqlite-bundled-android")
 }
 
 room { schemaDirectory("$projectDir/schemas") }

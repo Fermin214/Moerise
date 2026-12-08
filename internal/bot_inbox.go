@@ -35,7 +35,7 @@ func botTextCommand(text string) (string, string) {
 	case "//回顾", "//review":
 		return "text", text[1:]
 	}
-	if strings.TrimSpace(text) == "" || len(text) > 65536 {
+	if strings.TrimSpace(text) == "" {
 		return "invalid", ""
 	}
 	return "text", text

@@ -249,7 +249,12 @@ func TestFeishuClientTokenResourcesAndReplyUncertainty(t *testing.T) {
 	client := NewFeishuClient(settings.Channel)
 	client.baseURL = server.URL
 	file, err := client.Download(context.Background(), "om_file", "file_key", "file", "notes.txt")
-	if err != nil || file.Type != "text/plain" || string(file.Content) != "file bytes" {
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(file.Content)
+	file.Content.Close()
+	if err != nil || file.Type != "text/plain" || string(data) != "file bytes" {
 		t.Fatalf("file download: %+v %v", file, err)
 	}
 	receipt, err := client.Reply(context.Background(), "om_file", "stable-uuid", "saved")
@@ -279,8 +284,8 @@ func (p *unknownFeishuReply) Reply(context.Context, string, string, string) (str
 	return "", upstreamError("SEND_OUTCOME_UNKNOWN", "response lost")
 }
 
-func (p *unknownFeishuReply) Download(context.Context, string, string, string, string) (CreateAttachment, error) {
-	return CreateAttachment{}, failure("INVALID_ARGUMENT", "unexpected download", 422, false)
+func (p *unknownFeishuReply) Download(context.Context, string, string, string, string) (AttachmentStream, error) {
+	return AttachmentStream{}, failure("INVALID_ARGUMENT", "unexpected download", 422, false)
 }
 
 func (p *unknownFeishuReply) SendText(context.Context, string, string, string) (string, error) {
@@ -383,7 +388,7 @@ func TestFeishuPrivateTextRecordsVerbatim(t *testing.T) {
 		"查看 memos/private", "搜索 #标签 正文", "相关 memos/private",
 		"洞察 memos/private", "问答 今天想什么 #标签", "历程 想法变化",
 		"漫步 memos/private", "继续这个话题 memos/private", "换个角度 memos/private", "随机跳转",
-		"回顾", "换一组", "打开 batch memos/private", "略过 batch memos/private", "帮助",
+		"回顾", "换一组", "打开 batch memos/private", "略过 batch memos/private", "帮助", strings.Repeat("长笔记", 60_000),
 	} {
 		id := fmt.Sprintf("om_text_%d", i)
 		body := testFeishuEvent(settings, id, "ou_owner", text)
@@ -423,7 +428,7 @@ func TestFeishuPrivateTextRecordsVerbatim(t *testing.T) {
 	if batches != 0 {
 		t.Fatal("recorded text triggered AI or review selection")
 	}
-	for _, text := range []string{"", " \t\r\n", strings.Repeat("文", 21846)} {
+	for _, text := range []string{"", " \t\r\n"} {
 		_, _, err := service.execute(context.Background(), feishuMessage{ID: "om_invalid", Type: "text",
 			Content: string(canonicalJSON(map[string]string{"text": text}))}, time.Now())
 		if errorCode(err) != "INVALID_ARGUMENT" {
@@ -437,8 +442,8 @@ type recordAttachmentPlatform struct {
 	file CreateAttachment
 }
 
-func (p *recordAttachmentPlatform) Download(context.Context, string, string, string, string) (CreateAttachment, error) {
-	return p.file, nil
+func (p *recordAttachmentPlatform) Download(context.Context, string, string, string, string) (AttachmentStream, error) {
+	return AttachmentStream{p.file.Filename, p.file.Type, int64(len(p.file.Content)), io.NopCloser(bytes.NewReader(p.file.Content))}, nil
 }
 
 func TestFeishuAttachmentVerbatimAndRecovery(t *testing.T) {
@@ -446,7 +451,7 @@ func TestFeishuAttachmentVerbatimAndRecovery(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			settings := feishuSettings(t)
 			app := openTestApp(t, settings)
-			file := CreateAttachment{"file.bin", "application/octet-stream", []byte("original bytes")}
+			file := CreateAttachment{"file.bin", "application/octet-stream", bytes.Repeat([]byte("original bytes"), 1<<20)}
 			if kind == "image" {
 				file.Type = "image/png"
 			}
@@ -470,7 +475,12 @@ func TestFeishuAttachmentVerbatimAndRecovery(t *testing.T) {
 				t.Fatalf("replayed attachment note: %+v %v", note, err)
 			}
 			actual, err := (nativeSource{app.Store}).DownloadAttachment(t.Context(), note.memo().Attachments[0])
-			if err != nil || !bytes.Equal(actual.Content, file.Content) || actual.Type != file.Type || actual.Filename != file.Filename {
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(actual.Content)
+			actual.Content.Close()
+			if err != nil || !bytes.Equal(data, file.Content) || actual.Type != file.Type || actual.Filename != file.Filename {
 				t.Fatalf("attachment changed on replay: %+v %v", actual, err)
 			}
 		})

@@ -24,7 +24,7 @@ func writeTestNote(t *testing.T, store *Store, raw map[string]any, files ...Crea
 	}
 	memo.Creator = store.Settings.Memos.User
 	note := storedNote{Memo: memo, SourceKind: "import", Extras: "{}"}
-	if _, err := store.appendNativeAttachments(&note, note.Name, files); err != nil {
+	if _, err := store.appendNativeAttachments(&note, note.Name, files, nil); err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()

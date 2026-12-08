@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -446,14 +447,26 @@ func TestNativeMCPOrganizeImportedTagsAndLongNote(t *testing.T) {
 }
 
 func TestNativeMCPWriteBodyAndTransportLimits(t *testing.T) {
-	api, _, token := nativeMCPFixture(t, "notes:create", "notes:edit")
-	content := strings.Repeat("<", 65536)
-	created := mcpReadResult(t, api, token, "create_note", map[string]any{"idempotency_key": "64k", "content": content})
-	mcpReadError(t, api, token, "create_note", map[string]any{"idempotency_key": "too-long", "content": content + "x"}, "INVALID_ARGUMENT")
-	edit := map[string]any{"name": created["name"], "source_hash": created["source_hash"], "content": strings.Repeat(">", 65536)}
-	updated := mcpReadResult(t, api, token, "edit_note", edit)
-	edit["source_hash"], edit["content"] = updated["source_hash"], content+"x"
-	mcpReadError(t, api, token, "edit_note", edit, "INVALID_ARGUMENT")
+	api, _, token := nativeMCPFixture(t, "notes:create", "notes:edit", "notes:read")
+	content := strings.Repeat("中文书摘", 46_000)
+	created := mcpReadResult(t, api, token, "create_note", map[string]any{"idempotency_key": "long-body", "content": content})
+	edit := map[string]any{"name": created["name"], "source_hash": created["source_hash"], "content": content + "改写"}
+	mcpReadResult(t, api, token, "edit_note", edit)
+	note := mcpReadResult(t, api, token, "get_memo", map[string]any{"name": created["name"]})
+	if note["content"] != content+"改写" {
+		t.Fatal("long MCP body changed")
+	}
+	tooLarge := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_note","arguments":{"content":"` + strings.Repeat("x", maxNoteWriteJSON) + `"}}}`
+	request := httptest.NewRequest("POST", "/mcp", strings.NewReader(tooLarge))
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatal(response.Code, response.Body.String())
+	}
+
 }
 
 func TestNativeMCPImportPreservesRevisionAttachmentID(t *testing.T) {

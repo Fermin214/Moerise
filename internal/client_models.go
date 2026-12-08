@@ -6,8 +6,9 @@ type ClientLogin struct {
 }
 
 type ClientCreateNote struct {
-	Content     string             `json:"content"`
-	Attachments []CreateAttachment `json:"attachments,omitempty"`
+	Content             string                  `json:"content"`
+	Attachments         []CreateAttachment      `json:"attachments,omitempty"`
+	UploadedAttachments []UploadedAttachmentRef `json:"uploaded_attachments,omitempty"`
 }
 
 type NotePage struct {

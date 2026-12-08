@@ -60,23 +60,29 @@ if not args.unsigned:
         assert certificates == signers(args.same_signer_as), "目标 APK 与 runner 的签名不一致"
 else:
     assert not args.same_signer_as, "未签名 APK 不能比较签名"
+release_abis = {"arm64-v8a", "x86_64"}
+bundled_sqlite = {f"lib/{abi}/libsqliteJni.so" for abi in release_abis}
 abis = set()
 native_count = 0
 with zipfile.ZipFile(args.apk) as archive:
+    entries = archive.namelist()
+    if args.release:
+        missing = bundled_sqlite.difference(entries)
+        assert not missing, f"缺少发行 SQLite 原生库：{', '.join(sorted(missing))}"
     if args.require_profile:
         for name, magic in (("assets/dexopt/baseline.prof", b"pro\x00"),
                             ("assets/dexopt/baseline.profm", b"prm\x00")):
             profile = archive.read(name)
             assert len(profile) > 8 and profile.startswith(magic), f"缺少有效 Profile：{name}"
-    for name in archive.namelist():
+    for name in entries:
         if not name.startswith("lib/") or not name.endswith(".so"):
             continue
-        assert "sqlite" not in name.lower(), f"APK 不应打包 SQLite 原生库：{name}"
+        assert "sqlite" not in name.lower() or name in bundled_sqlite, f"APK 包含不受支持的 SQLite 原生库：{name}"
         binary = archive.read(name)
         assert len(binary) >= 64 and binary[:4] == b"\x7fELF" and binary[5] == 1 and binary[4] in (1, 2), name
         abi = name.split("/")[1]
         abis.add(abi)
-        required = 16384 if abi in ("arm64-v8a", "x86_64") else 4096
+        required = 16384 if abi in release_abis else 4096
         if binary[4] == 2:
             offset = struct.unpack_from("<Q", binary, 32)[0]
             size, count = struct.unpack_from("<HH", binary, 54)
@@ -97,7 +103,6 @@ with zipfile.ZipFile(args.apk) as archive:
                 assert file_offset % required == virtual_address % required, f"{name}: LOAD 地址不满足 {required} 对齐"
         assert loads, f"{name}: 缺少 LOAD 段"
         native_count += 1
-assert not args.release or native_count == 0 or {"arm64-v8a", "x86_64"} <= abis, f"缺少发行 ABI：{abis}"
 print(json.dumps(dict(package=package, version_name=version, version_code=int(code) if code else None, min_sdk=min_sdk,
                      abis=sorted(abis), native_libraries=native_count, page_alignment=16384),
                  ensure_ascii=False))

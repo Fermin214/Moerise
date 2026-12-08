@@ -30,6 +30,7 @@ type openAPIErrorDetail struct {
 	Message   string `json:"message"`
 	Retryable bool   `json:"retryable"`
 	RequestID string `json:"request_id"`
+	Positions []int  `json:"positions,omitempty"`
 }
 
 type openAPIErrorResponse struct {
@@ -167,6 +168,7 @@ func buildOpenAPISchemas() map[string]json.RawMessage {
 		"AttachmentReceipt":         schemaFrom[AttachmentReceipt](),
 		"ClientAttachment":          schemaFrom[map[string]any](),
 		"ClientAttachmentInput":     schemaFrom[CreateAttachment](),
+		"UploadedAttachment":        schemaFrom[UploadedAttachment](),
 		"ClientCalendar":            schemaFrom[openAPIClientCalendar](),
 		"ClientChannelCheckRequest": schemaFrom[openAPIChannelCheckRequest](),
 		"ClientCapabilities":        schemaFrom[openAPICapabilities](),
@@ -345,6 +347,8 @@ func buildOpenAPISpec() []byte {
 		"additionalProperties": false,
 	})
 	appWrite := []openAPIParam{headerParam("Origin", true), headerParam("X-CSRF-Token", true)}
+	uploadFilename := headerParam(attachmentFilenameHeader, false)
+	uploadFilename.Description = "Original filename percent-encoded as UTF-8. Overrides the multipart file part filename when provided."
 	passwordResponses := stdResponses("200", "#/components/schemas/ClientSession", "401", "403", "404", "415", "422", "429", "500", "503")
 	passwordResponses["204"] = descResp("Password changed, sign in again")
 	trashWrite := append([]openAPIParam{pathParam("memo_id")}, appWrite...)
@@ -382,7 +386,7 @@ func buildOpenAPISpec() []byte {
 			"401": descResp("Invalid extension credential"), "403": descResp("Origin rejected"),
 			"404": descResp("No active external credentials"), "503": descResp("Native source unavailable"),
 			"405": descResp("Method not supported"), "406": descResp("Unsupported Accept header"),
-			"413": descResp("Request exceeds 512 KiB"), "415": descResp("Unsupported Content-Type"),
+			"413": descResp("Request exceeds 16 MiB"), "415": descResp("Unsupported Content-Type"),
 		}},
 		{"POST", "/hooks/feishu", "hooks_feishu_post", publicSec, nil, "object", map[string]any{
 			"200": feishuOK,
@@ -419,13 +423,14 @@ func buildOpenAPISpec() []byte {
 			queryParam("state", "string", "NORMAL"), queryParam("page_size", "integer", "20"), queryParam("page_token", "string", ""),
 			queryParam("order", "string", "created_desc"), queryParam("query", "string", ""), queryParam("tag", "string", ""), queryParam("date", "string", ""),
 		}, "", stdResponses("200", "#/components/schemas/ClientNotePage", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
+		{"POST", "/api/app/v1/attachments", "client_upload_attachment", appSec, append(appWrite, uploadFilename), "attachment-multipart", stdResponses("201", "#/components/schemas/UploadedAttachment", "401", "403", "413", "415", "422", "500", "503")},
 		{"POST", "/api/app/v1/notes", "client_create_note", appSec, []openAPIParam{
 			headerParam("Origin", true), headerParam("X-CSRF-Token", true), headerParam("Idempotency-Key", true),
-		}, "#/components/schemas/ClientCreateNote", noteWriteResponses([]string{"200", "201"}, "#/components/schemas/ClientNote", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
+		}, "#/components/schemas/ClientCreateNote", noteWriteResponses([]string{"200", "201"}, "#/components/schemas/ClientNote", "401", "403", "404", "409", "413", "415", "422", "429", "500", "503")},
 		{"GET", "/api/app/v1/notes/{memo_id}", "client_get_note", appSec, []openAPIParam{pathParam("memo_id")}, "", stdResponses("200", "#/components/schemas/ClientNote", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
 		{"PATCH", "/api/app/v1/notes/{memo_id}", "client_update_note", appSec, []openAPIParam{
 			pathParam("memo_id"), headerParam("Origin", true), headerParam("X-CSRF-Token", true), headerParam("Idempotency-Key", true),
-		}, "#/components/schemas/ClientUpdateNote", stdResponses("200", "#/components/schemas/ClientNote", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
+		}, "#/components/schemas/ClientUpdateNote", stdResponses("200", "#/components/schemas/ClientNote", "401", "403", "404", "409", "413", "415", "422", "429", "500", "503")},
 		{"DELETE", "/api/app/v1/notes/{memo_id}", "client_delete_note", appSec, []openAPIParam{
 			pathParam("memo_id"), headerParam("Origin", true), headerParam("X-CSRF-Token", true),
 		}, "#/components/schemas/ClientDeleteNote", stdResponses("204", "", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
@@ -498,6 +503,11 @@ func buildOpenAPISpec() []byte {
 			if op.RequestRef == "archive" {
 				schema = map[string]any{"type": "string", "format": "binary"}
 				media = "application/octet-stream"
+			} else if op.RequestRef == "attachment-multipart" {
+				schema = map[string]any{"type": "object", "required": []string{"file"}, "properties": map[string]any{
+					"file": map[string]any{"type": "string", "format": "binary"},
+				}}
+				media = "multipart/form-data"
 			} else if op.RequestRef == "object" {
 				schema = map[string]any{"type": "object"}
 			} else {

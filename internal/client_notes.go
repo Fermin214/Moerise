@@ -88,8 +88,8 @@ func (a *ClientAPI) noteRoute(w http.ResponseWriter, r *http.Request) (any, int,
 		return clientNote(note), 200, err
 	case http.MethodPatch:
 		var body UpdateNote
-		if err := readClientJSON(w, r, 12*1024*1024,
-			[]string{"content", "state", "pinned", "source_hash", "attachments", "remove_attachments"}, &body); err != nil {
+		if err := readClientJSON(w, r, maxNoteWriteJSON,
+			[]string{"content", "state", "pinned", "source_hash", "attachments", "uploaded_attachments", "remove_attachments"}, &body); err != nil {
 			return nil, 0, err
 		}
 		note, err := a.app.Notes.Update(r.Context(), name, r.Header.Get("Idempotency-Key"), body)

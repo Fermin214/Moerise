@@ -139,9 +139,6 @@ func (s *Store) organizeMCPNote(ctx context.Context, actor machineAccess, args o
 }
 
 func (s *Store) editMCPNote(ctx context.Context, actor machineAccess, args editNoteArgs) (mcpNoteVersion, error) {
-	if len(args.Content) > 65536 {
-		return mcpNoteVersion{}, invalidMCPWrite()
-	}
 	return s.mutateMCPNote(ctx, actor, args.mcpWriteMetadata, "edit", args.Name, args.SourceHash, func(note *storedNote) error {
 		if args.Content != note.Content {
 			note.Tags = mergePreservedTags(note.Tags, nativeTags(note.Content), nativeTags(args.Content), nil, nil)

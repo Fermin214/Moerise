@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ProviderInfo
 import android.database.MatrixCursor
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +17,12 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.fermin214.moerise.MoeriseApplication
 import io.github.fermin214.moerise.domain.CoreException
 import io.github.fermin214.moerise.domain.Note
+import io.github.fermin214.moerise.presentation.ATTACHMENT_PREVIEW_EDGE
+import io.github.fermin214.moerise.presentation.ATTACHMENT_THUMBNAIL_EDGE
+import io.github.fermin214.moerise.presentation.ProtectedImageCache
+import io.github.fermin214.moerise.presentation.ProtectedImageResult
+import io.github.fermin214.moerise.presentation.androidAttachmentFiles
+import io.github.fermin214.moerise.presentation.loadStagedImage
 import io.github.fermin214.moerise.presentation.clearAttachmentCache
 import io.github.fermin214.moerise.presentation.recoverGalleryExports
 import io.github.fermin214.moerise.presentation.saveImageToGallery
@@ -26,6 +33,8 @@ import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
 import java.io.File
 import java.time.Duration
+import java.security.MessageDigest
+import kotlin.random.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -38,6 +47,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowContentResolver
 
 @RunWith(RobolectricTestRunner::class)
@@ -167,6 +177,79 @@ class GalleryExportTest {
         } finally { release.countDown(); core.close(); photos.closeFiles() }
     }
 
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun original4kPngUsesSmallThumbnailsAndSavesUnchanged() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val photos = galleryProvider(context)
+        val original = File.createTempFile("original-4k-", ".png", context.cacheDir)
+        val files = androidAttachmentFiles(context)
+        val images = mutableListOf<StagedAttachment>()
+        try {
+            val width = 4096
+            val image = Bitmap.createBitmap(width, 2160, Bitmap.Config.ARGB_8888)
+            val random = Random(412)
+            val row = IntArray(width)
+            try {
+                for (y in 0 until image.height) {
+                    for (x in row.indices) row[x] = random.nextInt() or 0xff000000.toInt()
+                    image.setPixels(row, 0, width, 0, y, width, 1)
+                }
+                original.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { image.recycle() }
+            assertTrue(original.length() > 20L * 1024 * 1024)
+            val first = original.inputStream().use { files.stage("photo.png", "image/png", it) }
+            images += first
+            repeat(10) {
+                val duplicate = first.copy(id = newLocalId(), filename = "photo-$it.png")
+                val path = files.original(first).parentFile!!.resolve(duplicate.id).toPath()
+                java.nio.file.Files.createLink(path, files.original(first).toPath())
+                images += duplicate
+            }
+            for (file in images) {
+                val bitmap = assertNotNull(loadStagedImage(context, file))
+                assertEquals(ATTACHMENT_THUMBNAIL_EDGE, maxOf(bitmap.width, bitmap.height))
+            }
+            val stream = ByteChannel(autoFlush = true)
+            val sender = launch(Dispatchers.IO) {
+                original.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        stream.writeFully(buffer, 0, count)
+                    }
+                }
+                stream.flushAndClose()
+            }
+            client(stream).use { core ->
+                try {
+                    val epoch = ProtectedImageCache.epoch.value
+                    val thumbnail = assertIs<ProtectedImageResult.Loaded>(ProtectedImageCache.load(context, core, note, item, epoch))
+                    assertEquals(ATTACHMENT_THUMBNAIL_EDGE, thumbnail.bitmap.width)
+                    val preview = assertIs<ProtectedImageResult.Loaded>(ProtectedImageCache.load(context, core, note, item, epoch,
+                        target = ATTACHMENT_PREVIEW_EDGE))
+                    assertEquals(ATTACHMENT_PREVIEW_EDGE, preview.bitmap.width)
+                    saveImageToGallery(context, note, item, core)
+                    val hash = MessageDigest.getInstance("SHA-256")
+                    photos.file("photo.png").inputStream().use { input ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            hash.update(buffer, 0, count)
+                        }
+                    }
+                    assertEquals(original.length(), photos.file("photo.png").length())
+                    assertEquals(first.sha256, hash.digest().hexDigest())
+                } finally { stream.cancel(null); sender.cancelAndJoin() }
+            }
+        } finally {
+            images.forEach { files.remove(it) }
+            original.delete(); clearAttachmentCache(context); photos.closeFiles()
+        }
+    }
+
     @Test fun canceledExportImmediatelyDiscardsThePendingRow() = checkInterruptedExport(Interruption.Cancel)
     @Test fun unauthorizedSessionImmediatelyDiscardsThePendingRow() = checkInterruptedExport(Interruption.Unauthorized)
     @Test fun changingAccountDiscardsThePendingRow() = checkInterruptedExport(Interruption.AccountChange)
@@ -240,7 +323,8 @@ private class GalleryProvider(private val directory: File) : ContentProvider() {
         private set
 
     fun names() = rows.values.map { it.getAsString(Media.DISPLAY_NAME) }
-    fun bytes(name: String) = files.getValue(rows.entries.single { it.value.getAsString(Media.DISPLAY_NAME) == name }.key).readBytes()
+    fun file(name: String) = files.getValue(rows.entries.single { it.value.getAsString(Media.DISPLAY_NAME) == name }.key)
+    fun bytes(name: String) = file(name).readBytes()
     fun hasWritten(size: Int) = files.values.any { it.length() == size.toLong() }
     fun closeFiles() { files.values.forEach { it.delete() } }
     override fun onCreate() = true

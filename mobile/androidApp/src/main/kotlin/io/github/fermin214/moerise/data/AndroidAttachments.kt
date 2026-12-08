@@ -2,8 +2,9 @@ package io.github.fermin214.moerise.data
 
 import java.io.File
 import java.security.MessageDigest
-import java.util.Base64
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class AttachmentFiles constructor(private val root: String) {
@@ -11,28 +12,41 @@ class AttachmentFiles constructor(private val root: String) {
         require(Regex("^[a-f0-9-]{36}$").matches(id))
         return File(root, id)
     }
-    suspend fun stage(filename: String, type: String, content: ByteArray): StagedAttachment = withContext(Dispatchers.IO) {
+    suspend fun stage(filename: String, type: String, content: ByteArray): StagedAttachment =
+        stage(filename, type, content.inputStream())
+
+    suspend fun stage(filename: String, type: String, input: InputStream): StagedAttachment = withContext(Dispatchers.IO) {
         require(validFilename(filename)) { "INVALID_FILENAME" }
         require(Regex("^[a-z0-9!#&^_.+-]+/[a-z0-9!#&^_.+-]+$").matches(type)) { "INVALID_FILE_TYPE" }
-        require(content.isNotEmpty() && content.size <= 8 * 1024 * 1024) { "ATTACHMENTS_TOO_LARGE" }
         File(root).mkdirs()
-        val item = StagedAttachment(newLocalId(), filename, type, content.size.toLong(), sha256(content))
-        val temporary = File(root, item.id + ".part")
+        val id = newLocalId()
+        val temporary = File(root, "$id.part")
+        val digest = MessageDigest.getInstance("SHA-256")
+        var size = 0L
         try {
-            temporary.outputStream().use { it.write(content); it.fd.sync() }
-            check(temporary.renameTo(file(item.id))) { "LOCAL_WRITE_FAILED" }
+            temporary.outputStream().use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    digest.update(buffer, 0, count)
+                    size += count
+                }
+                require(size > 0) { "ATTACHMENT_EMPTY" }
+                output.fd.sync()
+            }
+            ensureActive()
+            check(temporary.renameTo(file(id))) { "LOCAL_WRITE_FAILED" }
         } finally { temporary.delete() }
-        item
+        StagedAttachment(id, filename, type, size, digest.digest().hexDigest())
     }
-    suspend fun encoded(file: StagedAttachment): String = Base64.getEncoder().encodeToString(bytes(file))
 
-    internal suspend fun bytes(file: StagedAttachment): ByteArray = withContext(Dispatchers.IO) {
-        val source = file(file.id)
-        require(source.length() == file.size && file.size in 1..8L * 1024 * 1024) { "ATTACHMENT_MISSING" }
-        val bytes = source.readBytes()
-        require(sha256(bytes) == file.sha256) { "ATTACHMENT_CHANGED" }
-        bytes
+    internal fun original(attachment: StagedAttachment): File = file(attachment.id).also { source ->
+        require(source.isFile && attachment.size > 0 && source.length() == attachment.size) { "ATTACHMENT_MISSING" }
     }
+
     suspend fun remove(file: StagedAttachment) = remove(file.id)
     internal suspend fun remove(id: String) = withContext(Dispatchers.IO) {
         java.nio.file.Files.deleteIfExists(file(id).toPath())
@@ -46,4 +60,6 @@ class AttachmentFiles constructor(private val root: String) {
 }
 
 fun sha256(bytes: ByteArray): String =
-    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    MessageDigest.getInstance("SHA-256").digest(bytes).hexDigest()
+
+internal fun ByteArray.hexDigest(): String = joinToString("") { "%02x".format(it) }

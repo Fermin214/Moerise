@@ -12,6 +12,7 @@ import io.github.fermin214.moerise.presentation.ReviewBatch
 import io.ktor.http.HttpMethod
 import java.io.File
 import java.util.UUID
+import java.security.MessageDigest
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -36,14 +37,15 @@ class CoreIntegrationTest {
             }
         }
         val content = "Android session integration ${UUID.randomUUID()} #android"
-        val fileBytes = ByteArray(2_852_127) { (it % 251).toByte() }
-        val body = buildJsonObject {
-            put("content", content)
-            put("attachments", buildJsonArray { add(buildJsonObject {
-                put("filename", "android.mp4"); put("type", "video/mp4")
-                put("content", java.util.Base64.getEncoder().encodeToString(fileBytes))
-            }) })
-        }.toString()
+        val fileBytes = ByteArray(11 * 1024 * 1024) { (it % 251).toByte() }
+        val file = StagedAttachment("integration", "原片 Android.mp4", "video/mp4", fileBytes.size.toLong(), sha256(fileBytes))
+        lateinit var body: String
+        suspend fun digest(client: CoreClient, note: Note): String {
+            val sha = MessageDigest.getInstance("SHA-256")
+            client.downloadAttachment(note, note.attachments.single()) { buffer, count -> sha.update(buffer, 0, count) }
+            return sha.digest().hexDigest()
+        }
+        fun tokenField(token: String) = buildJsonArray { add(buildJsonObject { put("token", token) }) }
         val key = UUID.randomUUID().toString()
         var noteName = ""
         val first = CoreClient(origin, SessionCookies(origin, secrets))
@@ -51,6 +53,8 @@ class CoreIntegrationTest {
         try {
             assertEquals("ready", first.capabilities().notes)
             accountKey = first.login(field("username"), field("password")).accountKey(origin)
+            val token = first.uploadAttachment(file) { fileBytes.inputStream() }
+            body = buildJsonObject { put("content", content); put("uploaded_attachments", tokenField(token)) }.toString()
             val created = CoreJson.decodeFromString<Note>(first.api(HttpMethod.Post, "/notes", body, key))
             noteName = created.name
             assertEquals(content, created.content)
@@ -65,14 +69,15 @@ class CoreIntegrationTest {
             val id = replay.name.removePrefix("memos/")
             val read = CoreJson.decodeFromString<Note>(reopened.api(HttpMethod.Get, "/notes/$id"))
             assertEquals(content, read.content)
-            assertContentEquals(fileBytes, reopened.attachmentBytes(read, read.attachments.single(), 8 * 1024 * 1024))
+            assertEquals(file.sha256, digest(reopened, read))
             val patchKey = UUID.randomUUID().toString()
+            val editedBytes = "edited".encodeToByteArray()
+            val editedFile = StagedAttachment("edited", "edited.txt", "text/plain", editedBytes.size.toLong(), sha256(editedBytes))
+            val editToken = reopened.uploadAttachment(editedFile) { editedBytes.inputStream() }
             val patchBody = buildJsonObject {
                 put("source_hash", read.sourceHash); put("content", "$content edited")
                 put("remove_attachments", buildJsonArray { add(read.attachments.single().getValue("name")) })
-                put("attachments", buildJsonArray { add(buildJsonObject {
-                    put("filename", "edited.txt"); put("type", "text/plain"); put("content", "ZWRpdGVk")
-                }) })
+                put("uploaded_attachments", tokenField(editToken))
             }.toString()
             val edited = CoreJson.decodeFromString<Note>(reopened.api(HttpMethod.Patch, "/notes/$id", patchBody, patchKey))
             val replayEdit = CoreJson.decodeFromString<Note>(reopened.api(HttpMethod.Patch, "/notes/$id", patchBody, patchKey))
@@ -80,7 +85,7 @@ class CoreIntegrationTest {
             assertEquals("$content edited", edited.content)
             assertEquals(1, edited.attachments.size)
             assertEquals("edited.txt", edited.attachments.single().getValue("filename").jsonPrimitive.content)
-            assertContentEquals("edited".encodeToByteArray(), reopened.attachmentBytes(edited, edited.attachments.single(), 1024))
+            assertEquals(editedFile.sha256, digest(reopened, edited))
             var live = edited
             for (state in listOf("ARCHIVED", "NORMAL")) {
                 live = CoreJson.decodeFromString(reopened.api(HttpMethod.Patch, "/notes/$id", buildJsonObject {

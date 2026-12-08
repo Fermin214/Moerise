@@ -105,11 +105,13 @@ type telegramReviewSource struct {
 	Source
 }
 
-func (s telegramReviewSource) DownloadAttachment(context.Context, map[string]any) (CreateAttachment, error) {
-	return CreateAttachment{Filename: "原图.png", Type: "image/png", Content: []byte("original-image-bytes")}, nil
+func (s telegramReviewSource) DownloadAttachment(context.Context, map[string]any) (AttachmentStream, error) {
+	const content = "original-image-bytes"
+	return AttachmentStream{Filename: "原图.png", Type: "image/png", Size: int64(len(content)), Content: io.NopCloser(strings.NewReader(content))}, nil
 }
 
 func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
+	const shortTimeout = 250 * time.Millisecond
 	deployment := testSettings(t)
 	deployment.Channel = telegramTestChannel()
 	deployment.Notifications.Enabled = true
@@ -128,6 +130,11 @@ func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
 		}
 		image := strings.HasSuffix(r.URL.Path, "/sendDocument")
 		if image {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(2 * shortTimeout):
+			}
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				t.Error(err)
 				return
@@ -171,12 +178,12 @@ func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {
 		app := openTestApp(t, deployment)
 		store = app.Store
 		if delivery, ok := app.Notifications.Transport.(*TelegramDelivery); ok {
-			delivery.baseURL = telegram.URL
+			delivery.baseURL, delivery.http.Timeout = telegram.URL, shortTimeout
 		}
 		app.Notifications.channelTransport = func(channel ChannelConfig) (NotificationTransport, func()) {
 			delivery, closeDelivery := app.notificationTransport(channel)
 			if telegramDelivery, ok := delivery.(*TelegramDelivery); ok {
-				telegramDelivery.baseURL = telegram.URL
+				telegramDelivery.baseURL, telegramDelivery.http.Timeout = telegram.URL, shortTimeout
 			}
 			return delivery, closeDelivery
 		}

@@ -393,13 +393,9 @@ class EditorController(
                 draft.accountKey != accountKey || draft.id != draftId) before
             else {
                 val edits = change(draft.attachmentEdits())
-                if (edits.staged.size > 10 || edits.staged.sumOf { it.size } > 8 * 1024 * 1024)
-                    before.copy(error = "ATTACHMENTS_TOO_LARGE")
-                else {
-                    updated = true
-                    before.copy(draft = draft.copy(attachmentsJson = CoreJson.encodeToString(edits),
-                        revision = draft.revision + 1), error = null)
-                }
+                updated = true
+                before.copy(draft = draft.copy(attachmentsJson = CoreJson.encodeToString(edits),
+                    revision = draft.revision + 1), error = null)
             }
         }
         if (updated) scheduleFlush()

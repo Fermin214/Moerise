@@ -1,12 +1,12 @@
 package moerise
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -60,7 +60,7 @@ func (c *FeishuClient) tenantToken(ctx context.Context) (string, error) {
 	return c.token, nil
 }
 
-func (c *FeishuClient) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+func (c *FeishuClient) request(ctx context.Context, client *http.Client, method, path string, body []byte) (*http.Response, error) {
 	token, err := c.tenantToken(ctx)
 	if err != nil {
 		return nil, err
@@ -73,7 +73,7 @@ func (c *FeishuClient) request(ctx context.Context, method, path string, body []
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	response, err := c.http.Do(req)
+	response, err := client.Do(req)
 	if err != nil {
 		if method == "POST" {
 			return nil, upstreamError("SEND_OUTCOME_UNKNOWN", "Feishu send outcome is unknown")
@@ -111,33 +111,23 @@ func (c *FeishuClient) SendText(ctx context.Context, recipient, uuid, text strin
 	return c.send(ctx, "/im/v1/messages?receive_id_type=open_id", body)
 }
 
-func (c *FeishuClient) UploadImage(ctx context.Context, image CreateAttachment) (string, error) {
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("image_type", "message"); err != nil {
-		return "", err
-	}
-	file, err := writer.CreateFormFile("image", image.Filename)
+func (c *FeishuClient) UploadImage(ctx context.Context, image AttachmentStream) (string, error) {
+	body, err := attachmentMultipart("image_type", "message", "image", image)
 	if err != nil {
-		return "", err
-	}
-	if _, err := file.Write(image.Content); err != nil {
-		return "", err
-	}
-	if err := writer.Close(); err != nil {
 		return "", err
 	}
 	token, err := c.tenantToken(ctx)
 	if err != nil {
 		return "", err
 	}
-	request, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/im/v1/images", &body)
+	request, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/im/v1/images", body.Reader)
 	if err != nil {
 		return "", err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", writer.FormDataContentType())
-	response, err := c.http.Do(request)
+	request.Header.Set("Content-Type", body.contentType)
+	request.ContentLength = body.size
+	response, err := attachmentHTTPClient(c.http).Do(request)
 	if err != nil {
 		// Uploading a resource does not deliver a message and can be retried.
 		return "", upstreamError("CHANNEL_UNAVAILABLE", "Feishu image upload must be retried")
@@ -150,6 +140,9 @@ func (c *FeishuClient) UploadImage(ctx context.Context, image CreateAttachment) 
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
 		return "", feishuRateLimit(response.Header)
+	}
+	if response.StatusCode == http.StatusRequestEntityTooLarge {
+		return "", failure("CHANNEL_IMAGE_SIZE", "The image exceeds the Feishu limit", 422, false)
 	}
 	if response.StatusCode >= 500 {
 		return "", upstreamError("CHANNEL_UNAVAILABLE", "Feishu image upload must be retried")
@@ -181,7 +174,7 @@ func (c *FeishuClient) SendImage(ctx context.Context, recipient, uuid, key strin
 }
 
 func (c *FeishuClient) send(ctx context.Context, path string, body []byte) (string, error) {
-	response, err := c.request(ctx, "POST", path, body)
+	response, err := c.request(ctx, c.http, "POST", path, body)
 	if err != nil {
 		return "", err
 	}
@@ -224,7 +217,7 @@ func (c *FeishuClient) GetMessage(ctx context.Context, id string) (FeishuSentMes
 	if !feishuIDPattern.MatchString(id) {
 		return FeishuSentMessage{}, failure("INVALID_ARGUMENT", "Invalid Feishu message receipt", 422, false)
 	}
-	response, err := c.request(ctx, "GET", "/im/v1/messages/"+url.PathEscape(id), nil)
+	response, err := c.request(ctx, c.http, "GET", "/im/v1/messages/"+url.PathEscape(id), nil)
 	if err != nil {
 		return FeishuSentMessage{}, err
 	}
@@ -277,23 +270,26 @@ func (c *FeishuClient) GetMessage(ctx context.Context, id string) (FeishuSentMes
 	return FeishuSentMessage{}, failure("NOTIFICATION_CONFLICT", "Feishu receipt was not found", 409, false)
 }
 
-func (c *FeishuClient) Download(ctx context.Context, messageID, key, kind, filename string) (CreateAttachment, error) {
+type bufferedAttachmentStream struct {
+	io.Reader
+	io.Closer
+}
+
+func (c *FeishuClient) Download(ctx context.Context, messageID, key, kind, filename string) (AttachmentStream, error) {
 	query := url.Values{"type": {kind}}
-	response, err := c.request(ctx, "GET", "/im/v1/messages/"+url.PathEscape(messageID)+"/resources/"+url.PathEscape(key)+"?"+query.Encode(), nil)
+	response, err := c.request(ctx, attachmentHTTPClient(c.http), "GET", "/im/v1/messages/"+url.PathEscape(messageID)+"/resources/"+url.PathEscape(key)+"?"+query.Encode(), nil)
 	if err != nil {
-		return CreateAttachment{}, err
+		return AttachmentStream{}, err
 	}
-	defer response.Body.Close()
-	content, err := io.ReadAll(io.LimitReader(response.Body, 8*1024*1024+1))
-	if err != nil {
-		return CreateAttachment{}, upstreamError("CHANNEL_UNAVAILABLE", "Feishu file download failed")
-	}
-	if len(content) == 0 || len(content) > 8*1024*1024 {
-		return CreateAttachment{}, failure("INVALID_ARGUMENT", "Feishu attachment must contain 1 byte to 8 MiB", 422, false)
-	}
+	input := bufio.NewReader(response.Body)
 	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if mediaType == "" || mediaType == "application/octet-stream" {
-		mediaType, _, _ = mime.ParseMediaType(http.DetectContentType(content))
+		sample, err := input.Peek(512)
+		if err != nil && err != io.EOF {
+			response.Body.Close()
+			return AttachmentStream{}, upstreamError("CHANNEL_UNAVAILABLE", "Feishu file download failed")
+		}
+		mediaType, _, _ = mime.ParseMediaType(http.DetectContentType(sample))
 	}
 	if kind == "image" {
 		extension := map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}[mediaType]
@@ -305,5 +301,5 @@ func (c *FeishuClient) Download(ctx context.Context, messageID, key, kind, filen
 	if filename == "" {
 		filename = "attachment.bin"
 	}
-	return CreateAttachment{Filename: filename, Type: strings.ToLower(mediaType), Content: content}, nil
+	return AttachmentStream{filename, strings.ToLower(mediaType), response.ContentLength, bufferedAttachmentStream{input, response.Body}}, nil
 }

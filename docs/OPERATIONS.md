@@ -25,10 +25,12 @@ Moerise 配置分三层：
 | `MOERISE_TIMEZONE` | `timezone` | `Asia/Hong_Kong` | IANA 时区，用于回顾计划与时间线显示 |
 | `MOERISE_STARGAZING_ENABLED` | `stargazing.enabled` | `true` | 初始化折枝开关，已保存设置优先 |
 | `MOERISE_TELEMETRY_FORWARDING` | `telemetry_forwarding` | `true` | 是否允许转发用户同意分享的匿名汇总计数（重启生效） |
-| `MOERISE_ATTACHMENT_QUOTA_BYTES` | `attachment_quota_bytes` | 2 GiB | 附件总容量上限 |
-| `MOERISE_MAX_IMPORT_BYTES` | `max_import_bytes` | 512 MiB | 导入 ZIP 上限（单条目最多 64 MiB） |
+| `MOERISE_ATTACHMENT_QUOTA_BYTES` | `attachment_quota_bytes` | `0`（不限） | 正数同时限制预上传单文件与附件去重后的总容量 |
+| `MOERISE_MAX_IMPORT_BYTES` | `max_import_bytes` | `0`（不限） | 正数分别限制导入包大小与解压总量 |
 | `MOERISE_STATE_DIR` | `state_dir` | `/data/state` | 权威状态库 `state.sqlite3` 与 `attachments/` 目录 |
 | `MOERISE_INDEX_DIR` | `index_dir` | `/data/index` | 可重建索引库 `index.sqlite3` 目录 |
+
+沿用旧模板的部署若需要取消配额，可移除旧的正数配置或设为 `0`。回退至 0.6.1 前需移除显式的 `0`，使旧版采用其内置上限。
 
 ### 独立随机密钥生成
 

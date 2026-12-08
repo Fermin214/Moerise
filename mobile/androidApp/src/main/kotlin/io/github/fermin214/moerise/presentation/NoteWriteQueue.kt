@@ -7,6 +7,7 @@ import io.ktor.http.HttpMethod
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
 
 internal data class DrainResult(val drained: Boolean, val committedCount: Int, val hadNewConflict: Boolean)
 
@@ -37,7 +38,13 @@ internal class NoteWriteQueue(
                         val frozen = draft.queuedRevisionJson ?: continue
                         if (draft.conflictJson == null && repo.storedDraft(key, draft.id).pending == null) {
                             checkAccount(key)
-                            repo.prepare(CoreJson.decodeFromString<DraftEntity>(frozen), draft)
+                            val submitted = CoreJson.decodeFromString<DraftEntity>(frozen)
+                            try {
+                                repo.prepare(submitted, draft)
+                            } catch (failure: NoteRequestTooLarge) {
+                                withContext(NonCancellable) { returnOversizedDraft(repo, draft) }
+                                privacy?.endWrite("${draft.id}:${submitted.revision}", "failure", failure)
+                            }
                         }
                     }
                     withContext(NonCancellable) { claimed = repo.claimDraftWrite(key) }
@@ -56,7 +63,7 @@ internal class NoteWriteQueue(
                     }
                 }
                 if (result.matches) committed++
-                if (!result.matches && !result.withdrawn) newConflict = true
+                if (!result.matches && !result.tooLarge && !result.withdrawn) newConflict = true
                 privacy?.endWrite("${write.draftId}:${write.draftRevision}", when {
                     result.matches -> "success"
                     result.error == null || result.error in setOf("WRITE_CONFLICT", "SOURCE_CHANGED", "IDEMPOTENCY_CONFLICT") -> "conflict"
@@ -83,9 +90,12 @@ internal class NoteWriteQueue(
         checkAccount(write.accountKey)
         privacy?.sendingWrite("${write.draftId}:${write.draftRevision}")
         val response = try {
-            client.api(HttpMethod.parse(write.method), write.path, write.body, write.idempotencyKey)
+            sendWithUploads(repo, client, write, saved.attachmentEdits().staged)
+        } catch (error: NoteRequestTooLarge) {
+            return WriteResult(write, null, false, error.message)
         } catch (error: CoreException) {
             if (!error.rejectedNoteWrite()) throw error
+            if (error.detail.code == "NOTE_REQUEST_TOO_LARGE") return WriteResult(write, null, false, error.detail.code)
             val remote = if (write.method == "PATCH") try {
                 CoreJson.decodeFromString<Note>(client.api(HttpMethod.Get, write.path))
             } catch (failure: Exception) {
@@ -101,10 +111,63 @@ internal class NoteWriteQueue(
         return WriteResult(write, remote, matches)
     }
 
+    private suspend fun sendWithUploads(repo: NoteRepository, client: CoreClient, write: PendingWriteEntity,
+        attachments: List<StagedAttachment>): String {
+        val method = HttpMethod.parse(write.method)
+        var payload = write.body
+        checkNoteWriteSize(payload)
+        val body = CoreJson.parseToJsonElement(write.body).jsonObject
+        val uploads = body["uploaded_attachments"] as? JsonArray
+            ?: return client.api(method, write.path, payload, write.idempotencyKey)
+        val tokens = uploads.map { (it as? JsonObject)?.get("token")?.jsonPrimitive?.content }.toMutableList()
+        require(tokens.size == attachments.size)
+        suspend fun checkpoint() = withContext(NonCancellable) {
+            checkAccount(write.accountKey)
+            payload = JsonObject(body + ("uploaded_attachments" to JsonArray(tokens.map { token ->
+                token?.let { buildJsonObject { put("token", it) } } ?: JsonNull
+            }))).toString()
+            repo.checkpointUploads(write, payload)
+        }
+        var renewed = false
+        while (true) {
+            for ((index, attachment) in attachments.withIndex()) {
+                checkAccount(write.accountKey)
+                if (tokens[index] != null) continue
+                tokens[index] = repo.uploadAttachment(client, attachment)
+                checkpoint()
+            }
+            checkAccount(write.accountKey)
+            try { return client.api(method, write.path, payload, write.idempotencyKey) }
+            catch (failure: CoreException) {
+                val missing = failure.detail.positions.filter { it in tokens.indices && tokens[it] != null }
+                if (failure.detail.code != "ATTACHMENT_UPLOAD_EXPIRED" || missing.isEmpty()) throw failure
+                for (index in missing) tokens[index] = null
+                checkpoint()
+                if (renewed) throw failure
+                renewed = true
+            }
+        }
+    }
+
     private fun validateRemote(write: PendingWriteEntity, remote: Note) {
         require(remote.instanceId == write.accountKey.split('\u0000')[1]) { "ACCOUNT_CHANGED" }
         require(Regex("^memos/[A-Za-z0-9_-]+$").matches(remote.name) && remote.sourceHash.isNotBlank())
         require(write.method != "PATCH" || write.path == "/notes/${remote.name.removePrefix("memos/")}")
+    }
+
+    private fun editorFor(draft: DraftEntity): EditorController? = editors().firstOrNull {
+        it.state.value.accountKey == draft.accountKey && it.state.value.draft?.id == draft.id
+    }
+
+    private suspend fun returnOversizedDraft(repo: NoteRepository, stored: DraftEntity, write: PendingWriteEntity? = null): DraftEntity {
+        checkAccount(stored.accountKey)
+        val holder = editorFor(stored)
+        val latest = holder?.state?.value?.draft ?: stored
+        val editable = latest.withQueuedRevision(null)
+        if (write == null) repo.persistEditableDraft(editable) else repo.confirm(write, editable, null, conflict = false)
+        holder?.acceptConfirmation(latest, editable, "NOTE_REQUEST_TOO_LARGE") { it.withQueuedRevision(null) }
+        if (holder == null && stored.accountKey == account()) onNotice("NOTE_REQUEST_TOO_LARGE")
+        return editable
     }
 
     private suspend fun commit(repo: NoteRepository, result: WriteResult): DraftEntity? {
@@ -123,20 +186,14 @@ internal class NoteWriteQueue(
         }
         val stored = repo.storedDraft(write.accountKey, write.draftId).draft
         checkAccount(write.accountKey)
-        val holder = editors().firstOrNull {
-            it.state.value.accountKey == write.accountKey && it.state.value.draft?.id == write.draftId
-        }
+        if (result.tooLarge) return returnOversizedDraft(repo, stored, write)
+        val holder = editorFor(stored)
         val latest = holder?.state?.value?.draft ?: stored
         val continuation = stored.queuedRevisionJson?.let { CoreJson.decodeFromString<DraftEntity>(it) }
             ?.takeIf { result.matches && it.revision > write.draftRevision }
             ?.let { result.rebase(it).copy(queuedRevisionJson = null) }
 
-        fun confirmed(draft: DraftEntity): DraftEntity {
-            val next = result.rebase(draft)
-            val finished = next.slot.startsWith("queued:") && next.conflictJson == null && continuation == null
-            return next.copy(slot = if (finished) "saved:${next.id}" else next.slot,
-                queuedRevisionJson = continuation?.let { CoreJson.encodeToString(it) })
-        }
+        fun confirmed(draft: DraftEntity) = result.rebase(draft).withQueuedRevision(continuation)
 
         if (holder == null && result.matches && continuation == null &&
             latest.slot.startsWith("queued:") && latest.revision == write.draftRevision) {
@@ -152,6 +209,12 @@ internal class NoteWriteQueue(
     }
 }
 
+private fun DraftEntity.withQueuedRevision(continuation: DraftEntity?): DraftEntity {
+    val finished = slot.startsWith("queued:") && conflictJson == null && continuation == null
+    return copy(slot = if (finished) "saved:$id" else slot,
+        queuedRevisionJson = continuation?.let { CoreJson.encodeToString(it) })
+}
+
 private data class WriteResult(
     val write: PendingWriteEntity,
     val remote: Note?,
@@ -159,10 +222,12 @@ private data class WriteResult(
     val error: String? = null,
 ) {
     var withdrawn = false
+    val tooLarge get() = error == "NOTE_REQUEST_TOO_LARGE"
 
-    fun rebase(draft: DraftEntity): DraftEntity =
-        if (matches) completedDraft(draft, write, requireNotNull(remote))
-        else draft.copy(targetName = remote?.name ?: draft.targetName, conflictJson = conflictBody(write, remote))
+    fun rebase(draft: DraftEntity): DraftEntity = when {
+        matches -> completedDraft(draft, write, requireNotNull(remote))
+        else -> draft.copy(targetName = remote?.name ?: draft.targetName, conflictJson = conflictBody(write, remote))
+    }
 }
 
 private fun CoreException.rejectedNoteWrite(): Boolean =

@@ -49,7 +49,7 @@ type feishuMessage struct {
 
 type FeishuPlatform interface {
 	Reply(context.Context, string, string, string) (string, error)
-	Download(context.Context, string, string, string, string) (CreateAttachment, error)
+	Download(context.Context, string, string, string, string) (AttachmentStream, error)
 	SendText(context.Context, string, string, string) (string, error)
 	GetMessage(context.Context, string) (FeishuSentMessage, error)
 }
@@ -178,7 +178,12 @@ func (s *FeishuService) execute(ctx context.Context, message feishuMessage, at t
 		if err != nil {
 			return "", "", err
 		}
-		input := CreateNote{Attachments: []CreateAttachment{file}}
+		defer file.Content.Close()
+		upload, err := s.Store.stageAttachment(ctx, file.Filename, file.Type, file.Content, nil)
+		if err != nil {
+			return "", "", err
+		}
+		input := CreateNote{UploadedAttachments: []UploadedAttachmentRef{upload.UploadedAttachmentRef}}
 		note, _, err := s.Records.createFromBot(ctx, key, input)
 		return "saved", note.Name, err
 	}
@@ -194,7 +199,7 @@ func (s *FeishuService) execute(ctx context.Context, message feishuMessage, at t
 		return "review", batch.ID, nil
 	}
 	if command == "invalid" {
-		return "", "", failure("INVALID_ARGUMENT", "Send 1 to 65536 bytes of text", 422, false)
+		return "", "", failure("INVALID_ARGUMENT", "Send non-empty text", 422, false)
 	}
 	note, _, err := s.Records.createFromBot(ctx, key, CreateNote{Content: body})
 	return "saved", note.Name, err
@@ -213,9 +218,9 @@ func (s *FeishuService) render(ctx context.Context, kind, resource string) (stri
 	case "help":
 		return feishuHelp, nil
 	case "invalid-text":
-		return "请发送非空正文，最多 64 KiB。", nil
+		return "请发送非空正文。", nil
 	case "invalid-attachment":
-		return "请检查附件的文件名和格式。附件不能为空，最大 8 MiB。", nil
+		return "请检查附件的文件名和格式。附件不能为空。", nil
 	case "error":
 		return "操作失败：" + resource + "。请检查参数后重新发送。", nil
 	case "saved":

@@ -27,7 +27,7 @@ func validModelName(value string) bool {
 		len(value) <= 200 && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
-const Version = "0.6.1"
+const Version = "0.6.2"
 
 type MemosConfig struct {
 	InstanceID     string  `json:"instance_id"`
@@ -147,8 +147,6 @@ func DefaultSettings() Settings {
 	embeddingModel := "qwen3.7-text-embedding"
 	return Settings{
 		Memos:               MemosConfig{TimeoutSeconds: 10, PageSize: 0, MaxPages: 10000},
-		AttachmentQuota:     2 << 30,
-		MaxImportBytes:      512 << 20,
 		TelemetryForwarding: true,
 		Timezone:            "Asia/Hong_Kong", StateDir: "/data/state", IndexDir: "/data/index",
 		Sync:          SyncConfig{60, 21600, 300, 5, 300},
@@ -368,7 +366,7 @@ func (s *Settings) Validate() error {
 		(s.Memos.InstanceID != "" && !instancePattern.MatchString(s.Memos.InstanceID)) {
 		return bad("instance_id")
 	}
-	if s.AttachmentQuota < 1 || s.MaxImportBytes < 1 || s.AttachmentQuota == math.MaxInt64 || s.MaxImportBytes == math.MaxInt64 {
+	if s.AttachmentQuota < 0 || s.MaxImportBytes < 0 || s.AttachmentQuota == math.MaxInt64 || s.MaxImportBytes == math.MaxInt64 {
 		return bad("attachment_quota_bytes or max_import_bytes")
 	}
 	if len(s.CursorSecret) < 32 {

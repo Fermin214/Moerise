@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -45,18 +46,28 @@ func (p *feishuPlatform) Reply(_ context.Context, messageID, uuid, text string) 
 	return "receipt_" + messageID, nil
 }
 
-func (p *feishuPlatform) Download(_ context.Context, _, _, kind, filename string) (moerise.CreateAttachment, error) {
+func (p *feishuPlatform) Download(_ context.Context, _, _, kind, filename string) (moerise.AttachmentStream, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.downloads++
 	if kind == "image" {
 		var data bytes.Buffer
 		if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
-			return moerise.CreateAttachment{}, err
+			return moerise.AttachmentStream{}, err
 		}
-		return moerise.CreateAttachment{Filename: "image.png", Type: "image/png", Content: data.Bytes()}, nil
+		return moerise.AttachmentStream{Filename: "image.png", Type: "image/png", Size: int64(data.Len()), Content: io.NopCloser(&data)}, nil
 	}
-	return moerise.CreateAttachment{Filename: filename, Type: "text/plain", Content: []byte("Feishu attachment")}, nil
+	const size = 11 << 20
+	return moerise.AttachmentStream{Filename: filename, Type: "text/plain", Size: size, Content: io.NopCloser(io.LimitReader(feishuAttachmentBytes{}, size))}, nil
+}
+
+type feishuAttachmentBytes struct{}
+
+func (feishuAttachmentBytes) Read(buf []byte) (int, error) {
+	for i := range buf {
+		buf[i] = 'a'
+	}
+	return len(buf), nil
 }
 
 func (p *feishuPlatform) reply(id string) string {
@@ -355,6 +366,19 @@ func TestFeishuEventsAcceptance(t *testing.T) {
 	if len(fileNote["attachments"].([]any)) != 1 || (fileNote["content"] != nil && fileNote["content"] != "") {
 		t.Fatal("Feishu file must be linked without placeholder content")
 	}
+	fileItem := fileNote["attachments"].([]any)[0].(map[string]any)
+	source := app.Source.(interface {
+		DownloadAttachment(context.Context, map[string]any) (moerise.AttachmentStream, error)
+	})
+	large, err := source.DownloadAttachment(t.Context(), fileItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, err := io.Copy(io.Discard, large.Content)
+	large.Content.Close()
+	if err != nil || size != 11<<20 {
+		t.Fatalf("large Feishu file: %d %v", size, err)
+	}
 	imageEvent := event("om_image", "ou_owner", "image", map[string]string{"image_key": "img_123"})
 	send(imageEvent)
 	send(imageEvent)
@@ -370,18 +394,19 @@ func TestFeishuEventsAcceptance(t *testing.T) {
 		t.Fatalf("image metadata or parent changed: %v", attachment)
 	}
 	downloader := app.Source.(interface {
-		DownloadAttachment(context.Context, map[string]any) (moerise.CreateAttachment, error)
+		DownloadAttachment(context.Context, map[string]any) (moerise.AttachmentStream, error)
 	})
 	file, err := downloader.DownloadAttachment(t.Context(), attachment)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := png.Decode(bytes.NewReader(file.Content)); err != nil {
+	defer file.Content.Close()
+	if _, err := png.Decode(file.Content); err != nil {
 		t.Fatal(err)
 	}
 	send(event("om_bad_file", "ou_owner", "file", map[string]string{"file_key": "file_invalid", "file_name": "../notes.txt"}))
 	wait(t, "invalid attachment feedback", func() bool { return platform.reply("om_bad_file") != "" })
-	if reply := platform.reply("om_bad_file"); !strings.Contains(reply, "文件名") || !strings.Contains(reply, "8 MiB") {
+	if reply := platform.reply("om_bad_file"); !strings.Contains(reply, "文件名") {
 		t.Fatalf("invalid attachment feedback: %s", reply)
 	}
 	for i, command := range []string{"记录 #原样 内容", "查看 " + name, "搜索 测试", "洞察 " + name, "问答 测试", "回顾", "换一组"} {
