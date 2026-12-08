@@ -2422,10 +2422,12 @@ test('refreshing a conflicted edit preserves its baseline and comparison across 
   const text = dialog.getByRole('textbox', { name: '编辑笔记内容' });
   try {
     await menu(page, 'n00', '编辑');
-    await text.fill('浏览器保留的编辑');
+    await replaceEditorText(text, '浏览器保留的编辑');
     await dialog.getByRole('button', { name: '保存', exact: true }).click();
     await dialog.getByText('笔记已在其他入口修改，请刷新后再编辑。').waitFor();
-    assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, baseline);
+    const submitted = state.requests.findLast(({ method }) => method === 'PATCH').body;
+    assert.equal(submitted.source_hash, baseline);
+    assert.equal(submitted.content, '浏览器保留的编辑');
     const received = page.waitForResponse('**/api/app/v1/sync/notes?*');
     releaseSync.resolve();
     await (await received).finished();
@@ -2448,7 +2450,8 @@ test('refreshing a conflicted edit preserves its baseline and comparison across 
   await text.press('Control+Enter');
   assert.equal(state.requests.filter(({ method }) => method === 'PATCH').length, 1);
   assert.equal(source.content, '另一端写入的内容');
-  await text.fill('浏览器保留的编辑与另一端内容');
+  assert.equal(await editorValue(text), '浏览器保留的编辑');
+  await replaceEditorText(text, '浏览器保留的编辑与另一端内容');
   assert.equal((await savedDraft()).baselineSourceHash, baseline);
   let releaseMerge, captureMerge;
   const mergeRelease = new Promise(resolve => { releaseMerge = resolve; });
@@ -2463,9 +2466,11 @@ test('refreshing a conflicted edit preserves its baseline and comparison across 
   assert.equal(await merge.isDisabled(), true);
   assert.equal(await dialog.getByRole('button', { name: '重试原提交', exact: true }).count(), 0);
   releaseMerge();
-  await page.locator('[data-name="memos/n00"]').filter({ hasText: '浏览器保留的编辑与另一端内容' }).waitFor();
+  await page.locator('#notes [data-name="memos/n00"]').filter({ hasText: '浏览器保留的编辑与另一端内容' }).waitFor();
   assert.equal(state.requests.filter(({ method }) => method === 'PATCH').length, 2);
-  assert.equal(state.requests.findLast(({ method }) => method === 'PATCH').body.source_hash, 'external-hash');
+  const merged = state.requests.findLast(({ method }) => method === 'PATCH').body;
+  assert.equal(merged.source_hash, 'external-hash');
+  assert.equal(merged.content, '浏览器保留的编辑与另一端内容');
 });
 
 test('a conflicting write stays visible during another write and after its success', async t => {
