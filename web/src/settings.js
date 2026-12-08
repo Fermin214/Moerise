@@ -863,8 +863,42 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     }
   }
 
+  function desktopVersionRow(group, desktop) {
+    let action = 'checkUpdate';
+    const controls = el('div', 'desktop-update-actions');
+    const primary = button(l("检查更新"), 'ghost settings-text-action', () => desktop[action]());
+    const release = button(l("打开发行页面"), 'ghost settings-text-action', () => desktop.openReleasePage());
+    release.hidden = true;
+    controls.append(release, primary);
+    const version = statusAction(group, l("版本"), ' ', controls);
+    version.id = 'settings-desktop-update';
+    const status = version.querySelector('.sub'), error = el('p', 'error');
+    status.setAttribute('aria-live', 'polite');
+    error.setAttribute('role', 'alert'); error.hidden = true;
+    group.append(error);
+    return ({ version, update = {} }) => {
+      const { status: phase, latestVersion, progress, releaseUrl, error: message } = update;
+      let label = l("检查更新"), detail = null;
+      action = 'checkUpdate';
+      primary.disabled = phase === 'checking';
+      if (phase === 'checking') detail = l("正在检查更新…");
+      else if (phase === 'current') detail = l("已是最新版本");
+      else if (phase === 'available') {
+        action = 'installUpdate'; label = l("更新到 {0}", { 0: latestVersion });
+      } else if (phase === 'downloading') {
+        action = 'cancelUpdate'; label = l("取消下载"); detail = l("正在下载（{0}%）", { 0: progress });
+      } else if (phase === 'ready') {
+        action = 'installUpdate'; label = l("重启以完成更新");
+      }
+      setText(primary, label);
+      setText(status, () => `v${version}${detail ? ` · ${resolveText(detail)}` : ''}`);
+      setText(error, message || ''); error.hidden = !message;
+      release.hidden = !message || !releaseUrl;
+    };
+  }
+
   function mountDesktopSettings() {
-    let group, mode, closeAction, shortcut, state;
+    let group, mode, closeAction, shortcut, state, updateVersion;
     const refreshDesktop = () => {
       const desktop = window.__moeriseDesktop;
       const next = desktop?.getState();
@@ -893,6 +927,10 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         row(group, l("全局快捷键 Ctrl+Alt+M"), shortcut);
         entryRow(group, l("打开数据目录"), () => desktop.openDataDir());
         account.after(group);
+      }
+      if (state.version) {
+        updateVersion ||= desktopVersionRow(group, desktop);
+        updateVersion(state);
       }
       mode.value = state.mode;
       closeAction.value = state.closeAction;

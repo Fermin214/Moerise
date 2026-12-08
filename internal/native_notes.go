@@ -292,6 +292,9 @@ func (s *Store) collectAttachmentBlobs(ctx context.Context, keys []string) error
 }
 
 func (s *Store) collectOrphanAttachments(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(s.attachmentDirectory())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -301,6 +304,9 @@ func (s *Store) collectOrphanAttachments(ctx context.Context) error {
 	}
 	keys := make([]string, 0, len(entries))
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if strings.HasPrefix(entry.Name(), ".partial-") {
 			if err := os.Remove(filepath.Join(s.attachmentDirectory(), entry.Name())); err != nil {
 				return err

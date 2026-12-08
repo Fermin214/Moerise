@@ -1654,3 +1654,36 @@ test('cached settings stay editable and accept a newer version before polling mo
   assert.equal(await settingsField(page, 'stargazing.enabled').isChecked(), false);
   assert.equal(await page.getByRole('button', { name: '重新加载设置' }).isVisible(), false);
 });
+
+test('the desktop version row follows the host and sends update actions through the bridge', async t => {
+  const { page, url, errors } = await fixture(t);
+  await login(page, url);
+  await injectDesktopChrome(page, true);
+  const row = page.locator('#settings-desktop-update');
+  const push = (status, extra = {}) => page.evaluate(({ status, extra }) => {
+    window.__moeriseDesktopState({ mode: 'remote', remoteOrigin: 'https://notes.example.org', closeAction: '', shortcutEnabled: true,
+      version: '0.6.2', update: { status, latestVersion: 'v0.7.0', progress: 42,
+        releaseUrl: 'https://github.com/Fermin214/Moerise/releases/tag/v0.7.0', ...extra } });
+  }, { status, extra });
+  await push('idle');
+  assert.match(await row.innerText(), /v0\.6\.2/);
+  await row.getByRole('button', { name: '检查更新' }).click();
+  await push('checking');
+  assert.equal(await row.getByRole('button', { name: '检查更新' }).isDisabled(), true);
+  await push('current');
+  assert.match(await row.innerText(), /已是最新版本/);
+  await push('available');
+  await row.getByRole('button', { name: '更新到 v0.7.0' }).click();
+  await push('downloading');
+  assert.match(await row.innerText(), /42%/);
+  await row.getByRole('button', { name: '取消下载' }).click();
+  await push('ready');
+  await row.getByRole('button', { name: '重启以完成更新' }).click();
+  await push('available', { error: '安装目录不可写，请从发行页面手动更新。' });
+  await page.locator('.settings-desktop [role=alert]').filter({ hasText: '安装目录不可写，请从发行页面手动更新。' }).waitFor();
+  await row.getByRole('button', { name: '打开发行页面' }).click();
+  assert.deepEqual(await page.evaluate(() => window.desktopMessages.map(message => message.action).filter(action => action.startsWith('desktop-'))), [
+    'desktop-check-update', 'desktop-install-update', 'desktop-cancel-update', 'desktop-install-update', 'desktop-open-release',
+  ]);
+  assert.deepEqual(errors, []);
+});

@@ -30,8 +30,19 @@ func (host *desktopHost) restoreWindow() {
 	if primary.Width > 0 && primary.Height > 0 {
 		host.window.SetBounds(application.Rect(placement.Bounds))
 	}
+}
+
+func (host *desktopHost) revealWindow() {
+	if host.shown || host.closing.Load() {
+		return
+	}
+	host.shown = true
+	if host.firstFrameTimer != nil {
+		host.firstFrameTimer.Stop()
+	}
+	maximized := host.windowPlacement.Maximized
 	host.window.Show()
-	if placement.Maximized {
+	if maximized {
 		host.window.Maximise()
 	}
 	host.windowPlacementReady = true

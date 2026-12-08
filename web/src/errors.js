@@ -16,6 +16,8 @@ const messages = {
   UPSTREAM_UNAVAILABLE: 'Memos 服务暂时无法连接，请稍后重试。',
   UPSTREAM_AUTH: 'Memos 身份校验失败。',
   SESSION_UNAVAILABLE: '会话服务暂时不可用，请稍后重试。',
+  SESSION_CHECKING: '正在确认会话，请稍后再提交。',
+  SESSION_READ_ONLY: '离线只读，请重连后再提交。',
   SESSION_RENEWED: '会话已续签，请重试操作。',
   CSRF_REJECTED: '会话校验失败，请退出后重新登录。',
   ORIGIN_REJECTED: '访问地址不匹配。',

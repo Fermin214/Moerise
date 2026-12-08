@@ -28,7 +28,7 @@ func DesktopDataDir() (string, error) {
 }
 
 type DesktopPaths struct {
-	Config, DesktopConfig, State, Index, WebView, Logs string
+	Config, DesktopConfig, State, Index, WebView, Logs, Updates string
 }
 
 func DesktopDataPaths(root string) (DesktopPaths, error) {
@@ -46,7 +46,7 @@ func DesktopDataPaths(root string) (DesktopPaths, error) {
 	return DesktopPaths{
 		Config: filepath.Join(root, "config.json"), DesktopConfig: filepath.Join(root, "desktop.json"),
 		State: filepath.Join(root, "state"), Index: filepath.Join(root, "index"),
-		WebView: filepath.Join(root, "webview2"), Logs: filepath.Join(root, "logs"),
+		WebView: filepath.Join(root, "webview2"), Logs: filepath.Join(root, "logs"), Updates: filepath.Join(root, "updates"),
 	}, nil
 }
 

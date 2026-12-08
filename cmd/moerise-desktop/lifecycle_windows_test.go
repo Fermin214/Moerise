@@ -256,6 +256,10 @@ func verifyNativeWindowPlacement(ctx context.Context, host *desktopHost) error {
 		}
 		host.settings = settings
 		host.restoreWindow()
+		if host.window.IsVisible() {
+			return desktop.WindowBounds{}, errors.New("window appeared before its first frame")
+		}
+		host.revealWindow()
 		if !host.window.IsVisible() || !host.window.IsMaximised() {
 			return desktop.WindowBounds{}, errors.New("normal startup did not restore the saved maximized state")
 		}

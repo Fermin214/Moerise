@@ -4,7 +4,7 @@ export function sessionOwner(value) {
   return value ? `${value.instance_id || ''}\0${value.user.name}` : null;
 }
 
-export function createClient({ generation, session, onSession, onOwnerChange }) {
+export function createClient({ generation, session, onSession, onOwnerChange, onUnauthorized, canRequest = () => true }) {
   const controllers = new Set();
   let passwordChange = null, passwordRevision = 0;
   const stale = expected => {
@@ -34,7 +34,10 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
           text += decoder.decode(chunk.value, { stream: true });
         }
         data = JSON.parse(text + decoder.decode());
-      } else if (response.status !== 204) data = await response.json();
+      } else if (response.status !== 204) {
+        if (response.ok) data = await response.json();
+        else data = await response.json().catch(() => null);
+      }
       stale(expected);
       if (!response.ok) {
         const failure = data?.error || {};
@@ -81,17 +84,22 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
     }
   }
   async function sessionRequest(path, options = {}) {
+    if (!canRequest()) throw Object.assign(new Error('Session unavailable'), { code: 'SESSION_READ_ONLY' });
     const expected = generation(), revision = passwordRevision;
     try {
-      return await sendSessionRequest(path, options);
+      try { return await sendSessionRequest(path, options); }
+      catch (err) {
+        if (err.status !== 401) throw err;
+        await passwordChange?.catch(() => {});
+        stale(expected);
+        if (revision === passwordRevision) throw err;
+        options.controller?.signal.throwIfAborted();
+        if (!options.method || options.method === 'GET') return await sendSessionRequest(path, options);
+        throw Object.assign(new Error('Session renewed'), { code: 'SESSION_RENEWED' });
+      }
     } catch (err) {
-      if (err.status !== 401) throw err;
-      await passwordChange?.catch(() => {});
-      stale(expected);
-      options.controller?.signal.throwIfAborted();
-      if (revision === passwordRevision) throw err;
-      if (!options.method || options.method === 'GET') return sendSessionRequest(path, options);
-      throw Object.assign(new Error('Session renewed'), { code: 'SESSION_RENEWED' });
+      if (err.status === 401 && generation() === expected) onUnauthorized?.(err);
+      throw err;
     }
   }
   function changePassword(body, controller) {

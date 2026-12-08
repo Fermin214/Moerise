@@ -1,7 +1,7 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { settingsFixture } from '../web/test/settings-fixture.mjs';
-import { assertPaperPopup, selectPaperOption } from '../web/test/browser-helpers.mjs';
+import { assertPaperPopup, selectPaperOption, setUILanguage } from '../web/test/browser-helpers.mjs';
 import { injectDesktopChrome, installDesktopProbe } from '../web/test/desktop-browser-helpers.mjs';
 import { boughFixture } from '../web/test/bough-fixture.mjs';
 
@@ -47,9 +47,11 @@ try {
   state.index = 'ready';
   state.tokens = [{ id: 'reading-client', name: '阅读客户端', scopes: ['notes:read'] }];
   state.trash = [{ name: 'memos/trash', content: '回收站里的旧草稿' }];
-  const pushDesktop = () => page.evaluate(() => window.__moeriseDesktopState({
+  const pushDesktop = (status = 'idle', extra = {}) => page.evaluate(({ status, extra }) => window.__moeriseDesktopState({
     mode: 'remote', remoteOrigin: 'https://notes.example.org', closeAction: '', shortcutEnabled: true,
-  }));
+    version: '0.6.2', update: { status, latestVersion: 'v0.7.0', progress: 42,
+      releaseUrl: 'https://github.com/Fermin214/Moerise/releases/tag/v0.7.0', ...extra },
+  }), { status, extra });
   const popupShot = async (trigger, name) => {
     await trigger.click();
     await assertPaperPopup(trigger);
@@ -130,6 +132,31 @@ try {
   await settingsLink.click();
   await settings.locator('.settings-desktop').waitFor();
   await shot('08-settings-desktop');
+  const updateRow = settings.locator('#settings-desktop-update');
+  await hoverShot(updateRow.getByRole('button', { name: '检查更新' }), '08a-update-check-hover-light');
+  await updateRow.getByRole('button', { name: '检查更新' }).click();
+  await pushDesktop('checking');
+  await shot('08b-update-checking-light');
+  await pushDesktop('available');
+  await updateRow.getByRole('button', { name: '更新到 v0.7.0' }).click();
+  await pushDesktop('downloading');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await hoverShot(updateRow.getByRole('button', { name: '取消下载' }), '08c-update-downloading-dark');
+  await pushDesktop('ready');
+  await hoverShot(updateRow.getByRole('button', { name: '重启以完成更新' }), '08d-update-ready-dark');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pushDesktop('available', { error: '安装目录不可写，请从发行页面手动更新。' });
+  await settings.locator('.settings-desktop > .error').scrollIntoViewIfNeeded();
+  await hoverShot(updateRow.getByRole('button', { name: '打开发行页面' }), '08e-update-error-mobile-dark');
+  await setUILanguage(page, 'en');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
+  await pushDesktop('downloading');
+  await hoverShot(updateRow.getByRole('button', { name: 'Cancel download' }), '08f-update-mobile-english');
+  await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
+  await setUILanguage(page, 'zh-CN');
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await pushDesktop();
   await popupShot(theme, '09-appearance');
   await popupShot(page.locator('#settings-language'), '10-settings-language');
   await popupShot(page.locator('#settings-desktop-close'), '11-desktop-close-picker');
@@ -250,7 +277,7 @@ try {
   await page.mouse.move(controls.x + controls.width - 19, controls.y + 16);
   await shot('20d-desktop-close-before-hide');
   const closeMessages = await page.evaluate(() => {
-    window.__moeriseWindowActionHandled();
+    window.__moeriseWindowActionHandled(window.desktopMessages.at(-1)?.windowActionId);
     window.__moeriseCloseAfterPaint();
     return window.desktopMessages.length;
   });
@@ -259,7 +286,7 @@ try {
   await shot('20e-desktop-native-close-before-hide');
   await page.evaluate(() => {
     window.__moeriseChooseClose('ui-review');
-    window.__moeriseWindowActionHandled();
+    window.__moeriseWindowActionHandled(window.desktopMessages.at(-1)?.windowActionId);
   });
   await page.waitForFunction(() => window.desktopShadow.querySelector('dialog:modal'));
   await shot('21-close-dialog-light');
@@ -285,6 +312,39 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await reader.getByText('这条笔记已不存在或无法访问。').waitFor();
   await shot('22e-bough-note-removed-mobile');
+
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto(`${url}/settings`);
+  await selectPaperOption(theme, 'auto');
+  await page.goto(url);
+  await injectDesktopChrome(page, true);
+  await page.locator('#notes article').first().waitFor();
+  await pushDesktop();
+  await page.context().setOffline(true);
+  const reconnect = page.locator('#offline-reconnect');
+  await hoverShot(reconnect, '23-offline-light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await hoverShot(page.locator('#offline-logout'), '24-offline-mobile-dark');
+  await page.context().setOffline(false);
+  await page.locator('#offline-session').waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1200, height: 920 });
+  const reply = Promise.withResolvers();
+  try {
+    await page.route('**/api/app/v1/notes', async route => {
+      await reply.promise;
+      await route.fulfill({ status: 409, json: { error: { code: 'WRITE_CONFLICT' } } });
+    }, { times: 1 });
+    await page.locator('#content').fill('走过街角，面包店刚开门。');
+    await page.locator('#save').click();
+    await page.locator('#notes article[data-saving]').waitFor();
+    await shot('25-saving-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await shot('26-saving-light');
+  } finally { reply.resolve(); }
+  await page.locator('#create-failures').getByText('笔记内容存在冲突。').waitFor();
+  await hoverShot(page.getByRole('button', { name: '重试原提交' }), '27-save-retry-hover-light');
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(fileURLToPath(output));
 } finally {

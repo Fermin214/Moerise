@@ -177,3 +177,31 @@ test('filtering and both sidebar selectors stay below 5 ms on 1,000 notes', asyn
     assert.ok(samples[23] < 5, `p95 ${samples[23].toFixed(2)} ms`);
   }
 });
+
+
+test('a persisted cursor resumes confirmed sync without persisting optimistic changes', async () => {
+  const existing = note('existing', 1), temp = note('pending', 1, { saving: true });
+  const confirmed = note('confirmed', 2), archived = { ...existing, state: 'ARCHIVED' };
+  const published = [];
+  const store = createNoteStore({ snapshot: { notes: [existing], cursor: 'saved', sync_generation: 'original' },
+    onConfirmed: () => published.push(store.snapshot()),
+    request(path) {
+      assert.equal(cursorOf(path), 'saved');
+      return page('delta', 'next');
+    },
+  });
+  assert.equal(store.hydrated, true);
+  store.setOptimistic(temp.name, temp);
+  store.setOptimistic(existing.name, archived);
+  assert.deepEqual(store.selectNotes({ state: 'NORMAL' }), [temp]);
+  assert.deepEqual(store.selectNotes({ state: 'ARCHIVED' }), [archived]);
+  await store.sync({ silent: true });
+  assert.deepEqual(published[0], { cursor: 'next', sync_generation: 'original', notes: [existing] });
+  store.setOptimistic(existing.name, null);
+  assert.equal(store.getVisibleNote(existing.name), null);
+  store.clearOptimistic(existing.name);
+  assert.deepEqual(store.selectNotes({ state: 'NORMAL' }), [temp, existing]);
+  store.applyNote(confirmed, { created: true, optimisticName: temp.name });
+  assert.equal(store.getVisibleNote(temp.name), undefined);
+  assert.deepEqual(published[1].notes, [existing, confirmed]);
+});

@@ -195,7 +195,7 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
     await Promise.all([web, core].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
   });
   browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
-  const context = await browser.newContext({ locale: language, viewport: viewport || (mobile ? { width: 390, height: 844 } : { width: 1360, height: 960 }) });
+  const context = await browser.newContext({ locale: language, serviceWorkers: 'block', viewport: viewport || (mobile ? { width: 390, height: 844 } : { width: 1360, height: 960 }) });
   const page = await context.newPage(), errors = [];
   if (returning) await returningBrowser(page);
   page.on('pageerror', err => errors.push(err.message));

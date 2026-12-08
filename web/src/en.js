@@ -1,6 +1,20 @@
 const noun = (count, singular, plural = singular + 's') => count === '1' ? singular : plural;
 
 export const english = {
+  "离线只读": "Offline · Read only",
+  "重连": "Reconnect",
+  "正在确认会话，请稍后再提交。": "Checking your session. Try again in a moment.",
+  "离线只读，请重连后再提交。": "Reconnect to save changes.",
+  "保存中…": "Saving…",
+  "版本": "Version",
+  "检查更新": "Check for updates",
+  "正在检查更新…": "Checking for updates…",
+  "已是最新版本": "Up to date",
+  "更新到 {0}": "Update to {0}",
+  "正在下载（{0}%）": "Downloading ({0}%)",
+  "重启以完成更新": "Restart to finish update",
+  "取消下载": "Cancel download",
+  "打开发行页面": "Open release page",
   "认领实例": "Claim instance",
   "认领令牌": "Setup token",
   "认领令牌无效。": "The setup token is invalid.",

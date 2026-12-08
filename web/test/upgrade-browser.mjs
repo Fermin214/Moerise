@@ -52,7 +52,8 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   const url = `http://127.0.0.1:${web.address().port}`;
   const browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
   t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'zh-CN' }), failures = [];
+  const page = await browser.newPage({ locale: 'zh-CN', serviceWorkers: 'block' }), failures = [];
+  const offlineShell = await browser.newPage({ locale: 'zh-CN' });
   await page.addInitScript(() => { window.requestIdleCallback = () => 1; });
   const errors = await observeBrowserErrors(page);
   page.on('response', response => {
@@ -66,9 +67,21 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   assert.equal(await page.locator('#content .cm-md-strong').textContent(), '升级前的编辑器');
   await page.locator('#content').fill('');
   assert.deepEqual(errors, { violations: [], pageErrors: [], consoleErrors: [] });
+  await offlineShell.goto(url);
+  await offlineShell.waitForFunction(() => navigator.serviceWorker.controller);
   await writeFile(join(build, 'build.mjs'), (await readFile(join(build, 'build.mjs'), 'utf8')) + '\n// Upgraded build pipeline.\n');
   const after = await deploy();
   assert.notEqual(before, after);
+  await offlineShell.evaluate(async () => {
+    await new Promise(async resolve => {
+      navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+      await (await navigator.serviceWorker.ready).update();
+    });
+  });
+  assert.ok((await offlineShell.locator('script[type="module"]').getAttribute('src')).includes(before));
+  await offlineShell.reload();
+  assert.ok((await offlineShell.locator('script[type="module"]').getAttribute('src')).includes(after));
+  await offlineShell.close();
   await page.locator('nav a[href="/map"]').click();
   await page.locator('#list-error').waitFor({ state: 'visible' });
   assert.match(await page.locator('#list-error').textContent(), /刷新页面/);

@@ -15,7 +15,7 @@ let html = await readFile(`${output}/index.html`, 'utf8');
 const pkg = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
 html = html.replace('</head>', `  <meta name="moerise-version" content="${pkg.version}">\n</head>`);
 const modules = new Map();
-for (const name of (await readdir(source)).filter(name => name.endsWith('.js') && name !== 'cm-vendor.js').sort()) {
+for (const name of (await readdir(source)).filter(name => name.endsWith('.js') && !['cm-vendor.js', 'sw.js'].includes(name)).sort()) {
   modules.set(name, await readFile(`${source}/${name}`, 'utf8'));
 }
 let shimmedStyles = false;
@@ -55,7 +55,7 @@ const contents = new Map([
   ['index.html', html], ['styles.css', combined.join('\n') + '\n'],
   ...modules, ['favicon.svg', await readFile(`${source}/favicon.svg`, 'utf8')],
 ]);
-const stableFiles = new Set(['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']);
+const stableFiles = new Set(['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'sw.js']);
 for (const name of stableFiles) {
   if (!contents.has(name)) contents.set(name, await readFile(`${source}/${name}`));
 }
@@ -77,6 +77,9 @@ html = html.replace(/\b(href|src)="\/([^"/]+)"/g, (match, attribute, name) =>
 html = html.replace('</head>', [...preload].map(name =>
   `  <link rel="modulepreload" href="/${versioned(name)}">`).join('\n') + '\n</head>');
 contents.set('index.html', html);
+contents.set('sw.js', contents.get('sw.js').toString()
+  .replace('__SHELL_VERSION__', JSON.stringify(version))
+  .replace('__SHELL_ASSETS__', JSON.stringify([...contents.keys()].filter(name => !stableFiles.has(name)).map(name => `/${versioned(name)}`))));
 const compressBrotli = promisify(brotliCompress), compressGzip = promisify(gzip);
 await Promise.all([...contents].map(async ([name, content]) => {
   if (name.endsWith('.js')) {
