@@ -2039,20 +2039,25 @@ test('a create committed before reload replays the stored key and preserves the 
   const { page, state, url } = await fixture(t);
   await page.goto(url); await login(page);
   const endpoint = '**/api/app/v1/notes';
-  const received = Promise.withResolvers(), release = Promise.withResolvers();
-  t.after(() => release.resolve());
-  await page.route(endpoint, async route => {
-    const response = await route.fetch();
-    received.resolve();
-    await release.promise;
-    await route.fulfill({ response }).catch(() => {});
-  }, { times: 1 });
+  async function holdCreateReceipt() {
+    const received = Promise.withResolvers(), release = Promise.withResolvers();
+    t.after(release.resolve);
+    await page.route(endpoint, async route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const response = await route.fetch();
+      received.resolve();
+      await release.promise;
+      await route.fulfill({ response }).catch(() => {});
+    }, { times: 1 });
+    return { received, release };
+  }
+  const original = await holdCreateReceipt();
   const input = page.locator('#content');
   const protectedByGuard = () => page.evaluate(() =>
     !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   await input.fill('第一条等待确认');
   await page.locator('#save').click();
-  await received.promise;
+  await original.received.promise;
   assert.equal(await editorValue(input), '');
   assert.equal(await protectedByGuard(), true);
   await input.fill('第二条尚在输入');
@@ -2067,10 +2072,14 @@ test('a create committed before reload replays the stored key and preserves the 
   await page.locator('#logout').click();
   await page.getByRole('button', { name: '继续编辑' }).click();
   await page.locator('nav a[href="/"]').click();
-  release.resolve();
+  await page.locator('article[data-name="memos/created-1"]').waitFor();
+  original.release.resolve();
+  const replay = await holdCreateReceipt();
   await failure.getByRole('button', { name: '重试原提交' }).click();
-  await failure.getByRole('button', { name: '重试原提交' }).waitFor({ state: 'hidden' });
+  await replay.received.promise;
   assert.equal(await page.locator('#notes article').filter({ hasText: '第一条等待确认' }).count(), 1);
+  replay.release.resolve();
+  await page.waitForFunction(() => !Object.keys(localStorage).some(key => key.startsWith('moerise.pending-creates:')));
   assert.equal(state.created, 1);
   assert.equal(await editorValue(input), '第二条尚在输入');
   const writes = state.requests.filter(({ path, method }) => path === '/notes' && method === 'POST');

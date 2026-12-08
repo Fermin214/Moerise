@@ -1753,7 +1753,7 @@ function enqueueCreate(attempt, composer = null) {
 }
 function showPendingCreate(task) {
   const { attempt } = task;
-  if (attempt.attachments.length || task.optimisticName) return;
+  if (attempt.attachments.length) return;
   const name = task.optimisticName = `memos/pending-${attempt.key}`;
   const preview = attempt.content.slice(0, 1_000);
   store.setOptimistic(name, { name, source_hash: name, saving: true, state: 'NORMAL',
@@ -1863,7 +1863,6 @@ async function sendCreates() {
   const generation = epoch;
   const started = performance.now(), transfer = syncStatus.start(attempt.key, { write: true });
   activeCreate = task; task.status = 'sending';
-  showPendingCreate(task);
   try {
     const note = await client.writeNote('/notes', 'POST', attempt, task.tokens);
     stale(generation);
