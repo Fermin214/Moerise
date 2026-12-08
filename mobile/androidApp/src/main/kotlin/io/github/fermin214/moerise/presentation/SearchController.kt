@@ -39,6 +39,7 @@ data class SearchState(
     val filtersError: String? = null, val responseMode: String? = null, val semantic: SearchSemantic? = null,
     val tab: Int = 0, val month: String? = null,
     val localDrafts: List<DraftEntity> = emptyList(),
+    val replicaNames: Set<String> = emptySet(),
 )
 
 class SearchController(
@@ -97,6 +98,7 @@ class SearchController(
                 query = query,
                 notes = if (keepLocalList) it.notes else emptyList(),
                 localDrafts = if (keepLocalList) it.localDrafts else emptyList(),
+                replicaNames = emptySet(),
                 next = "",
                 loading = false,
                 error = null,
@@ -147,8 +149,8 @@ class SearchController(
                 editedAnchor = rows.firstOrNull {
                     it != prior[it.name] && (visibleCards.isEmpty() || it.name in visibleCards)
                 }?.name
-                mutable.update { it.copy(notes = rows, next = if (refresh) "" else it.next) }
             }
+            mutable.update { it.copy(notes = rows, replicaNames = replica.notes.keys, next = if (refresh) "" else it.next) }
             if (!refresh) return
         }
         ++generation
@@ -205,6 +207,7 @@ class SearchController(
                         it.copy(
                             notes = (if (append) it.notes + rows else rows).distinctBy { note -> note.name },
                             localDrafts = drafts,
+                            replicaNames = emptySet(),
                             next = next,
                             responseMode = "keyword",
                             semantic = SearchSemantic(),
@@ -268,6 +271,7 @@ class SearchController(
                 indexedHits = (indexedHits + indexed).intersect(rankedNotes.map { it.name }.toSet())
                 val first = pages.first()
                 mutable.update { it.copy(notes = rows,
+                    replicaNames = it.replicaNames.takeIf { append }.orEmpty() + indexed,
                     next = next, responseMode = first.mode, semantic = first.semantic, loading = false) }
                 if (!append) privacy?.record(operation, started = started)
             } catch (error: Exception) {

@@ -112,9 +112,11 @@ class SearchRecoveryTest {
                 search.change(SearchQuery(text = "相关内容", mode = mode))
                 search.search()
                 assertEquals(listOf(deleted, coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
+                assertTrue(search.state.value.replicaNames.isEmpty())
                 repo.recordLocalNote(key, deleted)
                 withTimeout(10_000) { projected.receive() }
                 assertEquals(listOf(deleted, coreOnly), search.state.value.notes)
+                assertEquals(setOf(deleted.name), search.state.value.replicaNames)
                 val detail = NoteDetailController({ repo }, { key }, { core }, scope)
                 detail.delete(deleted)
                 withTimeout(10_000) { detail.state.first { !it.busy } }
@@ -122,6 +124,7 @@ class SearchRecoveryTest {
                 withTimeout(10_000) { projected.receive() }
                 withTimeout(10_000) { refreshing.receive() }
                 assertEquals(listOf(coreOnly), search.state.value.notes)
+                assertTrue(search.state.value.replicaNames.isEmpty())
                 release.send(Unit)
                 assertEquals(listOf(coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
             }

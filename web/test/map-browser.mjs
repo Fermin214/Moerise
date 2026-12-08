@@ -188,6 +188,42 @@ test('1080px Bough keeps its floating reader and refreshes it after keeping a no
   assert.equal(await point(page, 0).evaluate(node => node === document.activeElement), true);
 });
 
+test('fullscreen Bough shows a keep conflict and closes the menu when refresh removes its note', async t => {
+  const { page, state } = await fixture(t, { width: 1080, height: 680 });
+  await ready(page);
+  const position = await screenPosition(page, state.map.points[0]);
+  await page.mouse.click(position.x, position.y);
+  const card = reader(page), more = card.getByRole('button', { name: '更多操作' });
+  await card.locator('.map-note').waitFor();
+  await page.getByRole('button', { name: '全屏预览' }).click();
+  const fullscreen = page.locator('.map-page:fullscreen');
+  await fullscreen.waitFor();
+  await page.route('**/api/app/v1/notes/n0', route => route.fulfill({
+    status: 409, json: { error: { code: 'SOURCE_CHANGED' } },
+  }), { times: 1 });
+  await more.click();
+  await card.getByRole('menuitem', { name: '珍藏', exact: true }).click();
+  const refresh = fullscreen.locator('.snackbar').getByRole('button', { name: '刷新笔记' });
+  const requested = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await refresh.click();
+    await requested.promise;
+    await more.press('Enter');
+    await card.getByRole('menuitem', { name: '珍藏', exact: true }).and(page.locator(':focus')).waitFor();
+    state.notes.splice(0, 1);
+    release.resolve();
+    await card.getByText('这条笔记已不存在或无法访问。').waitFor();
+    assert.equal(await more.isHidden(), true);
+    assert.equal(await card.getByRole('menu').count(), 0);
+    assert.equal(await card.evaluate(node => node === document.activeElement), true);
+  } finally { release.resolve(); }
+});
+
 test('dark Bough, English navigation and fixed document title across routes', async t => {
   const { page, url } = await fixture(t, { colorScheme: 'dark', width: 390, height: 844, language: 'en-US' });
   await ready(page);

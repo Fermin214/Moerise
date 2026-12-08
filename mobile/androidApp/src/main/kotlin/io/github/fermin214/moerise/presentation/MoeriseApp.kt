@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -165,6 +166,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val archiveScroll = key(account) { rememberLazyListState() }
     val query = search.query
     val filtered = query.filtered
+    val rankedSearch = query.text.isNotBlank() && query.mode != "keyword"
     val showKeptFilter = page == "home" && !filtered && home.pinnedCount > 0
     var searchRefreshing by remember(account, page, filtered) { mutableStateOf(false) }
     LaunchedEffect(search.loading) { if (!search.loading) searchRefreshing = false }
@@ -199,7 +201,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         }
         filteredTimelineEntries(visible, drafts, timeline.displayKeys)
     }
-    if (page in setOf("home", "archive") && query.text.isNotBlank() && query.mode != "keyword") {
+    if (page in setOf("home", "archive") && rankedSearch) {
         val cardNames by rememberUpdatedState(remember(entries) {
             entries.associate<TimelineEntry, Any, String?> { entry ->
                 entry.key to when (entry) {
@@ -460,7 +462,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             },
                                             onEdit = { mobile.editNote(it) },
                                             onState = { mobile.changeNoteState(it) },
-                                            onPin = mobile::togglePinned,
+                                            onPin = if (!rankedSearch || entry.actionNote.name in search.replicaNames) mobile::togglePinned else null,
                                             onDelete = { mobile.deleteNote(it) },
                                             onWalk = { startWalk(it) },
                                             online = connection.connected,
@@ -780,9 +782,16 @@ internal fun ComposerEntrance(strings: Strings, dismiss: () -> Unit, sheet: @Com
 @Composable
 private fun DismissOnImeHide(id: String, controller: EditorController, picking: () -> Boolean, dismiss: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val density = LocalDensity.current
-    val imeInsets = WindowInsets.ime
-    val ime = rememberUpdatedState(platformImeVisible() && imeInsets.getBottom(density) > 0)
+    val decor = (LocalView.current.parent as? DialogWindowProvider)?.window?.decorView
+    val ime = remember(decor) { mutableStateOf(false) }
+    DisposableEffect(decor) {
+        decor?.setOnApplyWindowInsetsListener { view, insets ->
+            ime.value = WindowInsetsCompat.toWindowInsetsCompat(insets, view).isVisible(WindowInsetsCompat.Type.ime())
+            view.onApplyWindowInsets(insets)
+        }
+        decor?.requestApplyInsets()
+        onDispose { decor?.setOnApplyWindowInsetsListener(null) }
+    }
     val picker = rememberUpdatedState(picking)
     val close = rememberUpdatedState(dismiss)
     var stopped by remember(id, lifecycle) { mutableStateOf(!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }

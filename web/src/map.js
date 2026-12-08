@@ -85,7 +85,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   const pageKey = history.state?.webKey;
   const points = new Map(), semanticButtons = new Map(), labelButtons = new Map(), pointers = new Map();
   let data, view, overview, activeGroup = '', focusYear = 'all', selected = '', hovered = '', growth = 1;
-  let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerEchoes, readerMore, readerKeep;
+  let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerEchoes, readerMore, readerKeep, readerMenu;
   let resetting = false;
   let refreshOnReconnect = false;
   let displayedNote, displayedMissing, framedEcho;
@@ -286,7 +286,10 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (displayedNote === note && displayedMissing === missing) return;
     displayedNote = note;
     displayedMissing = missing;
+    const restoreFocus = !note && readerMenu.contains(document.activeElement);
+    const closedMenu = !note && readerMenu.close();
     readerMore.hidden = !note;
+    if (closedMenu || restoreFocus) reader.focus({ preventScroll: true });
     setText(readerKeep, note?.pinned ? l("取消珍藏") : l("珍藏"));
     const content = note ? renderNote(note) : node('p', 'sub', missing ?
       l("这条笔记已不存在或无法访问。") : l("正在读取笔记…"));
@@ -394,7 +397,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       button('mi', l("从这里漫步"), () => startFromNote(displayedNote)),
       button('mi', l("复制"), () => copyAction(displayedNote.content)()));
     header.append(menu);
-    bindMenu(readerMore, menu);
+    readerMenu = bindMenu(readerMore, menu);
     iconButton(header, l("关闭笔记详情"), 'M6 6l12 12M18 6L6 18', () => dismissReader());
     readerBody = node('div');
     readerEchoes = node('div', 'bough-reader-echoes');

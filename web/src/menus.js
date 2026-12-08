@@ -73,13 +73,15 @@ export function bindMenu(trigger, menu, { signal } = {}) {
     menu.style.top = `${top}px`;
   }
   function close(restore = false) {
-    if (!open) return;
+    const showing = nativePopover && menu.matches(':popover-open');
+    if (!open && !showing) return false;
     if (restore && trigger.isConnected) trigger.focus({ preventScroll: true });
     open = false;
-    if (nativePopover && menu.matches(':popover-open')) menu.hidePopover();
+    if (showing) menu.hidePopover();
     menu.hidden = true;
     trigger.setAttribute('aria-expanded', 'false');
     if (active === api) active = null;
+    return true;
   }
   function opened() {
     open = true;

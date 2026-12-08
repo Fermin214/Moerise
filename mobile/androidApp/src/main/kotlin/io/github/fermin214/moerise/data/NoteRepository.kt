@@ -102,6 +102,19 @@ private fun Note.tagEntities(accountKey: String): List<NoteTagEntity> =
 
 private fun NoteEntity.toNote(): Note = CoreJson.decodeFromString<Note>(noteJson).copy(pinned = pinned)
 
+private fun Note.isPinUpdateFrom(baseline: Note): Boolean =
+    pinned != baseline.pinned && sourceHash != baseline.sourceHash &&
+        copy(pinned = baseline.pinned, sourceHash = baseline.sourceHash, revision = baseline.revision,
+            updateTime = baseline.updateTime, attachmentReceipts = baseline.attachmentReceipts) == baseline
+
+private fun DraftEntity.rebaseTo(note: Note) = copy(sourceHash = note.sourceHash, baselineJson = CoreJson.encodeToString(note))
+
+private fun PendingWriteEntity.rebaseTo(note: Note): PendingWriteEntity {
+    val fields = CoreJson.parseToJsonElement(body).jsonObject + ("source_hash" to JsonPrimitive(note.sourceHash))
+    val submitted = submittedDraftJson?.let { CoreJson.decodeFromString<DraftEntity>(it).rebaseTo(note) }
+    return copy(body = JsonObject(fields).toString(), submittedDraftJson = submitted?.let { CoreJson.encodeToString(it) })
+}
+
 class NoteRepository(private val db: LocalDatabase, private val files: AttachmentFiles? = null) {
     private val recoveredAccounts = mutableSetOf<String>()
     private val syncLock = Mutex()
@@ -140,8 +153,12 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         restoreDraft(key, note)
     }
 
-    private suspend fun restoreDraft(key: String, note: Note?): RestoredDraft {
+    private suspend fun restoreDraft(key: String, target: Note?): RestoredDraft {
         recoverOnce(key)
+        val note = target?.let { value ->
+            val confirmed = localNote(key, value.name)?.takeIf { it.sourceHash == value.sourceHash }
+            if (confirmed == null) value else value.copy(pinned = confirmed.pinned)
+        }
         val slot = note?.name ?: "home"
         val existing = db.dao().draftForSlot(key, slot)
         val pending = existing?.let { db.dao().pending(it.id) }
@@ -152,7 +169,8 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             note == null || pending != null || existing.conflictJson != null || existing.sourceHash == note.sourceHash -> existing
             else -> {
                 val baseline = existing.baselineJson?.let { CoreJson.decodeFromString<Note>(it) }
-                if (existing.content == baseline?.content && existing.attachmentEdits() == AttachmentEdits()) {
+                if (baseline != null && note.isPinUpdateFrom(baseline)) existing.rebaseTo(note)
+                else if (existing.content == baseline?.content && existing.attachmentEdits() == AttachmentEdits()) {
                     existing.copy(content = note.content, sourceHash = note.sourceHash, baselineJson = CoreJson.encodeToString(note))
                 } else existing.copy(conflictJson = buildJsonObject {
                     put("submitted", buildJsonObject { put("content", baseline?.content ?: existing.content) })
@@ -240,10 +258,19 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
             transaction(publishesNotes = true) {
-                val write = db.dao().pending(draft.id) ?: prepared.also { db.dao().putWrite(it) }
-                enqueueLocked(draft, write).also { clearActiveEditor(draft.accountKey, draft.id) }
+                val pending = db.dao().pending(draft.id)
+                val confirmed = if (pending == null) latestPinBaseline(draft) else null
+                val frozen = confirmed?.let { draft.rebaseTo(it) } ?: draft
+                val write = pending ?: (confirmed?.let { prepared.rebaseTo(it) } ?: prepared).also { db.dao().putWrite(it) }
+                enqueueLocked(frozen, write).also { clearActiveEditor(draft.accountKey, draft.id) }
             }
         }
+    }
+
+    private suspend fun latestPinBaseline(draft: DraftEntity): Note? {
+        val target = draft.targetName ?: return null
+        val baseline = draft.baselineJson?.let { CoreJson.decodeFromString<Note>(it) } ?: return null
+        return localNote(draft.accountKey, target)?.takeIf { it.isPinUpdateFrom(baseline) }
     }
 
     internal suspend fun clearActiveEditor(account: String, id: String) {
@@ -994,13 +1021,9 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         val draft = automaticDraft(key, remote.name)?.takeIf { it.sourceHash == original.sourceHash } ?: return
         val pending = db.dao().pending(draft.id)
         if (pending != null && pending.status != "prepared") return
-        fun rebase(value: DraftEntity) = value.copy(sourceHash = remote.sourceHash, baselineJson = CoreJson.encodeToString(remote))
-        fun rebaseJson(body: String) = CoreJson.encodeToString(rebase(CoreJson.decodeFromString<DraftEntity>(body)))
-        db.dao().putDraft(rebase(draft).copy(queuedRevisionJson = draft.queuedRevisionJson?.let(::rebaseJson)))
-        if (pending != null) {
-            val body = CoreJson.parseToJsonElement(pending.body).jsonObject + ("source_hash" to JsonPrimitive(remote.sourceHash))
-            db.dao().putWrite(pending.copy(body = JsonObject(body).toString(), submittedDraftJson = pending.submittedDraftJson?.let(::rebaseJson)))
-        }
+        val queued = draft.queuedRevisionJson?.let { CoreJson.decodeFromString<DraftEntity>(it).rebaseTo(remote) }
+        db.dao().putDraft(draft.rebaseTo(remote).copy(queuedRevisionJson = queued?.let { CoreJson.encodeToString(it) }))
+        if (pending != null) db.dao().putWrite(pending.rebaseTo(remote))
     }
 
     suspend fun action(key: String, name: String): PendingWriteEntity? = transaction {

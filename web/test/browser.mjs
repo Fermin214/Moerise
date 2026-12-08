@@ -1332,7 +1332,10 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   }), ['rgba(0, 0, 0, 0)', '14px', '24px']);
   await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
   await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'window-close');
-  await page.evaluate(() => window.__moeriseChooseClose('close-test'));
+  await page.evaluate(() => {
+    window.__moeriseChooseClose('close-test');
+    window.__moeriseWindowActionHandled();
+  });
   assert.deepEqual(await page.evaluate(() => {
     const shadow = window.desktopShadow, dialog = shadow.querySelector('dialog');
     const actions = [...dialog.querySelector('.actions').children];
@@ -1346,6 +1349,37 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   assert.deepEqual(await page.evaluate(() => window.desktopMessages.at(-1)), {
     action: 'close-choice', requestId: 'close-test', choice: 'tray', remember: false,
   });
+});
+
+test('desktop controls stay clear while caption or native close waits for the host', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url);
+  await injectDesktopChrome(page, false);
+  const bounds = await page.locator('moerise-window').boundingBox();
+  const y = bounds.y + 16;
+  const background = index => page.evaluate(index => getComputedStyle(window.desktopShadow.querySelectorAll('.controls button')[index]).backgroundColor, index);
+  const clear = 'rgba(0, 0, 0, 0)';
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 100));
+  for (const [index, action, native] of [[0, 'window-minimize', false], [2, 'window-close', false], [2, 'window-close', true]]) {
+    const x = bounds.x + 23 + 46 * index;
+    await page.mouse.move(x - 4, y);
+    assert.notEqual(await background(index), clear);
+    const messages = await page.evaluate(() => window.desktopMessages.length);
+    if (native) await page.evaluate(() => window.__moeriseCloseAfterPaint());
+    else await page.mouse.click(x, y);
+    await page.mouse.move(x + 4, y);
+    assert.equal(await page.evaluate(() => window.desktopMessages.length), messages);
+    assert.equal(await background(index), clear);
+    await page.clock.runFor(40);
+    assert.deepEqual(await page.evaluate(messages => window.desktopMessages.slice(messages), messages), [{ action }]);
+    await page.mouse.move(x + 6, y);
+    assert.equal(await background(index), clear);
+    await page.evaluate(() => window.__moeriseWindowActionHandled());
+    assert.equal(await background(index), clear);
+    await page.mouse.move(x + 8, y);
+    assert.notEqual(await background(index), clear);
+  }
 });
 
 test('the desktop host clears the caption area on 0.5.2 login and claim pages', async t => {

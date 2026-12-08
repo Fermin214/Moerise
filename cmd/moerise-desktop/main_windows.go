@@ -602,7 +602,7 @@ func (host *desktopHost) shouldQuit() bool {
 func (host *desktopHost) mainWindowClosing(event *application.WindowEvent) {
 	if !host.closing.Load() {
 		event.Cancel()
-		application.InvokeAsync(host.requestClose)
+		application.InvokeAsync(func() { host.requestClose(false) })
 	}
 }
 
@@ -627,13 +627,18 @@ func (host *desktopHost) saveCloseAction(action string) {
 	host.settings = next
 }
 
-func (host *desktopHost) requestClose() {
+func (host *desktopHost) requestClose(painted bool) {
 	if !host.ready.Load() || host.busy || host.closing.Load() || host.guard.current() == nil {
 		return
 	}
 	switch host.settings.CloseAction {
 	case desktop.CloseToTray:
-		host.hideWindow()
+		if painted {
+			host.hideWindow()
+		} else {
+			script := mountWindowChrome(host.window, &host.guard, host.page == "" && host.settings.Mode == desktop.RemoteMode)
+			runWindowScript(&host.guard, script+`window.__moeriseCloseAfterPaint?.()`)
+		}
 	case desktop.CloseToQuit:
 		host.quitFromTray()
 	default:
@@ -753,6 +758,10 @@ func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *
 		if !control && !workspace {
 			return
 		}
+		if message.Action == "window-close" || message.Action == "window-minimize" ||
+			message.Action == "close-choice" && message.Choice == desktop.CloseToTray {
+			defer runWindowScript(guard, `window.__moeriseWindowActionHandled?.()`)
+		}
 		if message.Action == "theme" {
 			if message.Dark != nil {
 				setTitleTheme(window, *message.Dark)
@@ -791,7 +800,7 @@ func (host *desktopHost) windowAction(window *application.WebviewWindow, message
 		startWindowDrag(window)
 	case "window-close":
 		if window == host.window {
-			host.requestClose()
+			host.requestClose(true)
 		} else if host.preview != nil && window == host.preview.window {
 			host.closePreview()
 		}

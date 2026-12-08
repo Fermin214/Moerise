@@ -644,6 +644,77 @@ class AndroidUiRegressionTest {
         assertEquals(LayoutParams.SOFT_INPUT_ADJUST_RESIZE, mode and LayoutParams.SOFT_INPUT_MASK_ADJUST)
     }
 
+    @Test
+    @Config(sdk = [31])
+    fun floatingImeClosesOnlyUntouchedWritingSheetsWhenItsVisibilityEnds() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-floating-ime").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(database)
+        val secrets = MemorySecrets()
+        val origin = "http://127.0.0.1:1"
+        val account = "$origin\u0000instance\u0000users/owner"
+        val note = Note("instance", "memos/one", "Original", "NORMAL", "hash", createTime = "2026-11-26T10:00:00Z")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
+            database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+            repo.recordLocalNote(account, note)
+        }
+        val session = SessionController(secrets, true, scope)
+        try {
+            val mobile = MobileController(session, { repo }, scope)
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            val editor = compose.onNodeWithTag("quick_editor")
+            val sheet = compose.onNodeWithTag("quick_editor_sheet")
+            fun waitForEditor(tag: String) {
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            }
+            fun openComposer() {
+                compose.onNodeWithTag("compose_capsule").assertIsEnabled().performClick()
+                waitForEditor("quick_editor")
+            }
+            fun hideFloatingIme() {
+                val decor = requireNotNull(ShadowDialog.getLatestDialog()?.window).decorView
+                val bottom = sheet.getUnclippedBoundsInRoot().bottom
+                fun ime(visible: Boolean) = compose.runOnUiThread {
+                    decor.dispatchApplyWindowInsets(WindowInsets.Builder()
+                        .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.NONE)
+                        .setVisible(WindowInsets.Type.ime(), visible).build())
+                }
+                ime(true)
+                compose.waitForIdle()
+                assertEquals(bottom, sheet.getUnclippedBoundsInRoot().bottom)
+                ime(false)
+                compose.waitForIdle()
+                compose.mainClock.advanceTimeBy(200)
+            }
+            waitForEditor("compose_capsule")
+            openComposer()
+            hideFloatingIme()
+            waitForMainCondition("the empty composer closes") { !mobile.composerOpen.value }
+            editor.assertDoesNotExist()
+
+            compose.runOnIdle { mobile.editNote(note) }
+            val editTag = "note_editor_${note.name}"
+            waitForEditor(editTag)
+            hideFloatingIme()
+            waitForMainCondition("the unchanged edit closes") { mobile.noteEditors.value.isEmpty() }
+            compose.onNodeWithTag(editTag).assertDoesNotExist()
+
+            openComposer()
+            editor.performTextReplacement("保留草稿")
+            hideFloatingIme()
+            assertTrue(mobile.composerOpen.value)
+            editor.assertTextContains("保留草稿")
+        } finally {
+            compose.runOnUiThread { scope.cancel() }
+            session.close()
+            database.close()
+            folder.deleteRecursively()
+        }
+    }
+
     @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
     @Test
     fun keyboardCanOpenNavigateAndDismissTheDrawerAndAccessibilityCanCloseIt() {

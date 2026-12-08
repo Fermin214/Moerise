@@ -214,6 +214,22 @@ try {
     await page.keyboard.press('Enter');
     await reader.locator('.map-note').waitFor();
   }
+  async function shotFullscreenConflict(name) {
+    const fullscreen = page.getByRole('button', { name: '全屏预览' });
+    await fullscreen.click();
+    const map = page.locator('.map-page:fullscreen');
+    await map.waitFor();
+    await page.route('**/api/app/v1/notes/n0', route => route.fulfill({
+      status: 409, json: { error: { code: 'SOURCE_CHANGED' } },
+    }), { times: 1 });
+    await more.click();
+    await reader.getByRole('menuitem', { name: '取消珍藏', exact: true }).click();
+    const refresh = map.locator('.snackbar').getByRole('button', { name: '刷新笔记' });
+    await hoverShot(refresh, name);
+    await refresh.click();
+    await fullscreen.click();
+    await map.waitFor({ state: 'hidden' });
+  }
   await openReader();
   const floating = await reader.boundingBox();
   const canvas = await field.boundingBox();
@@ -223,6 +239,7 @@ try {
   const walk = reader.getByRole('menuitem', { name: '从这里漫步' });
   await hoverShot(walk, '20b-bough-menu-light');
   await page.keyboard.press('Escape');
+  await shotFullscreenConflict('20b1-bough-fullscreen-conflict-light');
   await page.keyboard.press('Escape');
   await reader.waitFor({ state: 'hidden' });
   const controls = await page.locator('moerise-window').boundingBox();
@@ -230,8 +247,20 @@ try {
   await shot('20c-desktop-close-hover');
   await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
   await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'window-close');
+  await page.mouse.move(controls.x + controls.width - 19, controls.y + 16);
   await shot('20d-desktop-close-before-hide');
-  await page.evaluate(() => window.__moeriseChooseClose('ui-review'));
+  const closeMessages = await page.evaluate(() => {
+    window.__moeriseWindowActionHandled();
+    window.__moeriseCloseAfterPaint();
+    return window.desktopMessages.length;
+  });
+  await page.mouse.move(controls.x + controls.width - 16, controls.y + 16);
+  await page.waitForFunction(count => window.desktopMessages.length > count, closeMessages);
+  await shot('20e-desktop-native-close-before-hide');
+  await page.evaluate(() => {
+    window.__moeriseChooseClose('ui-review');
+    window.__moeriseWindowActionHandled();
+  });
   await page.waitForFunction(() => window.desktopShadow.querySelector('dialog:modal'));
   await shot('21-close-dialog-light');
   await page.keyboard.press('Escape');
@@ -246,10 +275,16 @@ try {
   await more.click();
   await hoverShot(walk, '22b-bough-menu-dark');
   await page.keyboard.press('Escape');
+  await shotFullscreenConflict('22b1-bough-fullscreen-conflict-dark');
+  await page.locator('.snackbar').waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 390, height: 740 });
   await shot('22c-bough-reader-mobile');
   await more.click();
   await hoverShot(walk, '22d-bough-menu-mobile');
+  state.notes.splice(0, 1);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await reader.getByText('这条笔记已不存在或无法访问。').waitFor();
+  await shot('22e-bough-note-removed-mobile');
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(fileURLToPath(output));
 } finally {
