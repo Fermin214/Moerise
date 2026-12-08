@@ -998,6 +998,9 @@ class AndroidUiRegressionTest {
                 val draft = repository.restore(account).draft
                 repository.submit(draft.copy(content = "Unrelated note", revision = 1)).frozen
             }
+            waitForMainCondition("the queued note reaches the timeline before the manual check") {
+                mobile.timeline.state.value.localDrafts.any { it.id == queued.id }
+            }
             check.performClick()
             waitForMainCondition("the selected check reaches Core ahead of the failing queued write") { checks.get() == 1 }
             assertEquals(0, unrelatedWrites.get())
@@ -2593,7 +2596,7 @@ class AndroidUiRegressionTest {
         val settings = compose.onNodeWithTag("nav_settings")
         settings.performClick().assertIsSelected()
         assertEquals(LightMoerisePalette.SelectedWash, withNodeBitmap(settings) { Color(it.getPixel(it.width / 2, it.height - 2)) })
-        val tag = compose.onNodeWithText("#selected").performScrollTo().assertIsSelected()
+        val tag = compose.onNodeWithText("selected").performScrollTo().assertIsSelected()
         assertEquals(LightMoerisePalette.SelectedWash, background(tag))
     }
 
@@ -3457,7 +3460,7 @@ class AndroidUiRegressionTest {
             checkQuickComposerPosition("archive", "memos/archive-10")
             fun openDrawer() = compose.onNodeWithTag("open_menu").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             val calendarDate = compose.onNodeWithContentDescription("2026-11-26, 1 notes")
-            val archiveTag = compose.onNode(hasText("#archive-only") and hasAnyAncestor(hasTestTag("sidebar_scroll")))
+            val archiveTag = compose.onNode(hasText("archive-only") and hasAnyAncestor(hasTestTag("sidebar_scroll")))
             for (destination in listOf("settings", "review")) {
                 openDrawer()
                 if (destination == "review") {
@@ -3488,7 +3491,7 @@ class AndroidUiRegressionTest {
                 waitForMainCondition("normal tags are ready in $destination") {
                     mobile.sidebar.state.value.tags.any { it.tag == "writing" }
                 }
-                compose.onNodeWithText("#writing").assertExists()
+                compose.onNode(hasText("writing") and hasAnyAncestor(hasTestTag("sidebar_scroll"))).assertExists()
                 archiveTag.assertDoesNotExist()
                 calendarDate.performScrollTo().performClick()
                 assertEquals(SearchQuery(date = "2026-11-26"), mobile.search.state.value.query)
@@ -3576,11 +3579,13 @@ class AndroidUiRegressionTest {
             assertEquals("Floating draft", runBlocking { repository.restore(account).draft.content })
 
             openComposer()
-            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("#WRITING left #writ right")
+            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("#WRITING left #wri right")
             composer.performSemanticsAction(SemanticsActions.SetSelection) { select ->
-                val cursor = "#WRITING left #writ".length
+                val cursor = "#WRITING left #wri".length
                 assertTrue(select(cursor, cursor, false))
             }
+            compose.onNodeWithTag("writing_tags").assertDoesNotExist()
+            composer.performTextInput("t")
             waitForTag("writing_tags")
             fun suggestion(tag: String) = compose.onNode(hasText("#$tag") and hasAnyAncestor(hasTestTag("writing_tags")))
             suggestion("writing").assertDoesNotExist()
@@ -3608,10 +3613,11 @@ class AndroidUiRegressionTest {
             compose.runOnUiThread { assertTrue(input.finishComposingText()) }
             compose.onNodeWithTag("writing_tags").assertDoesNotExist()
 
-            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("left #writ right")
+            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("left #w right")
             composer.performSemanticsAction(SemanticsActions.SetSelection) { select ->
-                assertTrue(select("left #wr".length, "left #wr".length, false))
+                assertTrue(select("left #w".length, "left #w".length, false))
             }
+            composer.performTextInput("r")
             waitForTag("writing_tags")
             compose.onNode(hasText("#writing") and hasAnyAncestor(hasTestTag("writing_tags"))).performClick()
             composer.assertTextContains("left #writing right")

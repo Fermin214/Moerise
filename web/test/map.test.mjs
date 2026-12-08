@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { validMap } from '../src/map.js';
+import { validMap } from '../src/bough-snapshot.js';
 import { fitBounds, lodBucket, pointAppearance, transformMapView, visiblePoints } from '../src/bough-scene.js';
 import { boughFixture } from './bough-fixture.mjs';
 

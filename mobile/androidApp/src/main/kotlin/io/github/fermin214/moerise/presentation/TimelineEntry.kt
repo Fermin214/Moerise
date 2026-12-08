@@ -36,6 +36,12 @@ internal fun applyStateActions(
     val selected = notes.toMutableList()
     for ((name, progress) in actions) {
         val action = progress.action
+        val pin = action.pinned
+        if (pin != null) {
+            val index = selected.indexOfFirst { it.name == name }
+            if (index >= 0) selected[index] = selected[index].copy(pinned = pin)
+            continue
+        }
         val previous = action.intent?.note
         val index = selected.indexOfFirst { it.name == name }
         val current = selected.getOrNull(index)

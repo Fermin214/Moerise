@@ -635,6 +635,19 @@ export function createMarkdownPreview(text, note) {
   return markdownPreviewScanner(note)(text);
 }
 
+export function initialEditorSelection(content, scan = markdownPreviewScanner(undefined, true)) {
+  if (!content.includes('#')) return content.length;
+  const tags = [...scan(content)()].filter(token => token.kind === 'tag' && token.to > token.from + 1);
+  let cursor = content.trimEnd().length;
+  let trailing = false;
+  for (const { from, to } of tags.reverse()) {
+    if (to !== cursor) break;
+    trailing = true;
+    cursor = content.slice(0, from).trimEnd().length;
+  }
+  return trailing && cursor > 0 ? cursor : content.length;
+}
+
 export function writingTagContext(text, caret, scan = markdownPreviewScanner(undefined, true)) {
   const hash = text.lastIndexOf('#', caret - 1);
   if (caret <= 0 || hash < 0 || /[\p{White_Space}`]/u.test(text.slice(hash, caret))) return null;

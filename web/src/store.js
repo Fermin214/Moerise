@@ -150,7 +150,12 @@ export function createNoteStore({ request, onChange = () => {} }) {
     },
     getNote: name => notes.get(name),
     matchesFilters,
-    selectNotes({ query = '', ...filters }) {
+    countPinned(state) {
+      let count = 0;
+      for (const note of notes.values()) if (note.pinned && note.state === state) count++;
+      return count;
+    },
+    selectNotes({ query = '', pinnedOnly = false, ...filters }) {
       if (!ordered) {
         ordered = [...notes.values()].map(note => ({
           note, instant: Date.parse(note.create_time),
@@ -159,7 +164,7 @@ export function createNoteStore({ request, onChange = () => {} }) {
           descending(left.note.name, right.note.name)).map(entry => entry.note);
       }
       const term = query.trim().toLowerCase();
-      return ordered.filter(note => matchesFilters(note, filters) && (!term || note.content.toLowerCase().includes(term)));
+      return ordered.filter(note => (!pinnedOnly || note.pinned) && matchesFilters(note, filters) && (!term || note.content.toLowerCase().includes(term)));
     },
     selectTags(state) {
       const counts = new Map();

@@ -81,7 +81,7 @@ go test -tags=integration ./tests -run '^TestSearchQualityCorpus$'
 
 ### 文件与产物
 
-- **提交源码**：`mobile/androidApp/src/{main,debug,test,androidTest,benchmark}`、`mobile/core/`、`mobile/benchmark/`、`mobile/androidApp/schemas/`（保留历史 Room schema，当前 v3）、`mobile/androidApp/src/main/baselineProfiles/`、`mobile/gradle/`、`scripts/android/`、`docs/android/`。
+- **提交源码**：`mobile/androidApp/src/{main,debug,test,androidTest,benchmark}`、`mobile/core/`、`mobile/benchmark/`、`mobile/androidApp/schemas/`（保留历史 Room schema，版本为 v4）、`mobile/androidApp/src/main/baselineProfiles/`、`mobile/gradle/`、`scripts/android/`、`docs/android/`。
 - **忽略产物**：`mobile/**/build/`、`.gradle/`、`.local/android/`、`mobile/local.properties` 与发行签名密钥。
 
 ### 工具链与常用命令

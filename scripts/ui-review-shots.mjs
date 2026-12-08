@@ -37,10 +37,10 @@ try {
   state.telemetry = true;
   state.mapData = boughFixture();
   state.notes = state.mapData.points.map((point, index) => ({
-    name: point.name, content: index ? `旧日的随笔 ${index}，${point.tags.join(' ')}` :
+    name: point.name, pinned: index === 0 || index === 2, content: index ? `旧日的随笔 ${index}，${point.tags.join(' ')}` :
       '午后读完了那本旅行笔记。窗边的桂花刚开，合上书时想起去海边的路。\n\n#阅读 #散步',
     state: 'NORMAL', source_hash: `review-${index}`, revision: 1, create_time: new Date(Date.parse('2026-12-07T09:00:00Z') - index * 600_000).toISOString(),
-    tags: point.tags.map(tag => tag.replace(/^#/, '')), attachments: [],
+    tags: index === 0 ? ['阅读', '散步'] : point.tags.map(tag => tag.replace(/^#/, '')), attachments: [],
   }));
   state.value.settings.embedding.enabled = true;
   state.value.secrets.embedding_api_key.configured = true;
@@ -78,15 +78,52 @@ try {
   await shot('05-home-light');
   await page.emulateMedia({ colorScheme: 'dark' });
   await shot('06-home-dark');
+  const keep = page.locator('#kept-filter').getByRole('button', { name: '珍藏 2' });
+  await keep.click();
+  await hoverShot(keep, '06a-kept-dark-hover');
   await page.emulateMedia({ colorScheme: 'light' });
+  await page.locator('#kept-filter').getByRole('button', { name: '全部' }).click();
+  await page.locator('#search-toggle').click();
+  const search = page.locator('#q');
+  await search.waitFor();
+  await shot('06b-search-focus');
+  await page.emulateMedia({ forcedColors: 'active' });
+  await shot('06c-search-forced-colors');
+  await page.emulateMedia({ forcedColors: 'none' });
+  await page.keyboard.press('Escape');
   const note = page.locator('#notes article').first();
   await note.hover();
   await note.locator('.more').click();
+  const keepAction = page.getByRole('menuitem', { name: '取消珍藏', exact: true });
+  await hoverShot(keepAction, '06d-note-menu-light');
   await page.getByRole('menuitem', { name: '编辑', exact: true }).click();
-  await page.locator('.note-edit-dialog[open]').waitFor();
+  const noteEditor = page.locator('.note-edit-dialog[open]');
+  await noteEditor.waitFor();
+  if (await noteEditor.locator('.writing-tags').isVisible()) throw new Error('Suggestions opened upon editor focus');
   await shot('07-note-editor');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await shot('07a-note-editor-dark');
+  await noteEditor.getByRole('button', { name: '插入标签' }).click();
+  const suggestion = noteEditor.getByRole('option').first();
+  const tags = noteEditor.locator('.writing-tags');
+  await tags.waitFor();
+  const tagsBounds = await tags.boundingBox();
+  const toolbarBounds = await noteEditor.locator('.bar').boundingBox();
+  if (tagsBounds.y + tagsBounds.height > toolbarBounds.y) throw new Error('Suggestions cover the editor toolbar');
+  await hoverShot(suggestion, '07c-tag-suggestion-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await hoverShot(suggestion, '07d-tag-suggestion-light');
   await page.keyboard.press('Escape');
-  await page.locator('.note-edit-dialog').waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  const discard = page.getByRole('button', { name: '放弃修改' });
+  await discard.waitFor();
+  await shot('07e-edit-discard');
+  await discard.click();
+  await noteEditor.waitFor({ state: 'hidden' });
+  await note.locator('.dlink').click();
+  await page.locator('.note-actions .note-keep').waitFor();
+  await hoverShot(page.locator('.note-actions .note-keep'), '07b-note-detail');
+  await page.locator('#back').click();
 
   const settingsLink = page.locator('#account-settings');
   const settings = page.locator('#settings-panel-general');
@@ -166,7 +203,34 @@ try {
   await selectPaperOption(theme, 'light');
   await page.locator('nav a[href="/map"]').click();
   await page.locator('#map-field[data-rendered="true"]').waitFor();
+  await page.locator('.snackbar').waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1080, height: 680 });
   await shot('20-bough');
+  const field = page.locator('#map-field');
+  const reader = page.locator('.map-reader');
+  const more = reader.getByRole('button', { name: '更多操作' });
+  async function openReader() {
+    await field.press('Tab');
+    await page.keyboard.press('Enter');
+    await reader.locator('.map-note').waitFor();
+  }
+  await openReader();
+  const floating = await reader.boundingBox();
+  const canvas = await field.boundingBox();
+  if (floating.y >= canvas.y + 60 || floating.x <= canvas.x + canvas.width / 2) throw new Error('Reader did not float at 1080px');
+  await shot('20a-bough-reader-light');
+  await more.click();
+  const walk = reader.getByRole('menuitem', { name: '从这里漫步' });
+  await hoverShot(walk, '20b-bough-menu-light');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await reader.waitFor({ state: 'hidden' });
+  const controls = await page.locator('moerise-window').boundingBox();
+  await page.mouse.move(controls.x + controls.width - 23, controls.y + 16);
+  await shot('20c-desktop-close-hover');
+  await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
+  await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'window-close');
+  await shot('20d-desktop-close-before-hide');
   await page.evaluate(() => window.__moeriseChooseClose('ui-review'));
   await page.waitForFunction(() => window.desktopShadow.querySelector('dialog:modal'));
   await shot('21-close-dialog-light');
@@ -175,7 +239,17 @@ try {
   await selectPaperOption(theme, 'dark');
   await page.locator('nav a[href="/map"]').click();
   await page.locator('#map-field[data-rendered="true"]').waitFor();
+  await page.locator('.snackbar').waitFor({ state: 'hidden' });
   await shot('22-bough-dark');
+  await openReader();
+  await shot('22a-bough-reader-dark');
+  await more.click();
+  await hoverShot(walk, '22b-bough-menu-dark');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 740 });
+  await shot('22c-bough-reader-mobile');
+  await more.click();
+  await hoverShot(walk, '22d-bough-menu-mobile');
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(fileURLToPath(output));
 } finally {

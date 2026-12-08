@@ -2,6 +2,7 @@ package io.github.fermin214.moerise.presentation
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -50,6 +51,7 @@ fun TimelineNoteCard(
     modifier: Modifier = Modifier,
     onEdit: ((Note) -> Unit)? = null,
     onState: ((Note) -> Unit)? = null,
+    onPin: ((Note) -> Unit)? = null,
     onDelete: ((Note) -> Unit)? = null,
     onWalk: ((Note) -> Unit)? = null,
     online: Boolean = true,
@@ -84,6 +86,9 @@ fun TimelineNoteCard(
             if (hasFailure) strings.text("处理冲突", "Resolve conflict") else strings.text("编辑", "Edit"),
             { onOpenLocal(draft) }, tag = "edit_note_$id",
         )) else onEdit?.let { add(NoteMenuAction(strings.text("编辑", "Edit"), { it(note) }, !busy && !pendingAction, tag = "edit_note_$id")) }
+        if (note.name.startsWith("memos/") && onPin != null) add(NoteMenuAction(
+            pinnedActionLabel(note, strings), { onPin(note) }, !busy, tag = "pin_note_$id",
+        ))
         onState?.let { add(NoteMenuAction(
             if (note.state == "ARCHIVED") strings.text("恢复", "Restore") else strings.text("归档", "Archive"),
             { it(note) }, !busy, tag = "archive_note_$id")) }
@@ -92,10 +97,7 @@ fun TimelineNoteCard(
                 !busy && (!online || !note.name.startsWith("queued:")), tag = "walk_note_$id"))
         }
         add(NoteMenuAction(strings.text("复制", "Copy"), {
-            val clipboard = context.getSystemService(ClipboardManager::class.java)
-            val copied = runCatching { requireNotNull(clipboard).setPrimaryClip(ClipData.newPlainText("Moerise", content)) }.isSuccess
-            if (copied) haptic()
-            notice(if (copied) "COPIED" else "COPY_FAILED")
+            if (copyNoteText(context, content)) { haptic(); notice("COPIED") } else notice("COPY_FAILED")
         }, tag = "copy_note_$id"))
         if (onDelete != null) add(NoteMenuAction(strings.text("删除", "Delete"), { confirmDelete = true },
             canDelete, danger = true, tag = "delete_note_$id"))
@@ -262,6 +264,14 @@ private fun FoldableNoteBody(
 
 private val LongBody = HorizontalAlignmentLine(::minOf)
 private enum class FoldSlot { Body, Shade, Toggle, Colophon }
+
+internal fun copyNoteText(context: Context, content: String): Boolean = runCatching {
+    requireNotNull(context.getSystemService(ClipboardManager::class.java))
+        .setPrimaryClip(ClipData.newPlainText("Moerise", content))
+}.isSuccess
+
+internal fun pinnedActionLabel(note: Note, strings: Strings): String = if (note.pinned)
+    strings.text("取消珍藏", "Unkeep") else strings.text("珍藏", "Keep")
 
 data class NoteMenuAction(val label: String, val onClick: () -> Unit, val enabled: Boolean = true, val danger: Boolean = false,
     val tag: String? = null)

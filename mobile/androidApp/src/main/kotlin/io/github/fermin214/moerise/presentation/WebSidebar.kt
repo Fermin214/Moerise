@@ -69,7 +69,7 @@ fun WebSidebar(
                             .semantics { selected = active }
                             .clickable(role = Role.Button) { onTag(tag.tag) }.heightIn(min = 44.dp).padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Text("#${tag.tag.removePrefix("#")}", fontSize = 13.sp,
+                            Text(tag.tag.removePrefix("#"), fontSize = 13.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (active) MoeriseColors.Accent else MoeriseColors.Ink,
                                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)

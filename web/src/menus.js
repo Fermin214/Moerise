@@ -105,6 +105,9 @@ export function bindMenu(trigger, menu, { signal } = {}) {
     } else opened();
   }, options);
   trigger.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && open) {
+      event.preventDefault(); event.stopPropagation(); close(true); return;
+    }
     if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
     event.preventDefault();
     last = event.key === 'ArrowUp';

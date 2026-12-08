@@ -6,10 +6,13 @@ const pageSize = 20;
 const element = id => document.getElementById(id);
 
 export function createTimeline({ store, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle,
-  onEmbeddingDisabled }) {
+  onEmbeddingDisabled, keptFilter }) {
   const path = location.pathname, values = filters(location.search);
   const filtered = !!(values.query.trim() || values.tags.length || values.date);
   const enhanced = enhancedSearch(values), state = path === '/archived' ? 'ARCHIVED' : 'NORMAL';
+  const keepControls = element('kept-filter');
+  const [all, kept] = keepControls.children;
+  const keepAvailable = path === '/' && !filtered;
   let limit = viewport.limit || pageSize;
   let ranked = new Map(), nextToken = '', status = '';
   let active = null, closed = false, restartSearch = true, searching = enhanced, hasMore = false;
@@ -35,7 +38,14 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     const first = cards.findIndex(card => card.getBoundingClientRect().bottom > 0);
     const nearby = first < 0 ? [] : [cards[first], cards[first + 1], cards[first - 1]].filter(Boolean)
       .map(card => [card.dataset.name, card.getBoundingClientRect().top]);
-    const selection = { ...values, state, timezone: timezone() };
+    const count = store.countPinned('NORMAL');
+    if (!count) keptFilter.selected = false;
+    keepControls.hidden = !keepAvailable || !count;
+    const pinnedOnly = keepAvailable && keptFilter.selected;
+    all.setAttribute('aria-pressed', String(!pinnedOnly));
+    kept.setAttribute('aria-pressed', String(pinnedOnly));
+    if (!keepControls.hidden) setText(kept, l("珍藏 {0}", { 0: count }));
+    const selection = { ...values, state, pinnedOnly, timezone: timezone() };
     const items = enhanced ? [...ranked.values()].map(note => {
       const current = store.getNote(note.name);
       return current && (current.revision || 0) >= (note.revision || 0) ? current : note;
@@ -131,6 +141,15 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     if (scrollTimer !== null) return;
     scrollTimer = setTimeout(() => { scrollTimer = null; remember(); }, 150);
   }
+  function selectKept(event) {
+    if (!keepAvailable || keepControls.hidden) return;
+    keptFilter.selected = event.target === kept;
+    limit = pageSize;
+    display({}, false);
+    remember();
+  }
+  all.addEventListener('click', selectKept);
+  kept.addEventListener('click', selectKept);
   window.addEventListener('scroll', onScroll, { passive: true });
   return {
     remember,
@@ -159,6 +178,8 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     },
     destroy() {
       closed = true; active?.abort(); observer.disconnect();
+      all.removeEventListener('click', selectKept);
+      kept.removeEventListener('click', selectKept);
       window.removeEventListener('scroll', onScroll); clearTimeout(scrollTimer); cancelAnimationFrame(scrollFrame);
     },
   };

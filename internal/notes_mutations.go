@@ -17,6 +17,7 @@ import (
 type UpdateNote struct {
 	Content           *string             `json:"content,omitempty"`
 	State             string              `json:"state,omitempty"`
+	Pinned            *bool               `json:"pinned,omitempty"`
 	SourceHash        string              `json:"source_hash"`
 	Attachments       *[]CreateAttachment `json:"attachments,omitempty"`
 	RemoveAttachments []string            `json:"remove_attachments,omitempty"`
@@ -45,7 +46,7 @@ func validateUpdate(input UpdateNote) ([]CreateAttachment, error) {
 	if err := validateAttachments(files); err != nil {
 		return nil, err
 	}
-	if input.Content == nil && input.State == "" && len(files) == 0 && len(input.RemoveAttachments) == 0 {
+	if input.Content == nil && input.State == "" && input.Pinned == nil && len(files) == 0 && len(input.RemoveAttachments) == 0 {
 		return nil, failure("INVALID_ARGUMENT", "No note changes supplied", 422, false)
 	}
 	seen := map[string]bool{}

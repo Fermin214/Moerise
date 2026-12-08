@@ -178,6 +178,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     }
     if (body.content !== undefined) note.content = body.content;
     if (body.state) note.state = body.state;
+    if (typeof body.pinned === 'boolean') note.pinned = body.pinned;
     note.tags = [...note.content.matchAll(/#([^\s#]+)/g)].map(match => match[1]);
     note.attachments = note.attachments.filter(item => !(body.remove_attachments || []).includes(item.name));
     for (const [i, item] of (body.attachments || []).entries()) note.attachments.push({
@@ -468,6 +469,21 @@ test('legacy line endings keep heading offsets, original clipboard text and writ
   await field.press('Control+Enter');
   await dialog.waitFor({ state: 'detached' });
   assert.equal(state.notes.get('n00').content, `首${raw}\r尾\r\n端`);
+});
+
+test('editing starts before trailing tags without changing mixed line endings', async t => {
+  const { page, state, url } = await fixture(t);
+  const raw = '甲\r\n乙\r丙\n\r\n#想法 #灵感\r\n';
+  state.notes.get('n00').content = raw;
+  await page.goto(url); await login(page);
+  await menu(page, 'n00', '编辑');
+  const dialog = page.getByRole('dialog', { name: '编辑笔记' }), field = dialog.getByRole('textbox');
+  assert.equal(await dialog.locator('.writing-tags').isHidden(), true);
+  await page.keyboard.insertText('末');
+  assert.equal(await editorValue(field), raw.replace('丙', '丙末'));
+  await field.press('Control+Enter');
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(state.notes.get('n00').content, raw.replace('丙', '丙末'));
 });
 
 test('dropping text preserves legacy line endings, heading preview and the submitted source', async t => {
@@ -848,7 +864,7 @@ test('one visibility event after service midnight refreshes the sidebar without 
   await page.clock.install({ time: new Date('2026-10-29T15:58:00Z') });
   await page.clock.setSystemTime(new Date('2026-10-29T15:58:00Z'));
   await page.goto(url); await login(page);
-  const tag = page.locator('#tags [title="#想法"]');
+  const tag = page.locator('#tags [title="想法"]');
   const day = page.locator('#calendar [data-date="2026-10-29"]');
   await tag.waitFor();
   await day.and(page.locator(':enabled')).waitFor();
@@ -895,7 +911,7 @@ test('a delayed edit receipt updates tags after the service month rollover', { t
     await page.clock.fastForward(41_000);
     await page.locator('#calendar .today:enabled[data-date="2026-11-01"]').waitFor({ timeout: 5_000 });
   } finally { release(); }
-  await page.locator('#tags [title="#跨月"] em').filter({ hasText: /^1$/ }).waitFor({ timeout: 5_000 });
+  await page.locator('#tags [title="跨月"] em').filter({ hasText: /^1$/ }).waitFor({ timeout: 5_000 });
 });
 
 test('CSRF renewal discards drafts and never replays a note after an instance or author change', async t => {
@@ -922,12 +938,12 @@ test('large tag lists share sidebar scrolling and reveal account controls on upw
   state.notes.get('n00').tags.push(...extra);
   await page.goto(url); await login(page);
   await page.locator('#tags button').nth(181).waitFor({ state: 'attached' });
-  assert.match(await page.locator('#tags button').first().innerText(), /#想法/);
+  assert.match(await page.locator('#tags button').first().innerText(), /想法/);
   assert.equal(await page.locator('#sidebar input[type="search"]').count(), 1);
-  await page.locator('#tags button', { hasText: '#分类-179' }).click();
+  await page.locator('#tags button', { hasText: '分类-179' }).click();
   await page.waitForURL('**/?tag=*');
   await page.locator('#tags button[aria-pressed="true"]').waitFor({ state: 'attached' });
-  assert.match(await page.locator('#tags button').first().innerText(), /#分类-179/);
+  assert.match(await page.locator('#tags button').first().innerText(), /分类-179/);
   const body = page.locator('.sidebar-body');
   const accountVisible = hidden => page.waitForFunction(hidden => {
     const side = document.getElementById('sidebar'), account = document.getElementById('account');
@@ -1026,8 +1042,10 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   await login(page);
   await page.locator('[data-name="memos/n00"]').waitFor();
   assert.equal(await page.locator('#q').isHidden(), true);
-  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('q')).borderTopColor ===
-    getComputedStyle(document.getElementById('composer')).borderTopColor), true);
+  assert.deepEqual(await page.locator('#q').evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
+  }), ['0px', '0px', '1px', '0px']);
   await page.keyboard.press('Control+k');
   await searchMode(page, 'keyword').waitFor();
   assert.equal(await selectedMode(page), 'keyword');
@@ -1055,7 +1073,7 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   await page.locator('[data-name="memos/n46"]').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('mode'), 'semantic');
   assert.equal(await selectedMode(page), 'semantic');
-  await page.locator('#tags button', { hasText: '#灵感' }).click();
+  await page.locator('#tags button', { hasText: '灵感' }).click();
   await page.locator('#calendar button[aria-label^="2026-10-29"]').click();
   await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29');
   await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29' &&
@@ -1279,6 +1297,7 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   await clickDesktopServerReturn(page);
   await page.mouse.dblclick(controls.x / 2, controls.y + 16);
   await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
+  await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'window-close');
   assert.deepEqual(await page.evaluate(() => window.desktopMessages.map(message => message.action)),
     ['theme', 'change-server', 'window-maximize', 'window-close']);
   await login(page);
@@ -1312,7 +1331,7 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
     return [getComputedStyle(controls).backgroundColor, style.borderRadius, style.padding];
   }), ['rgba(0, 0, 0, 0)', '14px', '24px']);
   await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
-  assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), 'window-close');
+  await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'window-close');
   await page.evaluate(() => window.__moeriseChooseClose('close-test'));
   assert.deepEqual(await page.evaluate(() => {
     const shadow = window.desktopShadow, dialog = shadow.querySelector('dialog');
@@ -1387,7 +1406,7 @@ test('the local chooser and offline page render live window controls with their 
       ['最小化', 46, 32], ['最大化', 46, 32], ['关闭', 46, 32],
     ]);
     await page.mouse.click(bounds.x + 23, bounds.y + 16);
-    assert.equal(await page.evaluate(() => window.desktopMessages.at(-1).action), 'window-minimize');
+    await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'window-minimize');
     appResponse.resolve();
     if (path === 'choose') {
       await page.locator('#welcome h1').waitFor();
@@ -1466,8 +1485,8 @@ test('archive tags stay scoped to archive while calendar dates always filter hom
   archived.tags = ['归档标签'];
   await page.goto(url); await login(page);
   const day = page.locator('#calendar [data-date="2026-10-29"]');
-  const archiveTag = page.locator('#tags button[title="#归档标签"]');
-  const normalTag = page.locator('#tags button[title="#想法"]');
+  const archiveTag = page.locator('#tags button[title="归档标签"]');
+  const normalTag = page.locator('#tags button[title="想法"]');
   for (const route of ['/settings', '/review']) {
     await page.locator('nav a[href="/archived"]').click();
     await archiveTag.click();
@@ -1490,8 +1509,8 @@ test('scope switches replace tags locally and home detail preserves source filte
   const { page, state, url } = await fixture(t);
   state.notes.get('old').tags = ['归档专属'];
   await page.goto(url); await login(page);
-  const normal = page.locator('#tags button[title="#想法"]');
-  const archived = page.locator('#tags button[title="#归档专属"]');
+  const normal = page.locator('#tags button[title="想法"]');
+  const archived = page.locator('#tags button[title="归档专属"]');
   await normal.waitFor();
   await page.locator('nav a[href="/archived"]').click();
   await archived.waitFor();
@@ -1505,7 +1524,7 @@ test('scope switches replace tags locally and home detail preserves source filte
   await page.goto(`${url}/?${parameters}`);
   await page.locator('#notes .note-colophon .dlink').first().click();
   await page.locator('article.note').waitFor();
-  await page.locator('#tags button[title="#灵感"]').click();
+  await page.locator('#tags button[title="灵感"]').click();
   await page.waitForURL(value => value.pathname === '/' && value.searchParams.getAll('tag').includes('灵感'));
   const applied = new URL(page.url()).searchParams;
   assert.deepEqual(applied.getAll('tag'), ['想法', '灵感']);
@@ -1735,7 +1754,7 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   assert.equal(await editorValue(page.locator('#content')), '旋转与筛选保留这份草稿');
 
   await toggle.tap();
-  await page.locator('#tags button', { hasText: '#灵感' }).tap();
+  await page.locator('#tags button', { hasText: '灵感' }).tap();
   await drawer.waitFor({ state: 'hidden' });
   await page.waitForURL('**/?tag=*');
   await toggle.tap();
@@ -2001,6 +2020,32 @@ test('discarding a deleted create removes only its pending submission across rel
   assert.equal(state.created, 2);
 });
 
+test('kept notes filter only the unfiltered active timeline and disappear at zero', async t => {
+  const { page, state, url } = await fixture(t);
+  state.notes.get('old').pinned = true;
+  await page.goto(url); await login(page);
+  const filters = page.locator('#kept-filter');
+  assert.equal(await filters.isHidden(), true);
+  await menu(page, 'n00', '珍藏');
+  const kept = filters.getByRole('button', { name: '珍藏 1' });
+  await kept.click();
+  assert.deepEqual(await page.locator('#notes > article').evaluateAll(cards => cards.map(card => card.dataset.name)), ['memos/n00']);
+  assert.equal(await page.locator('#notes > article').getByText('珍藏', { exact: true }).filter({ visible: true }).count(), 0);
+  await page.locator('#tags [title="想法"]').click();
+  await filters.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '清除全部' }).click();
+  await kept.waitFor();
+  assert.equal(await kept.getAttribute('aria-pressed'), 'true');
+  await menu(page, 'n00', '归档');
+  await filters.waitFor({ state: 'hidden' });
+  await page.locator('#notes > article[data-name="memos/n01"]').waitFor();
+  await menu(page, 'n01', '珍藏');
+  await kept.waitFor();
+  assert.equal(await kept.getAttribute('aria-pressed'), 'false');
+  assert.ok(state.notes.get('n00').pinned);
+  assert.ok(state.requests.filter(item => item.method === 'PATCH').every(item => item.headers['idempotency-key']));
+});
+
 test('writing suggestions preserve Tab, hand composition keys to the IME, and dismiss before the edit dialog', async t => {
   const { page, url } = await fixture(t);
   await page.goto(url); await login(page);
@@ -2025,6 +2070,8 @@ test('writing suggestions preserve Tab, hand composition keys to the IME, and di
   assert.equal(await page.locator('#add-attachment').evaluate(node => node === document.activeElement), true);
   await found.waitFor({ state: 'hidden' });
   await page.keyboard.press('Shift+Tab');
+  assert.equal(await found.isHidden(), true);
+  await page.locator('#insert-tag').click();
   await found.waitFor();
   await input.press('ArrowDown');
   assert.equal(await found.locator('[aria-selected="true"]').textContent(), '#灵感');
@@ -2039,6 +2086,8 @@ test('writing suggestions preserve Tab, hand composition keys to the IME, and di
   assert.equal(await editorValue(input), '中文，#灵感 ');
   await replaceEditorText(input, '中间，#想尾：后文');
   for (let step = 0; step < 4; step++) await input.press('ArrowLeft');
+  assert.equal(await found.isHidden(), true);
+  await page.locator('#insert-tag').click();
   await found.getByRole('option', { name: '#想法' }).click();
   assert.equal(await editorValue(input), '中间，#想法：后文');
   assert.equal(await found.isHidden(), true);
@@ -2074,6 +2123,20 @@ test('writing suggestions preserve Tab, hand composition keys to the IME, and di
   assert.deepEqual(await page.evaluate(async () => [
     await window.__moeriseFocusComposer(), location.pathname, document.activeElement.id,
   ]), [true, '/', 'content']);
+});
+
+test('a unique exact tag match ignores case and leaves Enter available for a newline', async t => {
+  const { page, state, url } = await fixture(t);
+  state.notes.get('n00').tags.push('Work');
+  await page.goto(url); await login(page);
+  await page.locator('#tags [title="Work"]').waitFor();
+  const field = page.locator('#content'), suggestions = page.locator('#composer .writing-tags');
+  await replaceEditorText(field, '正文 #wor');
+  await suggestions.getByRole('option', { name: '#Work' }).waitFor();
+  await page.keyboard.insertText('k');
+  await suggestions.waitFor({ state: 'hidden' });
+  await field.press('Enter');
+  assert.equal(await editorValue(field), '正文 #work\n');
 });
 
 test('dropping onto CodeMirror and pasting an image attach files without changing the note text', async t => {
@@ -2350,6 +2413,8 @@ test('search composition, menu keyboard, route focus and refresh protection pres
   assert.equal(await page.evaluate(() => document.activeElement.textContent), '删除');
   await page.keyboard.press('Home');
   await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), '珍藏');
+  await page.keyboard.press('ArrowDown');
   assert.equal(await page.evaluate(() => document.activeElement.textContent), '打开笔记');
   await page.keyboard.press('Escape');
   assert.ok(await more.evaluate(node => node === document.activeElement));
@@ -2441,12 +2506,12 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   await page.waitForURL('**/?tag=*');
   await page.locator('[data-name="memos/n00"]').waitFor();
   await screenshot(page, 'desktop.png');
-  await page.locator('#tags button', { hasText: '#灵感' }).waitFor();
+  await page.locator('#tags button', { hasText: '灵感' }).waitFor();
   await page.evaluate(() => {
     const search = document.getElementById('q');
     search.value = '笔记';
     search.dispatchEvent(new Event('input', { bubbles: true }));
-    [...document.querySelectorAll('#tags button')].find(button => button.textContent.includes('#灵感')).click();
+    [...document.querySelectorAll('#tags button')].find(button => button.textContent.includes('灵感')).click();
   });
   await page.waitForFunction(() => new URL(location.href).searchParams.getAll('tag').length === 2);
   await page.locator('#calendar button[aria-label^="2026-10-29"]').click();
@@ -2872,12 +2937,12 @@ test('a hydrated replica serves pages, tags, months, archives and detail offline
   await page.locator('#calendar [data-date="2026-11-01"]:enabled').waitFor();
   await page.locator('#month-prev').click();
   await page.locator('#calendar [data-date="2026-10-29"].h2').click();
-  await page.locator('#tags [title="#灵感"]').click();
+  await page.locator('#tags [title="灵感"]').click();
   await page.locator('[data-name="memos/n00"]').waitFor();
   assert.equal(await page.locator('[data-name="memos/n01"]').count(), 0);
   await page.locator('nav a[href="/archived"]').click();
   await page.locator('[data-name="memos/old"]').waitFor();
-  assert.equal(await page.locator('#tags [title="#想法"] em').textContent(), '1');
+  assert.equal(await page.locator('#tags [title="想法"] em').textContent(), '1');
   assert.deepEqual(reads, []);
   assert.ok(state.requests.some(({ path }) => path === '/sync/notes'));
   assert.deepEqual(errors, []);
@@ -2964,7 +3029,7 @@ test('a failed foreground delta preserves cards, tags and calendar until a retry
   const { page, state, errors, url } = await fixture(t);
   await page.goto(url); await login(page);
   await page.locator('#calendar .h2').waitFor();
-  await page.locator('#tags button', { hasText: '#想法' }).click();
+  await page.locator('#tags button', { hasText: '想法' }).click();
   await page.locator('#tags button.on').waitFor();
   const snapshot = () => page.evaluate(() => ['tags', 'calendar', 'notes'].map(id => document.getElementById(id).textContent));
   const displayed = await snapshot();
@@ -2985,7 +3050,7 @@ test('a failed foreground delta preserves cards, tags and calendar until a retry
   state.syncError = null;
   state.notes.set('sidebar-new', { ...state.notes.get('n00'), name: 'memos/sidebar-new', tags: ['后台标签'] });
   await page.locator('#list-retry').click();
-  await page.locator('#tags button', { hasText: '#后台标签' }).waitFor();
+  await page.locator('#tags button', { hasText: '后台标签' }).waitFor();
   assert.equal(await page.locator('#tags button.on').count(), 1);
   const normalCount = [...state.notes.values()].filter(note => note.state === 'NORMAL').length;
   assert.equal(await page.locator('#calendar .h2').getAttribute('aria-label'), `2026-10-29，${normalCount} 条笔记`);

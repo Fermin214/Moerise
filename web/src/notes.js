@@ -76,7 +76,7 @@ function legacyCopy(content) {
   finally { field.remove(); previousFocus?.focus({ preventScroll: true }); }
 }
 
-function copyAction(content) {
+export function copyAction(content) {
   return async () => {
     let copied = false;
     try {
@@ -202,7 +202,7 @@ export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, h
   return card;
 }
 
-export function renderReadingCard(note, { className = 'discovery-note', formatTime, formatDate, openNote, onTag, bottomTags = false }) {
+export function renderReadingCard(note, { className = 'discovery-note', formatTime, formatDate, openNote, onTag, bottomTags = false, showOpenButton = true }) {
   const card = el('article', className);
   card.dataset.name = note.name;
   const renderedTags = new Set();
@@ -220,10 +220,13 @@ export function renderReadingCard(note, { className = 'discovery-note', formatTi
     card.append(piece);
   } else {
     const header = el('div', 'hd');
-    const open = button('', 'btn s', () => openNote(note));
-    setAttr(open, 'aria-label', l("打开笔记")); setAttr(open, 'title', l("打开笔记"));
-    open.append(icon('M9 6h9v9M18 6L7 17'));
-    tags.append(open); header.append(time, tags); card.prepend(header);
+    if (showOpenButton) {
+      const open = button('', 'btn s', () => openNote(note));
+      setAttr(open, 'aria-label', l("打开笔记")); setAttr(open, 'title', l("打开笔记"));
+      open.append(icon('M9 6h9v9M18 6L7 17'));
+      tags.append(open);
+    }
+    header.append(time, tags); card.prepend(header);
   }
   return card;
 }

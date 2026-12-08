@@ -25,6 +25,8 @@ data class TimelineUiState(
     val loadingMore: Boolean = false,
     val displayKeys: Map<String, String> = emptyMap(),
     val localDrafts: List<DraftEntity> = emptyList(),
+    val pinnedCount: Int = 0,
+    val pinnedOnly: Boolean = false,
 ) {
     val canPageOffline: Boolean get() = nextPageToken.startsWith("local:")
 }
@@ -47,6 +49,7 @@ class TimelineController(
     private var generation = 0L
     private var request: Job? = null
     private var pageCount = 1
+    private var pinnedOnly = false
     private val projectionRead = Mutex()
     private var deliveredProjection: Long? = null
     private fun canRead(account: String, stamp: Long) = key == account && generation == stamp && visible(account)
@@ -57,6 +60,7 @@ class TimelineController(
         key = accountKey
         deliveredProjection = null
         pageCount = 1
+        pinnedOnly = false
         mutable.value = TimelineUiState()
     }
 
@@ -79,27 +83,42 @@ class TimelineController(
     private suspend fun readProjection(account: String, stamp: Long, append: Boolean = false) = projectionRead.withLock {
         if (!canRead(account, stamp)) return@withLock
         val repo = repository()
-        val count = pageCount + if (append) 1 else 0
         var force = append
         while (canRead(account, stamp)) {
             val revision = repo.projection.value
             if (!force && deliveredProjection == revision) break
-            val (notes, more) = localPage(repo, account, filter, timelinePageSize * count)
+            val pinnedCount = if (filter == "NORMAL") repo.activePinnedCount(account) else 0
+            val kept = pinnedOnly && pinnedCount > 0
+            val count = if (pinnedOnly && !kept) 1 else pageCount + if (append) 1 else 0
+            val (notes, more) = if (kept) repo.localNotesPage(account, filter, timelinePageSize * count, 0, pinnedOnly = true)
+                else localPage(repo, account, filter, timelinePageSize * count)
             val drafts = repo.queuedNotes(account)
             val confirmed = repo.isNotesSynced(account)
             if (!canRead(account, stamp)) break
             if (repo.projection.value != revision) continue
+            pinnedOnly = kept
             val next = if (more) "local:${notes.size}" else ""
             mutable.update { previous ->
                 val unchanged = notes == previous.notes && drafts == previous.localDrafts && next == previous.nextPageToken
                 previous.copy(notes = if (unchanged) previous.notes else notes, nextPageToken = next,
-                    fresh = confirmed, error = null, localDrafts = drafts,
+                    fresh = confirmed, error = null, localDrafts = drafts, pinnedCount = pinnedCount, pinnedOnly = kept,
                     snapshotAt = if (unchanged && previous.snapshotAt != 0L) previous.snapshotAt else epochMillis())
             }
             pageCount = count
             deliveredProjection = revision
             force = false
         }
+    }
+
+    fun selectPinned(value: Boolean) {
+        if (filter != "NORMAL" || pinnedOnly == value) return
+        ++generation
+        request?.cancel()
+        deliveredProjection = null
+        pageCount = 1
+        pinnedOnly = value
+        mutable.update { it.copy(loading = false, loadingMore = false, refreshing = false) }
+        scope.launch { refreshProjection() }
     }
 
     fun refresh(userInitiated: Boolean = false) = load(false, userInitiated)
@@ -132,7 +151,7 @@ class TimelineController(
         if (!canRead(account, generation)) return
         mutable.update { previous ->
             val name = note?.name ?: previousName
-            val selected = note?.takeIf { it.state == filter }
+            val selected = note?.takeIf { it.state == filter && (!previous.pinnedOnly || it.pinned) }
             val rows = previous.notes.filterNot { it.name == previousName || it.name == name } + listOfNotNull(selected)
             val notes = orderedNotes(rows).let { if (previous.canPageOffline) it.take(timelinePageSize * pageCount) else it }
             previous.copy(notes = notes,

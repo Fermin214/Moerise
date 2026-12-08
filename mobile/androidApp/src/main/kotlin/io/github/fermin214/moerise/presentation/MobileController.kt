@@ -520,6 +520,10 @@ class MobileController(
         onQueueChanged()
     }
 
+    fun togglePinned(note: Note) {
+        if (!clearing.value) stateActions.togglePinned(note)
+    }
+
     fun changeNoteState(note: Note) {
         if (!clearing.value) stateActions.change(note)
     }
