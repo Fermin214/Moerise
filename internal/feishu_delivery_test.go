@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -121,6 +122,155 @@ func TestFeishuPushReadsLocalProjection(t *testing.T) {
 	}
 	if len(platform.texts) < 2 || !strings.Contains(strings.Join(platform.texts, ""), "fresh local content") || platform.recipient != "ou_owner" {
 		t.Fatalf("local delivery: %+v", platform.texts)
+	}
+}
+
+func TestFeishuHTTPStreamingAndRejectedImageContinuation(t *testing.T) {
+	settings := feishuSettings(t)
+	settings.Review.Count, settings.Review.MinAgeHours = 2, 0
+	settings.Notifications.Enabled = true
+	app := openTestApp(t, settings)
+	const shortTimeout = 250 * time.Millisecond
+	const image = "image bytes split across reads"
+	var mu sync.Mutex
+	var delivered []string
+	uploads := 0
+	delay := func(r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * shortTimeout):
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v3/tenant_access_token/internal":
+			_, _ = io.WriteString(w, `{"code":0,"tenant_access_token":"test-token","expire":7200}`)
+		case "/im/v1/messages/om_file/resources/file_key", "/im/v1/messages/om_file/resources/canceled_key":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "file ")
+			w.(http.Flusher).Flush()
+			if strings.HasSuffix(r.URL.Path, "/canceled_key") {
+				<-r.Context().Done()
+				return
+			}
+			delay(r)
+			_, _ = io.WriteString(w, "bytes")
+		case "/im/v1/images":
+			reader, err := r.MultipartReader()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			kind, err := reader.NextPart()
+			if err != nil || kind.FormName() != "image_type" {
+				t.Error("missing image_type", err)
+				return
+			}
+			part, err := reader.NextPart()
+			if err != nil || part.FormName() != "image" || part.FileName() != "original.png" {
+				t.Error("missing original image", err)
+				return
+			}
+			var data strings.Builder
+			if _, err := io.CopyN(&data, part, 6); err != nil {
+				t.Error(err)
+				return
+			}
+			delay(r)
+			if _, err := io.Copy(&data, part); err != nil || data.String() != image {
+				t.Error("image bytes differ", err)
+				return
+			}
+			mu.Lock()
+			uploads++
+			first := uploads == 1
+			if first {
+				delivered = append(delivered, "image rejected")
+			}
+			mu.Unlock()
+			if first {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			_, _ = io.WriteString(w, `{"code":0,"data":{"image_key":"img_original"}}`)
+		case "/im/v1/messages":
+			var body, content map[string]string
+			if json.NewDecoder(r.Body).Decode(&body) != nil || json.Unmarshal([]byte(body["content"]), &content) != nil {
+				t.Error("invalid Feishu send payload")
+				return
+			}
+			if body["uuid"] == "slow-json" {
+				delay(r)
+			}
+			mu.Lock()
+			delivered = append(delivered, content["text"]+content["image_key"])
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"code": 0, "data": map[string]string{"message_id": "om_" + body["uuid"]}})
+		default:
+			t.Error("unexpected Feishu endpoint", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := NewFeishuClient(settings.Channel)
+	client.baseURL, client.http.Timeout = server.URL, shortTimeout
+	t.Cleanup(client.http.CloseIdleConnections)
+	file, err := client.Download(t.Context(), "om_file", "file_key", "file", "original.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(file.Content)
+	file.Content.Close()
+	if err != nil || string(data) != "file bytes" {
+		t.Fatalf("streamed download: %q %v", data, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	file, err = client.Download(ctx, "om_file", "canceled_key", "file", "cancel.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	_, err = io.ReadAll(file.Content)
+	file.Content.Close()
+	if err == nil {
+		t.Fatal("cancel left the download open")
+	}
+	if _, err := client.SendText(t.Context(), "ou_owner", "slow-json", "short request"); errorCode(err) != "SEND_OUTCOME_UNKNOWN" {
+		t.Fatalf("slow JSON did not time out: %v", err)
+	}
+	app.Feishu.Client = client
+	for _, raw := range reviewTestMemos(2) {
+		writeTestNote(t, app.Store, raw, CreateAttachment{"original.png", "image/png", []byte(image)})
+	}
+	batch, err := app.Reviews.DailyLocal(t.Context(), time.Now())
+	if err != nil || len(batch.Items) != 2 {
+		t.Fatal("missing review notes", err)
+	}
+	queue := NewNotificationService(app.Store, app.Reviews, newFeishuDelivery(settings.Channel, app.Store, app.Reviews, app.Feishu))
+	if _, err := queue.enqueue("review", "streamed-images", batch.Date, &batch.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		worked, err := queue.Deliver(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !worked {
+			break
+		}
+	}
+	for _, status := range []string{"pending", "failed"} {
+		items, err := queue.List(status)
+		if err != nil || len(items) != 0 {
+			t.Fatalf("%s fragments: %v %v", status, items, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if rejected, next := slices.Index(delivered, "image rejected"), slices.Index(delivered, batch.Items[1].Note.Content); rejected < 0 || next <= rejected ||
+		uploads != 2 || !slices.Contains(delivered, "img_original") {
+		t.Fatalf("review did not continue after the HTTP 413: %v", delivered)
 	}
 }
 

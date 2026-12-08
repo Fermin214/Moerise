@@ -96,11 +96,12 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     if (path === '/attachments' && req.method === 'POST') {
       const form = await new Request('http://localhost', { method: 'POST', headers: req.headers, body: req, duplex: 'half' }).formData();
       const file = form.get('file');
+      const filename = req.headers['x-attachment-filename'] ? decodeURIComponent(req.headers['x-attachment-filename']) : file.name;
       const contents = Buffer.from(await file.arrayBuffer());
-      state.uploadCounts.set(file.name, (state.uploadCounts.get(file.name) || 0) + 1);
-      if (await state.failUpload?.(file.name)) { error('CORE_UNAVAILABLE', 503); return; }
-      const token = `upload-${state.uploadCounts.get(file.name)}-${file.name}`;
-      const item = { filename: file.name, type: file.type, size: file.size, contents };
+      state.uploadCounts.set(filename, (state.uploadCounts.get(filename) || 0) + 1);
+      if (await state.failUpload?.(filename)) { error('CORE_UNAVAILABLE', 503); return; }
+      const token = `upload-${state.uploadCounts.get(filename)}-${filename}`;
+      const item = { filename, type: file.type, size: file.size, contents };
       state.uploads.set(token, item);
       json({ token, filename: item.filename, type: item.type, size: item.size }, 201);
       return;
@@ -2279,19 +2280,19 @@ test('dropping onto CodeMirror and pasting an image attach files without changin
     clipboardData.items.add(new File([bytes], 'clipboard.png', { type: 'image/png' }));
     return !node.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
   }, png.toString('base64')), true);
-  const preview = page.locator('#draft-attachments').getByRole('link', { name: 'clipboard.png' });
-  const blob = await preview.getAttribute('href');
+  await page.locator('#draft-attachments').getByRole('button', { name: 'clipboard.png', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: 'clipboard.png', exact: true });
+  const blob = await preview.getByRole('img', { name: 'clipboard.png' }).evaluate(async image => {
+    await image.decode();
+    return image.src;
+  });
   assert.match(blob, /^blob:/);
-  const opened = page.waitForEvent('popup');
-  await preview.click();
-  const popup = await opened;
-  await popup.waitForURL(blob);
-  await popup.close();
+  await preview.getByRole('button', { name: '关闭', exact: true }).click();
+  await preview.waitFor({ state: 'detached' });
   await page.locator('#save').click();
   await page.locator('[data-name="memos/created-1"]').waitFor();
   const created = state.requests.find(({ path, method }) => path === '/notes' && method === 'POST').body;
   assert.equal(created.content, '保留这行正文');
-  assert.equal(await page.evaluate(async url => { try { await fetch(url); return true; } catch { return false; } }, blob), false);
   assert.deepEqual(created.uploaded_attachments.map(({ token }) => state.uploads.get(token).filename), ['drop.txt', 'clipboard.png']);
 
   const original = state.notes.get('n00').content;
@@ -3645,7 +3646,7 @@ test('English fallback, live language switching and stored preference preserve o
   assert.equal(await editorValue(page.locator('#content')), '未保存的想法 #标签');
   assert.match(await page.locator('#draft-attachments').textContent(), /图片.png/);
   await setUILanguage(page, 'en');
-  assert.match(await page.locator('#draft-attachments button').getAttribute('aria-label'), /Remove attachment 图片.png/);
+  assert.equal(await page.locator('#draft-attachments').getByRole('button', { name: 'Remove attachment 图片.png' }).count(), 1);
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
   assert.deepEqual(await note.locator('.note-content p').allTextContents(), renderedParagraphs);
@@ -3718,18 +3719,31 @@ test('attachment queue streams large files, preserves the next draft and replace
   assert.equal(state.notes.get('created-1').attachments.at(-1).size, big.length);
 });
 
-test('storage quota preserves the long composer until the server returns its receipt', async t => {
+test('storage quota preserves the long composer through relogin and until its receipt', async t => {
   const { page, state, url } = await fixture(t);
   await page.addInitScript(() => {
     const setItem = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
-      if (key.startsWith('moerise.draft:') || key.startsWith('moerise.pending-creates:')) {
+      if (value.length > 4096 && (key.startsWith('moerise.draft:') || key.startsWith('moerise.pending-creates:'))) {
         throw new DOMException('Storage is full', 'QuotaExceededError');
       }
       return setItem.call(this, key, value);
     };
   });
   await page.goto(url); await login(page);
+  await page.locator('[data-name="memos/n00"]').waitFor();
+  const composer = page.locator('#content'), short = '已落盘的短稿';
+  await replaceEditorText(composer, short);
+  await page.waitForFunction(content => Object.entries(localStorage).some(([key, value]) =>
+    key.startsWith('moerise.composer-draft.v1:') && JSON.parse(value).content === content), short);
+  const content = '长篇笔记原文'.repeat(32_000);
+  await replaceEditorText(composer, content);
+  assert.equal((await page.evaluate(storedComposer)).content, short);
+  await page.route('**/api/app/v1/sync/notes?*', route => { state.session = false; return route.continue(); }, { times: 1 });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await login(page);
+  assert.equal(await editorValue(composer), content);
+  assert.equal(state.created, 0);
   let release, reached;
   const blocked = new Promise(resolve => { release = resolve; });
   const pending = new Promise(resolve => { reached = resolve; });
@@ -3737,9 +3751,6 @@ test('storage quota preserves the long composer until the server returns its rec
   await page.route('**/api/app/v1/notes', async route => {
     reached(); await blocked; await route.continue();
   }, { times: 1 });
-  const composer = page.locator('#content');
-  const content = '长篇笔记原文'.repeat(32_000);
-  await replaceEditorText(composer, content);
   await page.locator('#save').click();
   await pending;
   assert.equal(await editorValue(composer), content);
@@ -3747,4 +3758,92 @@ test('storage quota preserves the long composer until the server returns its rec
   await page.locator('[data-name="memos/created-1"]').waitFor();
   assert.equal(await editorValue(composer), '');
   assert.equal(state.notes.get('created-1').content, content);
+});
+
+test('desktop previews pending images in the workspace and releases each object URL', async t => {
+  const { page, context, errors, state, url } = await fixture(t, 'zh-CN', { viewport: { width: 1080, height: 720 } });
+  await page.addInitScript(() => {
+    const revoke = URL.revokeObjectURL;
+    window.revokedPreviews = [];
+    URL.revokeObjectURL = url => { window.revokedPreviews.push(url); revoke(url); };
+  });
+  await page.goto(url); await login(page);
+  await injectDesktopChrome(page, false);
+  const { violations } = await observeBrowserErrors(page);
+  const buffer = await readFile(new URL('../../docs/assets/review-light.png', import.meta.url));
+  const filename = '待提交原图.png', file = { name: filename, mimeType: 'image/png', buffer };
+  const preview = page.getByRole('dialog', { name: filename, exact: true });
+  const close = preview.getByRole('button', { name: '关闭', exact: true });
+  const composer = page.locator('#composer');
+  const open = form => form.getByRole('button', { name: filename, exact: true });
+  async function show(form) {
+    await open(form).click();
+    assert.equal(await preview.evaluate(node => node.matches(':modal') && node.parentElement.id === 'workspace'), true);
+    const objectURL = await preview.getByRole('img', { name: filename }).evaluate(async image => {
+      await image.decode();
+      return image.src;
+    });
+    const bounds = await preview.boundingBox(), image = await preview.getByRole('img', { name: filename }).boundingBox();
+    assert.ok(Math.abs(image.x - bounds.x - (bounds.x + bounds.width - image.x - image.width)) <= 2);
+    assert.match(objectURL, /^blob:/);
+    assert.equal(context.pages().length, 1);
+    return objectURL;
+  }
+  async function released(objectURL) {
+    await page.locator('#workspace > dialog').waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(url => window.revokedPreviews.filter(value => value === url).length, objectURL), 1);
+  }
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+    await composer.locator('#attachment-input').setInputFiles(file);
+    const homeURL = await show(composer);
+    await close.hover();
+    await screenshot(page, `pending-image-${theme}-home.png`);
+    await close.click();
+    await released(homeURL);
+    assert.equal(await open(composer).evaluate(node => node === document.activeElement), true);
+    await composer.getByRole('button', { name: `移除附件 ${filename}` }).click();
+
+    const note = page.locator('[data-name="memos/n00"]');
+    await note.getByRole('button', { name: '更多操作' }).click();
+    const edit = note.getByRole('menuitem', { name: '编辑', exact: true });
+    await edit.hover();
+    await screenshot(page, `pending-image-${theme}-menu.png`);
+    await edit.click();
+    const editor = page.getByRole('dialog', { name: '编辑笔记', exact: true });
+    await editor.locator('input[type=file]').setInputFiles(file);
+    const editURL = await show(editor);
+    await screenshot(page, `pending-image-${theme}-edit.png`);
+    await page.keyboard.press('Escape');
+    await released(editURL);
+    assert.equal(await open(editor).evaluate(node => node === document.activeElement), true);
+    await editor.getByRole('button', { name: `移除附件 ${filename}` }).click();
+    await editor.getByRole('button', { name: '取消' }).click();
+    await editor.waitFor({ state: 'detached' });
+  }
+  await page.setViewportSize({ width: 390, height: 500 });
+  await composer.locator('#attachment-input').setInputFiles(file);
+  const narrowURL = await show(composer);
+  assert.ok(await close.isVisible());
+  state.session = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('#login-form').waitFor({ state: 'visible' });
+  await released(narrowURL);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(violations, []);
+});
+
+test('attachment upload preserves quoted and percent-encoded filenames distinctly', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const names = ['原图"+100%.txt', '原图%22+100%.txt'];
+  await page.locator('#attachment-input').setInputFiles(names.map(name => ({
+    name, mimeType: 'text/plain', buffer: Buffer.from(name),
+  })));
+  await page.locator('#save').click();
+  const note = page.locator('[data-name="memos/created-1"]');
+  await note.waitFor();
+  assert.deepEqual(await note.locator('a[download]').evaluateAll(links => links.map(link => link.download)), names);
+  assert.deepEqual([...state.uploads.values()].map(item => item.filename), names);
 });

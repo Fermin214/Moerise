@@ -55,9 +55,9 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/calendar` | 获取指定月份每天的笔记数量分布。 |
 | `GET`, `HEAD` | `/api/app/v1/notes/{memo_id}/attachments/{attachment_id}/content` | 受保护的媒体附件内容流，支持分段 Range 请求。 |
 
-预上传使用 `multipart/form-data` 的单个 `file` 字段，要求登录 Cookie、`Origin` 和 `X-CSRF-Token`。创建或编辑笔记时，按顺序提交 `uploaded_attachments: [{"token":"…"}]`。该字段和兼容旧客户端的 Base64 `attachments` 互斥。可以提交只含附件的笔记。写笔记的 JSON 请求上限为 16 MiB。
+预上传使用 `multipart/form-data` 的单个 `file` 字段，要求登录 Cookie、`Origin` 和 `X-CSRF-Token`。可通过 `X-Attachment-Filename` 传入以 UTF-8 百分号编码的原文件名，例如 Web 使用 `encodeURIComponent(file.name)`。省略此请求头时采用 `file` 部分的文件名。创建或编辑笔记时，按顺序提交 `uploaded_attachments: [{"token":"…"}]`。该字段和兼容旧客户端的 Base64 `attachments` 互斥。可以提交只含附件的笔记。写笔记的 JSON 请求上限为 16 MiB。
 
-附件暂存满 24 小时后清理。新提交遇到 `409 ATTACHMENT_UPLOAD_EXPIRED` 时，按错误对象中从零开始的 `positions` 补传缺件，再用原 `Idempotency-Key` 重试。已经提交成功的请求可用原键重放，即使暂存文件已经清理。相同键提交不同附件内容、名称、类型或顺序会返回 `409 IDEMPOTENCY_CONFLICT`。
+附件暂存满 24 小时后清理。新提交可复用附件目录中摘要和大小相同的文件。遇到 `409 ATTACHMENT_UPLOAD_EXPIRED` 时，按错误对象中从零开始的 `positions` 补传缺件，再用原 `Idempotency-Key` 重试。已经提交成功的请求可用原键重放，即使暂存文件已经清理。相同键提交不同附件内容、名称、类型或顺序会返回 `409 IDEMPOTENCY_CONFLICT`。
 
 导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是安全的相对路径。默认不限大小。配置 `max_import_bytes` 为正数时，上传包和解压后全部条目分别受该上限约束。导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
 

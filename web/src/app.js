@@ -249,7 +249,7 @@ function clearDrafts({ discard = false } = {}) {
 }
 function hidePrivate({ resume = false, probing = false, discard = false } = {}) {
   shell.reset();
-  clearAttachmentPreviews($('draft-attachments'));
+  closeAttachmentPreview($('draft-attachments'));
   clearTimeout(savedEcho);
   $('composer-status').classList.remove('shown'); setText($('composer-status'), '');
   let discardedDraft;
@@ -451,9 +451,10 @@ function replicaChanged(change) {
 async function enter(value, restored = false) {
   const session = validIdentity(value), owner = sessionOwner(session), opening = epoch;
   const { savedDraft, pending } = await withComposerDraft(owner, ({ read, clear }) => {
-    const saved = read(), pending = readPendingCreates(owner);
-    if (draftOwner === owner && createQueue.get(composerDraftKey)?.keepDraft) return { savedDraft: null, pending };
-    if (saved?.key && (pending.some(item => item.key === saved.key) || (draftOwner === owner && createQueue.has(saved.key)))) {
+    const pending = readPendingCreates(owner);
+    if (draftOwner === owner) return { savedDraft: null, pending };
+    const saved = read();
+    if (saved?.key && pending.some(item => item.key === saved.key)) {
       clear();
       return { savedDraft: { key: null, content: '' }, pending };
     }
@@ -977,28 +978,36 @@ async function performWrite(note) {
     }
   }
 }
-const attachmentPreviews = new Map();
-function clearAttachmentPreviews(box) {
-  for (const url of attachmentPreviews.get(box)?.values() || []) URL.revokeObjectURL(url);
-  attachmentPreviews.delete(box);
+let attachmentPreview;
+function closeAttachmentPreview(box) {
+  if (attachmentPreview?.box === box) attachmentPreview.modal.close();
+}
+function showAttachmentPreview(box, file) {
+  attachmentPreview?.modal.close();
+  const url = URL.createObjectURL(file);
+  const modal = createModal({
+    parent: $('workspace'), className: 'leave-dialog', label: file.name,
+    onClose() { URL.revokeObjectURL(url); attachmentPreview = null; },
+  });
+  const image = el('img'), media = el('div', 'attachment-list'), bar = el('div', 'bar');
+  image.src = url; image.alt = file.name;
+  media.append(image);
+  const close = button(l("关闭"), 'ghost', () => modal.close());
+  close.autofocus = true;
+  bar.append(el('span'), close);
+  modal.dialog.append(media, bar);
+  attachmentPreview = { box, file, modal };
+  modal.show();
 }
 function selectedFiles(box, model, locked, update) {
-  const previews = attachmentPreviews.get(box) ?? new Map();
-  const selected = new Set(model.attachments);
-  for (const [file, url] of previews) {
-    if (selected.has(file)) continue;
-    URL.revokeObjectURL(url); previews.delete(file);
-  }
-  if (model.attachments.some(file => rasterImage(file.type))) attachmentPreviews.set(box, previews);
-  else attachmentPreviews.delete(box);
+  if (attachmentPreview?.box === box && !model.attachments.includes(attachmentPreview.file)) closeAttachmentPreview(box);
   box.replaceChildren();
   model.attachments.forEach((item, index) => {
     const row = el('span', 'attachment');
     if (rasterImage(item.type)) {
-      if (!previews.has(item)) previews.set(item, URL.createObjectURL(item));
-      const link = el('a', 'dlink', item.name);
-      link.href = previews.get(item); link.target = '_blank'; link.rel = 'noopener noreferrer';
-      row.append(link);
+      const preview = button(item.name, 'dlink inline-tag', () => showAttachmentPreview(box, item));
+      preview.setAttribute('aria-haspopup', 'dialog');
+      row.append(preview);
     } else row.textContent = item.name;
     const remove = button('×', 'dlink', () => { if (!locked()) { model.attachments.splice(index, 1); update(); } });
     setAttr(remove, 'aria-label', l("移除附件 {0}", { 0: item.name })); remove.disabled = locked(); row.append(remove); box.append(row);
@@ -1085,7 +1094,7 @@ function startEdit(note) {
     refreshTags: () => editor?.refreshTags(),
     hasChanges: () => model.locked || model.content !== baselineContent || !!model.attachments.length || !!removed.size,
     suspend() {
-      clearAttachmentPreviews(added);
+      closeAttachmentPreview(added);
       resetDrop();
       editor?.destroy(); editor = null;
       modal?.destroy(); modal = null;
@@ -1617,7 +1626,7 @@ function recoverCreate(task) {
   const modal = createRecovery = createModal({
     parent: document.body, label: title, className: 'note-edit-dialog',
     canClose() { close(); return false; },
-    onClose() { clearAttachmentPreviews(files); editor.destroy(); createRecovery = null; },
+    onClose() { closeAttachmentPreview(files); editor.destroy(); createRecovery = null; },
   });
   function update() {
     save.disabled = !model.content.trim() && !model.attachments.length;

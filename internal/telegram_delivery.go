@@ -104,10 +104,12 @@ func (s *TelegramDelivery) request(ctx context.Context, method, contentType stri
 		return result.Result, failure("CHANNEL_PROTOCOL", "Invalid Telegram request", 422, false)
 	}
 	request.Header.Set("Content-Type", contentType)
+	client := s.http
 	if file, ok := body.(multipartStream); ok {
 		request.ContentLength = file.size
+		client = attachmentHTTPClient(client)
 	}
-	response, err := s.http.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		// HTTP errors include the credential-bearing URL; never propagate them.
 		return result.Result, unknown

@@ -118,7 +118,9 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
         if (tokens[index]) continue;
         const form = new FormData();
         form.append('file', file);
-        const upload = await sessionRequest('/attachments', { method: 'POST', file: form, timeout: 0 });
+        const upload = await sessionRequest('/attachments', {
+          method: 'POST', file: form, timeout: 0, headers: { 'X-Attachment-Filename': encodeURIComponent(file.name) },
+        });
         stale(expected);
         if (typeof upload?.token !== 'string' || !upload.token) {
           throw Object.assign(new Error('Invalid attachment upload response'), { code: 'NOTE_SAVE_UNCONFIRMED' });

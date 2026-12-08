@@ -38,10 +38,11 @@ suspend fun expectedSubmittedResult(draft: DraftEntity, write: PendingWriteEntit
     if (remote.content != submitted.getValue("content").jsonPrimitive.content ||
         remote.state != (submitted["state"]?.jsonPrimitive?.content ?: baseline?.state ?: "NORMAL")) return false
     val edits = draft.attachmentEdits()
-    val kept = (baseline?.attachments ?: emptyList()).filter { it["name"]?.jsonPrimitive?.content !in edits.removed }
-    val keptNames = kept.map { it["name"]?.jsonPrimitive?.content }.toSet()
-    if (remote.attachments.filter { it["name"]?.jsonPrimitive?.content in keptNames } != kept) return false
-    val added = remote.attachments.filter { it["name"]?.jsonPrimitive?.content !in keptNames }.toMutableList()
+    fun name(item: JsonObject) = item["name"]?.jsonPrimitive?.content
+    val kept = baseline?.attachments.orEmpty().filter { name(it) !in edits.removed }.associateBy(::name)
+    val (retained, addedFiles) = remote.attachments.partition { name(it) in kept }
+    if (retained.size != kept.size || retained.associateBy(::name) != kept) return false
+    val added = addedFiles.toMutableList()
     if (added.size != edits.staged.size) return false
     if (edits.staged.isEmpty()) return true
     if (remote.attachmentReceipts.isNotEmpty()) {

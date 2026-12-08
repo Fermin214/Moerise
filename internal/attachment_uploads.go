@@ -10,13 +10,16 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const attachmentUploadLifetime = 24 * time.Hour
+const attachmentFilenameHeader = "X-Attachment-Filename"
 
 type UploadedAttachmentRef struct {
 	Token string `json:"token"`
@@ -139,11 +142,21 @@ func (a *ClientAPI) uploadAttachment(w http.ResponseWriter, r *http.Request) (an
 		return nil, 0, invalid
 	}
 	_, params, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+	filename := params["filename"]
+	if filename == "" {
+		return nil, 0, invalid
+	}
+	if encoded := r.Header.Get(attachmentFilenameHeader); encoded != "" {
+		filename, err = url.PathUnescape(encoded)
+		if err != nil || !utf8.ValidString(filename) {
+			return nil, 0, failure("INVALID_ARGUMENT", "Invalid attachment filename", 422, false)
+		}
+	}
 	kind, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
 	if kind == "" {
 		kind = "application/octet-stream"
 	}
-	uploaded, err := a.app.Store.stageAttachment(r.Context(), params["filename"], kind, part, func() error {
+	uploaded, err := a.app.Store.stageAttachment(r.Context(), filename, kind, part, func() error {
 		if _, err := reader.NextRawPart(); err != io.EOF {
 			return invalid
 		}
@@ -170,25 +183,31 @@ func interruptStream(ctx context.Context, deadline func(time.Time) error) func()
 
 func (s *Store) linkAttachmentUploads(uploads []attachmentUploadMetadata) error {
 	var expired []int
+	links := make(map[string]struct{})
 	cutoff := time.Now().Add(-attachmentUploadLifetime)
 	for i, file := range uploads {
-		info, err := os.Lstat(filepath.Join(s.uploadDirectory(), file.SHA256))
+		info, err := os.Lstat(filepath.Join(s.attachmentDirectory(), file.SHA256))
+		if err == nil && info.Mode().IsRegular() && info.Size() == file.Size {
+			continue
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		info, err = os.Lstat(filepath.Join(s.uploadDirectory(), file.SHA256))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		if err != nil || !info.Mode().IsRegular() || info.Size() != file.Size || info.ModTime().Before(cutoff) {
 			expired = append(expired, i)
+			continue
 		}
+		links[file.SHA256] = struct{}{}
 	}
 	if len(expired) > 0 {
 		return &attachmentUploadExpired{&ServiceError{"ATTACHMENT_UPLOAD_EXPIRED", "Upload the missing attachments again", 409, true}, expired}
 	}
-	for _, file := range uploads {
-		target := filepath.Join(s.attachmentDirectory(), file.SHA256)
-		if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() && info.Size() == file.Size {
-			continue
-		}
-		if err := os.Link(filepath.Join(s.uploadDirectory(), file.SHA256), target); err != nil {
+	for hash := range links {
+		if err := os.Link(filepath.Join(s.uploadDirectory(), hash), filepath.Join(s.attachmentDirectory(), hash)); err != nil {
 			return err
 		}
 	}

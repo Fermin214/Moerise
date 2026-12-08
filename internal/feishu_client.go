@@ -60,7 +60,7 @@ func (c *FeishuClient) tenantToken(ctx context.Context) (string, error) {
 	return c.token, nil
 }
 
-func (c *FeishuClient) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+func (c *FeishuClient) request(ctx context.Context, client *http.Client, method, path string, body []byte) (*http.Response, error) {
 	token, err := c.tenantToken(ctx)
 	if err != nil {
 		return nil, err
@@ -73,7 +73,7 @@ func (c *FeishuClient) request(ctx context.Context, method, path string, body []
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	response, err := c.http.Do(req)
+	response, err := client.Do(req)
 	if err != nil {
 		if method == "POST" {
 			return nil, upstreamError("SEND_OUTCOME_UNKNOWN", "Feishu send outcome is unknown")
@@ -127,7 +127,7 @@ func (c *FeishuClient) UploadImage(ctx context.Context, image AttachmentStream) 
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", body.contentType)
 	request.ContentLength = body.size
-	response, err := c.http.Do(request)
+	response, err := attachmentHTTPClient(c.http).Do(request)
 	if err != nil {
 		// Uploading a resource does not deliver a message and can be retried.
 		return "", upstreamError("CHANNEL_UNAVAILABLE", "Feishu image upload must be retried")
@@ -174,7 +174,7 @@ func (c *FeishuClient) SendImage(ctx context.Context, recipient, uuid, key strin
 }
 
 func (c *FeishuClient) send(ctx context.Context, path string, body []byte) (string, error) {
-	response, err := c.request(ctx, "POST", path, body)
+	response, err := c.request(ctx, c.http, "POST", path, body)
 	if err != nil {
 		return "", err
 	}
@@ -217,7 +217,7 @@ func (c *FeishuClient) GetMessage(ctx context.Context, id string) (FeishuSentMes
 	if !feishuIDPattern.MatchString(id) {
 		return FeishuSentMessage{}, failure("INVALID_ARGUMENT", "Invalid Feishu message receipt", 422, false)
 	}
-	response, err := c.request(ctx, "GET", "/im/v1/messages/"+url.PathEscape(id), nil)
+	response, err := c.request(ctx, c.http, "GET", "/im/v1/messages/"+url.PathEscape(id), nil)
 	if err != nil {
 		return FeishuSentMessage{}, err
 	}
@@ -277,7 +277,7 @@ type bufferedAttachmentStream struct {
 
 func (c *FeishuClient) Download(ctx context.Context, messageID, key, kind, filename string) (AttachmentStream, error) {
 	query := url.Values{"type": {kind}}
-	response, err := c.request(ctx, "GET", "/im/v1/messages/"+url.PathEscape(messageID)+"/resources/"+url.PathEscape(key)+"?"+query.Encode(), nil)
+	response, err := c.request(ctx, attachmentHTTPClient(c.http), "GET", "/im/v1/messages/"+url.PathEscape(messageID)+"/resources/"+url.PathEscape(key)+"?"+query.Encode(), nil)
 	if err != nil {
 		return AttachmentStream{}, err
 	}

@@ -67,9 +67,17 @@ class AttachmentRecoveryTest {
         val root = context.cacheDir.resolve("image_cache")
         try {
             clearAttachmentCache(context)
+            val previous = root.resolve("old-account/download-crashed.part").apply {
+                parentFile!!.mkdirs()
+                writeText("interrupted download from an earlier process")
+            }
+            val complete = previous.resolveSibling("cached-image").apply { writeBytes(png) }
             val stamp = ProtectedImageCache.epoch.value
             val pending = async { ProtectedImageCache.load(context, core, note, blocked, stamp) }
             withTimeout(10_000) { started.await() }
+            assertFalse(previous.exists())
+            assertTrue(complete.exists())
+            assertEquals(1, root.walkTopDown().count { it.isFile && it.name.endsWith(".part") })
             clearAttachmentCache(context)
             release.complete(Unit)
             assertFailsWith<CancellationException> { withTimeout(10_000) { pending.await() } }
@@ -114,6 +122,7 @@ class AttachmentRecoveryTest {
                 put("type", file.type); put("size", file.size)
             }
         })
+        val updated = remote.copy(content = "只修改正文", sourceHash = "updated-hash", attachments = remote.attachments.reversed())
         val engine = MockEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/session") -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}""")
@@ -148,6 +157,12 @@ class AttachmentRecoveryTest {
                         }
                         respond(CoreJson.encodeToString(remote.copy(attachmentReceipts = receipts)))
                     }
+                }
+                request.method == HttpMethod.Patch -> {
+                    val body = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    assertEquals(setOf("content", "source_hash"), body.keys)
+                    assertEquals(updated.content, body.getValue("content").jsonPrimitive.content)
+                    respond(CoreJson.encodeToString(updated))
                 }
                 else -> error("Unexpected request ${request.url}")
             }
@@ -186,7 +201,90 @@ class AttachmentRecoveryTest {
             assertEquals(1, created)
             assertTrue(repo.queuedNotes(key).isEmpty())
             assertEquals("Unfinished input", fixture.composer.state.value.draft?.content)
-            assertEquals(text, repo.localNote(key, remote.name)?.content)
+            val saved = assertNotNull(repo.localNote(key, remote.name))
+            assertEquals(text, saved.content)
+            assertEquals(remote.attachments, saved.attachments)
+            val edit = fixture.newEditor()
+            edit.open(key, saved)
+            edit.change(updated.content)
+            assertTrue(edit.enqueue(returnHome = false))
+            val drain = fixture.queue.drain(key, core)
+            assertEquals(1, drain.committedCount)
+            assertFalse(drain.hadNewConflict)
+            assertEquals(updated.attachments, repo.localNote(key, remote.name)?.attachments)
+            assertEquals(updated.content, repo.localNote(key, remote.name)?.content)
+            assertTrue(repo.queuedNotes(key).isEmpty())
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close(); db.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun uploadedTokenThatExceedsNoteSizeLeavesAnEditableDraftAndContinuesTheQueue() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-oversize-write-").toFile()
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val files = AttachmentFiles(folder.resolve("files").absolutePath)
+        val repo = NoteRepository(db, files)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val file = files.stage("original.txt", "text/plain", "short file".encodeToByteArray())
+        val oversized = "x".repeat(16 * 1024 * 1024 - 64)
+        val posted = mutableListOf<String>()
+        var uploads = 0
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/session") ->
+                    respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                request.url.encodedPath.endsWith("/attachments") -> {
+                    uploads++
+                    respond(buildJsonObject {
+                        put("token", "a".repeat(128)); put("filename", file.filename); put("type", file.type)
+                        put("size", file.size); put("sha256", file.sha256)
+                    }.toString(), HttpStatusCode.Created)
+                }
+                request.url.encodedPath.endsWith("/notes") && request.method == HttpMethod.Post -> {
+                    val text = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString())
+                        .jsonObject.getValue("content").jsonPrimitive.content
+                    posted += text
+                    respond(CoreJson.encodeToString(Note("one", "memos/next-${posted.size}", text, "NORMAL", "hash-${posted.size}")))
+                }
+                else -> error("Unexpected request ${request.url}")
+            }
+        })
+        try {
+            val fixture = DraftQueueFixture({ repo }, core, scope)
+            val editor = fixture.composer
+            editor.open(key)
+            val id = requireNotNull(editor.state.value.draft).id
+            editor.change(oversized)
+            assertTrue(editor.attach(key, id, listOf(file)))
+            assertTrue(editor.enqueue())
+            editor.change("下一条可以同步")
+            assertTrue(editor.enqueue())
+
+            val drain = fixture.queue.drain(key, core)
+            assertTrue(drain.drained)
+            assertEquals(1, drain.committedCount)
+            assertFalse(drain.hadNewConflict)
+            assertEquals(1, uploads)
+            assertEquals(listOf("下一条可以同步"), posted)
+            assertEquals("下一条可以同步", repo.localNote(key, "memos/next-1")?.content)
+            assertEquals(id, repo.queuedNotes(key).single().id)
+            assertFalse(repo.automaticWritesPending(key))
+            val rejected = fixture.newEditor()
+            rejected.openStored(key, id)
+            val draft = assertNotNull(rejected.state.value.draft)
+            assertEquals(oversized, draft.content)
+            assertNull(draft.conflictJson)
+            assertNull(rejected.state.value.pending)
+            assertEquals(listOf(file), draft.attachmentEdits().staged)
+            rejected.change("缩短后再提交")
+            rejected.removeStaged(file.id)
+            assertTrue(rejected.enqueue(returnHome = false))
+            assertEquals(1, fixture.queue.drain(key, core).committedCount)
+            assertEquals(listOf("下一条可以同步", "缩短后再提交"), posted)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close(); db.close(); folder.deleteRecursively()

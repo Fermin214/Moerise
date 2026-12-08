@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -165,6 +166,17 @@ func TestClientStreamingAttachmentLifecycle(t *testing.T) {
 	if err := json.Unmarshal(patched, &edited); err != nil || len(edited.Attachments) != 1 || edited.AttachmentReceipts[0].ContentSHA256 != replacement.SHA256 {
 		t.Fatal("failed to replace last attachment", err)
 	}
+	sharedFirst := upload("first-copy.txt", "shared bytes")
+	sharedSecond := upload("second-copy.txt", "shared bytes")
+	write("POST", "/notes", "first-copy", CreateNote{UploadedAttachments: []UploadedAttachmentRef{sharedFirst.UploadedAttachmentRef}}, 201)
+	if _, err := os.Stat(filepath.Join(store.uploadDirectory(), sharedFirst.SHA256)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the first commit did not remove shared staging", err)
+	}
+	var second Note
+	if err := json.Unmarshal(write("POST", "/notes", "second-copy", CreateNote{UploadedAttachments: []UploadedAttachmentRef{sharedSecond.UploadedAttachmentRef}}, 201), &second); err != nil ||
+		len(second.Attachments) != 1 || second.Attachments[0]["filename"] != sharedSecond.Filename {
+		t.Fatal("the second commit did not reuse the blob with its own filename", err)
+	}
 	expiring := upload("expired.txt", "expires")
 	expiredPath := filepath.Join(store.uploadDirectory(), expiring.SHA256)
 	old := time.Now().Add(-25 * time.Hour)
@@ -184,8 +196,7 @@ func TestClientStreamingAttachmentLifecycle(t *testing.T) {
 	if _, err := os.Stat(expiredPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("hourly cleanup left orphan", err)
 	}
-	valid := upload("fresh.txt", "still here")
-	in := CreateNote{UploadedAttachments: []UploadedAttachmentRef{valid.UploadedAttachmentRef, expiring.UploadedAttachmentRef}}
+	in := CreateNote{UploadedAttachments: []UploadedAttachmentRef{sharedSecond.UploadedAttachmentRef, expiring.UploadedAttachmentRef}}
 	expiredReply := write("POST", "/notes", "expired", in, 409)
 	if !bytes.Contains(expiredReply, []byte(`"positions":[1]`)) || !bytes.Contains(expiredReply, []byte("ATTACHMENT_UPLOAD_EXPIRED")) {
 		t.Fatal(string(expiredReply))
@@ -207,6 +218,53 @@ func TestClientStreamingAttachmentLifecycle(t *testing.T) {
 	fetched := clientCall(api, "GET", "/api/app/v1"+textPath, "", cookie, "", "")
 	if err := json.Unmarshal(fetched.Body.Bytes(), &textNote); err != nil || textNote.Content != content+"编辑" {
 		t.Fatal("long content did not round-trip", err)
+	}
+}
+
+func TestClientStreamingAttachmentFilename(t *testing.T) {
+	api, settings := clientFixture(t)
+	cookie, csrf := attachmentTestSession(t, api, settings.Web.PublicOrigin)
+	for _, test := range []struct {
+		name, encoded string
+		status        int
+	}{
+		{`原图"+100%.txt`, "%E5%8E%9F%E5%9B%BE%22%2B100%25.txt", 201},
+		{"原图%22+100%.txt", "%E5%8E%9F%E5%9B%BE%2522%2B100%25.txt", 201},
+		{"malformed", "%2", 422},
+		{"invalid-utf8", "%FF", 422},
+		{"path", "..%2Ffile.txt", 422},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const multipartName = "原图%22+100%.txt"
+			request := uploadTestRequest(t, multipartName, "attachment bytes")
+			request.AddCookie(cookie)
+			request.Header.Set("Origin", settings.Web.PublicOrigin)
+			request.Header.Set("X-CSRF-Token", csrf)
+			request.Header.Set(attachmentFilenameHeader, test.encoded)
+			response := httptest.NewRecorder()
+			api.ServeHTTP(response, request)
+			if response.Code != test.status {
+				t.Fatal(response.Code, response.Body.String())
+			}
+			if test.status != 201 {
+				return
+			}
+			var uploaded UploadedAttachment
+			if err := json.Unmarshal(response.Body.Bytes(), &uploaded); err != nil || uploaded.Filename != test.name {
+				t.Fatalf("upload filename: %q, %v", uploaded.Filename, err)
+			}
+			note, _, err := api.app.Records.Create(t.Context(), "filename-"+hashBytes([]byte(test.name))[:16],
+				CreateNote{UploadedAttachments: []UploadedAttachmentRef{uploaded.UploadedAttachmentRef}})
+			if err != nil || len(note.Attachments) != 1 || note.Attachments[0]["filename"] != test.name {
+				t.Fatalf("stored filename: %v, %v", note.Attachments, err)
+			}
+			path := "/api/app/v1/notes/" + strings.TrimPrefix(note.Name, "memos/") + "/" + note.Attachments[0]["name"].(string) + "/content"
+			download := clientCall(api, "GET", path, "", cookie, "", "")
+			_, params, err := mime.ParseMediaType(download.Header().Get("Content-Disposition"))
+			if download.Code != 200 || err != nil || params["filename"] != test.name || download.Body.String() != "attachment bytes" {
+				t.Fatalf("download: status=%d filename=%q err=%v", download.Code, params["filename"], err)
+			}
+		})
 	}
 }
 

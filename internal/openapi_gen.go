@@ -347,6 +347,8 @@ func buildOpenAPISpec() []byte {
 		"additionalProperties": false,
 	})
 	appWrite := []openAPIParam{headerParam("Origin", true), headerParam("X-CSRF-Token", true)}
+	uploadFilename := headerParam(attachmentFilenameHeader, false)
+	uploadFilename.Description = "Original filename percent-encoded as UTF-8. Overrides the multipart file part filename when provided."
 	passwordResponses := stdResponses("200", "#/components/schemas/ClientSession", "401", "403", "404", "415", "422", "429", "500", "503")
 	passwordResponses["204"] = descResp("Password changed, sign in again")
 	trashWrite := append([]openAPIParam{pathParam("memo_id")}, appWrite...)
@@ -421,7 +423,7 @@ func buildOpenAPISpec() []byte {
 			queryParam("state", "string", "NORMAL"), queryParam("page_size", "integer", "20"), queryParam("page_token", "string", ""),
 			queryParam("order", "string", "created_desc"), queryParam("query", "string", ""), queryParam("tag", "string", ""), queryParam("date", "string", ""),
 		}, "", stdResponses("200", "#/components/schemas/ClientNotePage", "401", "403", "404", "409", "415", "422", "429", "500", "503")},
-		{"POST", "/api/app/v1/attachments", "client_upload_attachment", appSec, appWrite, "attachment-multipart", stdResponses("201", "#/components/schemas/UploadedAttachment", "401", "403", "413", "415", "422", "500", "503")},
+		{"POST", "/api/app/v1/attachments", "client_upload_attachment", appSec, append(appWrite, uploadFilename), "attachment-multipart", stdResponses("201", "#/components/schemas/UploadedAttachment", "401", "403", "413", "415", "422", "500", "503")},
 		{"POST", "/api/app/v1/notes", "client_create_note", appSec, []openAPIParam{
 			headerParam("Origin", true), headerParam("X-CSRF-Token", true), headerParam("Idempotency-Key", true),
 		}, "#/components/schemas/ClientCreateNote", noteWriteResponses([]string{"200", "201"}, "#/components/schemas/ClientNote", "401", "403", "404", "409", "413", "415", "422", "429", "500", "503")},

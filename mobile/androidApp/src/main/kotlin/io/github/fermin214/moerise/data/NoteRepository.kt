@@ -42,6 +42,12 @@ internal data class SearchReplica(val notes: Map<String, Note>, val overlay: Map
 
 private const val MAX_NOTE_JSON_BYTES = 16 * 1024 * 1024
 
+internal class NoteRequestTooLarge : IllegalArgumentException("NOTE_REQUEST_TOO_LARGE")
+
+internal fun checkNoteWriteSize(body: String) {
+    if (body.encodeToByteArray().size > MAX_NOTE_JSON_BYTES) throw NoteRequestTooLarge()
+}
+
 internal const val ACTIVE_NOTE_EDITOR = "active-note-editor"
 
 @Serializable
@@ -425,7 +431,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
                 put("remove_attachments", JsonArray(edits.removed.map(::JsonPrimitive)))
             }
         }.toString()
-        require(body.encodeToByteArray().size <= MAX_NOTE_JSON_BYTES) { "NOTE_REQUEST_TOO_LARGE" }
+        checkNoteWriteSize(body)
         PendingWriteEntity(newLocalId(), draft.id, draft.accountKey, newLocalId(),
                 if (target == null) "POST" else "PATCH", if (target == null) "/notes" else "/notes/${target.removePrefix("memos/")}",
                 body, draft.revision,
@@ -437,7 +443,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         core.uploadAttachment(attachment) { requireNotNull(files).original(attachment).inputStream() }
 
     internal suspend fun checkpointUploads(write: PendingWriteEntity, body: String) {
-        require(body.encodeToByteArray().size <= MAX_NOTE_JSON_BYTES) { "NOTE_REQUEST_TOO_LARGE" }
+        checkNoteWriteSize(body)
         check(db.dao().checkpointWriteBody(write.id, write.accountKey, body) == 1) { "LOCAL_WRITE_FAILED" }
     }
 

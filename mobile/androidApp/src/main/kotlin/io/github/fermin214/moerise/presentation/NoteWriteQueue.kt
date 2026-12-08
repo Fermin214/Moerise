@@ -57,7 +57,7 @@ internal class NoteWriteQueue(
                     }
                 }
                 if (result.matches) committed++
-                if (!result.matches && !result.withdrawn) newConflict = true
+                if (!result.matches && !result.tooLarge && !result.withdrawn) newConflict = true
                 privacy?.endWrite("${write.draftId}:${write.draftRevision}", when {
                     result.matches -> "success"
                     result.error == null || result.error in setOf("WRITE_CONFLICT", "SOURCE_CHANGED", "IDEMPOTENCY_CONFLICT") -> "conflict"
@@ -85,8 +85,11 @@ internal class NoteWriteQueue(
         privacy?.sendingWrite("${write.draftId}:${write.draftRevision}")
         val response = try {
             sendWithUploads(repo, client, write, saved.attachmentEdits().staged)
+        } catch (error: NoteRequestTooLarge) {
+            return WriteResult(write, null, false, error.message)
         } catch (error: CoreException) {
             if (!error.rejectedNoteWrite()) throw error
+            if (error.detail.code == "NOTE_REQUEST_TOO_LARGE") return WriteResult(write, null, false, error.detail.code)
             val remote = if (write.method == "PATCH") try {
                 CoreJson.decodeFromString<Note>(client.api(HttpMethod.Get, write.path))
             } catch (failure: Exception) {
@@ -105,17 +108,19 @@ internal class NoteWriteQueue(
     private suspend fun sendWithUploads(repo: NoteRepository, client: CoreClient, write: PendingWriteEntity,
         attachments: List<StagedAttachment>): String {
         val method = HttpMethod.parse(write.method)
+        var payload = write.body
+        checkNoteWriteSize(payload)
         val body = CoreJson.parseToJsonElement(write.body).jsonObject
         val uploads = body["uploaded_attachments"] as? JsonArray
-            ?: return client.api(method, write.path, write.body, write.idempotencyKey)
+            ?: return client.api(method, write.path, payload, write.idempotencyKey)
         val tokens = uploads.map { (it as? JsonObject)?.get("token")?.jsonPrimitive?.content }.toMutableList()
         require(tokens.size == attachments.size)
-        fun payload() = JsonObject(body + ("uploaded_attachments" to JsonArray(tokens.map { token ->
-            token?.let { buildJsonObject { put("token", it) } } ?: JsonNull
-        }))).toString()
         suspend fun checkpoint() = withContext(NonCancellable) {
             checkAccount(write.accountKey)
-            repo.checkpointUploads(write, payload())
+            payload = JsonObject(body + ("uploaded_attachments" to JsonArray(tokens.map { token ->
+                token?.let { buildJsonObject { put("token", it) } } ?: JsonNull
+            }))).toString()
+            repo.checkpointUploads(write, payload)
         }
         var renewed = false
         while (true) {
@@ -126,7 +131,7 @@ internal class NoteWriteQueue(
                 checkpoint()
             }
             checkAccount(write.accountKey)
-            try { return client.api(method, write.path, payload(), write.idempotencyKey) }
+            try { return client.api(method, write.path, payload, write.idempotencyKey) }
             catch (failure: CoreException) {
                 val missing = failure.detail.positions.filter { it in tokens.indices && tokens[it] != null }
                 if (failure.detail.code != "ATTACHMENT_UPLOAD_EXPIRED" || missing.isEmpty()) throw failure
@@ -183,7 +188,8 @@ internal class NoteWriteQueue(
             val next = confirmed(latest)
             repo.confirm(write, next, result.remote, next.conflictJson != null)
             holder?.acceptConfirmation(latest, next, result.error, ::confirmed)
-            return next.takeIf { it.conflictJson != null || it.queuedRevisionJson != null ||
+            if (result.tooLarge && holder == null && write.accountKey == account()) onNotice(requireNotNull(result.error))
+            return next.takeIf { result.tooLarge || it.conflictJson != null || it.queuedRevisionJson != null ||
                 it.slot.startsWith("saved:") && (it.content != result.remote?.content || it.attachmentEdits() != AttachmentEdits()) }
         }
     }
@@ -196,10 +202,13 @@ private data class WriteResult(
     val error: String? = null,
 ) {
     var withdrawn = false
+    val tooLarge get() = error == "NOTE_REQUEST_TOO_LARGE"
 
-    fun rebase(draft: DraftEntity): DraftEntity =
-        if (matches) completedDraft(draft, write, requireNotNull(remote))
-        else draft.copy(targetName = remote?.name ?: draft.targetName, conflictJson = conflictBody(write, remote))
+    fun rebase(draft: DraftEntity): DraftEntity = when {
+        matches -> completedDraft(draft, write, requireNotNull(remote))
+        tooLarge -> draft
+        else -> draft.copy(targetName = remote?.name ?: draft.targetName, conflictJson = conflictBody(write, remote))
+    }
 }
 
 private fun CoreException.rejectedNoteWrite(): Boolean =

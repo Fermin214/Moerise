@@ -33,6 +33,7 @@ internal object ProtectedImageCache {
     private val decoders = Semaphore(2)
     private class ImageLoad(val task: Deferred<ProtectedImageResult>, var retain: Boolean, var users: Int = 0)
     private val loading = mutableMapOf<String, ImageLoad>()
+    private val preparedRoots = mutableSetOf<File>()
     private val mutableEpoch = MutableStateFlow(0L)
     val epoch = mutableEpoch.asStateFlow()
 
@@ -42,6 +43,14 @@ internal object ProtectedImageCache {
     private fun destination(root: File, account: String, id: String) =
         File(File(root, sha256(account.encodeToByteArray())), sha256(id.encodeToByteArray()))
 
+    private fun prepareRoot(root: File) {
+        if (root in preparedRoots) return
+        root.walkTopDown().filter { it.isFile && it.name.endsWith(".part") }.forEach {
+            check(it.delete() || !it.exists()) { "LOCAL_REMOVE_FAILED" }
+        }
+        preparedRoots.add(root)
+    }
+
     fun peek(core: CoreClient, note: Note, item: JsonObject, stamp: Long): ImageBitmap? =
         core.attachmentAccountKey?.let { memory.get("${key(it, note, item)}:$ATTACHMENT_THUMBNAIL_EDGE") }?.takeIf { stamp == epoch.value }
 
@@ -49,7 +58,9 @@ internal object ProtectedImageCache {
         note: Note, item: JsonObject, stamp: Long) = lock.withLock {
         checkEpoch(stamp)
         core.checkAttachmentAccess(access)
-        val file = destination(File(context.cacheDir, "image_cache"), access.account, key(access.account, note, item))
+        val root = File(context.cacheDir, "image_cache")
+        prepareRoot(root)
+        val file = destination(root, access.account, key(access.account, note, item))
         file.takeIf { it.isFile && it.length() > 0 }?.also { it.setLastModified(System.currentTimeMillis()) }?.inputStream()
     }
 
@@ -125,6 +136,7 @@ internal object ProtectedImageCache {
         try {
             val cached = lock.withLock {
                 checkEpoch(stamp, core, account)
+                prepareRoot(root)
                 destination.takeIf { it.isFile && it.length() > 0 }?.also { it.setLastModified(System.currentTimeMillis()) }
             }
             val bitmap = cached?.let { runCatching { decodeProtectedImage(it, target) }.getOrElse { error ->

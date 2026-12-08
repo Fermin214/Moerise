@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io"
 	"mime/multipart"
+	"net/http"
 	"regexp"
+	"time"
 )
 
 var attachmentPattern = regexp.MustCompile(`^attachments/[a-zA-Z0-9][a-zA-Z0-9-]{0,35}$`)
@@ -95,6 +97,12 @@ type multipartStream struct {
 	io.Reader
 	contentType string
 	size        int64
+}
+
+func attachmentHTTPClient(client *http.Client) *http.Client {
+	stream := *client
+	stream.Timeout = 5 * time.Minute
+	return &stream
 }
 
 func attachmentMultipart(field, value, fileField string, file AttachmentStream) (multipartStream, error) {
