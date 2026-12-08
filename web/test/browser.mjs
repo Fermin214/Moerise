@@ -1300,6 +1300,7 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'window-close');
   assert.deepEqual(await page.evaluate(() => window.desktopMessages.map(message => message.action)),
     ['theme', 'change-server', 'window-maximize', 'window-close']);
+  await page.evaluate(() => window.__moeriseWindowActionHandled(window.desktopMessages.at(-1).windowActionId));
   await login(page);
   await page.waitForFunction(() => !window.desktopShadow.querySelector('#desktop-change-server'));
   await page.context().setOffline(true);
@@ -1331,10 +1332,10 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
     return [getComputedStyle(controls).backgroundColor, style.borderRadius, style.padding];
   }), ['rgba(0, 0, 0, 0)', '14px', '24px']);
   await page.mouse.click(controls.x + controls.width - 23, controls.y + 16);
-  await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'window-close');
+  await page.waitForFunction(() => window.desktopMessages.filter(message => message.action === 'window-close').length === 2);
   await page.evaluate(() => {
     window.__moeriseChooseClose('close-test');
-    window.__moeriseWindowActionHandled();
+    window.__moeriseWindowActionHandled(window.desktopMessages.at(-1).windowActionId);
   });
   assert.deepEqual(await page.evaluate(() => {
     const shadow = window.desktopShadow, dialog = shadow.querySelector('dialog');
@@ -1346,7 +1347,9 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   }), ['rgba(0, 0, 0, 0)', '14px', '24px', '记住我的选择', ['直接退出', '最小化到托盘'], 'tray', true]);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'close-choice');
-  assert.deepEqual(await page.evaluate(() => window.desktopMessages.at(-1)), {
+  const { windowActionId, ...choice } = await page.evaluate(() => window.desktopMessages.at(-1));
+  assert.ok(windowActionId);
+  assert.deepEqual(choice, {
     action: 'close-choice', requestId: 'close-test', choice: 'tray', remember: false,
   });
 });
@@ -1372,13 +1375,67 @@ test('desktop controls stay clear while caption or native close waits for the ho
     assert.equal(await page.evaluate(() => window.desktopMessages.length), messages);
     assert.equal(await background(index), clear);
     await page.clock.runFor(40);
-    assert.deepEqual(await page.evaluate(messages => window.desktopMessages.slice(messages), messages), [{ action }]);
+    const sent = await page.evaluate(messages => window.desktopMessages.slice(messages), messages);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].action, action);
+    assert.ok(sent[0].windowActionId);
     await page.mouse.move(x + 6, y);
     assert.equal(await background(index), clear);
-    await page.evaluate(() => window.__moeriseWindowActionHandled());
+    await page.evaluate(id => window.__moeriseWindowActionHandled(id), sent[0].windowActionId);
     assert.equal(await background(index), clear);
     await page.mouse.move(x + 8, y);
     assert.notEqual(await background(index), clear);
+  }
+});
+
+test('desktop controls retry after the host rejects an old same-document address', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url);
+  await login(page);
+  await injectDesktopChrome(page, false);
+  const bounds = await page.locator('moerise-window').boundingBox();
+  const y = bounds.y + 16, close = bounds.x + bounds.width - 23, minimize = bounds.x + 23;
+  const windowActions = () => page.evaluate(() => window.desktopMessages.filter(message => message.windowActionId));
+  const waitForAction = async count => {
+    await page.waitForFunction(expected => window.desktopMessages.filter(message => message.windowActionId).length === expected, count);
+    return (await windowActions()).at(-1);
+  };
+  const reply = id => page.evaluate(id => window.__moeriseWindowActionHandled(id), id);
+
+  for (const [scheme, next] of [['light', '/?query=笔记'], ['dark', '/archived']]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForFunction(scheme => document.documentElement.dataset.theme === scheme, scheme);
+    await page.mouse.move(close - 4, y);
+    await screenshot(page, `window-action-${scheme}-hover.png`);
+    const count = (await windowActions()).length;
+    const source = page.url();
+    await page.mouse.click(close, y);
+    const rejected = await waitForAction(count + 1);
+    assert.equal(rejected.action, 'window-close');
+    await page.evaluate(next => history.pushState(history.state, '', next), next);
+    assert.notEqual(page.url(), source);
+    await reply(rejected.windowActionId);
+
+    await page.mouse.click(minimize, y);
+    const minimized = await waitForAction(count + 2);
+    assert.equal(minimized.action, 'window-minimize');
+    assert.notEqual(minimized.windowActionId, rejected.windowActionId);
+    await reply(rejected.windowActionId);
+    await page.mouse.move(minimize + 4, y);
+    assert.equal(await page.evaluate(() => window.desktopShadow.querySelector('.controls').classList.contains('dormant')), true);
+    await reply(minimized.windowActionId);
+
+    await page.evaluate(() => window.__moeriseCloseAfterPaint());
+    const native = await waitForAction(count + 3);
+    assert.equal(native.action, 'window-close');
+    await reply(native.windowActionId);
+    await page.evaluate(() => window.__moeriseChooseClose('retry-close'));
+    await page.waitForFunction(() => window.desktopShadow.querySelector('.controls').matches(':popover-open'));
+    await screenshot(page, `window-action-${scheme}-dialog.png`);
+    await page.keyboard.press('Enter');
+    const tray = await waitForAction(count + 4);
+    assert.deepEqual([tray.action, tray.choice, tray.requestId], ['close-choice', 'tray', 'retry-close']);
+    await reply(tray.windowActionId);
   }
 });
 

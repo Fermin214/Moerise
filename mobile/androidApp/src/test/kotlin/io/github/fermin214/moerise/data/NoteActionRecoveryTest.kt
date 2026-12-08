@@ -35,7 +35,12 @@ class NoteActionRecoveryTest {
     private val identity = """{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}"""
 
     @Test
-    fun editorOpenedWhileKeepIsSendingUsesTheConfirmedHashWhenQueued() = runBlocking<Unit> {
+    fun editorOpenedWhileKeepIsSendingUsesTheConfirmedHashWhenQueued() = editAcrossKeepReceipt(settleBeforeOpen = false)
+
+    @Test
+    fun editorOpenedAfterKeepSettlesUsesTheConfirmedHashDespiteAnOptimisticTarget() = editAcrossKeepReceipt(settleBeforeOpen = true)
+
+    private fun editAcrossKeepReceipt(settleBeforeOpen: Boolean) = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-keep-edit-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
         val repo = NoteRepository(db)
@@ -69,8 +74,14 @@ class NoteActionRecoveryTest {
             withTimeout(10_000) { started.await() }
             val optimistic = assertNotNull(repo.effectiveNote(key, note.name))
             assertTrue(optimistic.pinned)
+            assertEquals(note.sourceHash, optimistic.sourceHash)
+            if (settleBeforeOpen) {
+                release.complete(Unit)
+                withTimeout(10_000) { actions.state.first { it.isEmpty() } }
+            }
             val editor = EditorController({ repo }, { core }, scope)
             editor.open(key, optimistic)
+            assertEquals(if (settleBeforeOpen) kept.sourceHash else note.sourceHash, editor.state.value.draft?.sourceHash)
             assertTrue(editor.change("编辑后的正文"))
             editor.toggleRemoval(attachment)
             assertNull(editor.state.value.pending)
@@ -90,6 +101,32 @@ class NoteActionRecoveryTest {
             release.complete(Unit)
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun editorOpenedFromANewerSearchHitKeepsItsHashWhenQueued() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-ranked-edit-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val key = "https://notes.example\u0000one\u0000users/owner"
+        val local = Note("one", "memos/one", "正文", "NORMAL", "local", revision = 1)
+        val hit = local.copy(pinned = true, sourceHash = "ranked", revision = 2)
+        try {
+            repo.recordLocalNote(key, local)
+            val editor = EditorController({ repo }, { null }, scope)
+            editor.open(key, hit)
+            assertTrue(editor.change("修改正文"))
+            assertTrue(editor.enqueue(returnHome = false))
+            val queued = repo.queuedWrites(key).single()
+            assertEquals("ranked", CoreJson.parseToJsonElement(queued.body).jsonObject.getValue("source_hash").jsonPrimitive.content)
+            val frozen = CoreJson.decodeFromString<DraftEntity>(assertNotNull(queued.submittedDraftJson))
+            assertEquals(hit, CoreJson.decodeFromString<Note>(assertNotNull(frozen.baselineJson)))
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
             db.close()
             folder.deleteRecursively()
         }

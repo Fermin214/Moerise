@@ -102,8 +102,8 @@ private fun Note.tagEntities(accountKey: String): List<NoteTagEntity> =
 
 private fun NoteEntity.toNote(): Note = CoreJson.decodeFromString<Note>(noteJson).copy(pinned = pinned)
 
-private fun Note.isPinUpdateFrom(baseline: Note): Boolean =
-    pinned != baseline.pinned && sourceHash != baseline.sourceHash &&
+private fun Note.canRebaseEditFrom(baseline: Note): Boolean =
+    isNewerThan(baseline) && sourceHash != baseline.sourceHash &&
         copy(pinned = baseline.pinned, sourceHash = baseline.sourceHash, revision = baseline.revision,
             updateTime = baseline.updateTime, attachmentReceipts = baseline.attachmentReceipts) == baseline
 
@@ -156,8 +156,13 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     private suspend fun restoreDraft(key: String, target: Note?): RestoredDraft {
         recoverOnce(key)
         val note = target?.let { value ->
-            val confirmed = localNote(key, value.name)?.takeIf { it.sourceHash == value.sourceHash }
-            if (confirmed == null) value else value.copy(pinned = confirmed.pinned)
+            val confirmed = localNote(key, value.name)
+            when {
+                confirmed == null -> value
+                confirmed.canRebaseEditFrom(value) -> confirmed
+                confirmed.sourceHash == value.sourceHash -> value.copy(pinned = confirmed.pinned)
+                else -> value
+            }
         }
         val slot = note?.name ?: "home"
         val existing = db.dao().draftForSlot(key, slot)
@@ -169,7 +174,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             note == null || pending != null || existing.conflictJson != null || existing.sourceHash == note.sourceHash -> existing
             else -> {
                 val baseline = existing.baselineJson?.let { CoreJson.decodeFromString<Note>(it) }
-                if (baseline != null && note.isPinUpdateFrom(baseline)) existing.rebaseTo(note)
+                if (baseline != null && note.canRebaseEditFrom(baseline)) existing.rebaseTo(note)
                 else if (existing.content == baseline?.content && existing.attachmentEdits() == AttachmentEdits()) {
                     existing.copy(content = note.content, sourceHash = note.sourceHash, baselineJson = CoreJson.encodeToString(note))
                 } else existing.copy(conflictJson = buildJsonObject {
@@ -259,7 +264,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         return withContext(NonCancellable) {
             transaction(publishesNotes = true) {
                 val pending = db.dao().pending(draft.id)
-                val confirmed = if (pending == null) latestPinBaseline(draft) else null
+                val confirmed = if (pending == null) latestEditBaseline(draft) else null
                 val frozen = confirmed?.let { draft.rebaseTo(it) } ?: draft
                 val write = pending ?: (confirmed?.let { prepared.rebaseTo(it) } ?: prepared).also { db.dao().putWrite(it) }
                 enqueueLocked(frozen, write).also { clearActiveEditor(draft.accountKey, draft.id) }
@@ -267,10 +272,10 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         }
     }
 
-    private suspend fun latestPinBaseline(draft: DraftEntity): Note? {
+    private suspend fun latestEditBaseline(draft: DraftEntity): Note? {
         val target = draft.targetName ?: return null
         val baseline = draft.baselineJson?.let { CoreJson.decodeFromString<Note>(it) } ?: return null
-        return localNote(draft.accountKey, target)?.takeIf { it.isPinUpdateFrom(baseline) }
+        return localNote(draft.accountKey, target)?.takeIf { it.canRebaseEditFrom(baseline) }
     }
 
     internal suspend fun clearActiveEditor(account: String, id: String) {
@@ -867,17 +872,19 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
     internal suspend fun changePinned(key: String, note: Note): StateAction? = transaction(publishesNotes = true) {
         recoverOnce(key)
         validateRemote(key, note)
-        val confirmed = localNote(key, note.name) ?: return@transaction null
+        val confirmed = requireNotNull(localNote(key, note.name)) { "SOURCE_CHANGED" }
+        require(confirmed.sourceHash == note.sourceHash) { "SOURCE_CHANGED" }
         val draft = automaticDraft(key, note.name)
         require(draft == null || feature(key, draftIntentSlot(draft.id)) == null) { "WRITE_OUTCOME_UNKNOWN" }
         val existing = db.dao().pending(actionSlot(key, note.name))
         if (existing != null) {
             val action = existing.takeIf { it.method == "PATCH" }?.let { stateAction(it) }
             require(action?.pinned != null && existing.status == "prepared") { "WRITE_OUTCOME_UNKNOWN" }
-            if (note.pinned == action.pinned) removeStateAction(action)
+            require(note.pinned == action.pinned) { "SOURCE_CHANGED" }
+            removeStateAction(action)
             return@transaction null
         }
-        if (confirmed.pinned != note.pinned) return@transaction null
+        require(confirmed.pinned == note.pinned) { "SOURCE_CHANGED" }
         val write = PendingWriteEntity(newLocalId(), actionSlot(key, confirmed.name), key, newLocalId(), "PATCH",
             "/notes/${confirmed.name.removePrefix("memos/")}", buildJsonObject {
                 put("source_hash", confirmed.sourceHash)
@@ -983,7 +990,10 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
             removeStateAction(current)
             val accepted = if (remote != null) {
                 val applied = applyNote(key, remote)
-                rebasePreparedEdits(key, remote, intent?.note)
+                val original = intent?.note
+                if (current.pinned == null || applied && original != null && remote.canRebaseEditFrom(original)) {
+                    rebasePreparedEdits(key, remote, original)
+                }
                 applied
             } else false
             val deleteSlot = deleteIntentSlot(action.name)

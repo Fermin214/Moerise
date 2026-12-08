@@ -6,6 +6,7 @@ import org.robolectric.annotation.Config
 
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.presentation.NoteDetailController
+import io.github.fermin214.moerise.presentation.NoteStateActions
 import io.github.fermin214.moerise.presentation.SearchController
 import io.github.fermin214.moerise.presentation.SearchPage
 import io.github.fermin214.moerise.presentation.SearchQuery
@@ -100,11 +101,9 @@ class SearchRecoveryTest {
         try {
             db.dao().putSyncState(SyncStateEntity(key, "cursor", "generation", true, 1))
             val search = SearchController({ core }, { key }, scope, repository = { repo })
-            val projected = Channel<Unit>(Channel.CONFLATED)
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 repo.projection.drop(1).collect {
                     search.projectionChanged(key, refreshRanked = true)
-                    projected.send(Unit)
                 }
             }
             for (mode in listOf("semantic", "hybrid")) {
@@ -112,24 +111,80 @@ class SearchRecoveryTest {
                 search.change(SearchQuery(text = "相关内容", mode = mode))
                 search.search()
                 assertEquals(listOf(deleted, coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
-                assertTrue(search.state.value.replicaNames.isEmpty())
+                assertTrue(search.state.value.replicaHashes.isEmpty())
                 repo.recordLocalNote(key, deleted)
-                withTimeout(10_000) { projected.receive() }
-                assertEquals(listOf(deleted, coreOnly), search.state.value.notes)
-                assertEquals(setOf(deleted.name), search.state.value.replicaNames)
+                val aligned = withTimeout(10_000) { search.state.first { it.hasReplicaVersion(deleted) } }
+                assertEquals(listOf(deleted, coreOnly), aligned.notes)
+                assertFalse(aligned.hasReplicaVersion(coreOnly))
                 val detail = NoteDetailController({ repo }, { key }, { core }, scope)
                 detail.delete(deleted)
                 withTimeout(10_000) { detail.state.first { !it.busy } }
                 assertNull(repo.localNote(key, deleted.name))
-                withTimeout(10_000) { projected.receive() }
                 withTimeout(10_000) { refreshing.receive() }
                 assertEquals(listOf(coreOnly), search.state.value.notes)
-                assertTrue(search.state.value.replicaNames.isEmpty())
+                assertTrue(search.state.value.replicaHashes.isEmpty())
                 release.send(Unit)
                 assertEquals(listOf(coreOnly), withTimeout(10_000) { search.state.first { !it.loading } }.notes)
             }
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rankedSearchOffersKeepWhenTheReplicaMatchesAndReportsAStaleClick() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-ranked-keep-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val modes = listOf("semantic", "hybrid")
+        val hits = modes.associateWith { mode -> Note("one", "memos/$mode", "已珍藏", "NORMAL", "kept", revision = 2, pinned = true) }
+        val notices = Channel<String>(Channel.UNLIMITED)
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+                "/search" -> {
+                    val mode = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString())
+                        .jsonObject.getValue("mode").jsonPrimitive.content
+                    respond(CoreJson.encodeToString(SearchPage(listOf(hits.getValue(mode)), mode = mode, semantic = SearchSemantic(used = true))))
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            val search = SearchController({ core }, { key }, scope, repository = { repo })
+            val actions = NoteStateActions({ repo }, { key }, { null }, scope,
+                onNotice = { code, _ -> notices.trySend(code) }, onRefresh = {})
+            for (mode in modes) {
+                val hit = hits.getValue(mode)
+                repo.recordLocalNote(key, hit.copy(pinned = false, sourceHash = "before", revision = 1))
+                search.change(SearchQuery(text = "相关内容", mode = mode))
+                search.search()
+                val loaded = withTimeout(10_000) { search.state.first { !it.loading } }
+                assertEquals(listOf(hit), loaded.notes)
+                assertFalse(loaded.hasReplicaVersion(hit))
+
+                repo.recordLocalNote(key, hit)
+                search.projectionChanged(key, refreshRanked = false)
+                val aligned = search.state.value
+                val clicked = aligned.notes.single()
+                assertTrue(aligned.hasReplicaVersion(clicked))
+
+                val newer = hit.copy(sourceHash = "after", revision = 3)
+                repo.recordLocalNote(key, newer)
+                actions.togglePinned(clicked)
+                assertEquals("NOTE_STATE_CONFLICT", withTimeout(10_000) { notices.receive() })
+                assertNull(repo.action(key, clicked.name))
+                assertEquals(newer, repo.effectiveNote(key, clicked.name))
+            }
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            notices.close()
             core.close()
             db.close()
             folder.deleteRecursively()

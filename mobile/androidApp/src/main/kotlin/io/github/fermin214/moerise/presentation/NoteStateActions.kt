@@ -136,7 +136,10 @@ internal class NoteStateActions(
                 dispatch(action)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (key == account()) onNotice(if (error is IllegalArgumentException) errorCode(error) else "LOCAL_WRITE_FAILED", null)
+                if (key == account()) {
+                    val code = if (error is IllegalArgumentException) errorCode(error) else "LOCAL_WRITE_FAILED"
+                    onNotice(if (code == "SOURCE_CHANGED") "NOTE_STATE_CONFLICT" else code, null)
+                }
             }
         }
     }

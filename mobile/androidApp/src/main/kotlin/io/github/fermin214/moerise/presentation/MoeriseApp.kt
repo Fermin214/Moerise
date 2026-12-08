@@ -462,7 +462,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             },
                                             onEdit = { mobile.editNote(it) },
                                             onState = { mobile.changeNoteState(it) },
-                                            onPin = if (!rankedSearch || entry.actionNote.name in search.replicaNames) mobile::togglePinned else null,
+                                            onPin = if (!rankedSearch || search.hasReplicaVersion(entry.actionNote)) mobile::togglePinned else null,
                                             onDelete = { mobile.deleteNote(it) },
                                             onWalk = { startWalk(it) },
                                             online = connection.connected,

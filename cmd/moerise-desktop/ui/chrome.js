@@ -125,26 +125,29 @@
   const controls = document.createElement('div');
   controls.className = 'controls';
   const buttons = {};
-  let windowActionPending = false;
+  let pendingWindowAction;
   function settleControls() {
     controls.classList.add('dormant');
     if (controls.contains(shadow.activeElement)) shadow.activeElement.blur();
   }
   function postAfterPaint(action, payload) {
-    if (windowActionPending) return;
-    windowActionPending = true;
+    if (pendingWindowAction) return;
+    const windowActionId = crypto.randomUUID();
+    pendingWindowAction = windowActionId;
     settleControls();
-    requestAnimationFrame(() => requestAnimationFrame(() => post(action, payload)));
+    requestAnimationFrame(() => requestAnimationFrame(() => post(action, { ...payload, windowActionId })));
   }
   window.__moeriseCloseAfterPaint = () => postAfterPaint('window-close');
-  window.__moeriseWindowActionHandled = () => { windowActionPending = false; };
+  window.__moeriseWindowActionHandled = windowActionId => {
+    if (pendingWindowAction === windowActionId) pendingWindowAction = undefined;
+  };
   window.addEventListener('blur', settleControls);
   document.addEventListener('visibilitychange', () => { if (document.hidden) settleControls(); });
   let pointerPosition;
   document.addEventListener('pointermove', event => {
     if (!event.isTrusted || event.pointerType !== 'mouse') return;
     const position = `${event.screenX}:${event.screenY}`;
-    if (position !== pointerPosition && !windowActionPending && !document.hidden && document.hasFocus() && event.composedPath().includes(host)) {
+    if (position !== pointerPosition && !pendingWindowAction && !document.hidden && document.hasFocus() && event.composedPath().includes(host)) {
       if (controls.matches(':hover')) controls.classList.remove('dormant');
     }
     pointerPosition = position;

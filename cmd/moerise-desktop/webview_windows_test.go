@@ -3,11 +3,15 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
+	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/w32"
+	"golang.org/x/sys/windows"
+	"moerise/cmd/moerise-desktop/internal/desktop"
 )
 
 type testChromiumController struct {
@@ -21,6 +25,73 @@ func (controller *testChromiumController) Close() {
 	controller.closed = true
 	if controller.onClose != nil {
 		controller.onClose()
+	}
+}
+
+func TestWindowActionReceiptForChangedWebMessageSource(t *testing.T) {
+	const origin = "https://notes.example"
+	const workspace = origin + "/workspace"
+	duplicate := windows.NewLazySystemDLL("shlwapi.dll").NewProc("SHStrDupW")
+	if err := duplicate.Find(); err != nil {
+		t.Fatal(err)
+	}
+	stringGetter := func(value *string) w32.ComProc {
+		return w32.NewComProc(func(_ uintptr, output **uint16) uintptr {
+			text, _ := windows.UTF16PtrFromString(*value)
+			result, _, _ := duplicate.Call(uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(output)))
+			return result
+		})
+	}
+	var source, current, raw string
+	var scripts []string
+	view := &coreWebView{Vtbl: &coreWebViewVtbl{
+		GetSource: stringGetter(&current),
+		ExecuteScript: w32.NewComProc(func(_ uintptr, script *uint16, _ uintptr) uintptr {
+			scripts = append(scripts, windows.UTF16PtrToString(script))
+			return 0
+		}),
+	}}
+	binding := webViewBinding{controller: &testChromiumController{}, view: view}
+	guard := guardedWebView{lookup: func() webViewBinding { return binding }, binding: binding, origin: origin}
+	args := &webMessageArgs{Vtbl: &webMessageVtbl{GetSource: stringGetter(&source), TryGetWebMessageAsString: stringGetter(&raw)}}
+	for _, tc := range []struct {
+		name, source, current, afterQueue, action, choice string
+		acknowledged                                      bool
+	}{
+		{name: "query changed before receipt", source: workspace, current: workspace + "?q=new", action: "window-close", acknowledged: true},
+		{name: "path changed after queuing", source: workspace, current: workspace, afterQueue: origin + "/archived", action: "window-minimize", acknowledged: true},
+		{name: "close-to-tray choice", source: desktop.ControlOrigin + "/choose", current: desktop.ControlOrigin + "/choose?x=1", action: "close-choice", choice: desktop.CloseToTray, acknowledged: true},
+		{name: "different origin", source: "https://old.example/workspace", current: workspace, action: "window-close"},
+		{name: "foreign origin", source: "https://other.example/workspace", current: "https://other.example/other", action: "window-close"},
+		{name: "other action", source: workspace, current: workspace + "?q=new", action: "desktop-open-data-dir"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, current, scripts = tc.source, tc.current, nil
+			message := desktopMessage{Action: tc.action, Choice: tc.choice, WindowActionID: "request"}
+			body, _ := json.Marshal(message)
+			raw = string(body)
+			queued := false
+			guard.onMessage = func(receivedSource string, received desktopMessage) {
+				queued = true
+				if tc.afterQueue != "" {
+					current = tc.afterQueue
+					if guard.checkMessageSource(receivedSource, received) {
+						t.Error("accepted a queued action from the previous address")
+					}
+				}
+			}
+			guard.messageReceived(view, args)
+			if queued != (tc.afterQueue != "") {
+				t.Errorf("queued = %t", queued)
+			}
+			var wantScripts []string
+			if tc.acknowledged {
+				wantScripts = []string{`window.__moeriseWindowActionHandled?.("request")`}
+			}
+			if !reflect.DeepEqual(scripts, wantScripts) {
+				t.Errorf("scripts = %q, want %q", scripts, wantScripts)
+			}
+		})
 	}
 }
 

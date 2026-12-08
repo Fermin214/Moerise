@@ -39,8 +39,10 @@ data class SearchState(
     val filtersError: String? = null, val responseMode: String? = null, val semantic: SearchSemantic? = null,
     val tab: Int = 0, val month: String? = null,
     val localDrafts: List<DraftEntity> = emptyList(),
-    val replicaNames: Set<String> = emptySet(),
-)
+    val replicaHashes: Map<String, String> = emptyMap(),
+) {
+    internal fun hasReplicaVersion(note: Note): Boolean = replicaHashes[note.name] == note.sourceHash
+}
 
 class SearchController(
     private val core: () -> CoreClient?, private val account: () -> String?, private val scope: CoroutineScope,
@@ -98,7 +100,7 @@ class SearchController(
                 query = query,
                 notes = if (keepLocalList) it.notes else emptyList(),
                 localDrafts = if (keepLocalList) it.localDrafts else emptyList(),
-                replicaNames = emptySet(),
+                replicaHashes = emptyMap(),
                 next = "",
                 loading = false,
                 error = null,
@@ -150,7 +152,8 @@ class SearchController(
                     it != prior[it.name] && (visibleCards.isEmpty() || it.name in visibleCards)
                 }?.name
             }
-            mutable.update { it.copy(notes = rows, replicaNames = replica.notes.keys, next = if (refresh) "" else it.next) }
+            mutable.update { it.copy(notes = rows, replicaHashes = replica.notes.mapValues { row -> row.value.sourceHash },
+                next = if (refresh) "" else it.next) }
             if (!refresh) return
         }
         ++generation
@@ -207,7 +210,7 @@ class SearchController(
                         it.copy(
                             notes = (if (append) it.notes + rows else rows).distinctBy { note -> note.name },
                             localDrafts = drafts,
-                            replicaNames = emptySet(),
+                            replicaHashes = emptyMap(),
                             next = next,
                             responseMode = "keyword",
                             semantic = SearchSemantic(),
@@ -219,7 +222,7 @@ class SearchController(
                     return@launch
                 }
                 val active = core() ?: return@launch
-                val indexed = mutableSetOf<String>()
+                val replicaHashes = mutableMapOf<String, String>()
                 val source = mutableListOf<Note>()
                 val overlay = mutableMapOf<String, Note?>()
                 suspend fun readPage(cursor: String): SearchPage {
@@ -236,7 +239,7 @@ class SearchController(
                         it.state in setOf("NORMAL", "ARCHIVED") && (query.state == "ALL" || it.state == query.state)
                     }) { "ACCOUNT_CHANGED" }
                     val replica = readReplica(key, page.notes)
-                    indexed.addAll(replica.notes.keys)
+                    replicaHashes.putAll(replica.notes.mapValues { it.value.sourceHash })
                     source.addAll(page.notes)
                     overlay.putAll(replica.overlay)
                     return page.copy(notes = withReplica(query, page.notes, replica, indexedHits))
@@ -268,10 +271,10 @@ class SearchController(
                 val rows = (state.value.notes.takeIf { append }.orEmpty() + pages.flatMap { it.notes }).distinctBy { it.name }
                 rankedNotes = (rankedNotes.takeIf { append }.orEmpty() + source).distinctBy { it.name }
                 rankedOverlay = rankedOverlay.takeIf { append }.orEmpty() + overlay
-                indexedHits = (indexedHits + indexed).intersect(rankedNotes.map { it.name }.toSet())
+                indexedHits = (indexedHits + replicaHashes.keys).intersect(rankedNotes.map { it.name }.toSet())
                 val first = pages.first()
                 mutable.update { it.copy(notes = rows,
-                    replicaNames = it.replicaNames.takeIf { append }.orEmpty() + indexed,
+                    replicaHashes = it.replicaHashes.takeIf { append }.orEmpty() + replicaHashes,
                     next = next, responseMode = first.mode, semantic = first.semantic, loading = false) }
                 if (!append) privacy?.record(operation, started = started)
             } catch (error: Exception) {

@@ -131,7 +131,9 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 	})
 	host.window.RegisterHook(events.Common.WindowClosing, host.mainWindowClosing)
 	host.guard.lookup = func() webViewBinding { return wailsWebView(host.window) }
-	host.guard.onMessage = func(source, raw string) { host.queueMessage(host.window, &host.guard, source, raw) }
+	host.guard.onMessage = func(source string, message desktopMessage) {
+		host.queueMessage(host.window, &host.guard, source, message)
+	}
 	started := make(chan error, 1)
 	host.window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(func() {
