@@ -87,21 +87,13 @@ func (s *Store) openNativeAttachment(ctx context.Context, name, parent string) (
 	return file, content, err
 }
 
-func (s nativeSource) DownloadAttachment(ctx context.Context, attachment map[string]any) (CreateAttachment, error) {
+func (s nativeSource) DownloadAttachment(ctx context.Context, attachment map[string]any) (AttachmentStream, error) {
 	name, _ := attachment["name"].(string)
 	file, content, err := s.store.openNativeAttachment(ctx, name, "")
 	if err != nil {
-		return CreateAttachment{}, err
+		return AttachmentStream{}, err
 	}
-	defer content.Close()
-	if file.Size > 8<<20 {
-		return CreateAttachment{}, failure("ATTACHMENT_QUOTA", "Attachment exceeds the delivery size limit", 413, false)
-	}
-	data, err := io.ReadAll(io.LimitReader(content, 8<<20+1))
-	if err == nil && int64(len(data)) != file.Size {
-		err = errors.New("attachment size changed")
-	}
-	return CreateAttachment{Filename: file.Filename, Type: file.MediaType, Content: data}, err
+	return AttachmentStream{file.Filename, file.MediaType, file.Size, content}, nil
 }
 
 func (s *Store) serveNativeAttachment(w http.ResponseWriter, r *http.Request, parent, name string) error {
@@ -132,6 +124,8 @@ func (s *Store) serveNativeAttachment(w http.ResponseWriter, r *http.Request, pa
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": file.Filename}))
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	streamDeadlines(w)
+	defer interruptStream(r.Context(), http.NewResponseController(w).SetWriteDeadline)()
 	created, _ := time.Parse(time.RFC3339Nano, file.CreatedAt)
 	http.ServeContent(sessionWriter{w, r.Context()}, r, file.Filename, created, sessionReader{content, r.Context()})
 	if r.Context().Err() != nil {
@@ -158,6 +152,9 @@ func (s *Store) runTrashCleanup(ctx context.Context) error {
 func (s *Store) cleanupTrash(ctx context.Context) error {
 	defer s.lockRuntime()()
 	if err := s.cleanupImportPreviews(time.Now()); err != nil {
+		return err
+	}
+	if err := s.cleanupAttachmentUploads(time.Now()); err != nil {
 		return err
 	}
 	return s.purgeTrash(ctx, "", time.Now().UTC().AddDate(0, 0, -30).Format("2006-01-02T15:04:05.000000Z"))

@@ -66,9 +66,9 @@ let cookie, csrf;
 async function api(method, path, body, status = 200, key = 'compose-native-note', timeout = 30_000) {
   const headers = { Origin: origin, 'Idempotency-Key': key };
   if (cookie) Object.assign(headers, { Cookie: cookie, 'X-CSRF-Token': csrf });
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (body !== undefined && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
   const response = await fetch(origin + path, { method, headers, signal: AbortSignal.timeout(timeout),
-    body: body === undefined ? undefined : JSON.stringify(body) }).catch(error => {
+    body: body === undefined || body instanceof FormData ? body : JSON.stringify(body) }).catch(error => {
     throw new Error(`${method} ${path}: ${error.message}`, { cause: error });
   });
   assert.equal(response.status, status, `${method} ${path}`);
@@ -144,11 +144,14 @@ try {
   const rebuiltSearch = await api('POST', '/api/app/v1/search', { query: '本地真源', mode: 'keyword' });
   assert.ok(rebuiltSearch.notes.some(item => item.name === note.name));
   if (flags.has('--browser')) {
-    const largeAttachment = Buffer.alloc(6 << 20, 7).toString('base64');
+    const largeAttachment = new Blob([randomBytes(18 << 20)], { type: 'application/octet-stream' });
     for (let index = 0; index < 3; index++) {
-      await api('POST', '/api/app/v1/notes', { content: `ZIP 流式验收 ${index}`,
-        attachments: [{ filename: `archive-${index}.bin`, type: 'application/octet-stream', content: largeAttachment }] },
-      201, `compose-large-${index}`);
+      const form = new FormData();
+      form.append('file', largeAttachment, `archive-${index}.bin`);
+      const { token, size } = await api('POST', '/api/app/v1/attachments', form, 201);
+      assert.equal(size, largeAttachment.size);
+      await api('POST', '/api/app/v1/notes', { content: `ZIP 流式验收 ${index}`, uploaded_attachments: [{ token }] },
+        201, `compose-large-${index}`);
     }
     const module = process.env.MOERISE_PLAYWRIGHT_MODULE || resolve(repo, 'web/node_modules/playwright/index.mjs');
     const { chromium } = await import(pathToFileURL(module).href);

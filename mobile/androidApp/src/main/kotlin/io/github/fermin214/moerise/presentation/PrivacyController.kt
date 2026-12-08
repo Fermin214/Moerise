@@ -315,7 +315,7 @@ internal fun usageResult(error: Exception): String = when {
     else -> when ((error as? CoreException)?.detail?.code ?: (error as? IllegalArgumentException)?.message) {
         "REQUEST_TIMEOUT" -> "timeout"
         "SOURCE_CHANGED", "WRITE_CONFLICT", "IDEMPOTENCY_CONFLICT" -> "conflict"
-        "CONTENT_TOO_LARGE" -> "over_limit"
+        "NOTE_REQUEST_TOO_LARGE" -> "over_limit"
         "CONNECTION_FAILED", null -> "unknown"
         else -> "failure"
     }

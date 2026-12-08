@@ -2,6 +2,8 @@ package moerise
 
 import (
 	"bytes"
+	"io"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -74,7 +76,12 @@ func TestNativeAttachmentOnlyCreateAndEditReplayAfterRestart(t *testing.T) {
 		t.Fatalf("edit replay: %+v %v", updated, err)
 	}
 	file, err := (nativeSource{app.Store}).DownloadAttachment(ctx, updated.Attachments[0])
-	if err != nil || !bytes.Equal(file.Content, files[0].Content) {
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(file.Content)
+	file.Content.Close()
+	if err != nil || !bytes.Equal(data, files[0].Content) {
 		t.Fatalf("replacement data: %+v %v", file, err)
 	}
 	conflict := UpdateNote{Content: new("must not overwrite"), SourceHash: note.SourceHash}
@@ -105,15 +112,23 @@ func TestNativeAttachmentQuotaRejectsWholeMutation(t *testing.T) {
 	settings.AttachmentQuota = 8
 	app := openTestApp(t, settings)
 	ctx := t.Context()
-	note, _, err := app.Records.Create(ctx, "fits", CreateNote{Content: "original", Attachments: []CreateAttachment{{"first.txt", "text/plain", []byte("first")}}})
+	stage := func(name, data string) UploadedAttachmentRef {
+		t.Helper()
+		upload, err := app.Store.stageAttachment(ctx, name, "text/plain", strings.NewReader(data), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return upload.UploadedAttachmentRef
+	}
+	note, _, err := app.Records.Create(ctx, "fits", CreateNote{Content: "original", UploadedAttachments: []UploadedAttachmentRef{stage("first.txt", "first")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := []CreateAttachment{{"second.txt", "text/plain", []byte("second")}}
-	if _, _, err := app.Records.Create(ctx, "too-large", CreateNote{Content: "not saved", Attachments: files}); errorCode(err) != "ATTACHMENT_QUOTA" {
+	files := []UploadedAttachmentRef{stage("second.txt", "second")}
+	if _, _, err := app.Records.Create(ctx, "too-large", CreateNote{Content: "not saved", UploadedAttachments: files}); errorCode(err) != "ATTACHMENT_QUOTA" {
 		t.Fatalf("quota not enforced on create: %v", err)
 	}
-	update := UpdateNote{Content: new("not saved"), SourceHash: note.SourceHash, Attachments: &files}
+	update := UpdateNote{Content: new("not saved"), SourceHash: note.SourceHash, UploadedAttachments: files}
 	if _, err := app.Notes.Update(ctx, note.Name, "too-large-update", update); errorCode(err) != "ATTACHMENT_QUOTA" {
 		t.Fatalf("quota not enforced on update: %v", err)
 	}
@@ -127,13 +142,12 @@ func TestNativeAttachmentQuotaRejectsWholeMutation(t *testing.T) {
 			t.Fatalf("quota failure left rows in %s: count=%d err=%v", table, count, err)
 		}
 	}
-	file := CreateAttachment{"file.bin", "application/octet-stream", []byte("data")}
-	for _, attachments := range [][]CreateAttachment{
-		{{"file.bin", "application/octet-stream", make([]byte, 8<<20+1)}},
-		{file, file, file, file, file, file, file, file, file, file, file},
-	} {
-		if _, _, err := app.Records.Create(ctx, "invalid", CreateNote{Attachments: attachments}); errorCode(err) != "INVALID_ARGUMENT" {
-			t.Fatalf("attachment limit accepted: %v", err)
-		}
+	replacement := UpdateNote{SourceHash: note.SourceHash, UploadedAttachments: files, RemoveAttachments: []string{note.AttachmentReceipts[0].Name}}
+	if _, err := app.Notes.Update(ctx, note.Name, "replacement", replacement); err != nil {
+		t.Fatal(err)
+	}
+	duplicate := stage("copy.txt", "second")
+	if _, _, err := app.Records.Create(ctx, "deduplicate", CreateNote{UploadedAttachments: []UploadedAttachmentRef{duplicate}}); err != nil {
+		t.Fatalf("same bytes consumed quota twice: %v", err)
 	}
 }

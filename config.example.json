@@ -1,7 +1,7 @@
 {
   "instance_id": "",
-  "attachment_quota_bytes": 2147483648,
-  "max_import_bytes": 536870912,
+  "attachment_quota_bytes": 0,
+  "max_import_bytes": 0,
   "access_tokens": [
     {
       "name": "operator",

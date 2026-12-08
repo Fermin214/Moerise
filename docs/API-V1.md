@@ -47,6 +47,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET/DELETE` | `/api/app/v1/trash` | 列出回收站或清空。 |
 | `POST` | `/api/app/v1/trash/{memo_id}/restore` | 恢复为删除前的正常或归档状态。 |
 | `DELETE` | `/api/app/v1/trash/{memo_id}` | 永久删除一条回收站笔记。 |
+| `POST` | `/api/app/v1/attachments` | 预上传单个二进制附件，返回 `token`、`filename`、`type`、`size` 和 `sha256`。 |
 | `POST` | `/api/app/v1/notes` | 创建笔记，接收正文与附件，强制要求 `Idempotency-Key` 请求头；写入本地真源并刷新索引，返回轻量化 `attachment_receipts` 摘要回执。 |
 | `PATCH` | `/api/app/v1/notes/{memo_id}` | 编辑笔记正文、更新标签、珍藏或取消珍藏、归档或恢复笔记，要求 `Idempotency-Key`；写入本地真源后同步刷新本地索引与变更日志。 |
 | `DELETE` | `/api/app/v1/notes/{memo_id}` | 删除指定笔记，JSON 请求体需携带 `source_hash`；将笔记移入回收站并发布删除墓碑，重复删除返回 204。 |
@@ -54,7 +55,11 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `GET` | `/api/app/v1/calendar` | 获取指定月份每天的笔记数量分布。 |
 | `GET`, `HEAD` | `/api/app/v1/notes/{memo_id}/attachments/{attachment_id}/content` | 受保护的媒体附件内容流，支持分段 Range 请求。 |
 
-导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是相对路径，单条目最多 64 MiB，默认总上限 512 MiB。导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
+预上传使用 `multipart/form-data` 的单个 `file` 字段，要求登录 Cookie、`Origin` 和 `X-CSRF-Token`。创建或编辑笔记时，按顺序提交 `uploaded_attachments: [{"token":"…"}]`。该字段和兼容旧客户端的 Base64 `attachments` 互斥。可以提交只含附件的笔记。写笔记的 JSON 请求上限为 16 MiB。
+
+附件暂存满 24 小时后清理。新提交遇到 `409 ATTACHMENT_UPLOAD_EXPIRED` 时，按错误对象中从零开始的 `positions` 补传缺件，再用原 `Idempotency-Key` 重试。已经提交成功的请求可用原键重放，即使暂存文件已经清理。相同键提交不同附件内容、名称、类型或顺序会返回 `409 IDEMPOTENCY_CONFLICT`。
+
+导入预览与登录会话绑定，有效期为一小时。过期预览返回 `404`，暂存文件由 Core 定时清理。ZIP 路径必须是安全的相对路径。默认不限大小。配置 `max_import_bytes` 为正数时，上传包和解压后全部条目分别受该上限约束。导出包包含 `manifest.json`、`notes/<YYYY>/` 的 YAML Frontmatter Markdown、`metadata/notes.json` 与 `attachments/`。正文中的受管链接使用包内相对路径。导入时，同源相同内容跳过，异源 ID 冲突时分配新 ID 并更新正文链接和笔记关系。
 
 ### 3. 检索、漫步与折枝
 
@@ -129,7 +134,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
   - `organize_note`（`notes:organize`）：用 `name`、`source_hash` 指定笔记，只允许调整 `state`（`NORMAL` / `ARCHIVED`）、`add_tags`、`remove_tags`。只移除代码和链接之外完全匹配的独立标签；新增去重标签放入末尾标签行。
   - `edit_note`（`notes:edit`）：用 `name`、`source_hash` 和 `content` 替换正文，不改附件或归档状态。
 
-写工具返回笔记资源名、状态、时间、`source_hash` 与 `revision`。创建和编辑的正文上限为 64 KiB UTF-8，MCP JSON 请求上限为 512 KiB；历史长笔记仍可整理标签和归档。可用 `batch_id` 将同一令牌的多笔操作归为一批，用 `reason` 为修改记录补充说明。每次写入与修订快照同事务提交。MCP 与外部 REST 都不提供永久删除、清空回收站或回滚。
+写工具返回笔记资源名、状态、时间、`source_hash` 与 `revision`。创建和编辑共享 16 MiB 的 MCP HTTP JSON 请求上限。可用 `batch_id` 将同一令牌的多笔操作归为一批，用 `reason` 为修改记录补充说明。每次写入与修订快照同事务提交。MCP 与外部 REST 都不提供永久删除、清空回收站或回滚。
 
 ### 本人管理接口
 

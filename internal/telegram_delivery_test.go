@@ -105,8 +105,9 @@ type telegramReviewSource struct {
 	Source
 }
 
-func (s telegramReviewSource) DownloadAttachment(context.Context, map[string]any) (CreateAttachment, error) {
-	return CreateAttachment{Filename: "原图.png", Type: "image/png", Content: []byte("original-image-bytes")}, nil
+func (s telegramReviewSource) DownloadAttachment(context.Context, map[string]any) (AttachmentStream, error) {
+	const content = "original-image-bytes"
+	return AttachmentStream{Filename: "原图.png", Type: "image/png", Size: int64(len(content)), Content: io.NopCloser(strings.NewReader(content))}, nil
 }
 
 func TestTelegramFullReviewRateLimitAndChannelRecovery(t *testing.T) {

@@ -80,7 +80,8 @@ data class SyncNotesResponse(
 
 @Serializable
 data class ApiError(val code: String, val message: String = "", val retryable: Boolean = false,
-    @SerialName("request_id") val requestId: String = "", @SerialName("changed_names") val changedNames: List<String> = emptyList())
+    @SerialName("request_id") val requestId: String = "", @SerialName("changed_names") val changedNames: List<String> = emptyList(),
+    val positions: List<Int> = emptyList())
 
 @Serializable
 data class ErrorEnvelope(val error: ApiError)

@@ -18,6 +18,7 @@ import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
 import kotlinx.coroutines.*
@@ -81,9 +82,9 @@ class AttachmentRecoveryTest {
             assertSame(loaded.bitmap, assertIs<ProtectedImageResult.Loaded>(second.await()).bitmap)
             assertEquals(1, requests.get())
             assertEquals(1, root.walkTopDown().count { it.isFile })
-            assertEquals(ProtectedImageResult.Failed(false, external = true), ProtectedImageCache.load(context, core, note, large, active))
+            assertIs<ProtectedImageResult.Loaded>(ProtectedImageCache.load(context, core, note, large, active))
             assertEquals(ProtectedImageResult.Failed(false, external = true), ProtectedImageCache.load(context, core, note, malformed, active))
-            assertEquals(1, requests.get())
+            assertEquals(2, requests.get())
         } finally {
             release.complete(Unit)
             clearAttachmentCache(context)
@@ -92,60 +93,100 @@ class AttachmentRecoveryTest {
     }
 
     @Test
-    fun failedAttachmentConfirmationReplaysQueueAndPreservesUnfinishedInput() = runBlocking<Unit> {
+    fun partialUploadsAndLostCommitSurviveQueueReopen() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-attachment-queue-").toFile()
         val path = folder.resolve("data.sqlite3").absolutePath
         val key = "https://notes.example\u0000one\u0000users/owner"
         val files = AttachmentFiles(folder.resolve("files").absolutePath)
-        val bytes = ByteArray(2048) { (it % 251).toByte() }
+        val bytes = ByteArray(12 * 1024 * 1024) { (it % 251).toByte() }
+        val first = files.stage("video.mp4", "video/mp4", bytes.inputStream())
+        val second = files.stage("second.txt", "text/plain", "second".byteInputStream())
         var db = testDatabase(path)
         var repo = NoteRepository(db, files)
         var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        var failDownload = true
-        val requests = mutableListOf<Pair<String?, String>>()
-        val item = buildJsonObject {
-            put("name", "attachments/video"); put("filename", "video.mp4")
-            put("type", "video/mp4"); put("size", bytes.size)
-        }
-        val remote = Note("one", "memos/video", "Saved video", "NORMAL", "hash", attachments = listOf(item))
+        val uploadCounts = mutableMapOf<String, Int>()
+        val requests = mutableListOf<Pair<String, String>>()
+        var created = 0
+        val text = "中文长正文".repeat(180_000)
+        val remote = Note("one", "memos/video", text, "NORMAL", "hash", attachments = listOf(first, second).map { file ->
+            buildJsonObject {
+                put("name", "attachments/${file.filename.substringBefore('.')}"); put("filename", file.filename)
+                put("type", file.type); put("size", file.size)
+            }
+        })
         val engine = MockEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/session") -> respond("""{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2027-01-01T00:00:00Z","csrf_token":"token"}""")
+                request.url.encodedPath.endsWith("/attachments") -> {
+                    val data = request.body.toByteArray()
+                    val header = data.copyOfRange(0, 300.coerceAtMost(data.size)).decodeToString().substringBefore("\r\n\r\n")
+                    val file = if (header.contains(first.filename)) first else second
+                    val count = (uploadCounts[file.filename] ?: 0) + 1
+                    uploadCounts[file.filename] = count
+                    val start = header.encodeToByteArray().size + 4
+                    assertEquals(file.sha256, sha256(data.copyOfRange(start, start + file.size.toInt())))
+                    if (file == second && count == 1) throw IOException("second upload lost")
+                    respond(buildJsonObject {
+                        put("token", "token-${file.id}-$count"); put("filename", file.filename); put("type", file.type)
+                        put("size", file.size); put("sha256", file.sha256)
+                    }.toString(), HttpStatusCode.Created)
+                }
                 request.method == HttpMethod.Post -> {
-                    requests += request.headers["Idempotency-Key"] to request.body.toByteArray().decodeToString()
-                    respond(CoreJson.encodeToString(remote))
+                    val idempotency = requireNotNull(request.headers["Idempotency-Key"])
+                    val body = request.body.toByteArray().decodeToString()
+                    requests += idempotency to body
+                    if (requests.size == 1) {
+                        respond("""{"error":{"code":"ATTACHMENT_UPLOAD_EXPIRED","retryable":true,"positions":[1]}}""", HttpStatusCode.Conflict)
+                    } else if (requests.size == 2) {
+                        created++
+                        throw IOException("commit reply lost")
+                    } else {
+                        val receipts = listOf(first, second).mapIndexed { position, file ->
+                            val name = remote.attachments[position].getValue("name").jsonPrimitive.content
+                            val payload = "[${JsonPrimitive(idempotency)}, $position, ${JsonPrimitive(name)}, ${JsonPrimitive(file.sha256)}]"
+                            AttachmentReceipt(name, position, file.sha256, sha256(payload.encodeToByteArray()))
+                        }
+                        respond(CoreJson.encodeToString(remote.copy(attachmentReceipts = receipts)))
+                    }
                 }
-                else -> {
-                    if (failDownload) throw java.io.IOException("interrupted download")
-                    respond(bytes, headers = headersOf(HttpHeaders.ContentLength, bytes.size.toString()))
-                }
+                else -> error("Unexpected request ${request.url}")
             }
         }
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             var fixture = DraftQueueFixture({ repo }, core, scope)
-            var editor = fixture.composer
+            val editor = fixture.composer
             editor.open(key)
-            editor.change("Saved video")
+            editor.change(text)
             val id = requireNotNull(editor.state.value.draft).id
-            assertTrue(editor.attach(key, id, listOf(files.stage("video.mp4", "video/mp4", bytes))))
+            assertTrue(editor.attach(key, id, listOf(first, second)))
             assertTrue(editor.enqueue())
             editor.change("Unfinished input"); editor.flush()
-            assertFailsWith<java.io.IOException> { fixture.queue.drain(key, core) }
+            suspend fun reopen() {
+                scope.coroutineContext[Job]!!.cancelAndJoin()
+                db.close(); db = testDatabase(path); repo = NoteRepository(db, files)
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                fixture = DraftQueueFixture({ repo }, core, scope)
+                fixture.composer.open(key)
+            }
+            assertFailsWith<IOException> { fixture.queue.drain(key, core) }
             assertEquals(1, repo.queuedNotes(key).size)
-            scope.coroutineContext[Job]!!.cancelAndJoin()
-            db.close(); db = testDatabase(path); repo = NoteRepository(db, files)
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            fixture = DraftQueueFixture({ repo }, core, scope)
-            editor = fixture.composer
-            editor.open(key)
-            failDownload = false
+            val partial = CoreJson.parseToJsonElement(repo.queuedWrites(key).single().body).jsonObject
+            assertTrue(partial.getValue("uploaded_attachments").jsonArray[0] is JsonObject)
+            assertEquals(JsonNull, partial.getValue("uploaded_attachments").jsonArray[1])
+            assertEquals(text, partial.getValue("content").jsonPrimitive.content)
+            reopen()
+            assertFailsWith<IOException> { fixture.queue.drain(key, core) }
+            reopen()
             assertEquals(1, fixture.queue.drain(key, core).committedCount)
-            assertEquals(2, requests.size)
-            assertEquals(requests[0], requests[1])
+            assertEquals(mapOf(first.filename to 1, second.filename to 3), uploadCounts)
+            assertEquals(3, requests.size)
+            assertEquals(1, requests.map { it.first }.distinct().size)
+            assertEquals(requests[1], requests[2])
+            assertEquals(1, created)
             assertTrue(repo.queuedNotes(key).isEmpty())
-            assertEquals("Unfinished input", editor.state.value.draft?.content)
-            assertEquals(remote.name, repo.localNote(key, remote.name)?.name)
+            assertEquals("Unfinished input", fixture.composer.state.value.draft?.content)
+            assertEquals(text, repo.localNote(key, remote.name)?.content)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             core.close(); db.close(); folder.deleteRecursively()
@@ -171,7 +212,8 @@ class AttachmentRecoveryTest {
             assertEquals(frozen.idempotencyKey, restored.pending?.idempotencyKey)
             assertEquals(staged, restored.draft.attachmentEdits().staged.single())
             val request = CoreJson.parseToJsonElement(frozen.body).jsonObject
-            assertEquals("ZmlsZSBieXRlcw==", request.getValue("attachments").jsonArray[0].jsonObject.getValue("content").jsonPrimitive.content)
+            assertEquals(JsonNull, request.getValue("uploaded_attachments").jsonArray.single())
+            assertNull(request["attachments"])
             val item = buildJsonObject {
                 put("name", "attachments/file"); put("filename", "file.txt"); put("type", "text/plain")
                 put("size", bytes.size)
@@ -193,7 +235,6 @@ class AttachmentRecoveryTest {
                 serverBytes = "other byte".encodeToByteArray()
                 assertFalse(expectedSubmittedResult(draft, frozen, remote, core))
                 assertEquals(2, downloadCount)
-                assertFailsWith<IllegalArgumentException> { core.attachmentBytes(remote, item, 2) }
             }
             assertFailsWith<IllegalArgumentException> { files.stage("../bad", "text/plain", bytes) }
             assertFailsWith<IllegalArgumentException> { files.stage("file.txt", "text/plain; charset=utf-8", bytes) }

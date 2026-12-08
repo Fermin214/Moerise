@@ -7,6 +7,7 @@ import io.ktor.http.HttpMethod
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
 
 internal data class DrainResult(val drained: Boolean, val committedCount: Int, val hadNewConflict: Boolean)
 
@@ -83,7 +84,7 @@ internal class NoteWriteQueue(
         checkAccount(write.accountKey)
         privacy?.sendingWrite("${write.draftId}:${write.draftRevision}")
         val response = try {
-            client.api(HttpMethod.parse(write.method), write.path, write.body, write.idempotencyKey)
+            sendWithUploads(repo, client, write, saved.attachmentEdits().staged)
         } catch (error: CoreException) {
             if (!error.rejectedNoteWrite()) throw error
             val remote = if (write.method == "PATCH") try {
@@ -99,6 +100,42 @@ internal class NoteWriteQueue(
         validateRemote(write, remote)
         val matches = expectedSubmittedResult(saved, write, remote, client)
         return WriteResult(write, remote, matches)
+    }
+
+    private suspend fun sendWithUploads(repo: NoteRepository, client: CoreClient, write: PendingWriteEntity,
+        attachments: List<StagedAttachment>): String {
+        val method = HttpMethod.parse(write.method)
+        val body = CoreJson.parseToJsonElement(write.body).jsonObject
+        val uploads = body["uploaded_attachments"] as? JsonArray
+            ?: return client.api(method, write.path, write.body, write.idempotencyKey)
+        val tokens = uploads.map { (it as? JsonObject)?.get("token")?.jsonPrimitive?.content }.toMutableList()
+        require(tokens.size == attachments.size)
+        fun payload() = JsonObject(body + ("uploaded_attachments" to JsonArray(tokens.map { token ->
+            token?.let { buildJsonObject { put("token", it) } } ?: JsonNull
+        }))).toString()
+        suspend fun checkpoint() = withContext(NonCancellable) {
+            checkAccount(write.accountKey)
+            repo.checkpointUploads(write, payload())
+        }
+        var renewed = false
+        while (true) {
+            for ((index, attachment) in attachments.withIndex()) {
+                checkAccount(write.accountKey)
+                if (tokens[index] != null) continue
+                tokens[index] = repo.uploadAttachment(client, attachment)
+                checkpoint()
+            }
+            checkAccount(write.accountKey)
+            try { return client.api(method, write.path, payload(), write.idempotencyKey) }
+            catch (failure: CoreException) {
+                val missing = failure.detail.positions.filter { it in tokens.indices && tokens[it] != null }
+                if (failure.detail.code != "ATTACHMENT_UPLOAD_EXPIRED" || missing.isEmpty()) throw failure
+                for (index in missing) tokens[index] = null
+                checkpoint()
+                if (renewed) throw failure
+                renewed = true
+            }
+        }
     }
 
     private fun validateRemote(write: PendingWriteEntity, remote: Note) {

@@ -150,6 +150,6 @@ func (a *API) newMCPHandler() http.Handler {
 				})
 		}
 		return server
-	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 512 << 10,
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxNoteWriteJSON,
 		DisableLocalhostProtection: true, CrossOriginProtection: http.NewCrossOriginProtection()})
 }

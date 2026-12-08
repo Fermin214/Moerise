@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Draft, readAttachments, attachmentLimit, readDraft, readPendingCreates, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from '../src/draft.js';
+import { Draft, readAttachments, readDraft, readPendingCreates, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from '../src/draft.js';
 
 const readComposerDraft = owner => withComposerDraft(owner, ({ read }) => read());
 
@@ -172,31 +172,29 @@ test('conflicts and unknown outcomes keep the original text locked and retry the
   }
 });
 
-test('rejects whitespace-only or oversized new content without mutating content', () => {
+test('rejects whitespace-only content and freezes long text', () => {
   const draft = new Draft();
   draft.content = ' \n\t ';
   assert.throws(() => draft.begin());
   assert.equal(draft.pending, null);
-  draft.content = '字'.repeat(21846);
-  assert.throws(() => draft.begin(), /64 KiB/);
-  assert.equal(draft.content.length, 21846);
-  draft.content = 'a'.repeat(65536);
-  assert.equal(draft.begin().content.length, 65536);
+  draft.content = '中文长摘'.repeat(46_000);
+  assert.equal(draft.begin().content, draft.content);
 });
 
-test('attachment-only submissions freeze the full body for ambiguous retries', () => {
+test('attachment-only submissions freeze original files independently of later selection', () => {
   const draft = new Draft();
-  draft.attachments = [{ filename: '原文件.txt', type: 'text/plain', content: 'aGVsbG8=' }];
+  const original = new File(['原件'], '原文件.txt', { type: 'text/plain' });
+  const replacement = new File(['new'], '另一个文件.txt');
+  draft.attachments = [original];
   const first = draft.begin();
-  draft.attachments[0].filename = '另一个文件.txt';
-  draft.attachments[0].content = 'bmV3';
+  draft.attachments[0] = replacement;
   draft.reject(first, 'WRITE_OUTCOME_UNKNOWN');
   assert.equal(draft.begin(), first);
-  assert.deepEqual(first.body, { content: '', attachments: [{ filename: '原文件.txt', type: 'text/plain', content: 'aGVsbG8=' }] });
-  assert.ok(Object.isFrozen(first.body));
-  assert.ok(Object.isFrozen(first.body.attachments[0]));
+  assert.equal(first.attachments[0], original);
+  assert.deepEqual(first.body, { content: '' });
+  assert.ok(Object.isFrozen(first.attachments));
   draft.confirm(first);
-  assert.equal(draft.attachments[0].filename, '另一个文件.txt');
+  assert.equal(draft.attachments[0], replacement);
 });
 
 test('editing attachment-only notes preserves source version and removal list on retry', () => {
@@ -219,7 +217,7 @@ test('removing every existing attachment can leave an unmodified plain-text body
   draft.content = '  只保留正文\n#原生标签  \n';
   const attempt = draft.begin({ source_hash: 'source-v1', remove_attachments: ['attachments/only'] });
   assert.equal(attempt.body.content, '  只保留正文\n#原生标签  \n');
-  assert.deepEqual(attempt.body.attachments, []);
+  assert.deepEqual(attempt.attachments, []);
   assert.deepEqual(attempt.body.remove_attachments, ['attachments/only']);
   draft.confirm(attempt);
   assert.equal(draft.content, '');
@@ -227,16 +225,12 @@ test('removing every existing attachment can leave an unmodified plain-text body
   assert.throws(() => empty.begin({ source_hash: 'v1', remove_attachments: ['attachments/only'] }), /正文或添加附件/);
 });
 
-test('file input enforces aggregate bytes/count before reading and preserves exact binary data', async () => {
-  const file = new File([Uint8Array.from([0, 128, 255])], 'sample.bin', { type: 'application/octet-stream' });
-  assert.deepEqual(await readAttachments([file]), [{ filename: 'sample.bin', type: 'application/octet-stream', content: 'AID/' }]);
-  await assert.rejects(() => readAttachments(Array(11).fill(file)), err => err.code === 'ATTACHMENT_COUNT');
-  await assert.rejects(() => readAttachments([new File([new Uint8Array(attachmentLimit + 1)], 'large.bin')]), err => err.code === 'ATTACHMENT_SIZE');
-  const prior = [{ filename: 'one', type: '', content: 'AA==' }];
-  const exact = await readAttachments([new File([new Uint8Array(attachmentLimit - 1)], 'exact.bin')], prior);
+test('file selection retains large original files and rejects empty files', () => {
+  const large = new File([new Uint8Array(12 * 1024 * 1024)], 'large.bin');
+  const files = Array(11).fill(large);
+  large.arrayBuffer = () => { throw new Error('File must stay unread until upload'); };
   const draft = new Draft();
-  draft.attachments = [...prior, ...exact];
-  assert.ok(draft.begin());
-  draft.clear();
-  assert.deepEqual(draft.attachments, []);
+  draft.attachments = readAttachments(files);
+  assert.equal(draft.begin().attachments[10], large);
+  assert.throws(() => readAttachments([new File([], 'empty.bin')]), err => err.code === 'ATTACHMENT_EMPTY');
 });

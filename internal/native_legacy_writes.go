@@ -189,6 +189,6 @@ func (s *Store) finishLegacyCreation(ctx context.Context, note *storedNote, key,
 	result := note.memo().Note(s.Settings)
 	result.AttachmentReceipts, err = buildAttachmentReceipts(func(position int) (string, error) {
 		return names[position], nil
-	}, key, input.Attachments, result.Attachments)
+	}, key, attachmentDigests(input.Attachments, nil), result.Attachments)
 	return result, 200, err
 }

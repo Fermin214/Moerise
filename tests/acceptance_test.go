@@ -255,11 +255,16 @@ func newNativeHarness(t *testing.T, binary string) *harness {
 	h := &harness{t: t, root: root, base: base, password: randomToken(), reader: randomToken(), operator: randomToken(),
 		config: filepath.Join(root, "config.json"), log: logFile,
 		client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}}
-	if binary == "" {
+	baseline := binary != ""
+	if !baseline {
 		binary = buildHarnessBinary(t, filepath.Join(root, "moerise"))
 	}
 	h.binary = binary
 	h.settings = moerise.DefaultSettings()
+	if baseline {
+		h.settings.AttachmentQuota = 2 << 30
+		h.settings.MaxImportBytes = 512 << 20
+	}
 	h.settings.InstanceID = "acceptance-instance"
 	h.settings.Memos.InstanceID, h.settings.Memos.User = h.settings.InstanceID, "users/acceptance-author"
 	h.settings.StateDir, h.settings.IndexDir = filepath.Join(root, "state"), filepath.Join(root, "index")

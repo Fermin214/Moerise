@@ -15,12 +15,13 @@ import (
 )
 
 type UpdateNote struct {
-	Content           *string             `json:"content,omitempty"`
-	State             string              `json:"state,omitempty"`
-	Pinned            *bool               `json:"pinned,omitempty"`
-	SourceHash        string              `json:"source_hash"`
-	Attachments       *[]CreateAttachment `json:"attachments,omitempty"`
-	RemoveAttachments []string            `json:"remove_attachments,omitempty"`
+	Content             *string                 `json:"content,omitempty"`
+	State               string                  `json:"state,omitempty"`
+	Pinned              *bool                   `json:"pinned,omitempty"`
+	SourceHash          string                  `json:"source_hash"`
+	Attachments         *[]CreateAttachment     `json:"attachments,omitempty"`
+	UploadedAttachments []UploadedAttachmentRef `json:"uploaded_attachments,omitempty"`
+	RemoveAttachments   []string                `json:"remove_attachments,omitempty"`
 }
 
 func sourceChanged() error {
@@ -40,13 +41,13 @@ func validateUpdate(input UpdateNote) ([]CreateAttachment, error) {
 	}
 	if !validSourceHash(input.SourceHash) ||
 		(input.State != "" && input.State != "NORMAL" && input.State != "ARCHIVED") ||
-		(input.Content != nil && len(*input.Content) > 65536) {
+		(input.Attachments != nil && input.UploadedAttachments != nil) {
 		return nil, failure("INVALID_ARGUMENT", "Invalid content, state, source_hash or attachments", 422, false)
 	}
 	if err := validateAttachments(files); err != nil {
 		return nil, err
 	}
-	if input.Content == nil && input.State == "" && input.Pinned == nil && len(files) == 0 && len(input.RemoveAttachments) == 0 {
+	if input.Content == nil && input.State == "" && input.Pinned == nil && len(files) == 0 && len(input.UploadedAttachments) == 0 && len(input.RemoveAttachments) == 0 {
 		return nil, failure("INVALID_ARGUMENT", "No note changes supplied", 422, false)
 	}
 	seen := map[string]bool{}
@@ -59,13 +60,13 @@ func validateUpdate(input UpdateNote) ([]CreateAttachment, error) {
 	return files, nil
 }
 
-func validateUpdateParent(memo *Memo, input UpdateNote, files []CreateAttachment) error {
+func validateUpdateParent(memo *Memo, input UpdateNote, addCount int) error {
 	for _, name := range input.RemoveAttachments {
 		if !hasAttachment(memo, name) {
 			return failure("INVALID_ARGUMENT", "The attachment to remove must belong to this memo", 422, false)
 		}
 	}
-	count := len(memo.Attachments) - len(input.RemoveAttachments) + len(files)
+	count := len(memo.Attachments) - len(input.RemoveAttachments) + addCount
 	content := memo.Content
 	if input.Content != nil {
 		content = *input.Content

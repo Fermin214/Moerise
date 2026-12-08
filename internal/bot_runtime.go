@@ -138,7 +138,7 @@ func (a *App) prepareBotReply(ctx context.Context, task botTask) error {
 			reply = "已保存"
 		}
 	case "invalid":
-		reply = "请输入非空文字，正文不能超过 64 KiB"
+		reply = "请输入非空文字"
 	case "attachment":
 		reply = "仅支持文字速记，附件未保存"
 	default:

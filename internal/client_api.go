@@ -59,6 +59,10 @@ func writeClientError(w http.ResponseWriter, err error, id string) {
 	detail := map[string]any{
 		"code": service.Code, "message": service.Message, "retryable": service.Retryable, "request_id": id,
 	}
+	var expired *attachmentUploadExpired
+	if errors.As(err, &expired) {
+		detail["positions"] = expired.Positions
+	}
 	writeJSON(w, service.Status, map[string]any{"error": detail})
 }
 
@@ -199,6 +203,10 @@ func readClientJSON(w http.ResponseWriter, r *http.Request, size int64, fields [
 		return failure("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415, false)
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, size))
+	var limit *http.MaxBytesError
+	if size == maxNoteWriteJSON && errors.As(err, &limit) {
+		return failure("NOTE_REQUEST_TOO_LARGE", "Note request exceeds 16 MiB", 413, false)
+	}
 	if err != nil || !utf8.Valid(data) {
 		return bad
 	}
@@ -274,7 +282,7 @@ func clientQueryError(r *http.Request) error {
 		if r.Method == http.MethodGet {
 			return nil
 		}
-	case "/api/app/v1/capabilities", "/api/app/v1/session", "/api/app/v1/account", "/api/app/v1/account/password", "/api/app/v1/settings", "/api/app/v1/telemetry",
+	case "/api/app/v1/attachments", "/api/app/v1/capabilities", "/api/app/v1/session", "/api/app/v1/account", "/api/app/v1/account/password", "/api/app/v1/settings", "/api/app/v1/telemetry",
 		"/api/app/v1/models", "/api/app/v1/models/embedding/check", "/api/app/v1/channels/check", "/api/app/v1/map", "/api/app/v1/map/rebuild",
 		"/api/app/v1/search", "/api/app/v1/reviews/daily", "/api/app/v1/walks/start", "/api/app/v1/walks/next":
 	default:
@@ -439,6 +447,10 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		return a.noteRevisionsRoute(w, r)
 	}
 	switch path {
+	case "/api/app/v1/attachments":
+		if method == http.MethodPost {
+			return a.uploadAttachment(w, r)
+		}
 	case "/api/app/v1/export":
 		if local == nil || method != http.MethodGet {
 			return nil, 0, notFound
@@ -530,14 +542,14 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 		}
 		if method == http.MethodPost {
 			var body ClientCreateNote
-			if err := readClientJSON(w, r, 12*1024*1024, []string{"content", "attachments"}, &body); err != nil {
+			if err := readClientJSON(w, r, maxNoteWriteJSON, []string{"content", "attachments", "uploaded_attachments"}, &body); err != nil {
 				return nil, 0, err
 			}
 			if err := local.CheckActive(r.Context(), identity); err != nil {
 				return nil, 0, err
 			}
 			note, status, err := a.app.Records.Create(r.Context(), r.Header.Get("Idempotency-Key"),
-				CreateNote{Content: body.Content, Attachments: body.Attachments})
+				CreateNote(body))
 			return clientNote(note), status, err
 		}
 	case "/api/app/v1/tags", "/api/app/v1/calendar":

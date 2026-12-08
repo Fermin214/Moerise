@@ -3,6 +3,7 @@ package io.github.fermin214.moerise.presentation
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.Note
 import kotlinx.serialization.json.*
+import java.security.MessageDigest
 
 data class EditorUiState(
     val accountKey: String? = null,
@@ -59,8 +60,9 @@ suspend fun expectedSubmittedResult(draft: DraftEntity, write: PendingWriteEntit
         for (item in added) {
             if (item["filename"]?.jsonPrimitive?.content != file.filename || item["type"]?.jsonPrimitive?.content != file.type ||
                 item["size"]?.jsonPrimitive?.longOrNull != file.size) continue
-            val bytes = core.attachmentBytes(remote, item, 8 * 1024 * 1024)
-            if (sha256(bytes) == file.sha256) { match = item; break }
+            val digest = MessageDigest.getInstance("SHA-256")
+            core.downloadAttachment(remote, item) { buffer, count -> digest.update(buffer, 0, count) }
+            if (digest.digest().hexDigest() == file.sha256) { match = item; break }
         }
         if (match == null) return false
         added.remove(match)

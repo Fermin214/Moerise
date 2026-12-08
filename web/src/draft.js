@@ -43,8 +43,10 @@ export async function withComposerDraft(owner, operation) {
   return navigator.locks.request(stateKey, () => operation({
     read: () => readComposerDraft(owner, stateKey),
     write(draft) {
-      localStorage.setItem(textKey, draft.content);
-      localStorage.setItem(stateKey, JSON.stringify(draft));
+      try {
+        localStorage.setItem(textKey, draft.content);
+        localStorage.setItem(stateKey, JSON.stringify(draft));
+      } catch (err) { if (err.name !== 'QuotaExceededError') throw err; }
     },
     clear() {
       try {
@@ -81,57 +83,30 @@ export function updatePendingCreates(owner, { add, remove, clear = false }) {
     }
     return;
   }
-  if (add && !add.attachments.length) localStorage.setItem(pendingCreateKey(owner, add.key), add.content);
+  let persisted = true;
+  try {
+    if (add && !add.attachments.length) localStorage.setItem(pendingCreateKey(owner, add.key), add.content);
+  } catch (err) {
+    if (err.name !== 'QuotaExceededError') throw err;
+    persisted = false;
+  }
   if (remove) localStorage.removeItem(pendingCreateKey(owner, remove));
+  return persisted;
 }
 
 export function restorePendingCreate({ key, content }) {
-  const attachments = Object.freeze([]);
-  return Object.freeze({ key, content, attachments, body: Object.freeze({ content, attachments }) });
+  return Object.freeze({ key, content, attachments: Object.freeze([]), body: Object.freeze({ content }) });
 }
-export const attachmentLimit = 8 * 1024 * 1024;
-export const attachmentCountLimit = 10;
 export const rejectedDraft = code => [
-  'INVALID_ARGUMENT', 'UNSUPPORTED_MEDIA_TYPE', 'ATTACHMENT_REFERENCED', 'ATTACHMENT_DELETE_REJECTED', 'ATTACHMENT_QUOTA',
+  'INVALID_ARGUMENT', 'NOTE_REQUEST_TOO_LARGE', 'UNSUPPORTED_MEDIA_TYPE', 'ATTACHMENT_REFERENCED', 'ATTACHMENT_DELETE_REJECTED', 'ATTACHMENT_QUOTA',
 ].includes(code);
-const byteSize = item => Math.floor(item.content.length * 3 / 4) -
-  (item.content.endsWith('==') ? 2 : item.content.endsWith('=') ? 1 : 0);
 
-export function validateAttachments(attachments) {
-  if (attachments.length > attachmentCountLimit) {
-    throw Object.assign(new Error(l("最多添加 10 个附件。")), { code: 'ATTACHMENT_COUNT' });
-  }
-  if (attachments.some(item => byteSize(item) === 0)) {
+export function readAttachments(files) {
+  const attachments = Array.from(files);
+  if (attachments.some(file => file.size === 0)) {
     throw Object.assign(new Error(l("请选择非空附件。")), { code: 'ATTACHMENT_EMPTY' });
   }
-  const bytes = attachments.reduce((sum, item) => sum + byteSize(item), 0);
-  if (bytes > attachmentLimit) {
-    throw Object.assign(new Error(l("新增附件总大小不能超过 8 MiB。")), { code: 'ATTACHMENT_SIZE' });
-  }
-}
-
-export async function readAttachments(files, existing = []) {
-  if (files.length + existing.length > attachmentCountLimit) {
-    throw Object.assign(new Error(l("最多添加 10 个附件。")), { code: 'ATTACHMENT_COUNT' });
-  }
-  validateAttachments(existing);
-  const additions = Array.from(files);
-  if (additions.some(file => file.size === 0)) {
-    throw Object.assign(new Error(l("请选择非空附件。")), { code: 'ATTACHMENT_EMPTY' });
-  }
-  const existingBytes = existing.reduce((sum, item) => sum + byteSize(item), 0);
-  if (additions.reduce((sum, file) => sum + file.size, existingBytes) > attachmentLimit) {
-    throw Object.assign(new Error(l("新增附件总大小不能超过 8 MiB。")), { code: 'ATTACHMENT_SIZE' });
-  }
-  const result = [];
-  for (const file of additions) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    result.push({ filename: file.name, type: file.type || 'application/octet-stream', content: btoa(binary) });
-  }
-  validateAttachments([...existing, ...result]);
-  return result;
+  return attachments;
 }
 
 export class Draft {
@@ -148,13 +123,9 @@ export class Draft {
       if (!this.content.trim() && !this.attachments.length && !retained) {
         throw Object.assign(new Error(l("请写下正文或添加附件。")), { code: 'CONTENT_EMPTY' });
       }
-      if (new TextEncoder().encode(this.content).length > 65536) {
-        throw Object.assign(new Error(l("正文不能超过 64 KiB。")), { code: 'CONTENT_TOO_LARGE' });
-      }
-      validateAttachments(this.attachments);
-      const attachments = Object.freeze(this.attachments.map(item => Object.freeze({ ...item })));
+      const attachments = Object.freeze([...this.attachments]);
       const body = Object.freeze({
-        ...extra, content: this.content, attachments,
+        ...extra, content: this.content,
         ...(extra.remove_attachments ? { remove_attachments: Object.freeze([...extra.remove_attachments]) } : {}),
       });
       this.pending = Object.freeze({ key: key ?? crypto.randomUUID(), content: this.content, attachments, body });
@@ -165,7 +136,7 @@ export class Draft {
   confirm(attempt) {
     if (this.pending !== attempt) return;
     if (this.content === attempt.content) this.content = '';
-    if (JSON.stringify(this.attachments) === JSON.stringify(attempt.attachments)) this.attachments = [];
+    if (this.attachments.length === attempt.attachments.length && this.attachments.every((file, i) => file === attempt.attachments[i])) this.attachments = [];
     this.pending = null;
   }
 

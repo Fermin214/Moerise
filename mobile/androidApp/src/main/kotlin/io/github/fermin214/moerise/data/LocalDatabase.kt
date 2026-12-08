@@ -13,7 +13,7 @@ import androidx.room.RoomDatabase
 import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.driver.AndroidSQLiteDriver
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -132,6 +132,8 @@ interface LocalDao {
     @Upsert suspend fun putWrite(write: PendingWriteEntity)
     @Query("UPDATE pending_writes SET status = :status WHERE id = :id AND accountKey = :key AND status != 'conflict'")
     suspend fun writeStatus(id: String, key: String, status: String)
+    @Query("UPDATE pending_writes SET body = :body WHERE id = :id AND accountKey = :key AND status = 'sending'")
+    suspend fun checkpointWriteBody(id: String, key: String, body: String): Int
     @Query("SELECT * FROM pending_writes WHERE draftId = :draftId AND status != 'conflict' LIMIT 1")
     suspend fun pending(draftId: String): PendingWriteEntity?
     @Query("DELETE FROM pending_writes WHERE id = :id") suspend fun deleteWrite(id: String)
@@ -237,7 +239,7 @@ val LOCAL_DB_MIGRATION_1_2 = object : Migration(1, 2) {
 }
 
 fun RoomDatabase.Builder<LocalDatabase>.configureDatabase(): LocalDatabase =
-    setDriver(AndroidSQLiteDriver())
+    setDriver(BundledSQLiteDriver())
         .addMigrations(LOCAL_DB_MIGRATION_1_2, LOCAL_DB_MIGRATION_2_3, LOCAL_DB_MIGRATION_3_4)
         .setQueryCoroutineContext(Dispatchers.IO).build()
 

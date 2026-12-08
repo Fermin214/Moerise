@@ -311,8 +311,8 @@ func TestFeishuReviewEmptyAndSourceOutage(t *testing.T) {
 
 type unavailableReviewAttachment struct{}
 
-func (*unavailableReviewAttachment) DownloadAttachment(context.Context, map[string]any) (CreateAttachment, error) {
-	return CreateAttachment{}, failure("SOURCE_NOT_FOUND", "Review image is unavailable", 404, false)
+func (*unavailableReviewAttachment) DownloadAttachment(context.Context, map[string]any) (AttachmentStream, error) {
+	return AttachmentStream{}, failure("SOURCE_NOT_FOUND", "Review image is unavailable", 404, false)
 }
 
 func TestFeishuWebhookFullTextIgnoresAttachments(t *testing.T) {

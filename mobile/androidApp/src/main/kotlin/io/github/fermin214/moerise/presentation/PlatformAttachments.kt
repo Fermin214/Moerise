@@ -29,7 +29,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.Note
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -47,11 +46,12 @@ private val stagedImages = object : android.util.LruCache<Pair<String, String>, 
 
 internal fun cachedStagedImage(file: StagedAttachment): ImageBitmap? = stagedImages.get(file.id to file.sha256)
 
-internal suspend fun loadStagedImage(context: Context, file: StagedAttachment): ImageBitmap? {
-    cachedStagedImage(file)?.let { return it }
+internal suspend fun loadStagedImage(context: Context, file: StagedAttachment, target: Int = ATTACHMENT_THUMBNAIL_EDGE): ImageBitmap? {
+    if (target == ATTACHMENT_THUMBNAIL_EDGE) cachedStagedImage(file)?.let { return it }
     return try {
-        val bytes = androidAttachmentFiles(context).bytes(file)
-        withContext(Dispatchers.Default) { decodeProtectedImage(bytes) }?.also { stagedImages.put(file.id to file.sha256, it) }
+        decodeProtectedImage(androidAttachmentFiles(context).original(file), target)?.also {
+            if (target == ATTACHMENT_THUMBNAIL_EDGE) stagedImages.put(file.id to file.sha256, it)
+        }
     } catch (error: Exception) {
         if (error is CancellationException) throw error
         null
@@ -290,9 +290,7 @@ private suspend fun importAttachments(context: android.content.Context, uris: Li
     val staged = mutableListOf<StagedAttachment>()
     var accepted = false
     try {
-        require(uris.size <= 10) { "ATTACHMENTS_TOO_LARGE" }
         withContext(Dispatchers.IO) {
-            var total = 0
             for (uri in uris) {
                 val resolver = context.contentResolver
                 val reported = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -302,21 +300,8 @@ private suspend fun importAttachments(context: android.content.Context, uris: Li
                 val type = resolver.getType(uri)?.lowercase()?.takeIf {
                     Regex("^[a-z0-9!#&^_.+-]+/[a-z0-9!#&^_.+-]+$").matches(it)
                 } ?: "application/octet-stream"
-                val bytes = resolver.openInputStream(uri)?.use { input ->
-                    val output = ByteArrayOutputStream()
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        total += count
-                        require(total <= 8 * 1024 * 1024) { "ATTACHMENTS_TOO_LARGE" }
-                        output.write(buffer, 0, count)
-                    }
-                    output.toByteArray()
-                } ?: error("ATTACHMENT_READ_FAILED")
-                ensureActive()
-                withContext(NonCancellable) { staged += files.stage(filename, type, bytes) }
+                resolver.openInputStream(uri)?.use { input -> staged += files.stage(filename, type, input) }
+                    ?: error("ATTACHMENT_READ_FAILED")
             }
         }
         accepted = mobile.attachmentTarget(account, id) === editor && editor.attach(account, id, staged)
@@ -361,11 +346,16 @@ fun OpenAttachmentButton(note: Note, item: JsonObject, core: CoreClient, strings
     error?.let { Text(it) }
 }
 
-suspend fun decodeProtectedImage(bytes: ByteArray): ImageBitmap? = withContext(Dispatchers.IO) {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 65_535 || bounds.outHeight > 65_535) return@withContext null
-    val options = BitmapFactory.Options().apply { inSampleSize = 1 }
-    while (bounds.outWidth / options.inSampleSize > 1024 || bounds.outHeight / options.inSampleSize > 1024) options.inSampleSize *= 2
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+internal const val ATTACHMENT_THUMBNAIL_EDGE = 512
+internal const val ATTACHMENT_PREVIEW_EDGE = 2048
+
+internal suspend fun decodeProtectedImage(file: File, maximumEdge: Int): ImageBitmap? = withContext(Dispatchers.IO) {
+    file.inputStream().use { input ->
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFileDescriptor(input.fd, null, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+        val options = BitmapFactory.Options().apply { inSampleSize = 1 }
+        while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize > maximumEdge) options.inSampleSize *= 2
+        BitmapFactory.decodeFileDescriptor(input.fd, null, options)?.asImageBitmap()
+    }
 }

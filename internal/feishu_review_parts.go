@@ -70,7 +70,7 @@ func (s *FeishuDelivery) sendReviewText(ctx context.Context, item Notification, 
 }
 
 type feishuImagePlatform interface {
-	UploadImage(context.Context, CreateAttachment) (string, error)
+	UploadImage(context.Context, AttachmentStream) (string, error)
 	SendImage(context.Context, string, string, string) (string, error)
 }
 
@@ -114,9 +114,7 @@ func (s *FeishuDelivery) reviewImageKey(ctx context.Context, id string, part rev
 		if attachment == nil {
 			return "", failure("SOURCE_NOT_FOUND", "Review image is unavailable", 404, false)
 		}
-		source, ok := s.Reviews.Source.(interface {
-			DownloadAttachment(context.Context, map[string]any) (CreateAttachment, error)
-		})
+		source, ok := s.Reviews.Source.(attachmentStreamSource)
 		if !ok {
 			return "", upstreamError("UPSTREAM_PROTOCOL", "Source cannot download images")
 		}
@@ -124,6 +122,7 @@ func (s *FeishuDelivery) reviewImageKey(ctx context.Context, id string, part rev
 		if err != nil {
 			return "", err
 		}
+		defer image.Content.Close()
 		key, err = client.UploadImage(ctx, image)
 		if err != nil {
 			return "", err

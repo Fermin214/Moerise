@@ -41,6 +41,7 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
         throw Object.assign(new Error(failure.message || l("请求失败，请重试。")), {
           code: failure.code || 'HTTP_ERROR', status: response.status,
           retryable: failure.retryable === true, requestId: failure.request_id,
+          positions: Array.isArray(failure.positions) ? failure.positions.filter(Number.isInteger) : [],
           changed_names: Array.isArray(failure.changed_names) ? failure.changed_names.filter(name => typeof name === 'string') : [],
         });
       }
@@ -108,8 +109,35 @@ export function createClient({ generation, session, onSession, onOwnerChange }) 
     });
     return passwordChange;
   }
+  async function writeNote(path, method, attempt, tokens) {
+    const expected = generation();
+    const headers = { 'Idempotency-Key': attempt.key };
+    let renewed = false;
+    for (;;) {
+      for (const [index, file] of attempt.attachments.entries()) {
+        if (tokens[index]) continue;
+        const form = new FormData();
+        form.append('file', file);
+        const upload = await sessionRequest('/attachments', { method: 'POST', file: form, timeout: 0 });
+        stale(expected);
+        if (typeof upload?.token !== 'string' || !upload.token) {
+          throw Object.assign(new Error('Invalid attachment upload response'), { code: 'NOTE_SAVE_UNCONFIRMED' });
+        }
+        tokens[index] = upload.token;
+      }
+      const body = tokens.length ? { ...attempt.body, uploaded_attachments: tokens.map(token => ({ token })) } : attempt.body;
+      try { return await sessionRequest(path, { method, body, headers }); }
+      catch (err) {
+        stale(expected);
+        if (err.code !== 'ATTACHMENT_UPLOAD_EXPIRED' || !err.positions.some(index => tokens[index])) throw err;
+        for (const index of err.positions) if (tokens[index]) tokens[index] = null;
+        if (renewed) throw err;
+        renewed = true;
+      }
+    }
+  }
   return {
-    request, sessionRequest, changePassword, renewCSRF,
+    request, sessionRequest, changePassword, renewCSRF, writeNote,
     cancel() {
       passwordChange = null;
       for (const controller of controllers) controller.abort();
