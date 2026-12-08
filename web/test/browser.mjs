@@ -1332,6 +1332,7 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   await page.evaluate(() => window.__moeriseWindowActionHandled(window.desktopMessages.at(-1).windowActionId));
   await login(page);
   await page.waitForFunction(() => !window.desktopShadow.querySelector('#desktop-change-server'));
+  await page.locator('[data-name="memos/n00"]').waitFor();
   await page.context().setOffline(true);
   const offlineBanner = page.locator('#offline-session');
   await offlineBanner.waitFor();
@@ -1347,6 +1348,7 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   });
   await page.setViewportSize(viewport);
   await page.context().setOffline(false);
+  await offlineBanner.waitFor({ state: 'hidden' });
   await menu(page, 'n00', '编辑');
   await page.locator('form.editor').waitFor();
   await page.waitForFunction(() => window.desktopShadow.querySelector('.controls').matches(':popover-open'));
@@ -2016,6 +2018,21 @@ test('successful writes are silent, failed and unconfirmed writes use the warnin
   await page.locator('#offline-session').getByText('离线只读').waitFor();
   assert.equal(await status.isHidden(), true);
   await context.setOffline(false);
+});
+
+test('a reachable Core keeps writes available when the browser reports offline', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const probe = page.waitForResponse(response => response.url().endsWith('/session') && response.request().method() === 'GET');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { get: () => false });
+    window.dispatchEvent(new Event('offline'));
+  });
+  assert.equal((await probe).status(), 200);
+  await page.locator('#content').fill('浏览器离线提示不影响连接 Core');
+  await page.locator('#save').click();
+  await page.locator('[data-name="memos/created-1"]').waitFor();
+  assert.equal(await page.locator('#offline-session').isHidden(), true);
 });
 
 test('a create committed before reload replays the stored key and preserves the next draft', async t => {
@@ -3978,6 +3995,30 @@ test('cached notes paint during session confirmation and survive an offline cold
   await cold.locator('#login-form').waitFor();
   assert.equal(await cold.locator('#notes article').count(), 0);
 });
+
+for (const mode of ['semantic', 'hybrid']) {
+  test(`cached keyword preview preserves the pending ${mode} search`, async t => {
+    const { page, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });
+    await page.goto(url); await login(page);
+    await waitForNoteCache(page, 'populated');
+    const gate = Promise.withResolvers();
+    t.after(gate.resolve);
+    await page.route('**/api/app/v1/session', async route => {
+      await gate.promise;
+      await route.continue().catch(() => {});
+    }, { times: 1 });
+    const target = `${url}/?${new URLSearchParams({ query: '笔记 0：', mode })}`;
+    await page.goto(target);
+    await page.locator('article[data-name="memos/n00"]').waitFor();
+    assert.equal(page.url(), target);
+    assert.equal(state.requests.some(request => request.path === '/search'), false);
+    const search = page.waitForRequest(request => request.url().endsWith('/search'));
+    gate.resolve();
+    assert.equal((await search).postDataJSON().mode, mode);
+    await page.locator('article[data-name="memos/n46"]').waitFor();
+    assert.equal(page.url(), target);
+  });
+}
 
 test('a session 401 removes confirmed notes across tabs and rejects a late replica response', { timeout: 30_000 }, async t => {
   const { page, context, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });

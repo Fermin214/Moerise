@@ -1,7 +1,7 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
 import { Draft, readAttachments, readDraft, readPendingCreates, rejectedDraft, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
-import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage } from './routes.js';
+import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage } from './routes.js';
 import { el, button } from './dom.js';
 import { observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
 import { bindAttachmentDrop, createMarkdownEditor } from './editor.js';
@@ -386,7 +386,7 @@ function formatDate(value) {
 }
 const isTimeline = () => location.pathname === '/' || location.pathname === '/archived';
 function useAvailableSearchMode() {
-  if (sessionOnline() && embeddingAvailable !== false) return false;
+  if (!sessionOnline() || embeddingAvailable !== false) return false;
   $('search-mode-keyword').checked = true;
   lastTimeline.values.mode = 'keyword';
   const { path, values } = sourceTimeline();
@@ -466,7 +466,7 @@ function setSessionPhase(phase) {
   }
 }
 function allowWrite(element) {
-  if (sessionOnline() && (navigator.onLine || identity?.desktop_local)) return true;
+  if (sessionOnline()) return true;
   const error = { code: sessionPhase === 'checking' ? 'SESSION_CHECKING' : 'SESSION_READ_ONLY' };
   if (element) showError(element, error);
   else snackbar(errorText(error));
@@ -564,6 +564,7 @@ async function enter(value, restored = false, snapshot = null) {
     refreshIdentity(session);
     if (reconnecting) {
       if (mapPage) mapPage.reconnect();
+      else if (isTimeline() && !timeline?.enhanced && enhancedSearch(sourceTimeline().values)) opened = reopenTimeline();
       else if (!settingsPage && !discoveryPage && !isTimeline() && !notePath.test(location.pathname)) opened = showRoute();
     }
     showError($('save-error'), null); showError($('list-error'), null);
@@ -596,10 +597,7 @@ function offline() {
   if (!identity) return;
   setSessionPhase('offline');
   watchSessionExpiry();
-  if (timeline?.enhanced) {
-    useAvailableSearchMode();
-    if (isTimeline()) reopenTimeline();
-  }
+  if (isTimeline() && timeline?.enhanced) reopenTimeline();
 }
 function reconnect() {
   if (!identity || sessionOnline() || sessionProbe) return;
@@ -1339,14 +1337,22 @@ function getDiscovery(module) {
     },
     discoveryCard, startFromNote, expire, onModelsChanged: () => discoveryPage?.updateModels() });
 }
-function reopenTimeline() {
+async function reopenTimeline() {
+  const generation = epoch, sequence = viewSequence;
+  if (sessionOnline() && sourceTimeline().values.mode !== 'keyword' && (embeddingAvailable === null || searchModels)) {
+    await updateSearchModes();
+    if (generation !== epoch || sequence !== viewSequence) return;
+  }
+  useAvailableSearchMode();
+  const values = filters(location.search);
+  if (!sessionOnline()) values.mode = 'keyword';
   timeline?.remember();
   timeline?.destroy();
   showError($('list-error'), null); $('list-retry').hidden = true;
   const viewport = viewports.get(router.key) || history.state?.viewport || {};
   viewports.delete(router.key); viewports.set(router.key, viewport);
   if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
-  timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
+  timeline = createTimeline({ store, values, viewport, sessionRequest, timezone: () => identity.timezone,
     render: renderList, showError, handleFailure, waitForReplicaIdle, keptFilter,
     onEmbeddingDisabled() {
       searchModels = null;
@@ -1449,10 +1455,6 @@ async function mountRoute({ focus = false } = {}) {
   if (isTimeline()) {
     if (location.pathname === '/archived') { $('view-title').hidden = false; setText($('view-title'), l("归档")); }
     renderFilters();
-    if (sourceTimeline().values.mode !== 'keyword' && (embeddingAvailable === null || searchModels)) {
-      await updateSearchModes();
-      if (generation !== epoch || sequence !== viewSequence) return;
-    }
     await reopenTimeline();
   } else if (detail) {
     const from = safeFrom(new URLSearchParams(location.search).get('from'));
@@ -1654,7 +1656,7 @@ function syncOnFocus() {
   refreshServiceDay();
   clearTimeout(focusSyncTimer);
   if (identity && !document.hidden) focusSyncTimer = setTimeout(() => {
-    if (!sessionOnline()) { if (navigator.onLine) reconnect(); return; }
+    if (!sessionOnline()) { reconnect(); return; }
     syncReplica();
     discovery?.recheckModels(location.pathname !== '/walk');
   }, 100);
@@ -1940,7 +1942,10 @@ window.addEventListener('pagehide', () => { noteCache.flush(); clearInterval(log
 window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
 window.addEventListener('focus', syncOnFocus);
 window.addEventListener('online', () => { reconnect(); scheduleRoutePreheat(); });
-window.addEventListener('offline', () => { if (sessionOnline() && !identity?.desktop_local) offline(); });
+window.addEventListener('offline', () => {
+  if (sessionOnline()) setSessionPhase('checking');
+  reconnect();
+});
 $('offline-reconnect').addEventListener('click', reconnect);
 $('offline-logout').addEventListener('click', () => logout({ localOnly: true }));
 document.addEventListener('focusout', releaseReplicaWhenIdle);

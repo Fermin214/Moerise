@@ -1,13 +1,13 @@
 import { l, setText } from './i18n.js';
-import { filters, enhancedSearch, searchBody, validNote } from './routes.js';
+import { enhancedSearch, searchBody, validNote } from './routes.js';
 import { usage, resultOf } from './privacy.js';
 
 const pageSize = 20;
 const element = id => document.getElementById(id);
 
-export function createTimeline({ store, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle,
+export function createTimeline({ store, values, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle,
   onEmbeddingDisabled, keptFilter }) {
-  const path = location.pathname, values = filters(location.search);
+  const path = location.pathname;
   const filtered = !!(values.query.trim() || values.tags.length || values.date);
   const enhanced = enhancedSearch(values), state = path === '/archived' ? 'ARCHIVED' : 'NORMAL';
   const keepControls = element('kept-filter');

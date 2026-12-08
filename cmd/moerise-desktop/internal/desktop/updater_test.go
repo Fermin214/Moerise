@@ -112,7 +112,8 @@ func TestDownloadAndStage(t *testing.T) {
 		contents                    map[string]string
 		badDigest, canceled, failed bool
 	}{
-		{name: "official redirect", redirect: "https://release-assets.githubusercontent.com/file"},
+		{name: "official redirect with updated notices", redirect: "https://release-assets.githubusercontent.com/file",
+			contents: map[string]string{"THIRD-PARTY-NOTICES.txt": "github.com/wailsapp/wails/v3 v3.2.0\ngithub.com/wailsapp/go-webview2\n@codemirror/view"}},
 		{name: "redirect blocked", redirect: "https://github.com.invalid/file", failed: true},
 		{name: "digest mismatch", badDigest: true, failed: true},
 		{name: "path traversal", changeName: "../Moerise.exe", failed: true},

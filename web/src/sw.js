@@ -26,7 +26,16 @@ self.addEventListener('fetch', event => {
   const request = event.request, url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.mode === 'navigate' && appPage.test(url.pathname)) {
-    event.respondWith(caches.open(cacheName).then(async cache => await cache.match(index) || fetch(request)));
+    const cached = caches.match(index, { cacheName });
+    event.respondWith(cached.then(response => response || fetch(request)));
+    event.waitUntil(cached.then(async response => {
+      if (!response) return;
+      const script = await fetch('/sw.js', { method: 'HEAD', cache: 'no-cache', redirect: 'error' });
+      if (script.status === 404) {
+        await (await caches.open(cacheName)).delete(index);
+        await self.registration.unregister();
+      }
+    }).catch(() => {}));
   } else if (staticAsset.test(url.pathname)) {
     event.respondWith(caches.match(request).then(response => response || fetch(request)));
   }

@@ -84,6 +84,8 @@ Linux 发行二进制内嵌 Web：
 
 若从包含独立 `layout` 副服务的旧版 Compose 升级：先完整备份，执行 `docker compose stop layout && docker compose rm -f layout`，清理 `.env` 中的 `MOERISE_LAYOUT_*`、`LAYOUT_*` 及 `stargazing` profile 后启动新版单容器 `moerise`，并同步升级 Android APK。
 
+回退到未提供 `/sw.js` 的 Core 时，首次打开 Web 可能仍显示缓存的新版页面。后台收到 `/sw.js` 的 `404` 后会清除缓存首页，下次打开加载回退版本。
+
 ---
 
 ## 三、服务器资源配置建议

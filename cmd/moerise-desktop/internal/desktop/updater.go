@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const latestReleaseAPI = "https://api.github.com/repos/Fermin214/Moerise/releases/latest"
@@ -268,22 +267,6 @@ func extractUpdateFile(entry io.Reader, path, name string) error {
 			return fmt.Errorf("%s 不是 Windows 可执行文件", name)
 		}
 		entry = io.MultiReader(strings.NewReader("MZ"), entry)
-	}
-	if name == "THIRD-PARTY-NOTICES.txt" {
-		notices, err := io.ReadAll(entry)
-		if err != nil {
-			return err
-		}
-		if !utf8.Valid(notices) {
-			return errors.New("第三方许可文件必须使用 UTF-8")
-		}
-		text := string(notices)
-		for _, required := range []string{"github.com/wailsapp/wails/v3 v3.1.0", "github.com/wailsapp/go-webview2", "@codemirror/view"} {
-			if !strings.Contains(text, required) {
-				return fmt.Errorf("第三方许可缺少 %s", required)
-			}
-		}
-		entry = strings.NewReader(text)
 	}
 	return writeUpdateFile(path, entry)
 }

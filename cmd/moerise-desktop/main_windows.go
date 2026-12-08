@@ -300,6 +300,9 @@ func (host *desktopHost) webViewReady() {
 	}
 	setWindowIcon(host.window)
 	if host.ready.Load() {
+		if host.initialSource != nil {
+			return
+		}
 		if host.applying {
 			host.finishSource()
 			return
@@ -330,10 +333,12 @@ func (host *desktopHost) webViewReady() {
 		host.openSource(origin+"/", origin, true, false)
 	case desktop.LocalMode:
 		prepared := host.initialSource
-		host.initialSource = nil
+		host.busy = true
 		go func() {
 			result := <-prepared
 			application.InvokeAsync(func() {
+				host.initialSource = nil
+				host.busy = false
 				if host.closing.Load() {
 					return
 				}
@@ -487,7 +492,7 @@ func (host *desktopHost) desktopStateScript() string {
 		Version         string             `json:"version"`
 		Update          desktopUpdateState `json:"update"`
 	}{host.settings.Mode, host.settings.RemoteOrigin, host.settings.CloseAction, host.shortcut, moerise.Version, host.update})
-	return fmt.Sprintf(`window.__moeriseDesktopState?.(%s)`, state)
+	return fmt.Sprintf(`window.__moeriseDesktopState?.(%s);`, state)
 }
 
 func (host *desktopHost) report(err error) {
@@ -698,6 +703,10 @@ func (host *desktopHost) shutdown() {
 }
 
 func (host *desktopHost) quitFromTray() {
+	if host.initialSource != nil {
+		host.app.Quit()
+		return
+	}
 	host.withLeaveCheck("退出 Moerise", host.app.Quit)
 }
 
