@@ -38,8 +38,8 @@
     .change-server:hover { color: var(--window-ink, #1f1e1c); background: color-mix(in srgb, currentColor 7%, transparent); }
     .change-server:disabled { opacity: .65; cursor: default; }
     .controls button { display: grid; place-items: center; width: 46px; height: 32px; padding: 0; border: 0; }
-    .controls button:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
-    .controls button:last-child:hover { background: #a63833; color: #fff; }
+    .controls:not(.dormant) button:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+    .controls:not(.dormant) button:last-child:hover { background: #a63833; color: #fff; }
     svg { width: 14px; height: 14px; fill: none; stroke: currentColor; }
     dialog {
       box-sizing: border-box; width: min(390px, calc(100% - 32px)); padding: 24px; border-radius: 14px;
@@ -125,6 +125,33 @@
   const controls = document.createElement('div');
   controls.className = 'controls';
   const buttons = {};
+  let pendingWindowAction;
+  function settleControls() {
+    controls.classList.add('dormant');
+    if (controls.contains(shadow.activeElement)) shadow.activeElement.blur();
+  }
+  function postAfterPaint(action, payload) {
+    if (pendingWindowAction) return;
+    const windowActionId = crypto.randomUUID();
+    pendingWindowAction = windowActionId;
+    settleControls();
+    requestAnimationFrame(() => requestAnimationFrame(() => post(action, { ...payload, windowActionId })));
+  }
+  window.__moeriseCloseAfterPaint = () => postAfterPaint('window-close');
+  window.__moeriseWindowActionHandled = windowActionId => {
+    if (pendingWindowAction === windowActionId) pendingWindowAction = undefined;
+  };
+  window.addEventListener('blur', settleControls);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) settleControls(); });
+  let pointerPosition;
+  document.addEventListener('pointermove', event => {
+    if (!event.isTrusted || event.pointerType !== 'mouse') return;
+    const position = `${event.screenX}:${event.screenY}`;
+    if (position !== pointerPosition && !pendingWindowAction && !document.hidden && document.hasFocus() && event.composedPath().includes(host)) {
+      if (controls.matches(':hover')) controls.classList.remove('dormant');
+    }
+    pointerPosition = position;
+  });
   const icons = {
     minimize: 'M2 7.5h10',
     maximize: 'M2.5 2.5h9v9h-9z',
@@ -142,7 +169,8 @@
     button.append(svg);
     button.addEventListener('click', () => {
       if (action === 'maximize' && document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      else post(`window-${action}`);
+      else if (action === 'maximize') post('window-maximize');
+      else postAfterPaint(`window-${action}`);
     });
     controls.append(button);
     buttons[action] = { button, path };
@@ -271,9 +299,11 @@
     form.append(label, actions);
     dialog.append(title, form);
     dialog.addEventListener('close', () => {
-      post('close-choice', { requestId, choice: dialog.returnValue, remember: remember.checked });
+      const payload = { requestId, choice: dialog.returnValue, remember: remember.checked };
       placeControls();
       dialog.remove();
+      if (payload.choice === 'tray') postAfterPaint('close-choice', payload);
+      else post('close-choice', payload);
     }, { once: true });
     shadow.append(dialog);
     dialog.showModal();

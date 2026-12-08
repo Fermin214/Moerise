@@ -120,6 +120,30 @@ internal class NoteStateActions(
         }
     }
 
+    fun togglePinned(note: Note) {
+        if (!note.name.startsWith("memos/")) return
+        val key = account() ?: return
+        scope.launch {
+            try {
+                val action = boundary.withLock {
+                    if (key != account()) return@launch
+                    val queued = draftLock.withLock { repository().changePinned(key, note) }
+                    if (key != account()) return@launch
+                    if (queued != null) show(queued)
+                    else mutable.update { it - note.name }
+                    queued
+                }
+                dispatch(action)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (key == account()) {
+                    val code = if (error is IllegalArgumentException) errorCode(error) else "LOCAL_WRITE_FAILED"
+                    onNotice(if (code == "SOURCE_CHANGED") "NOTE_STATE_CONFLICT" else code, null)
+                }
+            }
+        }
+    }
+
     private fun dispatch(action: StateAction?) {
         if (onEnqueued != null) onEnqueued.invoke()
         else if (action != null && action.write.status != "sending" && core() != null) scope.launch {

@@ -237,14 +237,14 @@ try {
       await page.getByRole('button', { name: '确认导入' }).click();
       await page.getByText('已导入 1 条，跳过 0 条。').waitFor();
       await page.getByRole('button', { name: '关闭', exact: true }).click();
-      await page.locator('#tags button[title="#临时筛选"]').click();
+      await page.locator('#tags button[title="临时筛选"]').click();
       const imported = page.locator('#notes article').filter({ hasText: '导入后编辑' });
       await imported.getByRole('button', { name: '更多操作' }).click();
       await imported.getByRole('menuitem', { name: '编辑' }).click();
       await editor.getByRole('textbox', { name: '编辑笔记内容' }).fill('导入后编辑，保留独立标签');
       await editor.getByRole('button', { name: '保存' }).click();
       await page.locator('#empty').waitFor({ state: 'visible' });
-      await page.locator('#tags button[title="#独立标签"]').click();
+      await page.locator('#tags button[title="独立标签"]').click();
       await page.getByRole('button', { name: '移除筛选 #临时筛选' }).click();
       await imported.waitFor();
       await imported.getByRole('button', { name: '更多操作' }).click();
@@ -270,7 +270,7 @@ try {
         if (request.method() === 'GET' && /^\/api\/app\/v1\/(?:notes(?:\/[^/]+)?|sync\/notes|tags|calendar)$/.test(path)) reads.push(path);
       };
       page.on('request', trackReads);
-      await page.locator('#tags button[title="#独立标签"]').click();
+      await page.locator('#tags button[title="独立标签"]').click();
       await imported.waitFor();
       await imported.locator('.note-colophon .dlink').click();
       await page.locator('#notes article.note').filter({ hasText: '保留独立标签' }).waitFor();

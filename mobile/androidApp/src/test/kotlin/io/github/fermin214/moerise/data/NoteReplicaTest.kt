@@ -88,6 +88,75 @@ class NoteReplicaTest {
     }
 
     @Test
+    fun versionThreeRetainsReplicaAndRehydratesKeptNotesThroughFullSync() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-kept-migration").toFile()
+        val path = folder.resolve("version-three.sqlite3").absolutePath
+        val kept = note.copy(pinned = true, revision = 9, sourceHash = "kept")
+        val archived = kept.copy(name = "memos/archived", state = "ARCHIVED")
+        val client = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/session")) respond(identity)
+            else {
+                assertEquals("", request.url.parameters["cursor"].orEmpty())
+                val page = SyncNotesResponse("full", items = listOf(kept, archived), nextCursor = "fresh", syncGeneration = "generation")
+                respond(CoreJson.encodeToString(page))
+            }
+        })
+        try {
+            val schema = CoreJson.parseToJsonElement(File(
+                "schemas/io.github.fermin214.moerise.data.LocalDatabase/3.json").readText()).jsonObject.getValue("database").jsonObject
+            AndroidSQLiteDriver().open(path).use { connection ->
+                for (entity in schema.getValue("entities").jsonArray) {
+                    val table = entity.jsonObject
+                    val name = table.getValue("tableName").jsonPrimitive.content
+                    connection.execSQL(table.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", name))
+                    for (index in table["indices"]?.jsonArray.orEmpty()) {
+                        connection.execSQL(index.jsonObject.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", name))
+                    }
+                }
+                for (query in schema.getValue("setupQueries").jsonArray) connection.execSQL(query.jsonPrimitive.content)
+                connection.prepare("""INSERT INTO notes VALUES (?, 'memos/one', 'instance', '旧版笔记', 'NORMAL', 'hash',
+                    '000000000000000000-1.123456789', '', ?, 8)""").use {
+                    it.bindText(1, account)
+                    it.bindText(2, CoreJson.encodeToString(note))
+                    it.step()
+                }
+                connection.prepare("INSERT INTO sync_state VALUES (?, 'old', 'generation', 1, 1)").use {
+                    it.bindText(1, account)
+                    it.step()
+                }
+                connection.prepare("""INSERT INTO drafts VALUES ('home', ?, '离线草稿', 1, NULL, NULL, '[]', NULL, NULL,
+                    'home', 1, NULL)""").use { it.bindText(1, account); it.step() }
+                connection.execSQL("PRAGMA user_version = 3")
+            }
+            val db = testDatabase(path)
+            try {
+                val repo = NoteRepository(db)
+                assertEquals(note, repo.localNote(account, note.name))
+                assertEquals("离线草稿", repo.restore(account).draft.content)
+                assertEquals(SyncStateEntity(account, "", "generation", false, 1), db.dao().syncState(account))
+                assertEquals(SyncNotesOutcome.UPDATED, repo.syncNotes(account, client))
+                assertEquals(listOf(kept), repo.localNotesPage(account, "NORMAL", 20, 0, pinnedOnly = true).first)
+                assertEquals(1, repo.activePinnedCount(account))
+                assertTrue(db.dao().note(account, kept.name)?.pinned == true)
+                assertEquals("离线草稿", repo.restore(account).draft.content)
+                val action = assertNotNull(repo.changePinned(account, kept))
+                assertEquals(false, action.pinned)
+                assertEquals(null, action.target)
+                assertEquals(buildJsonObject { put("pinned", false); put("source_hash", kept.sourceHash) },
+                    CoreJson.parseToJsonElement(action.write.body))
+                assertTrue(repo.localNotesPage(account, "NORMAL", 20, 0, pinnedOnly = true).first.isEmpty())
+                assertEquals(0, repo.activePinnedCount(account))
+                repo.settleStateAction(action, kept.copy(pinned = false, sourceHash = "unkept", revision = 10))
+                assertFalse(requireNotNull(db.dao().note(account, kept.name)).pinned)
+                assertTrue(requireNotNull(db.dao().note(account, archived.name)).pinned)
+            } finally { db.close() }
+        } finally {
+            client.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun archiveAckCommitsDuringSyncAndDiscardsTheOldTerminalDeletionPage() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-replica-ack-").toFile()
         val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)

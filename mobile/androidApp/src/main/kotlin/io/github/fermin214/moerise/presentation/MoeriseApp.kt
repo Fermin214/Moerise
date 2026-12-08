@@ -17,6 +17,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -63,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -74,6 +77,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
@@ -101,7 +105,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val strings = remember(language) { Strings(language) }
     val connection by session.state.collectAsState()
     val composer by mobile.editor.state.collectAsState()
-    val pickAttachments = AttachmentPicker(mobile)
+    val (pickAttachments, pickingAttachments) = AttachmentPicker(mobile)
     val noteEditors by mobile.noteEditors.collectAsState()
     val composerOpen by mobile.composerOpen.collectAsState()
     val home by mobile.timeline.state.collectAsState()
@@ -130,6 +134,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                 "NOTE_STATE_CONFLICT" -> labels.text("笔记已在服务器上变化，请刷新后重试。", "The note changed on the server. Refresh and try again.")
                 "NOTE_STATE_REJECTED" -> labels.text("服务器拒绝了笔记状态变更。", "The server rejected the note state change.")
                 "NOTE_UNDO_FAILED" -> labels.text("撤销归档失败，请刷新笔记后重试。", "Undo failed. Refresh the note and try again.")
+                "WRITE_OUTCOME_UNKNOWN" -> editorError(notice.code, labels)
                 "COPIED" -> labels.text("已复制", "Copied")
                 "COPY_FAILED" -> labels.text("复制失败", "Copy failed")
                 else -> settingsMessage(notice.code, labels)
@@ -161,6 +166,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val archiveScroll = key(account) { rememberLazyListState() }
     val query = search.query
     val filtered = query.filtered
+    val rankedSearch = query.text.isNotBlank() && query.mode != "keyword"
+    val showKeptFilter = page == "home" && !filtered && home.pinnedCount > 0
     var searchRefreshing by remember(account, page, filtered) { mutableStateOf(false) }
     LaunchedEffect(search.loading) { if (!search.loading) searchRefreshing = false }
     val timeline = if (page == "archive") archive else home
@@ -184,7 +191,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     }
     val entries = remember(timeline, visibleQueue, search, filtered, page, homeNote) {
         val notes = if (filtered) search.notes else timeline.notes
-        val focused = homeNote.note?.takeIf { page == "home" && !filtered && it.state == "NORMAL" && !homeNote.pendingAction }
+        val focused = homeNote.note?.takeIf { page == "home" && !filtered && it.state == "NORMAL" && !homeNote.pendingAction &&
+            (!timeline.pinnedOnly || it.pinned) }
         val visible = if (focused != null && notes.none { it.name == focused.name }) listOf(focused) + notes else notes
         val drafts = when {
             !filtered -> timeline.localDrafts
@@ -193,7 +201,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         }
         filteredTimelineEntries(visible, drafts, timeline.displayKeys)
     }
-    if (page in setOf("home", "archive") && query.text.isNotBlank() && query.mode != "keyword") {
+    if (page in setOf("home", "archive") && rankedSearch) {
         val cardNames by rememberUpdatedState(remember(entries) {
             entries.associate<TimelineEntry, Any, String?> { entry ->
                 entry.key to when (entry) {
@@ -225,7 +233,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     var savedEcho by remember(account, page) { mutableIntStateOf(0) }
     var echoVisible by remember(account, page) { mutableStateOf(false) }
     var revealSaved by remember(account, page) { mutableStateOf<String?>(null) }
-    val latestUnfilteredHome by rememberUpdatedState(page == "home" && !filtered)
+    val latestUnfilteredHome by rememberUpdatedState(page == "home" && !filtered && !home.pinnedOnly)
     val saveHaptic = rememberMoeriseHaptic()
     LaunchedEffect(account, page, savedEcho) {
         if (savedEcho == 0) return@LaunchedEffect
@@ -278,13 +286,14 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     fun startWalk(note: Note) { mobile.walk.start(note); navigate("walk") }
     LaunchedEffect(homeNote.name) {
         if (homeNote.name != null) {
+            mobile.timeline.selectPinned(false)
             page = "home"
             sourceTimeline = "home"
             searchOpen = false
             mobile.page("home")
         }
     }
-    LaunchedEffect(focusTarget, entries.map { it.key }, page, homeStatusVisible, writing) {
+    LaunchedEffect(focusTarget, entries.map { it.key }, page, showKeptFilter, deletionsToCheck.size, homeStatusVisible, writing) {
         if (page != "home" || targetPositioned || writing) return@LaunchedEffect
         val target = focusTarget ?: return@LaunchedEffect
         val entryIndex = entries.indexOfFirst { entry ->
@@ -294,7 +303,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             }
         }
         val prefix = (if (query.tags.isNotEmpty() || query.date.isNotEmpty()) 1 else 0) +
-            (if (filtered) 1 else 0) + (if (homeStatusVisible) 1 else 0)
+            (if (filtered) 1 else 0) + (if (homeStatusVisible) 1 else 0) +
+            (if (showKeptFilter) 1 else 0) + deletionsToCheck.size
         val index = if (entryIndex >= 0) {
             entryIndex + prefix
         } else return@LaunchedEffect
@@ -377,7 +387,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                             onSearch = { searchOpen = !searchOpen }, onWalk = ::startWalk,
                             onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading, composerEcho = echoVisible) }
                         page == "map" -> StarMapScreen(mobile, strings,
-                            onMenu = ::openDrawer, onTag = tagFromReading)
+                            onMenu = ::openDrawer, onTag = tagFromReading, onWalk = ::startWalk)
                         else -> Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().testTag("home")) {
                             WebToolbar(strings, onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen },
                                 syncStatus = sync.status, onSync = { if (sync.status == SyncStatus.SIGN_IN) navigate("connect") else mobile.synchronize() },
@@ -395,6 +405,12 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                         bottom = if (capsuleVisible) 34.dp else 24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                     if (page == "archive") item { Text(strings.text("归档", "Archive"),
                                         style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("archive_page")) }
+                                    if (showKeptFilter) item(key = "kept-filter") {
+                                        KeptFilter(home.pinnedCount, home.pinnedOnly, strings) { pinned ->
+                                            homeScroll.requestScrollToItem(0)
+                                            mobile.timeline.selectPinned(pinned)
+                                        }
+                                    }
                                     items(deletionsToCheck, key = { "delete-check:${it.name}" }) { deletion ->
                                         DeletionCheckRow(deletion, strings, timezone, serviceDay) { mobile.checkNoteDeletion(deletion.name) }
                                     }
@@ -446,6 +462,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             },
                                             onEdit = { mobile.editNote(it) },
                                             onState = { mobile.changeNoteState(it) },
+                                            onPin = if (!rankedSearch || search.hasReplicaVersion(entry.actionNote)) mobile::togglePinned else null,
                                             onDelete = { mobile.deleteNote(it) },
                                             onWalk = { startWalk(it) },
                                             online = connection.connected,
@@ -541,7 +558,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                 state.draft?.let { draft ->
                     key(draft.id) {
                         NoteComposerSheet(state.copy(error = state.error ?: localError), active, mobile.filterReads, strings, pickAttachments, filterRevision,
-                            editorId, onConflict = { conflictKey = editorId ?: draft.id },
+                            editorId, picking = { pickingAttachments(draft.id) }, onConflict = { conflictKey = editorId ?: draft.id },
                             onSave = {
                                 if (editorId == null) {
                                     val reveal = latestUnfilteredHome && homeScroll.firstVisibleItemIndex == 0
@@ -591,17 +608,49 @@ private fun DeletionCheckRow(deletion: UncertainDeletion, strings: Strings, time
 private fun ComposerDock(draft: String, saved: Boolean, strings: Strings, enabled: Boolean, onClick: () -> Unit, onPlaced: () -> Unit) {
     val preview = draft.lineSequence().firstOrNull { it.isNotBlank() }
     Column(Modifier.fillMaxWidth().background(MoeriseColors.ScrollPaper), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().height(51.dp).testTag("compose_capsule")
+        val line = MoeriseColors.Line
+        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().height(51.dp).testTag("compose_capsule").drawWithContent {
+            drawContent()
+            val inset = 20.dp.toPx()
+            val stroke = 1.dp.toPx()
+            drawLine(line, Offset(inset, stroke / 2), Offset(size.width - inset, stroke / 2), stroke)
+        }
             .then(if (enabled) Modifier.onGloballyPositioned { onPlaced() } else Modifier)
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.animation.Crossfade(saved, Modifier.weight(1f), animationSpec = tween(80), label = "saved echo") { echo ->
-                Text(if (echo) strings.text("已记录", "Saved") else preview ?: strings.text("此刻……", "Right now…"),
-                    color = if (echo || preview == null) MoeriseColors.InkColophon else MoeriseColors.Ink,
-                    modifier = if (echo) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!echo && preview == null) {
+                        Spacer(Modifier.size(1.5.dp, 15.dp)
+                            .background(MoeriseColors.Accent.copy(alpha = .72f), RoundedCornerShape(1.dp)))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(if (echo) strings.text("已记录", "Saved") else preview ?: strings.text("此刻……", "Right now…"),
+                        color = if (echo || preview == null) MoeriseColors.InkColophon else MoeriseColors.Ink,
+                        modifier = if (echo) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+                }
             }
-            Box(Modifier.size(32.dp).background(MoeriseColors.Accent, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-                WebIcon(WebIcon.Plus, null, Modifier.size(18.dp), tint = MoeriseColors.OnAccent)
+        }
+    }
+}
+
+@Composable
+private fun KeptFilter(count: Int, pinnedOnly: Boolean, strings: Strings, onSelect: (Boolean) -> Unit) {
+    Row(Modifier.selectableGroup().testTag("kept_filter"), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        for (pinned in listOf(false, true)) {
+            val selected = pinned == pinnedOnly
+            val accent = MoeriseColors.Accent
+            Box(Modifier.heightIn(min = 44.dp).selectable(selected, role = Role.Tab, onClick = { onSelect(pinned) })
+                .padding(end = 8.dp).drawWithContent {
+                    drawContent()
+                    if (selected) {
+                        val stroke = 1.5.dp.toPx()
+                        val y = size.height - stroke / 2
+                        drawLine(accent, Offset(0f, y), Offset(size.width, y), stroke)
+                    }
+                }, contentAlignment = Alignment.Center) {
+                Text(if (pinned) strings.text("珍藏 $count", "Kept $count") else strings.text("全部", "All"),
+                    color = MoeriseColors.Ink, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -647,7 +696,8 @@ private fun MobileSnackbar(data: SnackbarData) {
 
 @Composable
 private fun NoteComposerSheet(state: EditorUiState, controller: EditorController, filters: FilterReads, strings: Strings,
-    pick: (DraftEntity) -> Unit, filterRevision: Long, editorId: String?, onConflict: () -> Unit, onSave: () -> Unit,
+    pick: (DraftEntity) -> Unit, filterRevision: Long, editorId: String?, picking: () -> Boolean,
+    onConflict: () -> Unit, onSave: () -> Unit,
     onClose: () -> Unit) {
     val dismiss: () -> Unit = {
         if (!state.busy && !state.importing) onClose()
@@ -668,7 +718,7 @@ private fun NoteComposerSheet(state: EditorUiState, controller: EditorController
         CompositionLocalProvider(LocalLeaveWriting provides leave) {
             ComposerEntrance(strings, dismiss) { motion ->
                 SheetEditor(state, controller, strings, onSave, onConflict, dismiss, editorId,
-                    pick, filters, filterRevision, motion)
+                    pick, picking, filters, filterRevision, motion)
             }
         }
     }
@@ -730,10 +780,59 @@ internal fun ComposerEntrance(strings: Strings, dismiss: () -> Unit, sheet: @Com
 }
 
 @Composable
+private fun DismissOnImeHide(id: String, controller: EditorController, picking: () -> Boolean, dismiss: () -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val decor = (LocalView.current.parent as? DialogWindowProvider)?.window?.decorView
+    val ime = remember(decor) { mutableStateOf(false) }
+    DisposableEffect(decor) {
+        decor?.setOnApplyWindowInsetsListener { view, insets ->
+            ime.value = WindowInsetsCompat.toWindowInsetsCompat(insets, view).isVisible(WindowInsetsCompat.Type.ime())
+            view.onApplyWindowInsets(insets)
+        }
+        decor?.requestApplyInsets()
+        onDispose { decor?.setOnApplyWindowInsetsListener(null) }
+    }
+    val picker = rememberUpdatedState(picking)
+    val close = rememberUpdatedState(dismiss)
+    var stopped by remember(id, lifecycle) { mutableStateOf(!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) stopped = true
+            if (event == Lifecycle.Event.ON_START) stopped = false
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(id, lifecycle) {
+        var wasVisible = false
+        var armed = false
+        fun canDismiss(): Boolean {
+            val state = controller.state.value
+            val draft = state.draft ?: return false
+            if (draft.id != id || state.busy || state.importing || state.pending != null || draft.conflictJson != null ||
+                draft.attachmentEdits() != AttachmentEdits() || stopped || picker.value()) return false
+            val baseline = draft.baselineJson?.let { CoreJson.decodeFromString<Note>(it) }
+            return if (draft.targetName == null) draft.content.isBlank() else baseline?.content == draft.content
+        }
+        snapshotFlow { ime.value to (stopped || picker.value()) }.collectLatest { (visible, blocked) ->
+            if (blocked) armed = false
+            else if (visible && !wasVisible) armed = true
+            val closeNow = !visible && wasVisible && armed
+            wasVisible = visible
+            if (!visible) armed = false
+            if (closeNow && canDismiss()) {
+                delay(180)
+                if (!ime.value && canDismiss()) close.value()
+            }
+        }
+    }
+}
+
+@Composable
 private fun SheetEditor(
     state: EditorUiState, controller: EditorController, strings: Strings, onSave: () -> Unit, onConflict: () -> Unit,
     onCancel: () -> Unit, editorId: String?,
-    pick: (DraftEntity) -> Unit, filters: FilterReads, filterRevision: Long, modifier: Modifier,
+    pick: (DraftEntity) -> Unit, picking: () -> Boolean, filters: FilterReads, filterRevision: Long, modifier: Modifier,
 ) {
     val haptic = rememberMoeriseHaptic()
     val draft = state.draft ?: return
@@ -754,6 +853,7 @@ private fun SheetEditor(
             keyboard?.show()
         }
     }
+    DismissOnImeHide(draft.id, controller, picking, onCancel)
     val edits = draft.attachmentEdits()
     val baseline = remember(draft.baselineJson) {
         draft.baselineJson?.let { runCatching { CoreJson.decodeFromString<Note>(it) }.getOrNull() }
@@ -775,8 +875,10 @@ private fun SheetEditor(
         if (bottom > position + viewport) editorScroll.scrollTo(bottom - viewport)
         else if (top < position) editorScroll.scrollTo(top)
     }
+    var suggestionsActive by remember(draft.id) { mutableStateOf(false) }
     LaunchedEffect(draft.content) {
         if (field.text != draft.content) {
+            suggestionsActive = false
             field = if (draft.content.isEmpty()) TextFieldValue("", TextRange.Zero)
             else field.copy(text = draft.content, selection = TextRange(initialEditorSelection(draft.content).coerceIn(0, draft.content.length)))
         }
@@ -792,7 +894,7 @@ private fun SheetEditor(
         markdownEditorTransformation(field.text, palette, activeLines, highlightSpans)
     }
     var insertedMarker by remember(draft.id) { mutableStateOf<Int?>(null) }
-    val prefix = if (focused) writingPrefix(field, scanner, insertedMarker) else null
+    val prefix = if (focused && suggestionsActive) writingPrefix(field, scanner, insertedMarker) else null
     var tags by remember(draft.accountKey, filterRevision) { mutableStateOf<List<TagCount>>(emptyList()) }
     LaunchedEffect(draft.accountKey, prefix != null, filterRevision) {
         if (prefix != null) {
@@ -812,7 +914,7 @@ private fun SheetEditor(
             val (starts, contains) = tags.filter {
                 it.tag.lowercase() !in used && it.tag.contains(prefix.tag, ignoreCase = true)
             }.partition { it.tag.startsWith(prefix.tag, ignoreCase = true) }
-            (starts + contains).take(20)
+            (starts + contains).take(20).takeUnless { it.singleOrNull()?.tag.equals(prefix.tag, ignoreCase = true) }.orEmpty()
         }
     }
     fun changeField(next: TextFieldValue) {
@@ -826,7 +928,12 @@ private fun SheetEditor(
                 if (writingPrefix(next, insertedMarker = insertedMarker)?.start != start) frozenTags = null
             }
         }
-        if (next.text != field.text) insertedMarker = null
+        if (next.text != field.text) {
+            insertedMarker = null
+            suggestionsActive = writingPrefix(next, insertedMarker = null) != null
+        } else if (next.selection != field.selection && next.composition == null) {
+            suggestionsActive = false
+        }
         field = next
     }
     val actionContent: @Composable () -> Unit = {
@@ -838,6 +945,7 @@ private fun SheetEditor(
                     val text = "#${choice.tag}" + if (next?.isWhitespace() == true) "" else " "
                     changeField(TextFieldValue(field.text.replaceRange(prefix.start, prefix.end, text),
                         TextRange(prefix.start + text.length + if (next == ' ') 1 else 0)))
+                    suggestionsActive = false
                 }, Modifier.heightIn(min = 32.dp)) }
             }
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -846,6 +954,7 @@ private fun SheetEditor(
                     WebIcon(WebIcon.Plus, if (state.importing) strings.text("读取附件…", "Reading files…") else strings.text("添加附件", "Add files"))
                 }
                 IconButton(enabled = !state.busy && field.composition == null, onClick = {
+                    suggestionsActive = true
                     if (field.selection.collapsed && scanner?.prefixAt(field.selection.start) != null) {
                         editorFocus.requestFocus()
                         return@IconButton
@@ -856,6 +965,7 @@ private fun SheetEditor(
                     changeField(TextFieldValue(field.text.replaceRange(start, field.selection.max, insertion),
                         TextRange(marker + 1)))
                     val preview = field.text.replaceRange(marker + 1, marker + 1, "a")
+                    suggestionsActive = true
                     insertedMarker = marker.takeIf { NoteTagScanner(preview).prefixAt(marker + 2)?.start == marker }
                     editorFocus.requestFocus()
                 }, modifier = Modifier.size(44.dp).testTag("insert_tag")) {
@@ -895,7 +1005,7 @@ private fun SheetEditor(
                             (it.isCtrlPressed || it.isMetaPressed) && canSave) { if (editorId != null) haptic(); onSave(); true } else false
                     }.focusRequester(editorFocus).onFocusChanged {
                         focused = it.isFocused
-                        if (!focused) frozenTags = null
+                        if (!focused) { frozenTags = null; suggestionsActive = false }
                     }.semantics {
                         contentDescription = strings.text("写点什么", "Write a note")
                 },

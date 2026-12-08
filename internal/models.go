@@ -93,6 +93,7 @@ type Note struct {
 	Name               string              `json:"name"`
 	Creator            string              `json:"creator"`
 	State              string              `json:"state"`
+	Pinned             bool                `json:"pinned"`
 	Visibility         string              `json:"visibility"`
 	Content            string              `json:"content"`
 	Tags               []string            `json:"tags"`
@@ -299,6 +300,7 @@ func (m Memo) Note(settings Settings) Note {
 		Name:        m.Name,
 		Creator:     m.Creator,
 		State:       m.State,
+		Pinned:      m.Pinned,
 		Visibility:  m.Visibility,
 		Content:     m.Content,
 		Tags:        m.Tags,

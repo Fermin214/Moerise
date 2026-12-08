@@ -62,6 +62,7 @@ data class Note(
     val attachments: List<JsonObject> = emptyList(),
     @SerialName("attachment_receipts") val attachmentReceipts: List<AttachmentReceipt> = emptyList(),
     val revision: Long = 0,
+    val pinned: Boolean = false,
 )
 
 @Serializable

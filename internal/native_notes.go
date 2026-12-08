@@ -514,6 +514,9 @@ func (s *NoteService) updateNative(ctx context.Context, name, key string, input 
 	if input.State != "" {
 		note.State = input.State
 	}
+	if input.Pinned != nil {
+		note.Pinned = *input.Pinned
+	}
 	if len(input.RemoveAttachments) > 0 {
 		destinations, err := attachmentImageDestinations(note.Content)
 		if err != nil {

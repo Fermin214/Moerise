@@ -146,7 +146,9 @@ func runDesktop(instance *singleInstance) error {
 		Windows:          application.WindowsWindow{Theme: application.SystemDefault, WebView2CompositionHosting: true},
 	})
 	host.guard.lookup = func() webViewBinding { return wailsWebView(host.window) }
-	host.guard.onMessage = func(source, raw string) { host.queueMessage(host.window, &host.guard, source, raw) }
+	host.guard.onMessage = func(source string, message desktopMessage) {
+		host.queueMessage(host.window, &host.guard, source, message)
+	}
 	host.window.RegisterHook(events.Common.WindowClosing, host.mainWindowClosing)
 	host.window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(host.webViewReady)
@@ -602,7 +604,7 @@ func (host *desktopHost) shouldQuit() bool {
 func (host *desktopHost) mainWindowClosing(event *application.WindowEvent) {
 	if !host.closing.Load() {
 		event.Cancel()
-		application.InvokeAsync(host.requestClose)
+		application.InvokeAsync(func() { host.requestClose(false) })
 	}
 }
 
@@ -627,13 +629,18 @@ func (host *desktopHost) saveCloseAction(action string) {
 	host.settings = next
 }
 
-func (host *desktopHost) requestClose() {
+func (host *desktopHost) requestClose(painted bool) {
 	if !host.ready.Load() || host.busy || host.closing.Load() || host.guard.current() == nil {
 		return
 	}
 	switch host.settings.CloseAction {
 	case desktop.CloseToTray:
-		host.hideWindow()
+		if painted {
+			host.hideWindow()
+		} else {
+			script := mountWindowChrome(host.window, &host.guard, host.page == "" && host.settings.Mode == desktop.RemoteMode)
+			runWindowScript(&host.guard, script+`window.__moeriseCloseAfterPaint?.()`)
+		}
 	case desktop.CloseToQuit:
 		host.quitFromTray()
 	default:
@@ -724,6 +731,7 @@ type desktopMessage struct {
 	Action          string  `json:"action"`
 	Origin          string  `json:"origin"`
 	RequestID       string  `json:"requestId"`
+	WindowActionID  string  `json:"windowActionId"`
 	Dirty           *bool   `json:"dirty"`
 	Dark            *bool   `json:"dark"`
 	Choice          string  `json:"choice"`
@@ -732,11 +740,7 @@ type desktopMessage struct {
 	ShortcutEnabled *bool   `json:"shortcutEnabled"`
 }
 
-func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *guardedWebView, source, raw string) {
-	var message desktopMessage
-	if json.Unmarshal([]byte(raw), &message) != nil {
-		return
-	}
+func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *guardedWebView, source string, message desktopMessage) {
 	hwnd := uintptr(window.NativeWindow())
 	if hwnd == 0 {
 		return
@@ -744,9 +748,10 @@ func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *
 	generation, binding := guard.generation, guard.binding
 	host.webMessages = append(host.webMessages, func() {
 		if host.closing.Load() || guard.generation != generation || guard.binding != binding ||
-			!desktop.SameWebDocument(source, guard.source()) {
+			!guard.checkMessageSource(source, message) {
 			return
 		}
+		defer guard.acknowledgeWindowAction(source, message)
 		parsed, origin := desktop.WebURL(source)
 		control := origin == desktop.ControlOrigin && window == host.window && parsed.Path == host.page
 		workspace := origin == guard.origin && origin != desktop.ControlOrigin
@@ -791,7 +796,7 @@ func (host *desktopHost) windowAction(window *application.WebviewWindow, message
 		startWindowDrag(window)
 	case "window-close":
 		if window == host.window {
-			host.requestClose()
+			host.requestClose(true)
 		} else if host.preview != nil && window == host.preview.window {
 			host.closePreview()
 		}
@@ -940,7 +945,9 @@ func (host *desktopHost) openPreview(target, origin string) {
 			}
 		})
 	}
-	preview.guard.onMessage = func(source, raw string) { host.queueMessage(window, &preview.guard, source, raw) }
+	preview.guard.onMessage = func(source string, message desktopMessage) {
+		host.queueMessage(window, &preview.guard, source, message)
+	}
 	host.preview = preview
 	window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(func() {

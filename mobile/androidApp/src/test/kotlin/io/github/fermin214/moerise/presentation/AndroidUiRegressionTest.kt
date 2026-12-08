@@ -644,6 +644,77 @@ class AndroidUiRegressionTest {
         assertEquals(LayoutParams.SOFT_INPUT_ADJUST_RESIZE, mode and LayoutParams.SOFT_INPUT_MASK_ADJUST)
     }
 
+    @Test
+    @Config(sdk = [31])
+    fun floatingImeClosesOnlyUntouchedWritingSheetsWhenItsVisibilityEnds() {
+        createHost()
+        val folder = Files.createTempDirectory("moerise-floating-ime").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(database)
+        val secrets = MemorySecrets()
+        val origin = "http://127.0.0.1:1"
+        val account = "$origin\u0000instance\u0000users/owner"
+        val note = Note("instance", "memos/one", "Original", "NORMAL", "hash", createTime = "2026-11-26T10:00:00Z")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
+            database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+            repo.recordLocalNote(account, note)
+        }
+        val session = SessionController(secrets, true, scope)
+        try {
+            val mobile = MobileController(session, { repo }, scope)
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            val editor = compose.onNodeWithTag("quick_editor")
+            val sheet = compose.onNodeWithTag("quick_editor_sheet")
+            fun waitForEditor(tag: String) {
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            }
+            fun openComposer() {
+                compose.onNodeWithTag("compose_capsule").assertIsEnabled().performClick()
+                waitForEditor("quick_editor")
+            }
+            fun hideFloatingIme() {
+                val decor = requireNotNull(ShadowDialog.getLatestDialog()?.window).decorView
+                val bottom = sheet.getUnclippedBoundsInRoot().bottom
+                fun ime(visible: Boolean) = compose.runOnUiThread {
+                    decor.dispatchApplyWindowInsets(WindowInsets.Builder()
+                        .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.NONE)
+                        .setVisible(WindowInsets.Type.ime(), visible).build())
+                }
+                ime(true)
+                compose.waitForIdle()
+                assertEquals(bottom, sheet.getUnclippedBoundsInRoot().bottom)
+                ime(false)
+                compose.waitForIdle()
+                compose.mainClock.advanceTimeBy(200)
+            }
+            waitForEditor("compose_capsule")
+            openComposer()
+            hideFloatingIme()
+            waitForMainCondition("the empty composer closes") { !mobile.composerOpen.value }
+            editor.assertDoesNotExist()
+
+            compose.runOnIdle { mobile.editNote(note) }
+            val editTag = "note_editor_${note.name}"
+            waitForEditor(editTag)
+            hideFloatingIme()
+            waitForMainCondition("the unchanged edit closes") { mobile.noteEditors.value.isEmpty() }
+            compose.onNodeWithTag(editTag).assertDoesNotExist()
+
+            openComposer()
+            editor.performTextReplacement("保留草稿")
+            hideFloatingIme()
+            assertTrue(mobile.composerOpen.value)
+            editor.assertTextContains("保留草稿")
+        } finally {
+            compose.runOnUiThread { scope.cancel() }
+            session.close()
+            database.close()
+            folder.deleteRecursively()
+        }
+    }
+
     @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
     @Test
     fun keyboardCanOpenNavigateAndDismissTheDrawerAndAccessibilityCanCloseIt() {
@@ -997,6 +1068,9 @@ class AndroidUiRegressionTest {
             val queued = runBlocking {
                 val draft = repository.restore(account).draft
                 repository.submit(draft.copy(content = "Unrelated note", revision = 1)).frozen
+            }
+            waitForMainCondition("the queued note reaches the timeline before the manual check") {
+                mobile.timeline.state.value.localDrafts.any { it.id == queued.id }
             }
             check.performClick()
             waitForMainCondition("the selected check reaches Core ahead of the failing queued write") { checks.get() == 1 }
@@ -2593,7 +2667,7 @@ class AndroidUiRegressionTest {
         val settings = compose.onNodeWithTag("nav_settings")
         settings.performClick().assertIsSelected()
         assertEquals(LightMoerisePalette.SelectedWash, withNodeBitmap(settings) { Color(it.getPixel(it.width / 2, it.height - 2)) })
-        val tag = compose.onNodeWithText("#selected").performScrollTo().assertIsSelected()
+        val tag = compose.onNodeWithText("selected").performScrollTo().assertIsSelected()
         assertEquals(LightMoerisePalette.SelectedWash, background(tag))
     }
 
@@ -3457,7 +3531,7 @@ class AndroidUiRegressionTest {
             checkQuickComposerPosition("archive", "memos/archive-10")
             fun openDrawer() = compose.onNodeWithTag("open_menu").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             val calendarDate = compose.onNodeWithContentDescription("2026-11-26, 1 notes")
-            val archiveTag = compose.onNode(hasText("#archive-only") and hasAnyAncestor(hasTestTag("sidebar_scroll")))
+            val archiveTag = compose.onNode(hasText("archive-only") and hasAnyAncestor(hasTestTag("sidebar_scroll")))
             for (destination in listOf("settings", "review")) {
                 openDrawer()
                 if (destination == "review") {
@@ -3488,7 +3562,7 @@ class AndroidUiRegressionTest {
                 waitForMainCondition("normal tags are ready in $destination") {
                     mobile.sidebar.state.value.tags.any { it.tag == "writing" }
                 }
-                compose.onNodeWithText("#writing").assertExists()
+                compose.onNode(hasText("writing") and hasAnyAncestor(hasTestTag("sidebar_scroll"))).assertExists()
                 archiveTag.assertDoesNotExist()
                 calendarDate.performScrollTo().performClick()
                 assertEquals(SearchQuery(date = "2026-11-26"), mobile.search.state.value.query)
@@ -3576,11 +3650,13 @@ class AndroidUiRegressionTest {
             assertEquals("Floating draft", runBlocking { repository.restore(account).draft.content })
 
             openComposer()
-            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("#WRITING left #writ right")
+            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("#WRITING left #wri right")
             composer.performSemanticsAction(SemanticsActions.SetSelection) { select ->
-                val cursor = "#WRITING left #writ".length
+                val cursor = "#WRITING left #wri".length
                 assertTrue(select(cursor, cursor, false))
             }
+            compose.onNodeWithTag("writing_tags").assertDoesNotExist()
+            composer.performTextInput("t")
             waitForTag("writing_tags")
             fun suggestion(tag: String) = compose.onNode(hasText("#$tag") and hasAnyAncestor(hasTestTag("writing_tags")))
             suggestion("writing").assertDoesNotExist()
@@ -3608,10 +3684,11 @@ class AndroidUiRegressionTest {
             compose.runOnUiThread { assertTrue(input.finishComposingText()) }
             compose.onNodeWithTag("writing_tags").assertDoesNotExist()
 
-            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("left #writ right")
+            composer.assertIsDisplayed().performClick().assertIsFocused().performTextReplacement("left #w right")
             composer.performSemanticsAction(SemanticsActions.SetSelection) { select ->
-                assertTrue(select("left #wr".length, "left #wr".length, false))
+                assertTrue(select("left #w".length, "left #w".length, false))
             }
+            composer.performTextInput("r")
             waitForTag("writing_tags")
             compose.onNode(hasText("#writing") and hasAnyAncestor(hasTestTag("writing_tags"))).performClick()
             composer.assertTextContains("left #writing right")

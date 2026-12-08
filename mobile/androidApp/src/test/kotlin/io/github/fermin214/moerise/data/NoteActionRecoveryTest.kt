@@ -4,6 +4,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import io.github.fermin214.moerise.presentation.EditorController
 import io.github.fermin214.moerise.presentation.NoteDeleteActions
 import io.github.fermin214.moerise.presentation.NoteDetailController
 import io.github.fermin214.moerise.presentation.NoteStateActions
@@ -32,6 +33,104 @@ import okhttp3.mockwebserver.MockWebServer
 @Config(manifest = Config.NONE, sdk = [29])
 class NoteActionRecoveryTest {
     private val identity = """{"instance_id":"one","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}"""
+
+    @Test
+    fun editorOpenedWhileKeepIsSendingUsesTheConfirmedHashWhenQueued() = editAcrossKeepReceipt(settleBeforeOpen = false)
+
+    @Test
+    fun editorOpenedAfterKeepSettlesUsesTheConfirmedHashDespiteAnOptimisticTarget() = editAcrossKeepReceipt(settleBeforeOpen = true)
+
+    private fun editAcrossKeepReceipt(settleBeforeOpen: Boolean) = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-keep-edit-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val origin = "https://notes.example"
+        val key = "$origin\u0000one\u0000users/owner"
+        val attachment = "attachments/one"
+        val note = Note("one", "memos/one", "原正文", "NORMAL", "original", revision = 1,
+            attachments = listOf(buildJsonObject { put("name", attachment) }))
+        val kept = note.copy(pinned = true, sourceHash = "kept", revision = 2)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath.substringAfter("/api/app/v1")) {
+                "/session" -> respond(identity)
+                "/notes/one" -> {
+                    assertEquals(HttpMethod.Patch, request.method)
+                    assertEquals(buildJsonObject { put("source_hash", note.sourceHash); put("pinned", true) },
+                        CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString()))
+                    started.complete(Unit)
+                    release.await()
+                    respond(CoreJson.encodeToString(kept))
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        })
+        try {
+            repo.recordLocalNote(key, note)
+            val actions = NoteStateActions({ repo }, { key }, { core }, scope, onNotice = { _, _ -> }, onRefresh = {})
+            actions.togglePinned(note)
+            withTimeout(10_000) { started.await() }
+            val optimistic = assertNotNull(repo.effectiveNote(key, note.name))
+            assertTrue(optimistic.pinned)
+            assertEquals(note.sourceHash, optimistic.sourceHash)
+            if (settleBeforeOpen) {
+                release.complete(Unit)
+                withTimeout(10_000) { actions.state.first { it.isEmpty() } }
+            }
+            val editor = EditorController({ repo }, { core }, scope)
+            editor.open(key, optimistic)
+            assertEquals(if (settleBeforeOpen) kept.sourceHash else note.sourceHash, editor.state.value.draft?.sourceHash)
+            assertTrue(editor.change("编辑后的正文"))
+            editor.toggleRemoval(attachment)
+            assertNull(editor.state.value.pending)
+            release.complete(Unit)
+            withTimeout(10_000) { actions.state.first { it.isEmpty() } }
+            assertEquals(kept, repo.localNote(key, note.name))
+            assertTrue(editor.enqueue(returnHome = false))
+            val queued = repo.queuedWrites(key).single()
+            assertEquals(buildJsonObject {
+                put("content", "编辑后的正文")
+                put("source_hash", kept.sourceHash)
+                put("remove_attachments", buildJsonArray { add(attachment) })
+            }, CoreJson.parseToJsonElement(queued.body))
+            val frozen = CoreJson.decodeFromString<DraftEntity>(assertNotNull(queued.submittedDraftJson))
+            assertEquals(kept, CoreJson.decodeFromString<Note>(assertNotNull(frozen.baselineJson)))
+        } finally {
+            release.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun editorOpenedFromANewerSearchHitKeepsItsHashWhenQueued() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-ranked-edit-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val key = "https://notes.example\u0000one\u0000users/owner"
+        val local = Note("one", "memos/one", "正文", "NORMAL", "local", revision = 1)
+        val hit = local.copy(pinned = true, sourceHash = "ranked", revision = 2)
+        try {
+            repo.recordLocalNote(key, local)
+            val editor = EditorController({ repo }, { null }, scope)
+            editor.open(key, hit)
+            assertTrue(editor.change("修改正文"))
+            assertTrue(editor.enqueue(returnHome = false))
+            val queued = repo.queuedWrites(key).single()
+            assertEquals("ranked", CoreJson.parseToJsonElement(queued.body).jsonObject.getValue("source_hash").jsonPrimitive.content)
+            val frozen = CoreJson.decodeFromString<DraftEntity>(assertNotNull(queued.submittedDraftJson))
+            assertEquals(hit, CoreJson.decodeFromString<Note>(assertNotNull(frozen.baselineJson)))
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
 
     @Test
     fun lateDeletionReceiptKeepsTheNoteAlreadyRestoredBySync() = lateDeletionReceipt(versioned = true)

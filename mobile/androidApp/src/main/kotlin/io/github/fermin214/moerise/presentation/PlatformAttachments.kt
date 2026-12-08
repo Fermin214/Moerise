@@ -249,7 +249,7 @@ internal suspend fun cacheAttachmentForOpening(
 }
 
 @Composable
-internal fun AttachmentPicker(mobile: MobileController): (DraftEntity) -> Unit {
+internal fun AttachmentPicker(mobile: MobileController): Pair<(DraftEntity) -> Unit, (String) -> Boolean> {
     val context = LocalContext.current.applicationContext
     var target by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     var returnedUris by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
@@ -269,7 +269,7 @@ internal fun AttachmentPicker(mobile: MobileController): (DraftEntity) -> Unit {
         returnedUris = null
         editor?.attachmentScope?.launch { importAttachments(context, uris, mobile, editor, account, id) }
     }
-    return { draft ->
+    val pick: (DraftEntity) -> Unit = { draft ->
         val editor = mobile.attachmentTarget(draft.accountKey, draft.id)
         if (target == null && editor != null) {
             target = arrayListOf(draft.accountKey, draft.id)
@@ -280,6 +280,7 @@ internal fun AttachmentPicker(mobile: MobileController): (DraftEntity) -> Unit {
             }
         }
     }
+    return pick to { id -> target?.getOrNull(1) == id }
 }
 
 private suspend fun importAttachments(context: android.content.Context, uris: List<Uri>, mobile: MobileController,

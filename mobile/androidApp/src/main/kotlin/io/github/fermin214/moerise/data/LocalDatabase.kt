@@ -81,6 +81,7 @@ data class NoteEntity(
     val updateTime: String,
     val noteJson: String,
     @ColumnInfo(defaultValue = "0") val revision: Long = 0,
+    @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,
 )
 
 @Entity(
@@ -164,6 +165,10 @@ interface LocalDao {
     suspend fun notesByName(key: String, names: List<String>): List<NoteEntity>
     @Query("SELECT * FROM notes WHERE accountKey = :key AND state = :state ORDER BY createTime DESC, name DESC LIMIT :limit OFFSET :offset")
     suspend fun notesPage(key: String, state: String, limit: Int, offset: Int): List<NoteEntity>
+    @Query("SELECT * FROM notes WHERE accountKey = :key AND state = 'NORMAL' AND pinned = 1 ORDER BY createTime DESC, name DESC LIMIT :limit OFFSET :offset")
+    suspend fun pinnedPage(key: String, limit: Int, offset: Int): List<NoteEntity>
+    @Query("SELECT COUNT(*) FROM notes WHERE accountKey = :key AND state = 'NORMAL' AND pinned = 1")
+    suspend fun countPinned(key: String): Int
     @Query("SELECT * FROM notes WHERE accountKey = :key AND state = 'NORMAL' AND name NOT IN (:visited) ORDER BY RANDOM() LIMIT 1")
     suspend fun walkNote(key: String, visited: List<String>): NoteEntity?
     @Query("SELECT * FROM notes WHERE accountKey = :key AND (:state = 'ALL' OR state = :state) ORDER BY createTime DESC, name DESC")
@@ -211,7 +216,7 @@ interface LocalDao {
         FeatureStateEntity::class, NoteEntity::class,
         NoteTagEntity::class, SyncStateEntity::class, CachedSnapshotEntity::class,
     ],
-    version = 3,
+    version = 4,
 )
 abstract class LocalDatabase : RoomDatabase() {
     abstract fun dao(): LocalDao
@@ -233,7 +238,7 @@ val LOCAL_DB_MIGRATION_1_2 = object : Migration(1, 2) {
 
 fun RoomDatabase.Builder<LocalDatabase>.configureDatabase(): LocalDatabase =
     setDriver(AndroidSQLiteDriver())
-        .addMigrations(LOCAL_DB_MIGRATION_1_2, LOCAL_DB_MIGRATION_2_3)
+        .addMigrations(LOCAL_DB_MIGRATION_1_2, LOCAL_DB_MIGRATION_2_3, LOCAL_DB_MIGRATION_3_4)
         .setQueryCoroutineContext(Dispatchers.IO).build()
 
 val LOCAL_DB_MIGRATION_2_3 = object : Migration(2, 3) {
@@ -251,5 +256,12 @@ val LOCAL_DB_MIGRATION_2_3 = object : Migration(2, 3) {
                 WHERE substr($column, 21, 1) = '.' AND CAST(ltrim(substr($column, 1, 20), '0') AS INTEGER) < 0
             """.trimIndent())
         }
+    }
+}
+
+val LOCAL_DB_MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("UPDATE sync_state SET cursor = '', initialized = 0")
     }
 }

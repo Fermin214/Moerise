@@ -1,69 +1,17 @@
 import { l, setAttr, setText } from './i18n.js';
 import { createBoughScene, echoBend, fitBounds, flowerCenter, flowerRadius, lodBucket, pointAppearance, transformMapView, visiblePoints } from './bough-scene.js';
 import { usage, resultOf } from './privacy.js';
+import { bindMenu, closeMenus } from './menus.js';
+import { copyAction } from './notes.js';
 
+import { validMap } from './bough-snapshot.js';
 import { buildAssets } from './bough-ink.js';
+
+export { validMap };
 
 export function preheatMapInk() {
   const theme = getComputedStyle(document.documentElement).colorScheme === 'dark' ? 'dark' : 'light';
   buildAssets(theme);
-}
-
-const resource = /^memos\/[A-Za-z0-9_-]+$/;
-const digest = /^[a-f0-9]{64}$/;
-const finite = (object, keys) => object && keys.every(key => Number.isFinite(object[key]));
-const unit = value => Number.isFinite(value) && value >= 0 && value <= 1;
-
-export function validMap(data) {
-  if (!data || data.algorithm !== 'bough-v1' || !['ready', 'empty', 'disabled'].includes(data.status) ||
-      !Number.isSafeInteger(data.projection_revision) || data.projection_revision < 0 ||
-      !['years', 'branches', 'moss', 'labels', 'points', 'links'].every(key => Array.isArray(data[key]))) return false;
-  const { status, years, branches, moss, labels, points, links, bounds } = data;
-  if (status === 'disabled') {
-    return data.disabled_reason === 'stargazing' && data.layout_version === '' && data.layout_frame === '' &&
-      !bounds && ![years, branches, moss, labels, points, links].some(items => items.length);
-  }
-  if (!digest.test(data.layout_version) || !digest.test(data.layout_frame) ||
-      !['tags', 'seasons'].includes(data.grouping) || data.disabled_reason !== undefined) return false;
-  if (status === 'empty') return !bounds && ![years, branches, moss, labels, points, links].some(items => items.length);
-  if (!points.length || !branches.length || !labels.length || !years.length ||
-      !finite(bounds, ['min_x', 'max_x', 'min_y', 'max_y']) || bounds.min_x >= bounds.max_x || bounds.min_y >= bounds.max_y ||
-      years.some((year, index) => !Number.isInteger(year) || (index > 0 && year <= years[index - 1]))) return false;
-  const groups = new Set(labels.map(label => label?.id));
-  if (groups.size !== labels.length || labels.some(label => !finite(label, ['x', 'y']) ||
-      typeof label.id !== 'string' || typeof label.label !== 'string' || !Number.isInteger(label.count) || label.count < 1 || !unit(label.birth))) return false;
-  if (branches.some(branch => !finite(branch, ['w0', 'w1', 'seed']) || ![0, 1, 2, 3].includes(branch.depth) ||
-      typeof branch.id !== 'string' || !(groups.has(branch.group_id) || branch.group_id === 'trunk') || !years.includes(branch.year) ||
-      branch.w0 <= 0 || branch.w1 <= 0 || !unit(branch.birth_start) || !unit(branch.birth_end) || branch.birth_end <= branch.birth_start ||
-      !Array.isArray(branch.points) || branch.points.length < 2 ||
-      branch.points.some(point => !finite(point, ['x', 'y', 'angle']) || !unit(point.t)))) return false;
-  if (moss.some(item => !finite(item, ['x', 'y', 'rx', 'ry', 'rot']) || item.rx <= 0 || item.ry <= 0 || !unit(item.birth))) return false;
-  const names = new Map();
-  for (const point of points) {
-    if (!finite(point, ['x', 'y', 'out_angle', 'rotation', 'size']) || !resource.test(point.name) || names.has(point.name) ||
-        !['bud', 'red_bud', 'blossom'].includes(point.kind) || ![0, 1, 2].includes(point.lod) || point.size <= 0 ||
-        !groups.has(point.group_id) || !years.includes(point.year) || !Number.isInteger(point.sprite) || point.sprite < 0 ||
-        !Number.isInteger(point.month) || point.month < 1 || point.month > 12 || !unit(point.birth) ||
-        !Number.isInteger(point.word_count) || point.word_count < 0 || typeof point.source_hash !== 'string' || !point.source_hash ||
-        !Array.isArray(point.tags) || point.tags.some(tag => typeof tag !== 'string') ||
-        (point.excerpt !== undefined && typeof point.excerpt !== 'string') ||
-        (point.create_time !== undefined && typeof point.create_time !== 'string')) return false;
-    names.set(point.name, point.group_id);
-  }
-  const degrees = new Map(), edges = new Set();
-  for (const link of links) {
-    if (!link || !names.has(link.source) || !names.has(link.target) || names.get(link.source) === names.get(link.target) ||
-        !(link.weight >= .60 && link.weight <= 1)) return false;
-    const pair = [link.source, link.target].sort().join('|');
-    if (edges.has(pair)) return false;
-    edges.add(pair);
-    for (const name of [link.source, link.target]) {
-      const degree = (degrees.get(name) || 0) + 1;
-      if (degree > 2) return false;
-      degrees.set(name, degree);
-    }
-  }
-  return true;
 }
 
 const groupNames = {
@@ -103,7 +51,7 @@ function iconButton(parent, label, path, action) {
 }
 
 export function createMapPage({ request, handleFailure, getNote, hydrated, renderNote, initialView, onViewChange, pushLayer,
-  initialData, replicaRevision, onData }) {
+  initialData, replicaRevision, onData, openNote, startFromNote, togglePinned }) {
   const lifecycle = new AbortController(), signal = lifecycle.signal;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const root = node('div', 'map-page');
@@ -125,6 +73,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   canvas.setAttribute('aria-hidden', 'true');
   years.setAttribute('role', 'group');
   setAttr(years, 'aria-label', l("年份"));
+  reader.tabIndex = -1;
   setAttr(reader, 'aria-label', l("笔记详情"));
   for (const element of [reader, preview, years, retry, message, tools]) element.hidden = true;
   preview.setAttribute('role', 'tooltip');
@@ -136,7 +85,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
   const pageKey = history.state?.webKey;
   const points = new Map(), semanticButtons = new Map(), labelButtons = new Map(), pointers = new Map();
   let data, view, overview, activeGroup = '', focusYear = 'all', selected = '', hovered = '', growth = 1;
-  let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerEchoes, readerClose;
+  let requestController, displayFrame, motionFrame, hoverTimer, semanticKey, readerBody, readerEchoes, readerMore, readerKeep, readerMenu;
   let resetting = false;
   let refreshOnReconnect = false;
   let displayedNote, displayedMissing, framedEcho;
@@ -297,6 +246,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (framedEcho) finishMotion();
     readerName = selected = '';
     framedEcho = undefined;
+    closeMenus();
     reader.hidden = true;
     reader.replaceChildren();
     readerBody = displayedNote = displayedMissing = undefined;
@@ -336,6 +286,11 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     if (displayedNote === note && displayedMissing === missing) return;
     displayedNote = note;
     displayedMissing = missing;
+    const restoreFocus = !note && readerMenu.contains(document.activeElement);
+    const closedMenu = !note && readerMenu.close();
+    readerMore.hidden = !note;
+    if (closedMenu || restoreFocus) reader.focus({ preventScroll: true });
+    setText(readerKeep, note?.pinned ? l("取消珍藏") : l("珍藏"));
     const content = note ? renderNote(note) : node('p', 'sub', missing ?
       l("这条笔记已不存在或无法访问。") : l("正在读取笔记…"));
     if (!note) content.setAttribute('role', 'status');
@@ -419,7 +374,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     readerEchoes.firstElementChild.nextElementSibling.replaceChildren(...items);
     if (focusedEcho) {
       const replacement = items.find(item => item.firstElementChild.dataset.note === focusedEcho)?.firstElementChild;
-      (replacement || readerClose).focus({ preventScroll: true });
+      (replacement || reader).focus({ preventScroll: true });
     }
   }
 
@@ -430,8 +385,20 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     hover('');
     if (!history.state?.mapReader) pushLayer({ mapReader: true });
     selected = readerName = name;
+    closeMenus();
     const header = node('div', 'map-reader-tools');
-    readerClose = iconButton(header, l("关闭笔记详情"), 'M6 6l12 12M18 6L6 18', () => dismissReader());
+    const menu = node('div', 'menu');
+    menu.hidden = true;
+    readerMore = iconButton(header, l("更多操作"), 'M5 12h.01M12 12h.01M19 12h.01', () => {});
+    readerMore.querySelector('svg').classList.add('dots');
+    readerKeep = button('mi', '', () => togglePinned(displayedNote));
+    menu.append(readerKeep,
+      button('mi', l("打开笔记"), () => openNote(displayedNote)),
+      button('mi', l("从这里漫步"), () => startFromNote(displayedNote)),
+      button('mi', l("复制"), () => copyAction(displayedNote.content)()));
+    header.append(menu);
+    readerMenu = bindMenu(readerMore, menu);
+    iconButton(header, l("关闭笔记详情"), 'M6 6l12 12M18 6L6 18', () => dismissReader());
     readerBody = node('div');
     readerEchoes = node('div', 'bough-reader-echoes');
     readerEchoes.append(node('h2', '', l("岁月回响")), node('ul', 'bough-echo-list'));
@@ -442,7 +409,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     reader.scrollTop = 0;
     updateNote();
     if (avoidCard) keepFlowerVisible();
-    readerClose.focus({ preventScroll: true });
+    reader.focus({ preventScroll: true });
     saveView();
     scheduleDraw();
   }
@@ -675,7 +642,9 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
 
   root.addEventListener('keydown', event => {
     if (event.key === 'Escape' && readerName) {
-      event.preventDefault(); dismissReader(); return;
+      event.preventDefault();
+      if (!readerMenu.close(true)) dismissReader();
+      return;
     }
     if (event.key === 'Escape' && root.classList.contains('map-fullscreen')) {
       event.preventDefault(); fullscreen.click(); return;
@@ -746,7 +715,9 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       await load({ background: !!initialData });
     },
     updateNote,
+    refresh: () => load({ background: true }),
     destroy() {
+      if (readerName) closeMenus();
       lifecycle.abort();
       requestController?.abort();
       clearTimeout(hoverTimer);

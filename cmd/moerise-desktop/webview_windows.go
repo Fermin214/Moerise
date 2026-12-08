@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -160,7 +161,7 @@ type guardedWebView struct {
 	onDocument    func()
 	onLoaded      func()
 	onPopup       func(string)
-	onMessage     func(string, string)
+	onMessage     func(string, desktopMessage)
 }
 
 func (guard *guardedWebView) current() *coreWebView {
@@ -205,14 +206,36 @@ func (guard *guardedWebView) messageReceived(view *coreWebView, args *webMessage
 		return 0
 	}
 	source, err := webViewString(unsafe.Pointer(args), args.Vtbl.GetSource)
-	if err != nil || !desktop.SameWebDocument(source, guard.source()) {
+	if err != nil {
 		return 0
 	}
 	raw, err := webViewString(unsafe.Pointer(args), args.Vtbl.TryGetWebMessageAsString)
-	if err == nil && len(raw) <= 4096 {
-		guard.onMessage(source, raw)
+	var message desktopMessage
+	if err == nil && len(raw) <= 4096 && json.Unmarshal([]byte(raw), &message) == nil && guard.checkMessageSource(source, message) {
+		guard.onMessage(source, message)
 	}
 	return 0
+}
+
+func (guard *guardedWebView) checkMessageSource(source string, message desktopMessage) bool {
+	if desktop.SameWebDocument(source, guard.source()) {
+		return true
+	}
+	guard.acknowledgeWindowAction(source, message)
+	return false
+}
+
+func (guard *guardedWebView) acknowledgeWindowAction(source string, message desktopMessage) {
+	waitsForPaint := message.Action == "window-close" || message.Action == "window-minimize" ||
+		message.Action == "close-choice" && message.Choice == desktop.CloseToTray
+	if !waitsForPaint || message.WindowActionID == "" {
+		return
+	}
+	_, origin := desktop.WebURL(source)
+	if (origin == desktop.ControlOrigin || origin == guard.origin) && desktop.SameOrigin(guard.source(), origin) {
+		id, _ := json.Marshal(message.WindowActionID)
+		runWindowScript(guard, `window.__moeriseWindowActionHandled?.(`+string(id)+`)`)
+	}
 }
 
 func (guard *guardedWebView) detach() {

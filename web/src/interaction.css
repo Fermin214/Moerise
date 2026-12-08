@@ -1,6 +1,6 @@
-:focus-visible:not(:where(.paper-field > :is(input,select), .cm-content)) {
-  outline:2px solid var(--focus);
-  outline-offset:3px;
+:focus-visible:not(:where(.paper-field > :is(input,select), .cm-content, .sq input, .map-reader)) {
+  outline:1.5px solid color-mix(in srgb,var(--focus) 72%,transparent);
+  outline-offset:2px;
 }
 .search-mode input:focus-visible + label { outline:2px solid var(--focus); outline-offset:-2px; }
 button:disabled { cursor:default; opacity:.5; }
@@ -25,6 +25,8 @@ dialog::backdrop { overflow:hidden; overscroll-behavior:contain; }
 .timeline-deferred:not(:focus-within) { content-visibility:auto; contain-intrinsic-block-size:auto 220px; }
 @media (forced-colors:active) {
   :root,.stargazing { --focus:Highlight; }
+  :focus-visible:not(:where(.paper-field > :is(input,select), .cm-content, .map-reader)), .sq input:focus-visible { outline:2px solid Highlight; outline-offset:2px; }
+  .kept-filter button[aria-pressed=true]::after { background:Highlight; }
   .search-mode input:checked:focus-visible + label { outline-color:HighlightText; }
   .review-positions .dt::before { background:ButtonText; }
   .review-positions .dt.on::before { background:Highlight; }

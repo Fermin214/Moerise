@@ -42,7 +42,7 @@ let composerDraftKey = null;
 const writingTags = () => store?.selectWritingTags() ?? [];
 const composerEditor = createMarkdownEditor({
   host: $('composer-editor'), id: 'content', ariaLabel: l("写点什么"), placeholder: l("此刻……"),
-  onFiles: readComposerFiles, writingTags,
+  onFiles: readComposerFiles, writingTags, writingToolbar: $('composer').querySelector('.bar'),
   onChange: value => {
     if (!identity || draft.content === value) return;
     draft.content = value;
@@ -94,6 +94,7 @@ let loginAutofillTimer;
 let savedEcho;
 let draftOwner = null;
 let timeline = null;
+const keptFilter = { selected: false };
 let month = '', routeReturnKey = null;
 let monthDirection = 0, lastSyncAt = null;
 let moduleReload = false;
@@ -149,8 +150,8 @@ function readCapabilities(timeout) {
   return capabilitiesRequest;
 }
 const searchInput = bindSearchInput($('q'), query => sidebarFilter({ query }));
-const discoveryCard = (note, className, bottomTags = true) => renderReadingCard(note, {
-  className, formatTime, formatDate, openNote, bottomTags,
+const discoveryCard = (note, className, bottomTags = true, showOpenButton = true) => renderReadingCard(note, {
+  className, formatTime, formatDate, openNote, bottomTags, showOpenButton,
   onTag: tag => navigate(timelineURL('/', { tags: [tag] })),
 });
 const pageDirty = () => settingsPage?.hasChanges();
@@ -189,6 +190,7 @@ function aborted() { return new DOMException('Stale request', 'AbortError'); }
 function stale(generation) { if (generation !== epoch) throw aborted(); }
 function invalidate() {
   epoch++; viewSequence++;
+  keptFilter.selected = false;
   cancelRoutePreheat();
   noteRefreshes.clear();
   syncStatus.reset();
@@ -435,6 +437,7 @@ function renderDetail() {
 }
 function replicaChanged(change) {
   mapReplicaRevision++;
+  if (!timeline && keptFilter.selected && !store.countPinned('NORMAL')) keptFilter.selected = false;
   scheduleRoutePreheat();
   composerEditor.refreshTags();
   for (const editor of editors.values()) editor.refreshTags();
@@ -681,8 +684,8 @@ function renderTags(items, selectedTags) {
       const tags = values.tags.includes(item.tag) ? values.tags.filter(tag => tag !== item.tag) : [...values.tags, item.tag];
       navigate(timelineURL(path, { ...values, query: isTimeline() ? $('q').value : values.query, tags }));
     });
-    link.setAttribute('aria-pressed', String(on)); link.title = `#${item.tag}`;
-    link.append(el('span', '', `#${item.tag}`), el('em', '', String(item.count)));
+    link.setAttribute('aria-pressed', String(on)); link.title = item.tag;
+    link.append(el('span', '', item.tag), el('em', '', String(item.count)));
     fragment.append(link);
   }
   if (!matches.length && store.hydrated) fragment.append(el('p', 'sub', l("暂无标签")));
@@ -725,6 +728,7 @@ function changeMonth(delta) {
 function renderNote(note, detail = false) {
   const actions = [
     [l("编辑"), () => startEdit(note), ''],
+    [note.pinned ? l("取消珍藏") : l("珍藏"), () => togglePinned(note), 'note-keep'],
     ...(!detail ? [[l("打开笔记"), () => openNote(note), '']] : []),
     [note.state === 'ARCHIVED' ? l("恢复") : l("归档"), () => changeState(note), ''],
     ...(note.state === 'NORMAL' ? [[l("从这条漫步"), () => startFromNote(note), '']] : []),
@@ -885,6 +889,14 @@ function changeState(note) {
   });
   performWrite(note);
 }
+function togglePinned(note) {
+  if (pendingWrites.has(note.name) || editors.has(note.name)) return;
+  pendingWrites.set(note.name, {
+    method: 'PATCH', key: crypto.randomUUID(),
+    body: Object.freeze({ source_hash: note.source_hash, pinned: !note.pinned }), busy: false,
+  });
+  return performWrite(note);
+}
 async function performWrite(note) {
   const operation = pendingWrites.get(note.name);
   if (!operation || operation.busy) return;
@@ -893,10 +905,12 @@ async function performWrite(note) {
   const started = performance.now();
   const transfer = syncStatus.start(note.name, { write: true });
   operation.busy = true; failures.delete(note.name);
+  const pinning = typeof operation.body.pinned === 'boolean';
+  const pinFocus = pinning && visibleNoteCard(note.name)?.contains(document.activeElement);
   const currentEditor = () => editors.get(note.name);
   const editor = currentEditor();
   if (editor) editor.update();
-  else if (operation.editAttempt) renderNoteWriteState(note);
+  else if (operation.editAttempt || pinning) renderNoteWriteState(note);
   else replaceCard(note);
   leaveGuard.update();
   try {
@@ -917,6 +931,14 @@ async function performWrite(note) {
     if (operation.editAttempt) { usage('edit', 'success'); usage('save_ack', 'success', performance.now() - started); }
     if (operation.editAttempt && !currentEditor()) writeDraft(sessionOwner(identity), note.name, null);
     publishNoteWrite(note, updated);
+    if (pinning) {
+      if (pinFocus && document.activeElement === document.body) {
+        const control = visibleNoteCard(note.name)?.querySelector('.more, .note-actions button') ||
+          ($('kept-filter').hidden ? $('main') : $('kept-filter').firstElementChild);
+        control.focus({ preventScroll: true });
+      }
+      mapPage?.refresh();
+    }
   } catch (err) {
     const result = resultOf(err);
     transfer(result);
@@ -925,6 +947,15 @@ async function performWrite(note) {
     if (operation.method === 'DELETE' && ['unknown', 'timeout'].includes(result)) operation.unconfirmed = true;
     operation.busy = false;
     if (err.status === 401) { expire(err); return; }
+    if (pinning) {
+      pendingWrites.delete(note.name);
+      syncStatus.clear(note.name);
+      renderNoteWriteState(store.getNote(note.name) || note);
+      snackbar(errorText(err), err.code === 'SOURCE_CHANGED' ? {
+        label: l("刷新笔记"), action: () => refreshNote(note),
+      } : undefined);
+      return;
+    }
     failures.set(note.name, err);
     const editor = currentEditor();
     if (operation.editAttempt && rejectedDraft(err.code)) {
@@ -1060,7 +1091,7 @@ function startEdit(note) {
         canClose: () => { if (!editor?.handleEscape()) requestClose(); return false; } });
       editor = createMarkdownEditor({
         host: text, ariaLabel: l("编辑笔记内容"), placeholder: l("此刻……"), initialValue: model.content, note,
-        onFiles: readEditFiles, writingTags,
+        onFiles: readEditFiles, writingTags, writingToolbar: bar,
         onChange: value => { model.content = value; changed(); },
         onSubmit: () => { if (!save.disabled && (!comparisonHash || model.locked)) form.requestSubmit(); },
       });
@@ -1068,7 +1099,7 @@ function startEdit(note) {
       if (saved && baselineSourceHash !== note.source_hash && !model.locked) context.compareWith(note);
       modal.show(); update();
       if (failures.has(note.name)) context.showFailure(failures.get(note.name));
-      editor.focus(); editor.moveCursorToEnd();
+      editor.focus(); editor.moveCursorToInitial();
     },
     showFailure(err) {
       showError(message, err); refresh.hidden = false;
@@ -1145,7 +1176,7 @@ function reopenTimeline() {
   viewports.delete(router.key); viewports.set(router.key, viewport);
   if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
   timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
-    render: renderList, showError, handleFailure, waitForReplicaIdle,
+    render: renderList, showError, handleFailure, waitForReplicaIdle, keptFilter,
     onEmbeddingDisabled() {
       searchModels = null;
       setEmbeddingAvailability(false);
@@ -1224,7 +1255,7 @@ async function mountRoute({ focus = false } = {}) {
   $('notes').replaceChildren(); closeMenus(); closePaperPicker();
   observeFoldedBodies($('notes'));
   $('notes').hidden = $('page-end').hidden = ['/settings', '/review', '/walk', '/map'].includes(location.pathname);
-  for (const id of ['back', 'view-title', 'capability', 'empty', 'list-retry', 'filters', 'load-more']) $(id).hidden = true;
+  for (const id of ['back', 'view-title', 'capability', 'empty', 'list-retry', 'filters', 'kept-filter', 'load-more']) $(id).hidden = true;
   showError($('list-error'), null); $('composer').hidden = location.pathname !== '/';
   const detail = notePath.exec(location.pathname);
   if (!store.hydrated && (isTimeline() || detail)) syncReplica();
@@ -1281,7 +1312,8 @@ async function mountRoute({ focus = false } = {}) {
       mapView?.owner === owner ? mapView : null;
     mapPage = module.createMapPage({
       request: sessionRequest, handleFailure, getNote: name => store?.getNote(name), hydrated: () => store?.hydrated,
-      renderNote: note => discoveryCard(note, 'card map-note', false),
+      renderNote: note => discoveryCard(note, 'card map-note', false, false),
+      openNote, startFromNote, togglePinned,
       initialView: saved, pushLayer: router.pushLayer,
       initialData: mapSnapshot,
       replicaRevision: () => mapReplicaRevision,

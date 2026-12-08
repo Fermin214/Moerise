@@ -19,7 +19,7 @@ data class StarMapState(
     val snapshot: StarMap? = null, val status: String = "", val view: BoughView? = null, val fitScale: Double = 1.0,
     val selected: String? = null, val reader: Note? = null, val reading: Boolean = false, val readerError: String? = null,
     val loading: Boolean = false, val posting: Boolean = false, val error: String? = null,
-    val waitingForFresh: Boolean = false,
+    val waitingForFresh: Boolean = false, val readerSynced: Boolean = false,
     val focusYear: Int? = null, val activeGroup: String? = null, val disabledReason: String = "",
 ) {
     fun awayFromOverview(density: Float): Boolean {
@@ -258,7 +258,7 @@ class StarMapController(
         if (visible) load()
     }
 
-    private fun load() {
+    private fun load(background: Boolean = false) {
         if (state.value.loading || state.value.posting) return
         val account = account() ?: return
         val active = core()
@@ -315,7 +315,7 @@ class StarMapController(
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (current(stamp, account, active)) {
+                if (current(stamp, account, active) && (!background || state.value.snapshot == null)) {
                     val code = errorCode(error)
                     if (code == "MAP_INCOMPATIBLE") {
                         repository().deleteCachedSnapshot(account, boughCacheKind)
@@ -332,7 +332,7 @@ class StarMapController(
                     if (refreshAfterLoad && visible && online()) {
                         refreshAfterLoad = false
                         readJob = null
-                        refresh()
+                        load(background = background)
                     } else endWait()
                 }
             }
@@ -366,7 +366,7 @@ class StarMapController(
     fun closeReader() {
         ++readerGeneration
         readerJob?.cancel()
-        mutable.update { it.copy(selected = null, reader = null, reading = false, readerError = null) }
+        mutable.update { it.copy(selected = null, reader = null, reading = false, readerError = null, readerSynced = false) }
     }
 
     fun select(name: String) {
@@ -377,10 +377,14 @@ class StarMapController(
         val stamp = epoch
         val ticket = ++readerGeneration
         readerJob?.cancel()
-        mutable.update { it.copy(selected = name, reader = null, reading = true, readerError = null) }
+        mutable.update { state ->
+            val retained = state.reader?.takeIf { state.selected == name }
+            state.copy(selected = name, reader = retained, reading = retained == null, readerError = null,
+                readerSynced = retained != null && state.readerSynced)
+        }
         readerJob = scope.launch {
             try {
-                val local = repository().localNote(account, name)
+                val local = repository().effectiveNote(account, name)
                 if (ticket != readerGeneration || !current(stamp, account, active)) return@launch
                 val note = local ?: if (online() && active != null) {
                     val server = CoreJson.decodeFromString<Note>(active.api(HttpMethod.Get, "/notes/${name.removePrefix("memos/")}"))
@@ -390,7 +394,7 @@ class StarMapController(
                 if (ticket == readerGeneration && current(stamp, account, active) &&
                     state.value.snapshot?.points?.firstOrNull { it.name == name }?.sourceHash == point.sourceHash) {
                     val normal = note?.takeIf { it.state == "NORMAL" }
-                    mutable.update { it.copy(reader = normal, reading = false, readerError = if (normal == null) "NOTE_NOT_FOUND" else null) }
+                    mutable.update { it.copy(reader = normal, readerSynced = local != null, reading = false, readerError = if (normal == null) "NOTE_NOT_FOUND" else null) }
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -407,16 +411,18 @@ class StarMapController(
             if (state.value.loading) refreshAfterLoad = true
             return
         }
-        if (state.value.loading || state.value.posting) refreshAfterLoad = true else refresh()
+        if (online()) {
+            if (state.value.loading || state.value.posting) refreshAfterLoad = true else load(background = true)
+        }
         val name = state.value.selected ?: return
         val ticket = readerGeneration
         val repo = repository()
-        val local = repo.localNote(key, name)
+        val local = repo.effectiveNote(key, name)
         if (local == null && !repo.isNotesSynced(key)) return
         if (ticket == readerGeneration && key == account() && visible) {
             val note = local?.takeIf { it.state == "NORMAL" }
             readerJob?.cancel()
-            mutable.update { it.copy(reader = note, reading = false, readerError = if (note == null) "NOTE_NOT_FOUND" else null) }
+            mutable.update { it.copy(reader = note, readerSynced = note != null, reading = false, readerError = if (note == null) "NOTE_NOT_FOUND" else null) }
         }
     }
 

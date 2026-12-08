@@ -1,5 +1,5 @@
 import { Compartment, Decoration, EditorState, EditorView, ViewPlugin, WidgetType, defaultKeymap, history, historyKeymap, keymap, placeholder } from './cm-editor.js';
-import { markdownPreviewScanner, matchWritingTags, writingTagContext } from './markdown.js';
+import { initialEditorSelection, markdownPreviewScanner, matchWritingTags, writingTagContext } from './markdown.js';
 import { editorSource, sourceText } from './editor-source.js';
 import { l, resolveText, setAttr } from './i18n.js';
 
@@ -92,7 +92,7 @@ function liveDecorations(view, tokens, composing) {
 }
 
 export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, initialValue = '', readOnly = false,
-  note, onChange, onSubmit, onFiles, writingTags }) {
+  note, onChange, onSubmit, onFiles, writingTags, writingToolbar }) {
   const access = new Compartment(), language = new Compartment();
   let locked = readOnly, composing = false, destroyed = false, compositionRevision = 0;
   const scan = markdownPreviewScanner(note);
@@ -100,10 +100,11 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
   const tagList = writingTags && host.ownerDocument.createElement('div');
   const floating = tagList && typeof tagList.showPopover === 'function';
   const listeners = tagList && new AbortController();
-  let choices = [], focusedTag = 0, tagRange = null, dismissed = null;
+  let choices = [], focusedTag = 0, tagRange = null, tagsActive = false;
   if (tagList) {
     tagList.id = `writing-tags-${++nextTagList}`;
     tagList.className = 'writing-tags';
+    tagList.tabIndex = -1;
     tagList.hidden = true;
     if (floating) tagList.popover = 'manual';
     tagList.setAttribute('role', 'listbox');
@@ -139,7 +140,8 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
         if (caret.bottom < top || caret.top > bottom) return null;
         const width = Math.min(tagList.offsetWidth, right - left);
         const height = Math.min(tagList.scrollHeight + 2, 240);
-        const above = caret.top - top - 4, below = bottom - caret.bottom - 4;
+        const above = caret.top - top - 4;
+        const below = Math.min(bottom, writingToolbar?.getBoundingClientRect().top ?? bottom) - caret.bottom - 4;
         const flip = below < height && above > below;
         const maxHeight = Math.max(0, Math.min(height, flip ? above : below));
         return { left: Math.max(left, Math.min(caret.left, right - width)), maxHeight,
@@ -172,7 +174,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     const caret = from + insert.length;
     const change = view.state.update({ changes: { from, to, insert }, selection: { anchor: caret },
       userEvent: 'input.complete', scrollIntoView: true });
-    dismissed = { doc: change.state.doc, caret };
+    tagsActive = false;
     closeTags(view);
     view.dispatch(change);
     view.focus();
@@ -180,8 +182,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
   function refreshTags(view) {
     if (!tagList || composingNow(view)) return;
     const { main, ranges } = view.state.selection;
-    if (locked || !view.hasFocus || !main.empty || ranges.length !== 1 ||
-        dismissed?.doc === view.state.doc && dismissed.caret === main.head) {
+    if (!tagsActive || locked || !view.hasFocus || !main.empty || ranges.length !== 1) {
       closeTags(view);
       return;
     }
@@ -190,7 +191,10 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     const prefix = line.text.slice(0, main.head - line.from);
     tagRange = prefix.includes('#') ? writingTagContext(view.state.doc.toString(), main.head, scanWritingTags) : null;
     const next = tagRange && matchWritingTags(writingTags(), tagRange);
-    if (!next?.length) { closeTags(view); return; }
+    if (!tagRange) tagsActive = false;
+    if (!next?.length || next.length === 1 && next[0].toLowerCase() === tagRange.prefix.toLowerCase()) {
+      closeTags(view); return;
+    }
     if (!tagList.hidden && previous?.from === tagRange.from && next.length === choices.length &&
         next.every((tag, index) => tag === choices[index])) { positionTags(view); return; }
     choices = next;
@@ -214,7 +218,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
   }
   function dismissTags(view) {
     if (!tagList || tagList.hidden) return false;
-    dismissed = { doc: view.state.doc, caret: view.state.selection.main.head };
+    tagsActive = false;
     closeTags(view);
     return true;
   }
@@ -291,7 +295,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
           const { from, to } = selection.main;
           if (event.inputType !== 'insertText' || !event.cancelable || typeof event.data !== 'string' ||
               event.isComposing || composingNow(view) || readOnly || doc.lineAt(from).to >= to) return false;
-          view.dispatch(view.state.replaceSelection(event.data), { userEvent: 'input.type', scrollIntoView: true });
+          view.dispatch({ ...view.state.replaceSelection(event.data), userEvent: 'input.type', scrollIntoView: true });
           return true;
         },
         keydown(event, view) {
@@ -309,6 +313,9 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
         ...historyKeymap, ...writingKeymap,
       ]),
       EditorView.updateListener.of(update => {
+        if (update.docChanged) tagsActive = update.transactions.some(transaction =>
+          !transaction.isUserEvent('input.complete') && (transaction.isUserEvent('input') || transaction.isUserEvent('delete')));
+        if (!update.view.hasFocus || update.selectionSet && !update.docChanged) tagsActive = false;
         refreshTags(update.view);
         if (!update.docChanged) return;
         host.classList.toggle('is-empty', !update.state.doc.length);
@@ -335,7 +342,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     getValue: () => sourceText(view.state),
     setValue(value) {
       closeTags(view);
-      dismissed = null;
+      tagsActive = false;
       composing = false;
       compositionRevision++;
       view.setState(stateFor(value));
@@ -351,9 +358,8 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
       if (!tagList || locked || composingNow(view)) return;
       const { from, to, empty } = view.state.selection.main;
       const active = empty && writingTagContext(view.state.doc.toString(), from, scanWritingTags);
-      dismissed = null;
       view.focus();
-      if (active) { refreshTags(view); return; }
+      if (active) { tagsActive = true; refreshTags(view); return; }
       const before = view.state.doc.sliceString(Math.max(0, from - 1), from);
       const insert = before && !/\s/u.test(before) ? ' #' : '#';
       view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length },
@@ -361,6 +367,8 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     },
     refreshTags: () => refreshTags(view),
     handleEscape: () => composingNow(view) || dismissTags(view),
+    moveCursorToInitial: () => view.dispatch({ selection: { anchor: initialEditorSelection(view.state.doc.toString(), scanWritingTags) },
+      scrollIntoView: true }),
     moveCursorToEnd: () => view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true }),
     isFocused: () => view.hasFocus,
     destroy() {

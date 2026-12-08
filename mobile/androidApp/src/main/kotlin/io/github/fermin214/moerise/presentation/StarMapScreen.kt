@@ -16,6 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import io.github.fermin214.moerise.domain.Note
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -36,15 +38,17 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun StarMapScreen(mobile: MobileController, strings: Strings,
-    onMenu: () -> Unit, onTag: ((String) -> Unit)? = null) {
+    onMenu: () -> Unit, onTag: ((String) -> Unit)? = null, onWalk: (Note) -> Unit) {
     val connection by mobile.session.state.collectAsState()
     StarMapScreen(mobile.stars, mobile.session.core, connection.profile?.stargazingEnabled != false,
-        strings, onMenu, connection.profile?.timezone ?: "UTC", onTag)
+        strings, onMenu, connection.profile?.timezone ?: "UTC", onTag,
+        togglePinned = mobile::togglePinned, onOpen = { mobile.openNote(it.name, it) }, onWalk = onWalk)
 }
 
 @Composable
 internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, enabled: Boolean, strings: Strings,
-    onMenu: () -> Unit, timezone: String = "UTC", onTag: ((String) -> Unit)? = null) {
+    onMenu: () -> Unit, timezone: String = "UTC", onTag: ((String) -> Unit)? = null,
+    togglePinned: ((Note) -> Unit)? = null, onOpen: ((Note) -> Unit)? = null, onWalk: ((Note) -> Unit)? = null) {
     val current by controller.state.collectAsState()
     val state = if (current.waitingForFresh) current.copy(snapshot = null) else current
     val scope = rememberCoroutineScope()
@@ -156,6 +160,7 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
         if (state.selected != null) BoughReader(state, core, strings, timezone, closeReader, onTag,
             if (wideReader) Modifier.align(Alignment.CenterEnd).padding(8.dp).width(390.dp).fillMaxHeight()
             else Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = readerHeight),
+            togglePinned = togglePinned, onOpen = onOpen, onWalk = onWalk,
             onEcho = { point ->
                 controller.showEcho(point)?.let { target -> moveTo(target) { controller.select(point.name) } }
             })
@@ -167,7 +172,8 @@ internal fun StarMapScreen(controller: StarMapController, core: CoreClient?, ena
 
 @Composable
 private fun BoughReader(state: StarMapState, core: CoreClient?, strings: Strings, timezone: String,
-    onClose: () -> Unit, onTag: ((String) -> Unit)?, modifier: Modifier, onEcho: (BoughPoint) -> Unit) {
+    onClose: () -> Unit, onTag: ((String) -> Unit)?, modifier: Modifier,
+    togglePinned: ((Note) -> Unit)?, onOpen: ((Note) -> Unit)?, onWalk: ((Note) -> Unit)?, onEcho: (BoughPoint) -> Unit) {
     val selected = state.selected ?: return
     val snapshot = state.snapshot ?: return
     val point = snapshot.points.firstOrNull { it.name == selected } ?: return
@@ -178,6 +184,8 @@ private fun BoughReader(state: StarMapState, core: CoreClient?, strings: Strings
             else -> null
         }
     }
+    val context = LocalContext.current
+    val notice = LocalMobileNotice.current
     val date = (state.reader?.createTime ?: point.createTime).takeIf { it.isNotBlank() }
     Surface(modifier, color = MoeriseColors.Surface, shape = RoundedCornerShape(16.dp), shadowElevation = 8.dp) {
         Column {
@@ -186,6 +194,17 @@ private fun BoughReader(state: StarMapState, core: CoreClient?, strings: Strings
                 if (date != null) Text(displayNoteDate(date, timezone, strings.text("zh", "en") == "en"),
                     style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted, modifier = Modifier.weight(1f))
                 else Spacer(Modifier.weight(1f))
+                state.reader?.let { note ->
+                    val actions = buildList {
+                        if (state.readerSynced) togglePinned?.let { add(NoteMenuAction(pinnedActionLabel(note, strings), { it(note) }, tag = "map_pin_note")) }
+                        onOpen?.let { add(NoteMenuAction(strings.text("打开笔记", "Open note"), { it(note) })) }
+                        onWalk?.let { add(NoteMenuAction(strings.text("从这里漫步", "Walk from here"), { it(note) })) }
+                        add(NoteMenuAction(strings.text("复制", "Copy"), {
+                            notice(if (copyNoteText(context, note.content)) "COPIED" else "COPY_FAILED")
+                        }))
+                    }
+                    key(selected) { WebNoteMenu(strings, actions, tag = "map_note_more") }
+                }
                 IconButton(onClick = onClose, modifier = Modifier.size(44.dp).testTag("map_close_reader")) {
                     WebIcon(WebIcon.Close, strings.text("关闭阅读卡", "Close reader"))
                 }

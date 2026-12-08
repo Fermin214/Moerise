@@ -2,7 +2,7 @@ name: moerise-local
 
 services:
   moerise:
-    image: ghcr.io/fermin214/moerise:${MOERISE_IMAGE_TAG:-0.6.0}
+    image: ghcr.io/fermin214/moerise:${MOERISE_IMAGE_TAG:-0.6.1}
     build: .
     env_file:
       - path: ${MOERISE_ENV_FILE:-.env}

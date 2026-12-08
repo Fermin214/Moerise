@@ -141,6 +141,95 @@ test('paper, LOD, year focus, keyboard reader and a hidden cross-year echo share
   await page.waitForFunction(() => history.state.mapView.frame === 'c'.repeat(64));
 });
 
+test('1080px Bough keeps its floating reader and refreshes it after keeping a note', async t => {
+  const { page, state } = await fixture(t, { width: 1080, height: 680 });
+  await ready(page);
+  const position = await screenPosition(page, state.map.points[0]);
+  await page.mouse.click(position.x, position.y);
+  const card = reader(page), more = card.getByRole('button', { name: '更多操作' });
+  const menu = card.getByRole('menu');
+  await card.waitFor();
+  const [bounds, canvas] = await Promise.all([card.boundingBox(), field(page).boundingBox()]);
+  assert.ok(bounds.y < canvas.y + 60 && bounds.x > canvas.x + canvas.width / 2);
+  assert.equal(await card.evaluate(node => node === document.activeElement && getComputedStyle(node).outlineStyle === 'none'), true);
+  assert.equal(await card.locator('.map-note').getByRole('button', { name: '打开笔记' }).count(), 0);
+  await page.keyboard.press('Tab');
+  assert.equal(await more.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  await card.getByRole('menuitem', { name: '珍藏', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  assert.equal(await card.isVisible(), true);
+  assert.equal(await more.evaluate(node => node === document.activeElement), true);
+  let rejectOnce = true;
+  await page.route('**/api/app/v1/notes/n0', async route => {
+    assert.equal(route.request().method(), 'PATCH');
+    assert.ok(route.request().headers()['idempotency-key']);
+    assert.deepEqual(route.request().postDataJSON(), { pinned: true, source_hash: state.notes[0].source_hash });
+    if (rejectOnce) {
+      rejectOnce = false;
+      await route.fulfill({ status: 503, json: { error: { code: 'SOURCE_UNAVAILABLE' } } });
+      return;
+    }
+    state.notes[0].pinned = true;
+    state.notes[0].source_hash = 'kept-n0';
+    state.map = { ...state.map, layout_version: '9'.repeat(64), projection_revision: 4 };
+    await route.fulfill({ json: state.notes[0] });
+  });
+  await more.click();
+  await card.getByRole('menuitem', { name: '珍藏', exact: true }).click();
+  await page.locator('.snackbar').waitFor();
+  await more.click();
+  const refresh = page.waitForResponse(response => response.url().endsWith('/api/app/v1/map') && response.ok());
+  await card.getByRole('menuitem', { name: '珍藏', exact: true }).click();
+  await refresh;
+  await more.click();
+  await card.getByRole('menuitem', { name: '取消珍藏' }).waitFor();
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  assert.equal(await card.isVisible(), true);
+  assert.equal(await more.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  await card.waitFor({ state: 'hidden' });
+  assert.equal(await point(page, 0).evaluate(node => node === document.activeElement), true);
+});
+
+test('fullscreen Bough shows a keep conflict and closes the menu when refresh removes its note', async t => {
+  const { page, state } = await fixture(t, { width: 1080, height: 680 });
+  await ready(page);
+  const position = await screenPosition(page, state.map.points[0]);
+  await page.mouse.click(position.x, position.y);
+  const card = reader(page), more = card.getByRole('button', { name: '更多操作' });
+  await card.locator('.map-note').waitFor();
+  await page.getByRole('button', { name: '全屏预览' }).click();
+  const fullscreen = page.locator('.map-page:fullscreen');
+  await fullscreen.waitFor();
+  await page.route('**/api/app/v1/notes/n0', route => route.fulfill({
+    status: 409, json: { error: { code: 'SOURCE_CHANGED' } },
+  }), { times: 1 });
+  await more.click();
+  await card.getByRole('menuitem', { name: '珍藏', exact: true }).click();
+  const refresh = fullscreen.locator('.snackbar').getByRole('button', { name: '刷新笔记' });
+  const requested = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await refresh.click();
+    await requested.promise;
+    await more.press('Enter');
+    await card.getByRole('menuitem', { name: '珍藏', exact: true }).and(page.locator(':focus')).waitFor();
+    state.notes.splice(0, 1);
+    release.resolve();
+    await card.getByText('这条笔记已不存在或无法访问。').waitFor();
+    assert.equal(await more.isHidden(), true);
+    assert.equal(await card.getByRole('menu').count(), 0);
+    assert.equal(await card.evaluate(node => node === document.activeElement), true);
+  } finally { release.resolve(); }
+});
+
 test('dark Bough, English navigation and fixed document title across routes', async t => {
   const { page, url } = await fixture(t, { colorScheme: 'dark', width: 390, height: 844, language: 'en-US' });
   await ready(page);

@@ -23,6 +23,7 @@ export function snackbar(message, { label, action, duration = 3000 } = {}) {
   }));
   current = bar;
   actionable = Boolean(action);
-  ([...document.querySelectorAll('dialog[open]')].at(-1) || document.body).append(bar);
+  const parent = [...document.querySelectorAll('dialog[open]')].at(-1) || document.fullscreenElement || document.body;
+  parent.append(bar);
   timer = setTimeout(dismissSnackbar, duration);
 }

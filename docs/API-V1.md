@@ -48,7 +48,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `POST` | `/api/app/v1/trash/{memo_id}/restore` | 恢复为删除前的正常或归档状态。 |
 | `DELETE` | `/api/app/v1/trash/{memo_id}` | 永久删除一条回收站笔记。 |
 | `POST` | `/api/app/v1/notes` | 创建笔记，接收正文与附件，强制要求 `Idempotency-Key` 请求头；写入本地真源并刷新索引，返回轻量化 `attachment_receipts` 摘要回执。 |
-| `PATCH` | `/api/app/v1/notes/{memo_id}` | 编辑笔记正文、更新标签、归档或恢复笔记，要求 `Idempotency-Key`；写入本地真源后同步刷新本地索引与变更日志。 |
+| `PATCH` | `/api/app/v1/notes/{memo_id}` | 编辑笔记正文、更新标签、珍藏或取消珍藏、归档或恢复笔记，要求 `Idempotency-Key`；写入本地真源后同步刷新本地索引与变更日志。 |
 | `DELETE` | `/api/app/v1/notes/{memo_id}` | 删除指定笔记，JSON 请求体需携带 `source_hash`；将笔记移入回收站并发布删除墓碑，重复删除返回 204。 |
 | `GET` | `/api/app/v1/tags` | 获取所有使用中的 `#标签` 及其关联笔记统计计数。 |
 | `GET` | `/api/app/v1/calendar` | 获取指定月份每天的笔记数量分布。 |
@@ -147,8 +147,8 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 ## 四、请求与失败处理
 
-- 创建笔记接收 `content` 和可选 `attachments`，正文最多 65,536 UTF-8 字节。Core 从正文提取标签，编辑正文时保留导入的独立标签。编辑需提交最新 `source_hash`，可更新 `content`、`state`、`attachments` 和 `remove_attachments`。
-- 笔记的 `revision` 从 1 开始，随内容、附件或状态等持久化变更递增。详情、同步条目与写入回执都返回对应笔记版本。`source_hash` 单独用于条件写入。
+- 创建笔记接收 `content` 和可选 `attachments`，正文最多 65,536 UTF-8 字节。Core 从正文提取标签，编辑正文时保留导入的独立标签。编辑需提交最新 `source_hash`，可更新 `content`、`state`、`pinned`、`attachments` 和 `remove_attachments`。仅切换珍藏时提交 `{"pinned":true,"source_hash":"…"}`，用 `false` 取消珍藏。
+- 笔记的 `revision` 从 1 开始，随内容、附件、珍藏或状态等持久化变更递增。详情、同步条目与写入回执都返回对应笔记版本。`Note` 响应始终返回 `pinned` 布尔值。`source_hash` 单独用于条件写入。
 - 创建或编辑结果不明时，保留相同 `Idempotency-Key` 和完整请求体重试。命中幂等账本时返回笔记现存状态与 `revision`，版本保持不变；同键不同内容返回冲突。删除要求来源摘要匹配。
 - 客户端处理同步时，同一 `sync_generation` 内只应应用 `revision` 大于或等于本地版本的实体，旧实体缺少 `revision` 时按 0 处理。备份恢复、成功导入新笔记或重建索引后，应用 `reset` 快照替换已确认笔记，另行保留未发草稿和待发任务。如果拉取期间收到本端写入回执，丢弃在途批次并从原游标重拉。
 - 模型连接检查需提交设置 `version`；设置修改后先重新读取版本。
