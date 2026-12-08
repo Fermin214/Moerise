@@ -3719,17 +3719,19 @@ test('attachment queue streams large files, preserves the next draft and replace
   assert.equal(state.notes.get('created-1').attachments.at(-1).size, big.length);
 });
 
-test('storage quota preserves the long composer through relogin and until its receipt', async t => {
+function limitComposerStorage() {
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (value.length > 4096 && (key.startsWith('moerise.draft:') || key.startsWith('moerise.pending-creates:'))) {
+      throw new DOMException('Storage is full', 'QuotaExceededError');
+    }
+    return setItem.call(this, key, value);
+  };
+}
+
+test('storage quota preserves the long composer through relogin and clears its old draft on receipt', async t => {
   const { page, state, url } = await fixture(t);
-  await page.addInitScript(() => {
-    const setItem = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) {
-      if (value.length > 4096 && (key.startsWith('moerise.draft:') || key.startsWith('moerise.pending-creates:'))) {
-        throw new DOMException('Storage is full', 'QuotaExceededError');
-      }
-      return setItem.call(this, key, value);
-    };
-  });
+  await page.addInitScript(limitComposerStorage);
   await page.goto(url); await login(page);
   await page.locator('[data-name="memos/n00"]').waitFor();
   const composer = page.locator('#content'), short = '已落盘的短稿';
@@ -3758,6 +3760,45 @@ test('storage quota preserves the long composer through relogin and until its re
   await page.locator('[data-name="memos/created-1"]').waitFor();
   assert.equal(await editorValue(composer), '');
   assert.equal(state.notes.get('created-1').content, content);
+  await page.reload();
+  await page.locator('#workspace').waitFor({ state: 'visible' });
+  assert.equal(await editorValue(composer), '');
+});
+
+test('a composer saved in quota fallback preserves another tab’s newer draft version with identical text', async t => {
+  const { page, context, state, url } = await fixture(t);
+  await page.addInitScript(limitComposerStorage);
+  await page.goto(url); await login(page);
+  const composer = page.locator('#content'), short = '两次写入的短稿';
+  await replaceEditorText(composer, short);
+  await page.waitForFunction(() => Object.keys(localStorage).some(key => key.startsWith('moerise.composer-draft.v1:')));
+  const previous = await page.evaluate(storedComposer);
+  const content = '超出本地配额的正文'.repeat(600);
+  await replaceEditorText(composer, content);
+  assert.deepEqual(await page.evaluate(storedComposer), previous);
+
+  const other = await context.newPage();
+  await other.goto(url);
+  await other.locator('#workspace').waitFor({ state: 'visible' });
+  const otherComposer = other.locator('#content');
+  assert.equal(await editorValue(otherComposer), short);
+  await replaceEditorText(otherComposer, '另一标签页的修改');
+  await replaceEditorText(otherComposer, short);
+  await other.waitForFunction(({ content, key }) => Object.entries(localStorage).some(([name, value]) => {
+    if (!name.startsWith('moerise.composer-draft.v1:')) return false;
+    const saved = JSON.parse(value);
+    return saved.content === content && saved.key !== key;
+  }), previous);
+  const replacement = await other.evaluate(storedComposer);
+
+  await page.locator('#save').click();
+  await page.locator('[data-name="memos/created-1"]').waitFor();
+  assert.equal(await editorValue(composer), '');
+  assert.equal(state.notes.get('created-1').content, content);
+  assert.deepEqual(await page.evaluate(storedComposer), replacement);
+  await page.reload();
+  await page.locator('#workspace').waitFor({ state: 'visible' });
+  assert.equal(await editorValue(composer), short);
 });
 
 test('desktop previews pending images in the workspace and releases each object URL', async t => {

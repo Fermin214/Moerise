@@ -38,7 +38,7 @@ function setLogoutCSRF(token) {
 }
 const shell = initShell(loadSidebar, updateSearchModes);
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
-let composerDraftKey = null;
+let composerDraftKey = null, storedComposerDraft = null;
 const writingTags = () => store?.selectWritingTags() ?? [];
 const composerEditor = createMarkdownEditor({
   host: $('composer-editor'), id: 'content', ariaLabel: l("写点什么"), placeholder: l("此刻……"),
@@ -47,7 +47,10 @@ const composerEditor = createMarkdownEditor({
     if (!identity || draft.content === value) return;
     draft.content = value;
     composerDraftKey = value ? crypto.randomUUID() : null;
-    writeComposerDraft(sessionOwner(identity), { key: composerDraftKey, content: value });
+    const owner = sessionOwner(identity);
+    writeComposerDraft(owner, { key: composerDraftKey, content: value }).then(saved => {
+      if (saved !== undefined && (sessionOwner(identity) ?? draftOwner) === owner) storedComposerDraft = saved;
+    });
     updateComposer();
   },
   onSubmit: () => { if (!$('save').disabled) $('composer').requestSubmit(); },
@@ -242,7 +245,7 @@ function clearDrafts({ discard = false } = {}) {
   }
   for (const editor of editors.values()) editor.discard(discard);
   editors.clear(); pendingWrites.clear(); failures.clear(); draft.clear();
-  composerDraftKey = null;
+  composerDraftKey = storedComposerDraft = null;
   createQueue.clear();
   draftOwner = null;
   return discardedDraft;
@@ -467,6 +470,7 @@ async function enter(value, restored = false) {
   if (savedDraft) {
     draft.content = savedDraft.content;
     composerDraftKey = savedDraft.key;
+    storedComposerDraft = savedDraft.content ? savedDraft : null;
   }
   for (const item of pending) {
     if (!createQueue.has(item.key)) {
@@ -1541,6 +1545,9 @@ function echoSaved() {
   status.classList.add('shown');
   savedEcho = setTimeout(() => { status.classList.remove('shown'); setText(status, ''); }, 1000);
 }
+function sameComposerDraft(left, right) {
+  return !!left && !!right && left.key === right.key && left.content === right.content;
+}
 $('composer').addEventListener('submit', async event => {
   event.preventDefault();
   if (draft.locked || !identity || createQueue.has(composerDraftKey)) return;
@@ -1554,19 +1561,20 @@ $('composer').addEventListener('submit', async event => {
       const saved = read();
       const ownsDraft = saved?.key === key && saved.content === attempt.content;
       const sameDraft = composerDraftKey === key;
+      let stored = ownsDraft ? saved : storedComposerDraft;
       if (ownsDraft && !key && !attempt.attachments.length) {
-        write({ key: attempt.key, content: attempt.content });
+        stored = write({ key: attempt.key, content: attempt.content }) ?? stored;
         if (sameDraft) composerDraftKey = attempt.key;
       }
       const persisted = updatePendingCreates(owner, { add: attempt });
       if (!persisted && sameDraft) {
         draft.abandon();
         composerDraftKey = attempt.key;
-        enqueueCreate(attempt, true);
+        enqueueCreate(attempt, { storedDraft: stored });
         showError($('save-error'), null); updateComposer();
         return;
       }
-      if (ownsDraft) clear();
+      if ((ownsDraft || sameComposerDraft(saved, stored)) && clear() === null) storedComposerDraft = null;
       const returnFocus = composerEditor.isFocused() || document.activeElement === $('save');
       const newerContent = sameDraft ? null : draft.content;
       draft.confirm(attempt);
@@ -1584,8 +1592,8 @@ $('composer').addEventListener('submit', async event => {
     if (generation === epoch && err.name !== 'AbortError') showError($('save-error'), { code: 'DRAFT_STORAGE' });
   }
 });
-function enqueueCreate(attempt, keepDraft = false) {
-  createQueue.set(attempt.key, { attempt, keepDraft, tokens: [], status: 'queued' });
+function enqueueCreate(attempt, composer = null) {
+  createQueue.set(attempt.key, { attempt, composer, tokens: [], status: 'queued' });
   leaveGuard.update();
   sendCreates();
 }
@@ -1697,13 +1705,17 @@ async function sendCreates() {
     if (!validNote(note)) throw Object.assign(new Error('Invalid create response'), { code: 'NOTE_SAVE_UNCONFIRMED' });
     transfer('success'); usage('create', 'success'); usage('save_ack', 'success', performance.now() - started);
     forgetCreate(task);
-    if (task.keepDraft && composerDraftKey === attempt.key) {
+    if (task.composer) {
       const owner = sessionOwner(identity);
       await withComposerDraft(owner, ({ read, clear }) => {
-        if (generation !== epoch || composerDraftKey !== attempt.key) return;
-        const saved = read();
-        if (saved?.content === attempt.content && (saved.key === attempt.key || saved.key === null)) clear();
-        draft.content = ''; composerDraftKey = null; composerEditor.setValue('');
+        if (generation !== epoch) return;
+        const { storedDraft } = task.composer;
+        if (sameComposerDraft(read(), storedDraft) && clear() === null && sameComposerDraft(storedComposerDraft, storedDraft)) {
+          storedComposerDraft = null;
+        }
+        if (composerDraftKey === attempt.key) {
+          draft.content = ''; composerDraftKey = null; composerEditor.setValue('');
+        }
       });
       stale(generation); updateComposer();
     }

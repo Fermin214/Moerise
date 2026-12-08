@@ -412,6 +412,86 @@ class QueueSyncTest {
     }
 
     @Test
+    fun oversizedContinuationReturnsToEditingAndDoesNotBlockTheNextNote() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("moerise-queue-oversized-revision-").toFile()
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val posted = mutableListOf<String>()
+        val first = note("第一次保存")
+        val next = note("后续笔记", "memos/next")
+        val oversized = "长".repeat(16 * 1024 * 1024 / 3)
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            when (request.url.encodedPath to request.method) {
+                "/api/app/v1/session" to HttpMethod.Get -> respond(identity)
+                "/api/app/v1/notes" to HttpMethod.Post -> {
+                    val content = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString())
+                        .jsonObject.getValue("content").jsonPrimitive.content
+                    posted += content
+                    if (content == first.content) {
+                        entered.complete(Unit)
+                        release.await()
+                        respond(CoreJson.encodeToString(first))
+                    } else {
+                        assertTrue(content == next.content)
+                        respond(CoreJson.encodeToString(next))
+                    }
+                }
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        try {
+            val fixture = DraftQueueFixture({ repo }, core, scope)
+            val composer = fixture.composer
+            composer.open(account)
+            assertTrue(composer.change(first.content))
+            assertTrue(composer.enqueue())
+            val id = repo.queuedNotes(account).single().id
+            val sending = scope.async { fixture.queue.drain(account, core) }
+            withTimeout(10_000) { entered.await() }
+
+            val editor = fixture.newEditor()
+            fixture.otherEditors.value = listOf(editor)
+            editor.openStored(account, id)
+            assertEquals("sending", editor.state.value.pending?.status)
+            assertTrue(editor.change(oversized))
+            assertTrue(editor.enqueue(returnHome = false))
+            editor.openStored(account, id)
+            assertNotNull(repo.storedDraft(account, id).draft.queuedRevisionJson)
+            assertTrue(composer.change(next.content))
+            assertTrue(composer.enqueue())
+            release.complete(Unit)
+
+            val result = withTimeout(30_000) { sending.await() }
+            assertTrue(result.drained)
+            assertEquals(2, result.committedCount)
+            assertFalse(result.hadNewConflict)
+            assertEquals(listOf(first.content, next.content), posted)
+            assertEquals(first, repo.localNote(account, first.name))
+            assertEquals(next, repo.localNote(account, next.name))
+            val restored = repo.storedDraft(account, id)
+            assertNull(restored.pending)
+            assertEquals("saved:$id", restored.draft.slot)
+            assertEquals(first.name, restored.draft.targetName)
+            assertEquals(first.sourceHash, restored.draft.sourceHash)
+            assertTrue(oversized == restored.draft.content)
+            assertNull(restored.draft.queuedRevisionJson)
+            assertNull(restored.draft.conflictJson)
+            assertEquals("NOTE_REQUEST_TOO_LARGE", editor.state.value.error)
+            assertNull(editor.state.value.pending)
+            assertNull(editor.state.value.draft?.queuedRevisionJson)
+            assertFalse(repo.automaticWritesPending(account))
+            assertEquals(0, fixture.queue.drain(account, core).committedCount)
+        } finally {
+            release.complete(Unit)
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close(); db.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun savingAgainQueuesExactlyThatRevisionAndPreservesLaterUnfinishedInput() = runBlocking {
         val folder = Files.createTempDirectory("moerise-queue-revision-").toFile()
         val path = folder.resolve("data.sqlite3").absolutePath

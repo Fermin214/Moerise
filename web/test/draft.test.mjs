@@ -92,6 +92,22 @@ test('the old draft reader sees pure text and old-page edits are restored withou
   assert.deepEqual(await readComposerDraft('one'), { key: null, content: oldText });
 });
 
+test('composer persistence reports the text that was written when draft metadata runs out of space', async t => {
+  const storage = mockStorage(t);
+  const original = { key: 'first', content: '原稿' };
+  await writeComposerDraft('one', original);
+  const set = storage.setItem.bind(storage);
+  Object.defineProperty(storage, 'setItem', { value: (key, value) => {
+    if (key === 'moerise.composer-draft.v1:one') throw new DOMException('Storage is full', 'QuotaExceededError');
+    set(key, value);
+  } });
+  assert.equal(await writeComposerDraft('one', { key: 'second', content: original.content }), undefined);
+  assert.deepEqual(await readComposerDraft('one'), original);
+  const textOnly = { key: null, content: '新正文' };
+  assert.deepEqual(await writeComposerDraft('one', { ...textOnly, key: 'third' }), textOnly);
+  assert.deepEqual(await readComposerDraft('one'), textOnly);
+});
+
 test('unknown results and edited text keep the same original content/key pair', () => {
   const draft = new Draft();
   const original = '  第一行\n\n#标签 #第二个标签\n  ';

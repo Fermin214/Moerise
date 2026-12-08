@@ -38,7 +38,13 @@ internal class NoteWriteQueue(
                         val frozen = draft.queuedRevisionJson ?: continue
                         if (draft.conflictJson == null && repo.storedDraft(key, draft.id).pending == null) {
                             checkAccount(key)
-                            repo.prepare(CoreJson.decodeFromString<DraftEntity>(frozen), draft)
+                            val submitted = CoreJson.decodeFromString<DraftEntity>(frozen)
+                            try {
+                                repo.prepare(submitted, draft)
+                            } catch (failure: NoteRequestTooLarge) {
+                                withContext(NonCancellable) { returnOversizedDraft(repo, draft) }
+                                privacy?.endWrite("${draft.id}:${submitted.revision}", "failure", failure)
+                            }
                         }
                     }
                     withContext(NonCancellable) { claimed = repo.claimDraftWrite(key) }
@@ -149,6 +155,21 @@ internal class NoteWriteQueue(
         require(write.method != "PATCH" || write.path == "/notes/${remote.name.removePrefix("memos/")}")
     }
 
+    private fun editorFor(draft: DraftEntity): EditorController? = editors().firstOrNull {
+        it.state.value.accountKey == draft.accountKey && it.state.value.draft?.id == draft.id
+    }
+
+    private suspend fun returnOversizedDraft(repo: NoteRepository, stored: DraftEntity, write: PendingWriteEntity? = null): DraftEntity {
+        checkAccount(stored.accountKey)
+        val holder = editorFor(stored)
+        val latest = holder?.state?.value?.draft ?: stored
+        val editable = latest.withQueuedRevision(null)
+        if (write == null) repo.persistEditableDraft(editable) else repo.confirm(write, editable, null, conflict = false)
+        holder?.acceptConfirmation(latest, editable, "NOTE_REQUEST_TOO_LARGE") { it.withQueuedRevision(null) }
+        if (holder == null && stored.accountKey == account()) onNotice("NOTE_REQUEST_TOO_LARGE")
+        return editable
+    }
+
     private suspend fun commit(repo: NoteRepository, result: WriteResult): DraftEntity? {
         val write = result.write
         checkAccount(write.accountKey)
@@ -165,20 +186,14 @@ internal class NoteWriteQueue(
         }
         val stored = repo.storedDraft(write.accountKey, write.draftId).draft
         checkAccount(write.accountKey)
-        val holder = editors().firstOrNull {
-            it.state.value.accountKey == write.accountKey && it.state.value.draft?.id == write.draftId
-        }
+        if (result.tooLarge) return returnOversizedDraft(repo, stored, write)
+        val holder = editorFor(stored)
         val latest = holder?.state?.value?.draft ?: stored
         val continuation = stored.queuedRevisionJson?.let { CoreJson.decodeFromString<DraftEntity>(it) }
             ?.takeIf { result.matches && it.revision > write.draftRevision }
             ?.let { result.rebase(it).copy(queuedRevisionJson = null) }
 
-        fun confirmed(draft: DraftEntity): DraftEntity {
-            val next = result.rebase(draft)
-            val finished = next.slot.startsWith("queued:") && next.conflictJson == null && continuation == null
-            return next.copy(slot = if (finished) "saved:${next.id}" else next.slot,
-                queuedRevisionJson = continuation?.let { CoreJson.encodeToString(it) })
-        }
+        fun confirmed(draft: DraftEntity) = result.rebase(draft).withQueuedRevision(continuation)
 
         if (holder == null && result.matches && continuation == null &&
             latest.slot.startsWith("queued:") && latest.revision == write.draftRevision) {
@@ -188,11 +203,16 @@ internal class NoteWriteQueue(
             val next = confirmed(latest)
             repo.confirm(write, next, result.remote, next.conflictJson != null)
             holder?.acceptConfirmation(latest, next, result.error, ::confirmed)
-            if (result.tooLarge && holder == null && write.accountKey == account()) onNotice(requireNotNull(result.error))
-            return next.takeIf { result.tooLarge || it.conflictJson != null || it.queuedRevisionJson != null ||
+            return next.takeIf { it.conflictJson != null || it.queuedRevisionJson != null ||
                 it.slot.startsWith("saved:") && (it.content != result.remote?.content || it.attachmentEdits() != AttachmentEdits()) }
         }
     }
+}
+
+private fun DraftEntity.withQueuedRevision(continuation: DraftEntity?): DraftEntity {
+    val finished = slot.startsWith("queued:") && conflictJson == null && continuation == null
+    return copy(slot = if (finished) "saved:$id" else slot,
+        queuedRevisionJson = continuation?.let { CoreJson.encodeToString(it) })
 }
 
 private data class WriteResult(
@@ -206,7 +226,6 @@ private data class WriteResult(
 
     fun rebase(draft: DraftEntity): DraftEntity = when {
         matches -> completedDraft(draft, write, requireNotNull(remote))
-        tooLarge -> draft
         else -> draft.copy(targetName = remote?.name ?: draft.targetName, conflictJson = conflictBody(write, remote))
     }
 }

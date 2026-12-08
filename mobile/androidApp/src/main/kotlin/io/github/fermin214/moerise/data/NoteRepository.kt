@@ -197,6 +197,10 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
 
     suspend fun persist(draft: DraftEntity) { db.dao().putDraft(draft) }
 
+    internal suspend fun persistEditableDraft(draft: DraftEntity) = transaction(publishesNotes = true) {
+        persist(draft)
+    }
+
     internal suspend fun persistActiveCapture(draft: DraftEntity): List<DraftEntity> =
         transaction(publishesNotes = true, changed = { it.isNotEmpty() }) {
             val dao = db.dao()

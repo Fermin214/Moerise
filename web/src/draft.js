@@ -43,15 +43,25 @@ export async function withComposerDraft(owner, operation) {
   return navigator.locks.request(stateKey, () => operation({
     read: () => readComposerDraft(owner, stateKey),
     write(draft) {
+      let textWritten = false;
       try {
         localStorage.setItem(textKey, draft.content);
+        textWritten = true;
         localStorage.setItem(stateKey, JSON.stringify(draft));
-      } catch (err) { if (err.name !== 'QuotaExceededError') throw err; }
+        return draft;
+      } catch (err) {
+        if (err.name !== 'QuotaExceededError') throw err;
+        if (textWritten) {
+          const saved = readComposerDraft(owner, stateKey);
+          if (saved?.key === null) return saved;
+        }
+      }
     },
     clear() {
       try {
         localStorage.removeItem(textKey);
         localStorage.removeItem(stateKey);
+        return null;
       } catch {}
     },
   }));
