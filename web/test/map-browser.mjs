@@ -147,6 +147,7 @@ test('1080px Bough keeps its floating reader and refreshes it after keeping a no
   const position = await screenPosition(page, state.map.points[0]);
   await page.mouse.click(position.x, position.y);
   const card = reader(page), more = card.getByRole('button', { name: '更多操作' });
+  const menu = card.getByRole('menu');
   await card.waitFor();
   const [bounds, canvas] = await Promise.all([card.boundingBox(), field(page).boundingBox()]);
   assert.ok(bounds.y < canvas.y + 60 && bounds.x > canvas.x + canvas.width / 2);
@@ -157,7 +158,9 @@ test('1080px Bough keeps its floating reader and refreshes it after keeping a no
   await page.keyboard.press('Enter');
   await card.getByRole('menuitem', { name: '珍藏', exact: true }).waitFor();
   await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
   assert.equal(await card.isVisible(), true);
+  assert.equal(await more.evaluate(node => node === document.activeElement), true);
   let rejectOnce = true;
   await page.route('**/api/app/v1/notes/n0', async route => {
     assert.equal(route.request().method(), 'PATCH');
@@ -183,6 +186,9 @@ test('1080px Bough keeps its floating reader and refreshes it after keeping a no
   await more.click();
   await card.getByRole('menuitem', { name: '取消珍藏' }).waitFor();
   await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  assert.equal(await card.isVisible(), true);
+  assert.equal(await more.evaluate(node => node === document.activeElement), true);
   await page.keyboard.press('Escape');
   await card.waitFor({ state: 'hidden' });
   assert.equal(await point(page, 0).evaluate(node => node === document.activeElement), true);

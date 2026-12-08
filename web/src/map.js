@@ -642,7 +642,9 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
 
   root.addEventListener('keydown', event => {
     if (event.key === 'Escape' && readerName) {
-      event.preventDefault(); dismissReader(); return;
+      event.preventDefault();
+      if (!readerMenu.close(true)) dismissReader();
+      return;
     }
     if (event.key === 'Escape' && root.classList.contains('map-fullscreen')) {
       event.preventDefault(); fullscreen.click(); return;
