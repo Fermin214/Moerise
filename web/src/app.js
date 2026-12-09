@@ -1,12 +1,13 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
 import { Draft, readAttachments, readDraft, readPendingCreates, rejectedDraft, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
-import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage } from './routes.js';
+import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage } from './routes.js';
 import { el, button } from './dom.js';
 import { observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
 import { bindAttachmentDrop, createMarkdownEditor } from './editor.js';
 import { createTimeline } from './timeline.js';
 import { createNoteStore } from './store.js';
+import { cachedIdentity, createNoteCache, snapshotKey } from './note-cache.js';
 import { createClient, validIdentity, sessionOwner } from './client.js';
 import { closeMenus } from './menus.js';
 import { bindSearchInput } from './search-input.js';
@@ -108,17 +109,15 @@ let mapPage = null, mapView = null, mapSnapshot = null;
 let mapReplicaRevision = 0, mapSnapshotRevision = -1;
 let settingsModule, mapModule, warmController, cancelWarmIdle;
 let discoveryPage = null, discovery = null;
+let sessionPhase = 'checking', sessionProbe, sessionExpiryTimer, cachedDrafts;
+const sessionOnline = () => sessionPhase === 'online';
+const noteCache = createNoteCache(signedOut => {
+  expire(signedOut ? null : { code: 'SESSION_UNAUTHORIZED' }, true, false);
+});
 const client = createClient({
-  generation: () => epoch, session: () => identity,
-  onSession: value => {
-    const timezoneChanged = identity.timezone !== value.timezone;
-    identity = value; updateAccountName(); updateStargazing();
-    if (timezoneChanged) {
-      refreshServiceDay(true); month = sidebarDate().slice(0, 7) || serviceDay.slice(0, 7);
-      loadSidebar();
-      timeline?.update({});
-    }
-  },
+  generation: () => epoch, session: () => identity, canRequest: sessionOnline,
+  onSession: refreshIdentity,
+  onUnauthorized: expire,
   onOwnerChange: () => expire({ code: 'SESSION_UNAUTHORIZED' }, false),
 });
 const { request, sessionRequest } = client;
@@ -130,7 +129,7 @@ function setEmbeddingAvailability(available) {
   if (useAvailableSearchMode() && timeline?.enhanced) reopenTimeline();
 }
 function updateSearchModes() {
-  if (!identity) return;
+  if (!identity || !sessionOnline()) return;
   if (searchModels) return searchModels;
   const pending = sessionRequest('/models').catch(() => null).then(models => {
     if (searchModels !== pending) return;
@@ -159,7 +158,7 @@ const discoveryCard = (note, className, bottomTags = true, showOpenButton = true
 });
 const pageDirty = () => settingsPage?.hasChanges();
 const dirtyEditor = () => [...editors.values()].some(editor => editor.hasChanges());
-const leaveGuard = createLeaveGuard(() => createQueue.size || [...pendingWrites.values()].some(operation => operation.editAttempt) ||
+const leaveGuard = createLeaveGuard(() => createQueue.size || [...pendingWrites.values()].some(operation => operation.busy || operation.editAttempt) ||
   (!!identity && (pageDirty() || !!draft.content || !!draft.attachments.length || dirtyEditor())));
 const router = createRouter({
   isDirty: () => pageDirty() || dirtyEditor(), confirmLeave: () => leaveGuard.confirm(),
@@ -193,6 +192,8 @@ function aborted() { return new DOMException('Stale request', 'AbortError'); }
 function stale(generation) { if (generation !== epoch) throw aborted(); }
 function invalidate() {
   epoch++; viewSequence++;
+  sessionProbe = cachedDrafts = null;
+  clearTimeout(sessionExpiryTimer);
   keptFilter.selected = false;
   cancelRoutePreheat();
   noteRefreshes.clear();
@@ -269,6 +270,7 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
     }
   } else discardedDraft = clearDrafts({ discard });
   $('app').hidden = $('workspace').hidden = true;
+  setSessionPhase('checking');
   $('auth').hidden = probing;
   $('retry-session').hidden = true;
   for (const id of ['notes', 'tags', 'filters', 'calendar', 'draft-attachments', 'create-failures']) $(id).replaceChildren();
@@ -311,7 +313,8 @@ function authControls({ busy = false, login = true, setup = false } = {}) {
   for (const update of authEyes) update();
   monitorLoginAutofill();
 }
-function expire(err, resume = true) {
+function expire(err, resume = true, clearCache = true) {
+  if (clearCache) noteCache.invalidate();
   disconnectPrivacy(true);
   leaveGuard.cancel(); router.cancel();
   invalidate(); hidePrivate({ resume }); authControls();
@@ -383,7 +386,7 @@ function formatDate(value) {
 }
 const isTimeline = () => location.pathname === '/' || location.pathname === '/archived';
 function useAvailableSearchMode() {
-  if (embeddingAvailable !== false) return false;
+  if (!sessionOnline() || embeddingAvailable !== false) return false;
   $('search-mode-keyword').checked = true;
   lastTimeline.values.mode = 'keyword';
   const { path, values } = sourceTimeline();
@@ -433,7 +436,8 @@ function openNote(note) { navigate(detailURL(note.name, router.url), { returnKey
 function renderDetail() {
   const detail = notePath.exec(location.pathname);
   if (!detail || !store) return;
-  const note = store.getNote(`memos/${detail[1]}`);
+  const name = `memos/${detail[1]}`;
+  const note = store.getVisibleNote(name);
   $('notes').setAttribute('aria-busy', String(!note && !store.hydrated));
   renderList(note ? [note] : []);
   $('empty').hidden = !!note || !store.hydrated;
@@ -445,14 +449,53 @@ function replicaChanged(change) {
   composerEditor.refreshTags();
   for (const editor of editors.values()) editor.refreshTags();
   const visible = timeline?.update(change);
-  if (change.entering && timeline && !visible && !$('composer').hidden) echoSaved();
+  if (!change.optimistic && change.entering && timeline && !visible && !$('composer').hidden) echoSaved();
   renderDetail();
   loadSidebar(null, { preserveFocus: true });
   discoveryPage?.updateNotes();
   mapPage?.updateNote();
 }
-async function enter(value, restored = false) {
-  const session = validIdentity(value), owner = sessionOwner(session), opening = epoch;
+function setSessionPhase(phase) {
+  sessionPhase = phase;
+  composerEditor.setReadOnly(phase !== 'online');
+  $('offline-session').hidden = phase !== 'offline';
+  $('offline-reconnect').disabled = !!sessionProbe;
+  if (phase !== 'online') {
+    stopForegroundSync();
+    cancelRoutePreheat();
+  }
+}
+function allowWrite(element) {
+  if (sessionOnline()) return true;
+  const error = { code: sessionPhase === 'checking' ? 'SESSION_CHECKING' : 'SESSION_READ_ONLY' };
+  if (element) showError(element, error);
+  else snackbar(errorText(error));
+  return false;
+}
+function watchSessionExpiry() {
+  clearTimeout(sessionExpiryTimer);
+  if (sessionOnline() || !identity) return;
+  const remaining = Date.parse(identity.expires_at) - Date.now();
+  if (remaining <= 0) expire({ code: 'SESSION_UNAUTHORIZED' });
+  else if (remaining > 0) sessionExpiryTimer = setTimeout(watchSessionExpiry, Math.min(remaining, 2_147_483_647));
+}
+function saveNoteSnapshot() {
+  if (!sessionOnline() || !identity || !store) return;
+  const current = store;
+  noteCache.schedule(identity, () => current.snapshot());
+}
+function refreshIdentity(value) {
+  const timezoneChanged = identity.timezone !== value.timezone;
+  identity = value; updateAccountName(); updateStargazing();
+  if (timezoneChanged) {
+    refreshServiceDay(true); month = sidebarDate().slice(0, 7) || serviceDay.slice(0, 7);
+    loadSidebar();
+    timeline?.update({});
+  }
+  saveNoteSnapshot();
+}
+async function loadSessionDraft(session) {
+  const owner = sessionOwner(session), opening = epoch;
   const { savedDraft, pending } = await withComposerDraft(owner, ({ read, clear }) => {
     const pending = readPendingCreates(owner);
     if (draftOwner === owner) return { savedDraft: null, pending };
@@ -464,8 +507,6 @@ async function enter(value, restored = false) {
     return { savedDraft: saved, pending };
   }).catch(() => ({ savedDraft: null, pending: readPendingCreates(owner) }));
   stale(opening);
-  identity = session;
-  updateStargazing();
   if (draftOwner && draftOwner !== owner) clearDrafts();
   if (savedDraft) {
     draft.content = savedDraft.content;
@@ -481,7 +522,13 @@ async function enter(value, restored = false) {
     }
   }
   draftOwner = null;
-  store = createNoteStore({ request: sessionRequest, onChange: replicaChanged });
+  composerEditor.setValue(draft.content);
+  updateComposer(); renderCreateFailures();
+}
+function openWorkspace(session, snapshot) {
+  identity = session;
+  store = createNoteStore({ request: sessionRequest, onChange: replicaChanged, onConfirmed: saveNoteSnapshot, snapshot });
+  updateStargazing();
   $('auth').hidden = true;
   $('app').hidden = $('workspace').hidden = false;
   $('password').value = '';
@@ -489,15 +536,48 @@ async function enter(value, restored = false) {
   monitorLoginAutofill();
   updateAccountName();
   $('account').hidden = false;
+  updateComposer(); renderCreateFailures();
   refreshServiceDay(); month = serviceDay.slice(0, 7);
-  composerEditor.setValue(draft.content);
-  updateComposer(); renderCreateFailures(); sendCreates();
-  connectPrivacy(identity, sessionRequest, restored && location.pathname === '/' ? performance.now() : null, readCapabilities);
+  return showRoute();
+}
+async function enter(value, restored = false, snapshot = null) {
+  const session = validIdentity(value), key = snapshotKey(location.origin, session);
+  let sameOwner = identity && sessionOwner(identity) === sessionOwner(session);
+  const cachedKey = noteCache.key();
+  if ((identity && !sameOwner) || (cachedKey && cachedKey !== key)) {
+    const clearing = noteCache.invalidate();
+    invalidate(); hidePrivate({ probing: true });
+    sameOwner = false;
+    const opening = epoch;
+    await clearing;
+    stale(opening);
+  }
+  noteCache.signedIn();
   const generation = epoch;
-  const opened = showRoute();
-  const initialSync = syncReplica();
+  await (sameOwner ? cachedDrafts : loadSessionDraft(session));
+  stale(generation);
+  const reconnecting = sameOwner && !sessionOnline();
+  setSessionPhase('online');
+  clearTimeout(sessionExpiryTimer);
+  let opened;
+  if (sameOwner) {
+    refreshIdentity(session);
+    if (reconnecting) {
+      if (mapPage) mapPage.reconnect();
+      else if (isTimeline() && !timeline?.enhanced && enhancedSearch(sourceTimeline().values)) opened = reopenTimeline();
+      else if (!settingsPage && !discoveryPage && !isTimeline() && !notePath.test(location.pathname)) opened = showRoute();
+    }
+    showError($('save-error'), null); showError($('list-error'), null);
+  } else {
+    opened = openWorkspace(session, snapshot?.key === key ? snapshot : null);
+    if (store.hydrated) saveNoteSnapshot();
+  }
+  sendCreates();
+  connectPrivacy(identity, sessionRequest, restored && location.pathname === '/' ? performance.now() : null, readCapabilities);
+  const initialSync = syncReplica({ silent: store.hydrated });
   startForegroundSync();
-  opened.then(async () => {
+  scheduleRoutePreheat();
+  Promise.resolve(opened).then(async () => {
     const module = await import('./discovery.js');
     if (!identity || generation !== epoch) return;
     getDiscovery(module).preheat({
@@ -505,32 +585,84 @@ async function enter(value, restored = false) {
     }, initialSync);
   }).catch(() => {});
   await opened;
-  if (identity) for (const editor of editors.values()) editor.show();
+  if (generation === epoch && identity) for (const editor of editors.values()) editor.show();
 }
 function updateAccountName() {
   const name = identity.user.display_name?.trim() || identity.username || identity.user.name.replace(/^users\//, '');
   setText($('account-name'), name);
   settingsPage?.updateAccount();
 }
+function connectionFailure(error) { return ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code); }
+function offline() {
+  if (!identity) return;
+  setSessionPhase('offline');
+  watchSessionExpiry();
+  if (isTimeline() && timeline?.enhanced) reopenTimeline();
+}
+function reconnect() {
+  if (!identity || sessionOnline() || sessionProbe) return;
+  const generation = epoch;
+  const probe = sessionProbe = request('/session', { timeout: 8_000 });
+  $('offline-reconnect').disabled = true;
+  probe.then(value => enter(value, true)).catch(error => {
+    if (generation !== epoch || error.name === 'AbortError') return;
+    if (error.status === 401) expire(error);
+    else offline();
+  }).finally(() => {
+    if (sessionProbe === probe) sessionProbe = null;
+    $('offline-reconnect').disabled = !!sessionProbe;
+  });
+}
 async function restore() {
   if (logoutCSRF) {
     authBusy = false;
     return logout();
   }
-  const generation = invalidate();
+  let generation = invalidate();
   hidePrivate({ probing: true }); authControls({ busy: true, login: false }); showError($('auth-error'), null);
+  if (noteCache.signedOut()) {
+    $('auth').hidden = false;
+    authControls();
+    return;
+  }
+  const probe = sessionProbe = request('/session', { timeout: 8_000 });
+  let confirmed = false;
+  const cache = noteCache.read().then(snapshot => {
+    if (!snapshot || generation !== epoch) return null;
+    if (!confirmed) {
+      const session = cachedIdentity(snapshot);
+      cachedDrafts = loadSessionDraft(session).catch(() => {});
+      openWorkspace(session, snapshot).catch(() => {});
+      watchSessionExpiry();
+    }
+    return snapshot;
+  });
   try {
-    const value = await request('/session', { timeout: 8_000 });
+    const value = await probe;
+    stale(generation); confirmed = true;
+    const snapshot = await cache;
     stale(generation); authControls();
-    await enter(value, true);
+    await enter(value, true, snapshot);
   } catch (err) {
     if (generation !== epoch || err.name === 'AbortError') return;
+    if (connectionFailure(err)) {
+      await cache;
+      if (generation !== epoch) return;
+      if (identity) { authControls(); offline(); return; }
+    }
+    confirmed = true;
+    if (err.status === 401) {
+      expire(null);
+      generation = epoch;
+    } else if (identity) {
+      invalidate(); hidePrivate(); generation = epoch;
+    }
     let capabilities, failure = err;
     if (err.status === 401 || err.status === 503) {
       try { capabilities = await readCapabilities(4_000); }
       catch (error) {
         if (error.name === 'AbortError') return;
-        failure = error;
+        if (err.status !== 401) failure = error;
       }
     }
     if (generation !== epoch) return;
@@ -548,6 +680,9 @@ async function restore() {
     authControls({ login: !needsRetry });
     showError($('auth-error'), needsRetry ? failure : null);
     $('retry-session').hidden = !needsRetry;
+  } finally {
+    if (sessionProbe === probe) sessionProbe = null;
+    $('offline-reconnect').disabled = !!sessionProbe;
   }
 }
 $('setup-form').addEventListener('submit', async event => {
@@ -599,12 +734,13 @@ $('login-form').addEventListener('submit', async event => {
     authControls(); showError($('auth-error'), err); $('password').focus();
   } finally { body.password = ''; }
 });
-async function logout() {
+async function logout({ localOnly = false } = {}) {
   if (authBusy) return;
   if (identity && !(await leaveGuard.confirm())) return;
   if (authBusy) return;
-  const token = logoutCSRF || identity?.csrf_token;
-  if (!token) return;
+  const token = localOnly ? null : logoutCSRF || identity?.csrf_token;
+  if (!token && !identity) return;
+  const clearing = identity && noteCache.invalidate({ signedOut: !token || !!noteCache.key() });
   setLogoutCSRF(token);
   disconnectPrivacy(true);
   history.replaceState({ ...history.state, mapView: null }, '');
@@ -612,12 +748,12 @@ async function logout() {
   const discardedDraft = hidePrivate({ discard: true });
   authControls({ busy: true, login: false }); showError($('auth-error'), null);
   try {
-    await discardedDraft;
+    await Promise.all([discardedDraft, clearing]);
     stale(generation);
-    await request('/session', { method: 'DELETE', headers: { 'X-CSRF-Token': token } });
+    if (token) await request('/session', { method: 'DELETE', headers: { 'X-CSRF-Token': token } });
   } catch (err) {
     if (generation !== epoch) return;
-    if (err.status !== 403 || err.code !== 'CSRF_REJECTED') {
+    if (err.status !== 401 && (err.status !== 403 || err.code !== 'CSRF_REJECTED')) {
       authControls({ login: false });
       showError($('auth-error'), err);
       $('retry-logout').focus();
@@ -748,6 +884,7 @@ function renderNote(note, detail = false) {
       sidebarFilter({ tags: [...new Set([...source.values.tags, tag])] });
     },
   });
+  card.dataset.state = note.state;
   renderNoteWriteState(note, card);
   return card;
 }
@@ -760,7 +897,8 @@ function renderList(items, entering) {
   let cursor = list.firstElementChild;
   for (const note of items) {
     const previous = existing.get(note.name);
-    const node = previous?.dataset.sourceHash === note.source_hash ? previous : renderNote(note, notePath.test(location.pathname));
+    const node = previous?.dataset.sourceHash === note.source_hash && previous.dataset.state === note.state
+      ? previous : renderNote(note, notePath.test(location.pathname));
     if (node !== cursor) list.insertBefore(node, cursor);
     if (previous && previous !== node) previous.remove();
     cursor = node.nextElementSibling;
@@ -873,12 +1011,13 @@ async function refreshNote(note) {
   }
 }
 function confirmDelete(card, note) {
-  if (card.querySelector('.cfm') || pendingWrites.has(note.name)) return;
+  if (card.querySelector('.cfm') || pendingWrites.has(note.name) || !allowWrite()) return;
   const confirm = el('div', 'cfm'); confirm.setAttribute('role', 'alert');
   confirm.append(el('span', '', l("删除这条笔记？删除后无法恢复。")));
   const controls = el('span', 'editor-actions');
   const cancel = button(l("取消"), 'ghost', () => { confirm.remove(); card.querySelector('.more, .note-actions button')?.focus(); });
   const remove = button(l("删除"), 'danger', () => {
+    if (!allowWrite()) return;
     pendingWrites.set(note.name, { method: 'DELETE', note, body: Object.freeze({ source_hash: note.source_hash }), busy: false });
     performWrite(note);
   });
@@ -888,7 +1027,7 @@ function confirmDelete(card, note) {
   animateMotion(confirm, [{ transform: 'scaleY(.92)', opacity: 0 }, { transform: 'none', opacity: 1 }]);
 }
 function changeState(note) {
-  if (pendingWrites.has(note.name)) return;
+  if (pendingWrites.has(note.name) || !allowWrite()) return;
   pendingWrites.set(note.name, {
     method: 'PATCH', key: crypto.randomUUID(),
     body: Object.freeze({ source_hash: note.source_hash, state: note.state === 'ARCHIVED' ? 'NORMAL' : 'ARCHIVED' }), busy: false,
@@ -896,7 +1035,7 @@ function changeState(note) {
   performWrite(note);
 }
 function togglePinned(note) {
-  if (pendingWrites.has(note.name) || editors.has(note.name)) return;
+  if (pendingWrites.has(note.name) || editors.has(note.name) || !allowWrite()) return;
   pendingWrites.set(note.name, {
     method: 'PATCH', key: crypto.randomUUID(),
     body: Object.freeze({ source_hash: note.source_hash, pinned: !note.pinned }), busy: false,
@@ -905,7 +1044,7 @@ function togglePinned(note) {
 }
 async function performWrite(note) {
   const operation = pendingWrites.get(note.name);
-  if (!operation || operation.busy) return;
+  if (!operation || operation.busy || !allowWrite()) return;
   noteRefreshes.delete(note.name);
   const generation = epoch;
   const started = performance.now();
@@ -915,9 +1054,10 @@ async function performWrite(note) {
   const pinFocus = pinning && visibleNoteCard(note.name)?.contains(document.activeElement);
   const currentEditor = () => editors.get(note.name);
   const editor = currentEditor();
-  if (editor) editor.update();
-  else if (operation.editAttempt || pinning) renderNoteWriteState(note);
-  else replaceCard(note);
+  if (operation.method === 'DELETE' || operation.body.state) {
+    store.setOptimistic(note.name, operation.method === 'DELETE' ? null : { ...note, state: operation.body.state });
+  } else if (editor) editor.update();
+  else renderNoteWriteState(note);
   leaveGuard.update();
   try {
     const path = `/notes/${noteID(note.name)}`;
@@ -964,6 +1104,7 @@ async function performWrite(note) {
       return;
     }
     failures.set(note.name, err);
+    store.clearOptimistic(note.name);
     const editor = currentEditor();
     if (operation.editAttempt && rejectedDraft(err.code)) {
       pendingWrites.delete(note.name);
@@ -1021,6 +1162,7 @@ function updateSaveCaption(button, caption) {
   if (button.textContent !== resolveText(caption) || !button.firstChild) setText(button, caption);
 }
 function startEdit(note) {
+  if (!allowWrite()) return;
   const existing = editors.get(note.name);
   if (existing) { existing.show(); return; }
   if (pendingWrites.has(note.name)) return;
@@ -1037,7 +1179,7 @@ function startEdit(note) {
   const retained = el('div', 'attachment-list'), added = el('div', 'attachment-list');
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions'), input = el('input', 'sr');
   input.type = 'file'; input.multiple = true; input.tabIndex = -1;
-  const add = button('+', 'btn', () => input.click()); setAttr(add, 'aria-label', l("添加附件"));
+  const add = button('+', 'btn', () => { if (allowWrite(message)) input.click(); }); setAttr(add, 'aria-label', l("添加附件"));
   const tag = button('', 'btn', () => editor?.insertTag()); setAttr(tag, 'aria-label', l("插入标签"));
   tag.append($('insert-tag').firstElementChild.cloneNode(true));
   const cancel = button(l("取消"), 'ghost', requestClose);
@@ -1086,7 +1228,7 @@ function startEdit(note) {
     update();
   }
   function readEditFiles(files) {
-    if (!files.length || add.disabled || editors.get(note.name) !== context) return;
+    if (!files.length || add.disabled || editors.get(note.name) !== context || !allowWrite(message)) return;
     try {
       model.attachments.push(...readAttachments(files));
       showError(message, null); changed();
@@ -1150,7 +1292,7 @@ function startEdit(note) {
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (save.disabled) return;
+    if (save.disabled || !allowWrite(message)) return;
     let attempt;
     try {
       attempt = model.begin({ source_hash: comparisonHash ?? baselineSourceHash, ...(removed.size ? { remove_attachments: [...removed] } : {}) },
@@ -1195,14 +1337,22 @@ function getDiscovery(module) {
     },
     discoveryCard, startFromNote, expire, onModelsChanged: () => discoveryPage?.updateModels() });
 }
-function reopenTimeline() {
+async function reopenTimeline() {
+  const generation = epoch, sequence = viewSequence;
+  if (sessionOnline() && sourceTimeline().values.mode !== 'keyword' && (embeddingAvailable === null || searchModels)) {
+    await updateSearchModes();
+    if (generation !== epoch || sequence !== viewSequence) return;
+  }
+  useAvailableSearchMode();
+  const values = filters(location.search);
+  if (!sessionOnline()) values.mode = 'keyword';
   timeline?.remember();
   timeline?.destroy();
   showError($('list-error'), null); $('list-retry').hidden = true;
   const viewport = viewports.get(router.key) || history.state?.viewport || {};
   viewports.delete(router.key); viewports.set(router.key, viewport);
   if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
-  timeline = createTimeline({ store, viewport, sessionRequest, timezone: () => identity.timezone,
+  timeline = createTimeline({ store, values, viewport, sessionRequest, timezone: () => identity.timezone,
     render: renderList, showError, handleFailure, waitForReplicaIdle, keptFilter,
     onEmbeddingDisabled() {
       searchModels = null;
@@ -1217,7 +1367,7 @@ function cancelRoutePreheat() {
 }
 
 function scheduleRoutePreheat() {
-  if (!identity || document.hidden || !navigator.onLine || cancelWarmIdle || warmController) return;
+  if (!identity || !sessionOnline() || document.hidden || !navigator.onLine || cancelWarmIdle || warmController) return;
   const settings = location.pathname !== '/settings' && !sessionSettings?.hasSnapshot();
   const map = location.pathname !== '/map' && identity.stargazing_enabled !== false &&
     (!mapSnapshot || mapSnapshotRevision !== mapReplicaRevision);
@@ -1305,10 +1455,6 @@ async function mountRoute({ focus = false } = {}) {
   if (isTimeline()) {
     if (location.pathname === '/archived') { $('view-title').hidden = false; setText($('view-title'), l("归档")); }
     renderFilters();
-    if (sourceTimeline().values.mode !== 'keyword' && (embeddingAvailable === null || searchModels)) {
-      await updateSearchModes();
-      if (generation !== epoch || sequence !== viewSequence) return;
-    }
     await reopenTimeline();
   } else if (detail) {
     const from = safeFrom(new URLSearchParams(location.search).get('from'));
@@ -1316,6 +1462,9 @@ async function mountRoute({ focus = false } = {}) {
     routeReturnKey = history.state?.returnKey || null;
     setText($('back'), l("‹ 返回{0}", { 0: label })); $('back').hidden = false; window.scrollTo(0, 0);
     renderDetail();
+  } else if (!sessionOnline() && !identity.csrf_token && location.pathname !== '/settings') {
+    $('view-title').hidden = false;
+    setText($('view-title'), title);
   } else if (location.pathname === '/review' || location.pathname === '/walk') {
     window.scrollTo(0, 0);
     const module = await routeModule(() => import('./discovery.js'), generation, sequence);
@@ -1366,6 +1515,7 @@ async function mountRoute({ focus = false } = {}) {
     signOut.hidden = identity.desktop_local === true;
     account.append(signOut);
     $('workspace').append(account);
+    if (!sessionOnline()) return;
     const module = settingsModule || await routeModule(() => import('./settings.js'), generation, sequence);
     if (module) settingsModule = module;
     if (!module) return;
@@ -1424,7 +1574,7 @@ function updateComposer() {
   releaseReplicaWhenIdle();
 }
 function syncReplica({ silent = false, immediate = false } = {}) {
-  if (!store) return Promise.resolve(false);
+  if (!store || !sessionOnline()) return Promise.resolve(false);
   if (backgroundSync) {
     if (!silent) backgroundSync.reportResult = true;
     if (immediate) publishReplicaNow(backgroundSync);
@@ -1491,7 +1641,7 @@ function releaseReplicaWhenIdle() {
   });
 }
 function startForegroundSync() {
-  if (foregroundSyncTimer !== null || !identity || document.hidden) return;
+  if (foregroundSyncTimer !== null || !identity || !sessionOnline() || document.hidden) return;
   foregroundSyncTimer = setInterval(() => {
     releaseReplicaWhenIdle();
     if (!identity || backgroundSync || replicaInteraction()) return;
@@ -1506,6 +1656,7 @@ function syncOnFocus() {
   refreshServiceDay();
   clearTimeout(focusSyncTimer);
   if (identity && !document.hidden) focusSyncTimer = setTimeout(() => {
+    if (!sessionOnline()) { reconnect(); return; }
     syncReplica();
     discovery?.recheckModels(location.pathname !== '/walk');
   }, 100);
@@ -1525,14 +1676,14 @@ async function synchronize() {
   }
 }
 
-$('add-attachment').addEventListener('click', () => $('attachment-input').click());
-$('insert-tag').addEventListener('click', () => composerEditor.insertTag());
+$('add-attachment').addEventListener('click', () => { if (allowWrite($('save-error'))) $('attachment-input').click(); });
+$('insert-tag').addEventListener('click', () => { if (allowWrite($('save-error'))) composerEditor.insertTag(); });
 $('attachment-input').addEventListener('change', event => {
   const files = [...event.target.files]; event.target.value = '';
   readComposerFiles(files);
 });
 function readComposerFiles(files) {
-  if (!files.length || !identity || draft.locked) return;
+  if (!files.length || !identity || draft.locked || !allowWrite($('save-error'))) return;
   try {
     draft.attachments.push(...readAttachments(files));
     showError($('save-error'), null); updateComposer();
@@ -1550,7 +1701,7 @@ function sameComposerDraft(left, right) {
 }
 $('composer').addEventListener('submit', async event => {
   event.preventDefault();
-  if (draft.locked || !identity || createQueue.has(composerDraftKey)) return;
+  if (draft.locked || !identity || createQueue.has(composerDraftKey) || !allowWrite($('save-error'))) return;
   const owner = sessionOwner(identity), generation = epoch, key = composerDraftKey;
   let attempt;
   try { attempt = draft.begin({}, { key: draft.attachments.length ? null : key }); }
@@ -1558,6 +1709,7 @@ $('composer').addEventListener('submit', async event => {
   try {
     await withComposerDraft(owner, ({ read, write, clear }) => {
       stale(generation);
+      if (!allowWrite($('save-error'))) { draft.abandon(); return; }
       const saved = read();
       const ownsDraft = saved?.key === key && saved.content === attempt.content;
       const sameDraft = composerDraftKey === key;
@@ -1593,9 +1745,20 @@ $('composer').addEventListener('submit', async event => {
   }
 });
 function enqueueCreate(attempt, composer = null) {
-  createQueue.set(attempt.key, { attempt, composer, tokens: [], status: 'queued' });
+  const task = { attempt, composer, tokens: [], status: 'queued' };
+  createQueue.set(attempt.key, task);
+  showPendingCreate(task);
   leaveGuard.update();
   sendCreates();
+}
+function showPendingCreate(task) {
+  const { attempt } = task;
+  if (attempt.attachments.length) return;
+  const name = task.optimisticName = `memos/pending-${attempt.key}`;
+  const preview = attempt.content.slice(0, 1_000);
+  store.setOptimistic(name, { name, source_hash: name, saving: true, state: 'NORMAL',
+    content: preview.length < attempt.content.length ? `${preview}…` : preview,
+    create_time: new Date().toISOString(), tags: [], attachments: [] }, { entering: name });
 }
 function forgetCreate(task) {
   createQueue.delete(task.attempt.key);
@@ -1647,7 +1810,7 @@ function recoverCreate(task) {
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (save.disabled) return;
+    if (save.disabled || !allowWrite(message)) return;
     let replacement;
     try { replacement = model.begin(); }
     catch (error) { showError(message, error); return; }
@@ -1684,6 +1847,7 @@ function renderCreateFailures() {
       }));
     } else {
       actions.append(button(l("重试原提交"), 'ghost', () => {
+        if (!allowWrite($('save-error'))) return;
         task.status = 'queued'; renderCreateFailures(); sendCreates();
       }));
     }
@@ -1692,7 +1856,7 @@ function renderCreateFailures() {
   }
 }
 async function sendCreates() {
-  if (!identity || activeCreate) return;
+  if (!identity || !sessionOnline() || activeCreate) return;
   const task = [...createQueue.values()].find(item => item.status === 'queued');
   if (!task) return;
   const { attempt } = task;
@@ -1719,7 +1883,8 @@ async function sendCreates() {
       });
       stale(generation); updateComposer();
     }
-    store.applyNote(note, { created: true });
+    store.applyNote(note, { created: true, optimisticName: task.optimisticName });
+    if (task.optimisticName && timeline && !visibleNoteCard(note.name) && !$('composer').hidden) echoSaved();
     if (store.pendingSync) syncReplica();
   } catch (err) {
     transfer(resultOf(err));
@@ -1727,6 +1892,8 @@ async function sendCreates() {
     usage('create', resultOf(err)); usage('save_ack', resultOf(err), performance.now() - started);
     diagnose(err);
     task.status = 'failed'; task.error = err;
+    if (task.optimisticName) store.clearOptimistic(task.optimisticName);
+    task.optimisticName = null;
     if (err.status === 401) expire(err);
   } finally {
     if (generation === epoch) {
@@ -1770,10 +1937,16 @@ for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout',
   sidebarCommits.delete(host);
   commit?.();
 });
-window.addEventListener('pagehide', () => { clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
+window.addEventListener('pagehide', () => { noteCache.flush(); clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
 window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
 window.addEventListener('focus', syncOnFocus);
-window.addEventListener('online', scheduleRoutePreheat);
+window.addEventListener('online', () => { reconnect(); scheduleRoutePreheat(); });
+window.addEventListener('offline', () => {
+  if (sessionOnline()) setSessionPhase('checking');
+  reconnect();
+});
+$('offline-reconnect').addEventListener('click', reconnect);
+$('offline-logout').addEventListener('click', () => logout({ localOnly: true }));
 document.addEventListener('focusout', releaseReplicaWhenIdle);
 document.addEventListener('close', releaseReplicaWhenIdle, true);
 document.addEventListener('visibilitychange', () => {
@@ -1790,3 +1963,6 @@ setAttr(authLanguage, 'aria-label', l("语言"));
 $('auth-language').replaceWith(authLanguage);
 initI18n();
 restore();
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
+}

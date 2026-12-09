@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,18 @@ type desktopHost struct {
 	startup              sync.Once
 	coreMu               sync.Mutex
 	core                 *localService
+	initialSource        <-chan startupSource
+	firstFrameTimer      *time.Timer
+	shown                bool
+	executable           string
+	updateMenu           *application.MenuItem
+	updateClient         *http.Client
+	update               desktopUpdateState
+	release              *desktop.UpdateRelease
+	updateCancel         context.CancelFunc
+	updateDone           chan struct{}
+	stagedUpdate         string
+	pendingUpdate        *pendingDesktopUpdate
 }
 
 type attachmentPreview struct {
@@ -71,7 +84,15 @@ type attachmentPreview struct {
 	guard  guardedWebView
 }
 
+type startupSource struct {
+	target, origin string
+	err            error
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--apply-update" {
+		os.Exit(runUpdateHelper(os.Args[2:]))
+	}
 	instance, err := acquireInstance()
 	if err != nil {
 		nativeError(0, "无法启动 Moerise。\n\n"+err.Error())
@@ -80,14 +101,38 @@ func main() {
 	if instance == nil {
 		return
 	}
-	err = runDesktop(instance)
+	gate, err := acquireUpdateGate(false)
+	if gate != 0 {
+		_ = windows.CloseHandle(gate)
+	}
+	if err != nil || gate == 0 {
+		instance.close()
+		if err != nil {
+			nativeError(0, err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+	var update *pendingDesktopUpdate
+	err = runDesktop(instance, &update)
 	instance.close()
+	if update != nil {
+		launchErr := update.launch()
+		_ = windows.CloseHandle(update.gate)
+		if launchErr != nil {
+			nativeError(0, "无法启动更新。\n\n"+launchErr.Error())
+			if restartErr := restartDesktop(update.target); restartErr != nil {
+				nativeError(0, restartErr.Error())
+			}
+			os.Exit(1)
+		}
+	}
 	if err != nil {
 		os.Exit(1)
 	}
 }
 
-func runDesktop(instance *singleInstance) error {
+func runDesktop(instance *singleInstance, update **pendingDesktopUpdate) error {
 	version, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
 	if err == nil && version == "" {
 		err = errors.New("未找到 WebView2 Runtime")
@@ -106,13 +151,33 @@ func runDesktop(instance *singleInstance) error {
 		nativeError(0, err.Error())
 		return err
 	}
+	settings, err := desktop.LoadSettings(paths.DesktopConfig)
+	if err != nil {
+		nativeError(0, fmt.Sprintf("无法读取 desktop.json：%v", err))
+		return err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		nativeError(0, err.Error())
+		return err
+	}
 	stop, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		nativeError(0, err.Error())
 		return err
 	}
 	defer windows.CloseHandle(stop)
-	host := &desktopHost{root: root, paths: paths, page: startingPage}
+	host := &desktopHost{root: root, paths: paths, page: startingPage, settings: settings, executable: executable,
+		updateClient: desktopUpdateClient(), update: desktopUpdateState{Status: "idle", ReleaseURL: desktop.ReleasePage}}
+	if settings.Mode == desktop.LocalMode {
+		prepared := make(chan startupSource, 1)
+		host.initialSource = prepared
+		go func() {
+			target, origin, err := host.prepareSource(settings, settings, false)
+			prepared <- startupSource{target, origin, err}
+		}()
+	}
+	desktop.CleanupUpdateArtifacts(filepath.Dir(executable), paths.Updates)
 	host.app = application.New(application.Options{
 		Name: "Moerise",
 		Windows: application.WindowsOptions{
@@ -137,7 +202,7 @@ func runDesktop(instance *singleInstance) error {
 		},
 	})
 	host.window = host.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name: "main", Title: "Moerise", URL: startingPage,
+		Name: "main", Title: "Moerise", HTML: startupPaper,
 		Width: desktop.DefaultWidth, Height: desktop.DefaultHeight, MinWidth: desktop.MinWidth, MinHeight: desktop.MinHeight,
 		Hidden:           true,
 		Frameless:        true,
@@ -175,6 +240,10 @@ func runDesktop(instance *singleInstance) error {
 		_ = windows.SetEvent(stop)
 		<-watching
 		host.shutdown()
+		if host.updateDone != nil {
+			<-host.updateDone
+		}
+		*update = host.pendingUpdate
 	}()
 	deadline := time.AfterFunc(30*time.Second, func() {
 		timedOut := false
@@ -208,6 +277,9 @@ func (host *desktopHost) mountChrome() {
 			if workspace {
 				script += host.desktopStateScript()
 			}
+			if !host.shown {
+				script += firstFrameJS
+			}
 			runWindowScript(&host.guard, script)
 		}
 	})
@@ -228,6 +300,9 @@ func (host *desktopHost) webViewReady() {
 	}
 	setWindowIcon(host.window)
 	if host.ready.Load() {
+		if host.initialSource != nil {
+			return
+		}
 		if host.applying {
 			host.finishSource()
 			return
@@ -244,26 +319,67 @@ func (host *desktopHost) webViewReady() {
 	if !host.ready.Load() {
 		return
 	}
-	settings, err := desktop.LoadSettings(host.paths.DesktopConfig)
-	if err != nil {
-		host.report(fmt.Errorf("无法读取 desktop.json：%w", err))
-		host.app.Quit()
-		return
-	}
-	host.settings = settings
 	host.restoreWindow()
 	host.updateCloseMenu()
-	if !settings.DisableHotkey {
+	if !host.settings.DisableHotkey {
 		if err := host.setShortcut(true); err != nil {
 			host.report(fmt.Errorf("无法启用 %s：%w", captureShortcut, err))
 		}
 	}
 	host.hotkey.SetChecked(host.shortcut)
-	if settings.Mode == "" {
+	switch host.settings.Mode {
+	case desktop.RemoteMode:
+		origin := host.settings.RemoteOrigin
+		host.openSource(origin+"/", origin, true, false)
+	case desktop.LocalMode:
+		prepared := host.initialSource
+		host.busy = true
+		go func() {
+			result := <-prepared
+			application.InvokeAsync(func() {
+				host.initialSource = nil
+				host.busy = false
+				if host.closing.Load() {
+					return
+				}
+				if result.err != nil {
+					host.showPage("/choose", false)
+					host.report(result.err)
+					return
+				}
+				host.openSource(result.target, result.origin, false, false)
+			})
+		}()
+	default:
 		host.showPage("/choose", false)
-	} else {
-		host.applySource(settings, false, false, settings.Mode == desktop.RemoteMode)
 	}
+}
+
+func (host *desktopHost) openSource(target, origin string, remote, confirmed bool) {
+	host.closePreview()
+	host.browser.SetEnabled(true)
+	host.page = ""
+	if err := host.guard.navigate(target, origin, remote, confirmed); err != nil {
+		if remote {
+			host.showPage("/offline", false)
+		} else {
+			if !host.shown {
+				host.showPage("/choose", false)
+			}
+			host.report(err)
+		}
+		return
+	}
+	host.awaitFirstFrame()
+}
+
+func (host *desktopHost) awaitFirstFrame() {
+	if host.shown || host.firstFrameTimer != nil {
+		return
+	}
+	host.firstFrameTimer = time.AfterFunc(600*time.Millisecond, func() {
+		application.InvokeAsync(host.revealWindow)
+	})
 }
 
 func (host *desktopHost) setupTray() {
@@ -290,6 +406,7 @@ func (host *desktopHost) setupTray() {
 	host.hotkey = menu.AddCheckbox("启用 Ctrl+Alt+M 快捷键", true).OnClick(func(*application.Context) {
 		application.InvokeAsync(host.toggleShortcut)
 	})
+	host.updateMenu = add(menu, "检查更新", host.trayUpdate)
 	menu.AddSeparator()
 	add(menu, "退出 Moerise", host.quitFromTray)
 	wake := func() { application.InvokeAsync(func() { host.activate(false) }) }
@@ -298,7 +415,7 @@ func (host *desktopHost) setupTray() {
 }
 
 func (host *desktopHost) activate(capture bool) {
-	if !host.ready.Load() || host.closing.Load() || host.guard.current() == nil || host.window.NativeWindow() == nil {
+	if !host.shown || !host.ready.Load() || host.closing.Load() || host.guard.current() == nil || host.window.NativeWindow() == nil {
 		return
 	}
 	var screen *application.Screen
@@ -372,8 +489,10 @@ func (host *desktopHost) desktopStateScript() string {
 		RemoteOrigin    string             `json:"remoteOrigin"`
 		CloseAction     string             `json:"closeAction"`
 		ShortcutEnabled bool               `json:"shortcutEnabled"`
-	}{host.settings.Mode, host.settings.RemoteOrigin, host.settings.CloseAction, host.shortcut})
-	return fmt.Sprintf(`window.__moeriseDesktopState?.(%s)`, state)
+		Version         string             `json:"version"`
+		Update          desktopUpdateState `json:"update"`
+	}{host.settings.Mode, host.settings.RemoteOrigin, host.settings.CloseAction, host.shortcut, moerise.Version, host.update})
+	return fmt.Sprintf(`window.__moeriseDesktopState?.(%s);`, state)
 }
 
 func (host *desktopHost) report(err error) {
@@ -392,6 +511,7 @@ func (host *desktopHost) showPage(path string, confirmed bool) {
 		return
 	}
 	host.page = path
+	host.awaitFirstFrame()
 }
 
 func (host *desktopHost) chooseServer() {
@@ -486,17 +606,8 @@ func (host *desktopHost) applySource(next desktop.Settings, persist, confirmed, 
 					host.report(err)
 					return
 				}
-				host.closePreview()
 				host.settings = next
-				host.browser.SetEnabled(true)
-				host.page = ""
-				if err := host.guard.navigate(target, origin, firstRemote, confirmed); err != nil {
-					if next.Mode == desktop.RemoteMode && firstRemote {
-						host.showPage("/offline", false)
-					} else {
-						host.report(err)
-					}
-				}
+				host.openSource(target, origin, firstRemote, confirmed)
 			}
 			host.finishSource()
 		})
@@ -580,20 +691,30 @@ func (host *desktopHost) drainCore() {
 
 func (host *desktopHost) shutdown() {
 	host.closing.Store(true)
+	if host.firstFrameTimer != nil {
+		host.firstFrameTimer.Stop()
+	}
+	if host.updateCancel != nil {
+		host.updateCancel()
+	}
 	host.coreMu.Lock()
 	defer host.coreMu.Unlock()
 	host.drainCore()
 }
 
 func (host *desktopHost) quitFromTray() {
+	if host.initialSource != nil {
+		host.app.Quit()
+		return
+	}
 	host.withLeaveCheck("退出 Moerise", host.app.Quit)
 }
 
 func (host *desktopHost) shouldQuit() bool {
 	if !host.quitPending {
 		host.quitPending = true
+		host.closing.Store(true)
 		host.flushWindowGeometry()
-		host.shutdown()
 		host.closePreview()
 		host.beginWindowClose(host.window, &host.guard)
 		host.window.Close()
@@ -758,6 +879,10 @@ func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *
 		if !control && !workspace {
 			return
 		}
+		if message.Action == "first-frame" && window == host.window {
+			host.revealWindow()
+			return
+		}
 		if message.Action == "theme" {
 			if message.Dark != nil {
 				setTitleTheme(window, *message.Dark)
@@ -845,6 +970,14 @@ func (host *desktopHost) workspaceAction(message desktopMessage) {
 		}
 	case "desktop-open-data-dir":
 		host.openDataDirectory()
+	case "desktop-check-update":
+		host.checkUpdate(false)
+	case "desktop-install-update":
+		host.installUpdate(false)
+	case "desktop-cancel-update":
+		host.cancelUpdate()
+	case "desktop-open-release":
+		host.openReleasePage()
 	}
 }
 

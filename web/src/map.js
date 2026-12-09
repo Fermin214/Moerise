@@ -702,7 +702,6 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
     else if (!framedEcho && motionFrame == null) keepFlowerVisible();
   });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleDraw, { signal });
-  window.addEventListener('online', () => { if (refreshOnReconnect) load(); }, { signal });
   const theme = new MutationObserver(scheduleDraw);
   return {
     async mount(parent) {
@@ -715,6 +714,7 @@ export function createMapPage({ request, handleFailure, getNote, hydrated, rende
       await load({ background: !!initialData });
     },
     updateNote,
+    reconnect() { if (refreshOnReconnect) load(); },
     refresh: () => load({ background: true }),
     destroy() {
       if (readerName) closeMenus();

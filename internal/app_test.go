@@ -5,7 +5,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -71,4 +73,64 @@ func TestAppConstructionFailureReleasesWriter(t *testing.T) {
 		t.Fatalf("failed construction retained writer lock: %v", err)
 	}
 	_ = lock.Close()
+}
+
+func TestAppOrphanCleanupFollowsListenerAndStopsWithContext(t *testing.T) {
+	app := openTestApp(t, nativeTestSettings(t))
+	directory := app.Store.attachmentDirectory()
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(directory, ".partial-orphan")
+	if err := os.WriteFile(orphan, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.Store.noteMu.Lock()
+	unlock := sync.OnceFunc(app.Store.noteMu.Unlock)
+	t.Cleanup(unlock)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Serve(ctx, listener, &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})})
+	}()
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Get("http://" + listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("listener status: %d", response.StatusCode)
+	}
+	cancel()
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		conn, err := net.DialTimeout("tcp", listener.Addr().String(), 100*time.Millisecond)
+		if err != nil {
+			break
+		}
+		_ = conn.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("listener did not stop")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown did not join cleanup")
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("canceled cleanup removed an attachment: %v", err)
+	}
 }

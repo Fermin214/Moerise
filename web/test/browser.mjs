@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createWebServer } from './fixture-server.mjs';
 
 const editField = '.cm-content';
@@ -53,6 +54,7 @@ const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = r
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=', 'base64');
 
 async function fixture(t, language = 'zh-CN', options = {}) {
+  const { cacheSession, ...browserOptions } = options;
   const notes = new Map();
   for (let i = 0; i < 47; i++) {
     const id = `n${String(i).padStart(2, '0')}`;
@@ -90,7 +92,8 @@ async function fixture(t, language = 'zh-CN', options = {}) {
       if (req.method === 'POST') {
         state.session = true; res.setHeader('Set-Cookie', 'session=webtest; HttpOnly; SameSite=Strict; Path=/');
       } else if (!state.session || !req.headers.cookie?.includes('session=webtest')) { error('SESSION_UNAUTHORIZED', 401); return; }
-      json({ instance_id: state.instance, user: { name: state.user, display_name: '测试作者' }, csrf_token: 'csrf', timezone: 'Asia/Hong_Kong' }); return;
+      json({ instance_id: state.instance, user: { name: state.user, display_name: '测试作者' }, csrf_token: 'csrf', timezone: 'Asia/Hong_Kong',
+        ...(cacheSession ? { expires_at: new Date(Date.now() + 3_600_000).toISOString() } : {}) }); return;
     }
     if (!state.session || !req.headers.cookie?.includes('session=webtest')) { error('SESSION_UNAUTHORIZED', 401); return; }
     if (path === '/attachments' && req.method === 'POST') {
@@ -225,7 +228,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     await Promise.all([core, web].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
   });
   browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
-  const context = await browser.newContext({ locale: language, viewport: { width: 1360, height: 960 }, ...options });
+  const context = await browser.newContext({ locale: language, viewport: { width: 1360, height: 960 }, serviceWorkers: cacheSession ? 'allow' : 'block', ...browserOptions });
   const page = await context.newPage(), errors = [];
   await returningBrowser(page);
   await page.clock.setFixedTime(new Date('2026-10-30T04:00:00Z'));
@@ -1329,26 +1332,23 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   await page.evaluate(() => window.__moeriseWindowActionHandled(window.desktopMessages.at(-1).windowActionId));
   await login(page);
   await page.waitForFunction(() => !window.desktopShadow.querySelector('#desktop-change-server'));
+  await page.locator('[data-name="memos/n00"]').waitFor();
   await page.context().setOffline(true);
-  const syncStatus = page.getByRole('img', { name: '离线' });
-  await syncStatus.waitFor();
-  assert.ok((await syncStatus.boundingBox()).y >= controls.y + controls.height);
+  const offlineBanner = page.locator('#offline-session');
+  await offlineBanner.waitFor();
+  assert.ok((await offlineBanner.boundingBox()).y >= controls.y + controls.height);
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 560, height: viewport.height });
   await page.waitForFunction(() => {
-    const status = document.querySelector('#sync-status');
-    const bounds = status.getBoundingClientRect();
+    const status = document.querySelector('#offline-session'), logout = document.querySelector('#offline-logout');
+    const bounds = logout.getBoundingClientRect();
     const header = document.querySelector('#mobile-header').getBoundingClientRect();
-    if (bounds.top < header.bottom) return false;
-    status.style.pointerEvents = 'auto';
-    try {
-      return status.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
-    } finally {
-      status.style.removeProperty('pointer-events');
-    }
+    return status.getBoundingClientRect().top >= header.bottom &&
+      logout.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
   });
   await page.setViewportSize(viewport);
   await page.context().setOffline(false);
+  await offlineBanner.waitFor({ state: 'hidden' });
   await menu(page, 'n00', '编辑');
   await page.locator('form.editor').waitFor();
   await page.waitForFunction(() => window.desktopShadow.querySelector('.controls').matches(':popover-open'));
@@ -2015,29 +2015,49 @@ test('successful writes are silent, failed and unconfirmed writes use the warnin
     await page.unroute(endpoint, fail);
   }
   await context.setOffline(true);
-  await status.and(page.locator('[data-sync="offline"]')).waitFor();
-  assert.equal(await status.locator('.sync-dot').count(), 0);
+  await page.locator('#offline-session').getByText('离线只读').waitFor();
+  assert.equal(await status.isHidden(), true);
   await context.setOffline(false);
+});
+
+test('a reachable Core keeps writes available when the browser reports offline', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const probe = page.waitForResponse(response => response.url().endsWith('/session') && response.request().method() === 'GET');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { get: () => false });
+    window.dispatchEvent(new Event('offline'));
+  });
+  assert.equal((await probe).status(), 200);
+  await page.locator('#content').fill('浏览器离线提示不影响连接 Core');
+  await page.locator('#save').click();
+  await page.locator('[data-name="memos/created-1"]').waitFor();
+  assert.equal(await page.locator('#offline-session').isHidden(), true);
 });
 
 test('a create committed before reload replays the stored key and preserves the next draft', async t => {
   const { page, state, url } = await fixture(t);
   await page.goto(url); await login(page);
   const endpoint = '**/api/app/v1/notes';
-  const received = Promise.withResolvers(), release = Promise.withResolvers();
-  t.after(() => release.resolve());
-  await page.route(endpoint, async route => {
-    const response = await route.fetch();
-    received.resolve();
-    await release.promise;
-    await route.fulfill({ response }).catch(() => {});
-  }, { times: 1 });
+  async function holdCreateReceipt() {
+    const received = Promise.withResolvers(), release = Promise.withResolvers();
+    t.after(release.resolve);
+    await page.route(endpoint, async route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const response = await route.fetch();
+      received.resolve();
+      await release.promise;
+      await route.fulfill({ response }).catch(() => {});
+    }, { times: 1 });
+    return { received, release };
+  }
+  const original = await holdCreateReceipt();
   const input = page.locator('#content');
   const protectedByGuard = () => page.evaluate(() =>
     !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   await input.fill('第一条等待确认');
   await page.locator('#save').click();
-  await received.promise;
+  await original.received.promise;
   assert.equal(await editorValue(input), '');
   assert.equal(await protectedByGuard(), true);
   await input.fill('第二条尚在输入');
@@ -2052,10 +2072,14 @@ test('a create committed before reload replays the stored key and preserves the 
   await page.locator('#logout').click();
   await page.getByRole('button', { name: '继续编辑' }).click();
   await page.locator('nav a[href="/"]').click();
-  release.resolve();
+  await page.locator('article[data-name="memos/created-1"]').waitFor();
+  original.release.resolve();
+  const replay = await holdCreateReceipt();
   await failure.getByRole('button', { name: '重试原提交' }).click();
-  await failure.getByRole('button', { name: '重试原提交' }).waitFor({ state: 'hidden' });
+  await replay.received.promise;
   assert.equal(await page.locator('#notes article').filter({ hasText: '第一条等待确认' }).count(), 1);
+  replay.release.resolve();
+  await page.waitForFunction(() => !Object.keys(localStorage).some(key => key.startsWith('moerise.pending-creates:')));
   assert.equal(state.created, 1);
   assert.equal(await editorValue(input), '第二条尚在输入');
   const writes = state.requests.filter(({ path, method }) => path === '/notes' && method === 'POST');
@@ -2698,6 +2722,7 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   await page.locator('[data-name="memos/n00"]').waitFor({ state: 'detached' });
   await page.locator('a[href="/archived"]').click();
   await page.locator('[data-name="memos/n00"]').waitFor();
+  await page.getByText('笔记已归档。', { exact: true }).waitFor();
   await menu(page, 'n00', '恢复');
   await page.locator('[data-name="memos/n00"]').waitFor({ state: 'detached' });
   await page.locator('a[href="/"]').click();
@@ -2736,8 +2761,10 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   assert.equal(patches[0].headers['idempotency-key'], patches[1].headers['idempotency-key']);
   await menu(page, 'created-1', '删除');
   assert.equal(state.notes.has('created-1'), true);
+  const deleted = page.waitForResponse(response => response.request().method() === 'DELETE' && response.url().endsWith('/notes/created-1'));
   await page.locator('[data-name="memos/created-1"] .cfm .danger').click();
   await page.locator('[data-name="memos/created-1"]').waitFor({ state: 'detached' });
+  assert.equal((await deleted).status(), 204);
   assert.equal(state.notes.has('created-1'), false);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => scrollTo(0, 0));
@@ -3892,4 +3919,195 @@ test('attachment upload preserves quoted and percent-encoded filenames distinctl
   await note.waitFor();
   assert.deepEqual(await note.locator('a[download]').evaluateAll(links => links.map(link => link.download)), names);
   assert.deepEqual([...state.uploads.values()].map(item => item.filename), names);
+});
+
+function readNoteCache(match) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('moerise.note-cache.v1', 1);
+    open.onupgradeneeded = () => open.transaction.abort();
+    open.onerror = () => open.error.name === 'AbortError' ? resolve(false) : reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      if (!db.objectStoreNames.contains('snapshots')) { db.close(); resolve(false); return; }
+      const tx = db.transaction('snapshots');
+      tx.oncomplete = () => db.close();
+      const request = tx.objectStore('snapshots').getAll();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const snapshots = request.result.filter(value => value.notes);
+        resolve(match === 'populated' ? !!snapshots[0]?.cursor : match === 'empty' ? !snapshots.length : snapshots);
+      };
+    };
+  });
+}
+
+async function waitForNoteCache(page, match) {
+  const deadline = Date.now() + 5_000;
+  do {
+    if (await page.evaluate(readNoteCache, match)) return;
+    await delay(25);
+  } while (Date.now() < deadline);
+  assert.fail(`Note cache did not become ${match}`);
+}
+
+test('cached notes paint during session confirmation and survive an offline cold reopen', { timeout: 35_000 }, async t => {
+  const { page, context, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });
+  await page.goto(url); await login(page);
+  await waitForNoteCache(page, 'populated');
+  const [snapshot] = await page.evaluate(readNoteCache);
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  const gate = Promise.withResolvers(), requested = Promise.withResolvers();
+  t.after(gate.resolve);
+  await page.route('**/api/app/v1/session', async route => {
+    requested.resolve();
+    await gate.promise;
+    await route.continue().catch(() => {});
+  }, { times: 1 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await requested.promise;
+  await page.locator('article[data-name="memos/n00"]').waitFor();
+  await page.locator('#add-attachment').click();
+  await page.getByText('正在确认会话，请稍后再提交。').waitFor();
+  assert.equal(state.requests.filter(request => request.method === 'POST' && request.path === '/attachments').length, 0);
+  const resumed = page.waitForRequest(request => request.url().includes('/sync/notes?'));
+  gate.resolve();
+  assert.equal(new URL((await resumed).url()).searchParams.get('cursor'), snapshot.cursor);
+  await page.locator('#content[contenteditable="true"]').fill('断网前还没有提交的草稿');
+  await page.waitForFunction(() => Object.values(localStorage).includes('断网前还没有提交的草稿'));
+  await page.close();
+  await context.setOffline(true);
+  const cold = await context.newPage();
+  const response = await cold.goto(url);
+  assert.equal(response.fromServiceWorker(), true);
+  await cold.locator('#offline-session').waitFor();
+  await cold.locator('article[data-name="memos/n00"]').waitFor();
+  const field = cold.locator('#content');
+  await cold.getByText('断网前还没有提交的草稿', { exact: true }).waitFor();
+  assert.equal(await field.getAttribute('contenteditable'), 'false');
+  await cold.locator('#save').click();
+  await cold.getByText('离线只读，请重连后再提交。').waitFor();
+  await cold.locator('#attachment-input').setInputFiles({ name: 'offline.txt', mimeType: 'text/plain', buffer: Buffer.from('offline') });
+  assert.equal(await cold.locator('#draft-attachments').textContent(), '');
+  assert.equal(await editorValue(field), '断网前还没有提交的草稿');
+  assert.equal(state.requests.filter(request => request.method === 'POST' && ['/notes', '/attachments'].includes(request.path)).length, 0);
+  await (await openSearch(cold)).fill('笔记 1：');
+  const match = cold.locator('article[data-name="memos/n01"]');
+  await match.locator('.dlink').click();
+  await match.locator('.note-content').waitFor();
+  assert.match(await match.innerText(), /笔记 1：/);
+  await cold.locator('#offline-logout').click();
+  await cold.getByRole('button', { name: '放弃修改', exact: true }).click();
+  await cold.locator('#login-form').waitFor();
+  await waitForNoteCache(cold, 'empty');
+  await context.setOffline(false);
+  await cold.reload();
+  await cold.locator('#login-form').waitFor();
+  assert.equal(await cold.locator('#notes article').count(), 0);
+});
+
+for (const mode of ['semantic', 'hybrid']) {
+  test(`cached keyword preview preserves the pending ${mode} search`, async t => {
+    const { page, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });
+    await page.goto(url); await login(page);
+    await waitForNoteCache(page, 'populated');
+    const gate = Promise.withResolvers();
+    t.after(gate.resolve);
+    await page.route('**/api/app/v1/session', async route => {
+      await gate.promise;
+      await route.continue().catch(() => {});
+    }, { times: 1 });
+    const target = `${url}/?${new URLSearchParams({ query: '笔记 0：', mode })}`;
+    await page.goto(target);
+    await page.locator('article[data-name="memos/n00"]').waitFor();
+    assert.equal(page.url(), target);
+    assert.equal(state.requests.some(request => request.path === '/search'), false);
+    const search = page.waitForRequest(request => request.url().endsWith('/search'));
+    gate.resolve();
+    assert.equal((await search).postDataJSON().mode, mode);
+    await page.locator('article[data-name="memos/n46"]').waitFor();
+    assert.equal(page.url(), target);
+  });
+}
+
+test('a session 401 removes confirmed notes across tabs and rejects a late replica response', { timeout: 30_000 }, async t => {
+  const { page, context, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });
+  await page.goto(url); await login(page);
+  await waitForNoteCache(page, 'populated');
+  const late = Promise.withResolvers(), requested = Promise.withResolvers();
+  t.after(late.resolve);
+  await page.route('**/api/app/v1/sync/notes?*', async route => {
+    requested.resolve();
+    await late.promise;
+    await route.continue().catch(() => {});
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await requested.promise;
+  const tab = await context.newPage();
+  const deny = Promise.withResolvers(), checking = Promise.withResolvers();
+  t.after(deny.resolve);
+  await tab.route('**/api/app/v1/session', async route => {
+    checking.resolve();
+    await deny.promise;
+    await route.fulfill({ status: 401, json: { error: { code: 'SESSION_UNAUTHORIZED' } } }).catch(() => {});
+  });
+  await tab.goto(url);
+  await checking.promise;
+  await tab.locator('article[data-name="memos/n00"]').waitFor();
+  deny.resolve();
+  await tab.locator('#login-form').waitFor();
+  await page.locator('#login-form').waitFor();
+  late.resolve();
+  await waitForNoteCache(page, 'empty');
+  assert.equal(await page.locator('#notes article').count(), 0);
+  assert.equal(await tab.locator('#notes article').count(), 0);
+  assert.ok(state.session);
+});
+
+test('optimistic note actions stay in memory while held and roll back on failure', { timeout: 35_000 }, async t => {
+  const { page, url } = await fixture(t, 'zh-CN', { cacheSession: true });
+  await page.goto(url); await login(page);
+  await waitForNoteCache(page, 'populated');
+  const hold = (path, method, code) => {
+    const reply = Promise.withResolvers(), requested = Promise.withResolvers();
+    t.after(reply.resolve);
+    return page.route(path, async route => {
+      if (route.request().method() !== method) return route.fallback();
+      requested.resolve();
+      await reply.promise;
+      await route.fulfill({ status: 409, json: { error: { code } } }).catch(() => {});
+    }).then(() => ({ reply, requested }));
+  };
+  const create = await hold('**/api/app/v1/notes', 'POST', 'WRITE_CONFLICT');
+  await page.locator('#content').fill('等待保存的纯文本');
+  await page.locator('#save').click();
+  await create.requested.promise;
+  const saving = page.locator('#notes article').first();
+  assert.match(await saving.innerText(), /等待保存的纯文本[\s\S]*保存中…/);
+  assert.ok(!(await page.evaluate(readNoteCache))[0].notes.some(note => note.content === '等待保存的纯文本'));
+  create.reply.resolve();
+  await page.locator('#notes article[data-saving]').waitFor({ state: 'detached' });
+  await page.locator('#create-failures').getByText('等待保存的纯文本').waitFor();
+
+  const note = page.locator('article[data-name="memos/n00"]');
+  const archive = await hold('**/api/app/v1/notes/n00', 'PATCH', 'WRITE_CONFLICT');
+  await menu(page, 'n00', '归档');
+  await archive.requested.promise;
+  await note.waitFor({ state: 'detached' });
+  await page.locator('nav a[href="/archived"]').click();
+  await note.waitFor();
+  assert.equal((await page.evaluate(readNoteCache))[0].notes.find(item => item.name === 'memos/n00').state, 'NORMAL');
+  archive.reply.resolve();
+  await note.waitFor({ state: 'detached' });
+  await page.locator('nav a[href="/"]').click();
+  await note.getByText('笔记内容存在冲突。').waitFor();
+
+  const deletion = await hold('**/api/app/v1/notes/n01', 'DELETE', 'WRITE_CONFLICT');
+  const removed = page.locator('article[data-name="memos/n01"]');
+  await menu(page, 'n01', '删除');
+  await removed.getByRole('button', { name: '删除', exact: true }).click();
+  await deletion.requested.promise;
+  await removed.waitFor({ state: 'detached' });
+  assert.ok((await page.evaluate(readNoteCache))[0].notes.some(item => item.name === 'memos/n01'));
+  deletion.reply.resolve();
+  await removed.getByText('笔记内容存在冲突。').waitFor();
 });

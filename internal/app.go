@@ -96,9 +96,6 @@ func openApp(settings Settings, desktop bool) (_ *App, result error) {
 	if err := store.recoverNativeProjection(context.Background()); err != nil {
 		return nil, err
 	}
-	if err := store.collectOrphanAttachments(context.Background()); err != nil {
-		return nil, err
-	}
 	if err := store.resetTransfers(); err != nil {
 		return nil, err
 	}
@@ -199,6 +196,19 @@ func (a *App) Serve(ctx context.Context, listener net.Listener, server *http.Ser
 		a.logger.Info("service started", "address", listener.Addr().String(), "version", Version)
 	}
 	workers.Go(func() { done <- outcome{"HTTP", server.Serve(listener)} })
+	if _, native := a.Source.(nativeSource); native {
+		workers.Go(func() {
+			a.Store.noteMu.Lock()
+			defer a.Store.noteMu.Unlock()
+			if err := a.Store.collectOrphanAttachments(workerCtx); err != nil && !errors.Is(err, context.Canceled) {
+				logger := a.logger
+				if logger == nil {
+					logger = slog.Default()
+				}
+				logger.Warn("attachment cleanup failed", "error", err)
+			}
+		})
+	}
 	var result error
 	select {
 	case <-ctx.Done():

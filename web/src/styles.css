@@ -388,6 +388,9 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-trash-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .settings-trash-row > span { flex:1; min-width:0; overflow-wrap:anywhere; }
 .settings-trash-row > .settings-inline-actions { flex:none; flex-wrap:nowrap; }
+.desktop-update-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:end; column-gap:18px; }
+.desktop-update-actions .settings-text-action { min-block-size:44px; }
+.settings-desktop > .error { overflow-wrap:anywhere; }
 .settings-data-group,.settings-card > .settings-advanced { margin-block-start:24px; }
 .settings-card > .settings-channels { margin-block-start:16px; }
 #settings-index-status { margin-block-start:16px; }
@@ -461,6 +464,12 @@ input.settings-switch:checked { background:var(--accent); }
 .settings-privacy-copy { margin-block:8px 12px; font-size:var(--t4); }
 .settings-description-link { font-size:var(--t4); text-underline-offset:.18em; }
 .settings-description-link:focus-visible { text-decoration:underline; }
+.offline-session { display:flex; align-items:center; gap:8px; min-block-size:44px; color:var(--muted); font-size:var(--t4); }
+.offline-session .ghost { min-block-size:44px; font-size:inherit; }
+.offline-session #offline-logout { margin-inline-start:auto; }
+.stage:has(.offline-session:not([hidden])) #sync-status[data-sync="offline"] { display:none; }
+.main[data-page="map"] .offline-session { padding-inline:var(--page-gutter); }
+.main[data-page="map"]:has(.offline-session:not([hidden])) #view-title { position:static; padding-inline:var(--page-gutter); }
 #sync-status { position:fixed; z-index:4; right:max(16px,env(safe-area-inset-right)); top:max(12px,env(safe-area-inset-top)); display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; color:var(--danger); background:var(--paper); border-radius:50%; pointer-events:none; }
 html[data-desktop-frameless="1"] #sync-status { top:max(40px,env(safe-area-inset-top),calc(var(--shell-top,0px) + 4px)); }
 .menu { max-width:calc(100vw - 16px); max-height:calc(100dvh - 16px); overflow:auto; }

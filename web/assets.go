@@ -1,7 +1,10 @@
 package web
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
+	"fmt"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -10,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed all:dist
@@ -34,7 +38,7 @@ func Handler(directory string, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		name := strings.TrimPrefix(path, "/")
 		switch path {
 		case "/", "/archived", "/review", "/walk", "/map", "/settings":
@@ -86,6 +90,12 @@ func Handler(directory string, next http.Handler) http.Handler {
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		if name == "index.html" || name == "sw.js" {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(body)))
+			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(body))
+			return
+		}
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(body)
 		}

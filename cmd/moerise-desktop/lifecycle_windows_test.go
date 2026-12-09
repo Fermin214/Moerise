@@ -110,10 +110,25 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	placement := desktop.WindowPlacement{Bounds: desktop.WindowBounds{Width: 640, Height: 480}, Maximized: true}
-	if err := desktop.SaveSettings(paths.DesktopConfig, desktop.Settings{Window: placement.Geometry()}); err != nil {
+	if err := desktop.SaveSettings(paths.DesktopConfig, desktop.Settings{
+		Mode: desktop.LocalMode, DisableHotkey: true, Window: placement.Geometry(),
+	}); err != nil {
 		t.Fatal(err)
 	}
-	host := &desktopHost{paths: paths, page: startingPage}
+	settings, err := desktop.LoadSettings(paths.DesktopConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialSource := make(chan startupSource, 1)
+	workspace := server.URL + workspacePath
+	releaseSource := sync.OnceFunc(func() {
+		initialSource <- startupSource{target: workspace, origin: server.URL}
+	})
+	t.Cleanup(releaseSource)
+	firstFrameTimer := time.NewTimer(time.Hour)
+	t.Cleanup(func() { firstFrameTimer.Stop() })
+	host := &desktopHost{paths: paths, page: startingPage, settings: settings,
+		initialSource: initialSource, firstFrameTimer: firstFrameTimer}
 	host.app = application.New(application.Options{
 		Name: "Moerise WebView2 regression",
 		Windows: application.WindowsOptions{
@@ -126,24 +141,25 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 		OnShutdown: host.shutdown,
 	})
 	host.window = host.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		URL: startingPage, Hidden: true, Frameless: true,
+		HTML: startupPaper, Hidden: true, Frameless: true,
 		Windows: application.WindowsWindow{WebView2CompositionHosting: true},
 	})
+	menu := application.NewMenu()
+	host.hotkey = menu.AddCheckbox("Ctrl+Alt+M", false)
+	host.browser = menu.Add("在浏览器中打开")
 	host.window.RegisterHook(events.Common.WindowClosing, host.mainWindowClosing)
 	host.guard.lookup = func() webViewBinding { return wailsWebView(host.window) }
 	host.guard.onMessage = func(source string, message desktopMessage) {
 		host.queueMessage(host.window, &host.guard, source, message)
 	}
-	started := make(chan error, 1)
+	host.bindChrome()
+	started := make(chan struct{})
 	host.window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(func() {
-			if host.ready.Load() || host.closing.Load() {
-				return
-			}
-			attached, err := host.guard.attach()
-			if err != nil || attached {
-				host.ready.Store(true)
-				started <- err
+			wasReady := host.ready.Load()
+			host.webViewReady()
+			if !wasReady && host.ready.Load() {
+				close(started)
 			}
 		})
 	})
@@ -154,8 +170,27 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 	result := make(chan error, 1)
 	var trayPreview *attachmentPreview
 	go func() {
+		defer releaseSource()
 		select {
-		case err := <-started:
+		case <-started:
+			err := application.InvokeSyncWithError(func() error {
+				host.chooseServer()
+				if host.page != startingPage {
+					return errors.New("server chooser interrupted pending local startup")
+				}
+				if host.window.IsVisible() {
+					return errors.New("window appeared before its first frame")
+				}
+				return nil
+			})
+			releaseSource()
+			if err == nil {
+				frame, cancelFrame := context.WithTimeout(ctx, 5*time.Second)
+				err = waitNativeDesktop(frame, "first local workspace frame", func() bool {
+					return host.guard.source() == workspace && host.shown && !host.busy
+				})
+				cancelFrame()
+			}
 			if err == nil {
 				err = verifyNativeWindowPlacement(ctx, host)
 			}
@@ -163,11 +198,10 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 				err = verifyControlPageChrome(ctx, host)
 			}
 			if err == nil {
-				application.InvokeSync(host.bindChrome)
 				err = verifyNativeMessageBridge(ctx, host, secure.URL, server.URL, releaseLoad)
 			}
 			if err == nil {
-				err = verifyNativeDesktop(ctx, host, server.URL+workspacePath, server.URL+attachmentPath, server.URL, &workspaceLoads, &attachmentLoads)
+				err = verifyNativeDesktop(ctx, host, workspace, server.URL+attachmentPath, server.URL, &workspaceLoads, &attachmentLoads)
 			}
 			if err == nil {
 				trayPreview = application.InvokeSyncWithResult(func() *attachmentPreview { return host.preview })
@@ -250,16 +284,9 @@ func runNativeDesktopFromNormalShortcut(t *testing.T) {
 
 func verifyNativeWindowPlacement(ctx context.Context, host *desktopHost) error {
 	expected, err := application.InvokeSyncWithResultAndError(func() (desktop.WindowBounds, error) {
-		settings, err := desktop.LoadSettings(host.paths.DesktopConfig)
-		if err != nil {
-			return desktop.WindowBounds{}, err
-		}
-		host.settings = settings
-		host.restoreWindow()
 		if !host.window.IsVisible() || !host.window.IsMaximised() {
 			return desktop.WindowBounds{}, errors.New("normal startup did not restore the saved maximized state")
 		}
-		host.mountChrome()
 		return host.windowPlacement.Bounds, nil
 	})
 	if err != nil {

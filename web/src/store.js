@@ -6,10 +6,22 @@ const increment = (counts, key) => counts.set(key, (counts.get(key) || 0) + 1);
 const descending = (left, right) => left < right ? 1 : left > right ? -1 : 0;
 const writingTagWindow = 14 * 24 * 60 * 60 * 1000;
 
-export function createNoteStore({ request, onChange = () => {} }) {
-  let notes = new Map(), ordered = null, writingTags = null, dates = new WeakMap(), dateZone, dateFormatter;
-  let cursor = '', syncGeneration = '', hydrated = false, pendingSync = false, localMutationCount = 0;
+export function createNoteStore({ request, onChange = () => {}, onConfirmed = () => {}, snapshot }) {
+  let notes = new Map(snapshot?.notes.map(note => [note.name, note])), ordered = null, writingTags = null;
+  let dates = new WeakMap(), dateZone, dateFormatter;
+  let cursor = snapshot?.cursor || '', syncGeneration = snapshot?.sync_generation || '';
+  let hydrated = !!snapshot, pendingSync = false, localMutationCount = 0;
+  const optimistic = new Map();
   let active = null;
+
+  function visibleNote(name) { return optimistic.has(name) ? optimistic.get(name) : notes.get(name); }
+  function* visibleNotes() {
+    for (const [name, note] of optimistic) if (note && !notes.has(name)) yield note;
+    for (const name of notes.keys()) {
+      const note = visibleNote(name);
+      if (note) yield note;
+    }
+  }
 
   function write(target, note) {
     const existing = target.get(note.name);
@@ -90,9 +102,11 @@ export function createNoteStore({ request, onChange = () => {} }) {
       }
       staged = null;
       const firstComplete = !hydrated && !page.has_more;
+      const cursorChanged = cursor !== page.next_cursor;
       cursor = page.next_cursor;
       syncGeneration = page.sync_generation;
       hydrated ||= !page.has_more;
+      if (!page.has_more && (cursorChanged || changed || replacing || firstComplete)) onConfirmed();
       restart = false;
       if (!page.has_more && !snapshot) pendingSync = false;
       if (changed || replacing || firstComplete) publish({ replaced: !!replacing, silent });
@@ -140,27 +154,42 @@ export function createNoteStore({ request, onChange = () => {} }) {
       return active;
     },
     markPendingSync() { localMutationCount++; pendingSync = true; },
-    applyNote(note, { created = false } = {}) {
+    snapshot() { return hydrated ? { cursor, sync_generation: syncGeneration, notes: [...notes.values()] } : null; },
+    setOptimistic(name, note, { entering } = {}) {
+      optimistic.set(name, note);
+      publish({ entering, optimistic: true });
+    },
+    clearOptimistic(name) {
+      if (optimistic.delete(name)) publish({ optimistic: true });
+    },
+    applyNote(note, { created = false, optimisticName = note.name } = {}) {
       localMutationCount++;
-      if (write(notes, note)) publish({ entering: created ? note.name : undefined });
+      const cleared = optimistic.delete(optimisticName);
+      const changed = write(notes, note);
+      if (changed) onConfirmed();
+      if (cleared || changed) publish({ entering: created && !cleared ? note.name : undefined });
     },
     applyDeleted(name) {
       localMutationCount++;
-      if (notes.delete(name)) publish({});
+      const cleared = optimistic.delete(name);
+      const changed = notes.delete(name);
+      if (changed) onConfirmed();
+      if (cleared || changed) publish({});
     },
     getNote: name => notes.get(name),
+    getVisibleNote: visibleNote,
     matchesFilters,
     countPinned(state) {
       let count = 0;
-      for (const note of notes.values()) if (note.pinned && note.state === state) count++;
+      for (const note of visibleNotes()) if (note.pinned && note.state === state) count++;
       return count;
     },
     selectNotes({ query = '', pinnedOnly = false, ...filters }) {
       if (!ordered) {
-        ordered = [...notes.values()].map(note => ({
+        ordered = [...visibleNotes()].map(note => ({
           note, instant: Date.parse(note.create_time),
           fraction: (/\.(\d+)/.exec(note.create_time)?.[1] || '').padEnd(9, '0'),
-        })).sort((left, right) => right.instant - left.instant || descending(left.fraction, right.fraction) ||
+        })).sort((left, right) => Number(!!right.note.saving) - Number(!!left.note.saving) || right.instant - left.instant || descending(left.fraction, right.fraction) ||
           descending(left.note.name, right.note.name)).map(entry => entry.note);
       }
       const term = query.trim().toLowerCase();
@@ -168,7 +197,7 @@ export function createNoteStore({ request, onChange = () => {} }) {
     },
     selectTags(state) {
       const counts = new Map();
-      for (const note of notes.values()) {
+      for (const note of visibleNotes()) {
         if (note.state === state) for (const tag of new Set(note.tags)) increment(counts, tag);
       }
       return Array.from(counts, ([tag, count]) => ({ tag, count }));
@@ -197,7 +226,7 @@ export function createNoteStore({ request, onChange = () => {} }) {
     selectCalendar(state, month, timezone) {
       const counts = new Map();
       const prefix = `${month}-`;
-      for (const note of notes.values()) {
+      for (const note of visibleNotes()) {
         if (note.state !== state) continue;
         const date = dateOf(note, timezone);
         if (date.startsWith(prefix)) increment(counts, date);

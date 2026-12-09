@@ -21,6 +21,25 @@ var windowChromeJS string
 
 const startingPage = "/starting"
 
+const startupPaper = `<!doctype html><meta charset="utf-8"><style>
+html{background:#F7F6F2;color-scheme:light dark}
+@media(prefers-color-scheme:dark){html{background:#161614}}
+</style>`
+
+const firstFrameJS = `(() => {
+	function ready() {
+		const app = document.getElementById('app');
+		const auth = document.getElementById('auth');
+		if (app?.hidden && (!auth || auth.hidden || auth.getAttribute('aria-busy') === 'true')) return;
+		observer.disconnect();
+		(app && !app.hidden ? app : auth || document.body).getBoundingClientRect();
+		window.chrome.webview.postMessage(JSON.stringify({action:'first-frame'}));
+	}
+	const observer = new MutationObserver(ready);
+	observer.observe(document.documentElement, {subtree:true, attributes:true, attributeFilter:['hidden','aria-busy']});
+	ready();
+})()`
+
 func desktopPage(w http.ResponseWriter, r *http.Request) {
 	if r.Host != "wails.localhost" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		http.NotFound(w, r)

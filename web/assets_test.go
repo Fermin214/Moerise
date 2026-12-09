@@ -65,7 +65,7 @@ func TestStaticRoutesAndEncodings(t *testing.T) {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 || w.Body.String() != "<html>app</html>" ||
-			w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self'") {
+			w.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self'") {
 			t.Fatalf("%s: %d %v %s", path, w.Code, w.Header(), w.Body.String())
 		}
 	}
@@ -105,6 +105,40 @@ func TestStaticRoutesAndEncodings(t *testing.T) {
 	handler.ServeHTTP(w, r)
 	if w.Code != 406 {
 		t.Fatalf("Unacceptable encoding: %d", w.Code)
+	}
+}
+
+func TestShellETagMatchesSelectedRepresentation(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{"index.html": "plain", "index.html.gz": "compressed", "sw.js": "worker"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := Handler(dir, http.NotFoundHandler())
+	serve := func(path, encoding, tag string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("Accept-Encoding", encoding)
+		request.Header.Set("If-None-Match", tag)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	for _, path := range []string{"/", "/sw.js"} {
+		first := serve(path, "", "")
+		tag := first.Header().Get("ETag")
+		if first.Code != 200 || first.Header().Get("Cache-Control") != "no-cache" || !strings.HasPrefix(tag, `"`) {
+			t.Fatalf("%s: %d %v", path, first.Code, first.Header())
+		}
+		cached := serve(path, "", `"older", W/`+tag)
+		if cached.Code != 304 || cached.Body.Len() != 0 || cached.Header().Get("ETag") != tag {
+			t.Fatalf("%s: %d %v", path, cached.Code, cached.Header())
+		}
+	}
+	plain := serve("/", "", "")
+	compressed := serve("/", "gzip", plain.Header().Get("ETag"))
+	if compressed.Code != 200 || compressed.Header().Get("ETag") == plain.Header().Get("ETag") || compressed.Body.String() != "compressed" {
+		t.Fatalf("compressed: %d %v %s", compressed.Code, compressed.Header(), compressed.Body.String())
 	}
 }
 

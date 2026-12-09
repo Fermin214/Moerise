@@ -1,13 +1,13 @@
 import { l, setText } from './i18n.js';
-import { filters, enhancedSearch, searchBody, validNote } from './routes.js';
+import { enhancedSearch, searchBody, validNote } from './routes.js';
 import { usage, resultOf } from './privacy.js';
 
 const pageSize = 20;
 const element = id => document.getElementById(id);
 
-export function createTimeline({ store, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle,
+export function createTimeline({ store, values, viewport, sessionRequest, timezone, render, showError, handleFailure, waitForReplicaIdle,
   onEmbeddingDisabled, keptFilter }) {
-  const path = location.pathname, values = filters(location.search);
+  const path = location.pathname;
   const filtered = !!(values.query.trim() || values.tags.length || values.date);
   const enhanced = enhancedSearch(values), state = path === '/archived' ? 'ARCHIVED' : 'NORMAL';
   const keepControls = element('kept-filter');
@@ -47,9 +47,10 @@ export function createTimeline({ store, viewport, sessionRequest, timezone, rend
     if (!keepControls.hidden) setText(kept, l("珍藏 {0}", { 0: count }));
     const selection = { ...values, state, pinnedOnly, timezone: timezone() };
     const items = enhanced ? [...ranked.values()].map(note => {
-      const current = store.getNote(note.name);
+      const current = store.getVisibleNote(note.name);
+      if (current === null) return null;
       return current && (current.revision || 0) >= (note.revision || 0) ? current : note;
-    }).filter(note => (!store.hydrated || store.getNote(note.name)) && store.matchesFilters(note, selection)) :
+    }).filter(note => note && (!store.hydrated || store.getVisibleNote(note.name)) && store.matchesFilters(note, selection)) :
       store.selectNotes(selection);
     hasMore = enhanced ? !!nextToken : items.length > limit;
     render(enhanced ? items : items.slice(0, limit), change.entering);

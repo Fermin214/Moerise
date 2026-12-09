@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWebServer } from './fixture-server.mjs';
@@ -18,7 +18,7 @@ const close = server => new Promise(resolve => { server.close(resolve); server.c
 test('an open page recovers lazy modules after replacing the deployed build', { timeout: 60_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'moerise-upgrade-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const build = join(root, 'build'), active = join(root, 'active');
+  const build = join(root, 'build'), active = join(root, 'active'), rollback = join(root, 'rollback');
   await cp(fileURLToPath(new URL('../src/', import.meta.url)), join(build, 'src'), { recursive: true });
   await cp(fileURLToPath(new URL('../build.mjs', import.meta.url)), join(build, 'build.mjs'));
   await cp(fileURLToPath(new URL('../package.json', import.meta.url)), join(build, 'package.json'));
@@ -30,6 +30,7 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
     return /app\.([a-f0-9]+)\.js/.exec(await readFile(join(active, 'index.html'), 'utf8'))[1];
   };
   const before = await deploy();
+  await cp(active, rollback, { recursive: true, filter: path => !/^sw\.js(?:\.(?:br|gz))?$/.test(basename(path)) });
   const sync = syncFixture();
   const core = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -52,7 +53,8 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   const url = `http://127.0.0.1:${web.address().port}`;
   const browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
   t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'zh-CN' }), failures = [];
+  const page = await browser.newPage({ locale: 'zh-CN', serviceWorkers: 'block' }), failures = [];
+  const offlineShell = await browser.newPage({ locale: 'zh-CN' });
   await page.addInitScript(() => { window.requestIdleCallback = () => 1; });
   const errors = await observeBrowserErrors(page);
   page.on('response', response => {
@@ -66,9 +68,20 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   assert.equal(await page.locator('#content .cm-md-strong').textContent(), '升级前的编辑器');
   await page.locator('#content').fill('');
   assert.deepEqual(errors, { violations: [], pageErrors: [], consoleErrors: [] });
+  await offlineShell.goto(url);
+  await offlineShell.waitForFunction(() => navigator.serviceWorker.controller);
   await writeFile(join(build, 'build.mjs'), (await readFile(join(build, 'build.mjs'), 'utf8')) + '\n// Upgraded build pipeline.\n');
   const after = await deploy();
   assert.notEqual(before, after);
+  await offlineShell.evaluate(async () => {
+    await new Promise(async resolve => {
+      navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+      await (await navigator.serviceWorker.ready).update();
+    });
+  });
+  assert.ok((await offlineShell.locator('script[type="module"]').getAttribute('src')).includes(before));
+  await offlineShell.reload();
+  assert.ok((await offlineShell.locator('script[type="module"]').getAttribute('src')).includes(after));
   await page.locator('nav a[href="/map"]').click();
   await page.locator('#list-error').waitFor({ state: 'visible' });
   assert.match(await page.locator('#list-error').textContent(), /刷新页面/);
@@ -86,4 +99,10 @@ test('an open page recovers lazy modules after replacing the deployed build', { 
   assert.deepEqual(errors.pageErrors, []);
   assert.deepEqual(errors.consoleErrors.filter(error =>
     error.url !== `${url}/map.${before}.js` || !/\b404\b/.test(error.text)), []);
+  await rm(active, { recursive: true });
+  await cp(rollback, active, { recursive: true });
+  assert.equal((await offlineShell.reload()).fromServiceWorker(), true);
+  await offlineShell.waitForFunction(async () => !(await navigator.serviceWorker.getRegistration()));
+  await offlineShell.reload();
+  assert.ok((await offlineShell.locator('script[type="module"]').getAttribute('src')).includes(before));
 });

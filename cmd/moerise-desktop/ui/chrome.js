@@ -98,6 +98,10 @@
       if (typeof shortcutEnabled === 'boolean') post('desktop-shortcut', { shortcutEnabled });
     },
     openDataDir: () => post('desktop-open-data-dir'),
+    checkUpdate: () => post('desktop-check-update'),
+    installUpdate: () => post('desktop-install-update'),
+    cancelUpdate: () => post('desktop-cancel-update'),
+    openReleasePage: () => post('desktop-open-release'),
   });
   function syncDesktopBridge() {
     const bridge = desktopState && visible(document.getElementById('app')) ? desktopBridge : undefined;

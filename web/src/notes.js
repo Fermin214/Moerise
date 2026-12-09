@@ -160,7 +160,10 @@ export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, h
   const destructive = commands.findIndex(([, , cls]) => cls === 'dg');
   commands.splice(destructive < 0 ? commands.length : destructive, 0, copy);
   if (Number.isFinite(Date.parse(note.create_time))) time.dateTime = note.create_time;
-  if (detail) colophon.append(time);
+  if (note.saving) {
+    colophon.append(time, el('span', 'sub', l("保存中…")));
+    card.dataset.saving = '';
+  } else if (detail) colophon.append(time);
   else {
     const link = el('a', 'dlink');
     link.href = href; link.dataset.route = ''; link.append(time); colophon.append(link);
