@@ -4,6 +4,7 @@
   <p><strong>Paper-inspired quick notes across Web, Android, and Windows — write effortlessly, and revisit older thoughts naturally.</strong></p>
   <p>
     <a href="README.md">简体中文</a> ·
+    <a href="https://fermin214.github.io/Moerise/">Website</a> ·
     <a href="https://github.com/Fermin214/Moerise/releases/latest">Downloads</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="#documentation">Documentation</a> ·
