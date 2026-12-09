@@ -1,7 +1,7 @@
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { content, documents, install, latest, license, products, repository, skill } from './src/content.mjs';
+import { content, documents, install, latest, license, repository, skill } from './src/content.mjs';
 
 export const origin = new URL(process.env.SITE_ORIGIN ?? 'https://moerise.hifermin.com').origin;
 export const basePath = (process.env.SITE_BASE_PATH ?? '').replace(/\/$/, '');
@@ -129,14 +129,14 @@ function showcase(page) {
   </article>`).join('\n');
 }
 
-function compare(page) {
-  return `<div class="table-scroll" tabindex="0" role="region" aria-labelledby="compare-title">
-    <table>
-      <thead><tr>${[page.compareTopic, ...products].map(name => `<th scope="col">${name}</th>`).join('')}</tr></thead>
-      <tbody>
-        ${page.comparison.map(([topic, ...cells]) => `<tr><th scope="row">${topic}</th>${cells.map(cell => `<td>${escape(cell)}</td>`).join('')}</tr>`).join('\n        ')}
-      </tbody>
-    </table>
+function scope(page) {
+  return `<div class="scope-grid">
+    ${page.scopeColumns.map(([title, items]) => `<div class="scope-column">
+      <h3>${escape(title)}</h3>
+      <ul>
+        ${items.map(item => `<li>${escape(item)}</li>`).join('\n        ')}
+      </ul>
+    </div>`).join('\n    ')}
   </div>`;
 }
 
@@ -174,9 +174,9 @@ ${header(page)}
       ${page.capabilities.map(([title, text], index) => `<div><h3>${title}</h3><p>${inlineCode(text)}</p><p class="related-links">${page.capabilityLinks[index].map((label, item) => link(capUrls[index][item], label)).join('')}</p></div>`).join('\n      ')}
     </div>
   </section>
-  <section class="section" id="compare">
-    <h2 id="compare-title">${page.compare}</h2>
-    ${compare(page)}
+  <section class="section" id="scope">
+    <h2>${page.scopeTitle}</h2>
+    ${scope(page)}
   </section>
   <section class="section" id="quick-start">
     <h2>${page.nav['quick-start']}</h2>
@@ -238,8 +238,8 @@ function llms() {
     ...[...en.showcase, ...en.capabilities].map(([name, text]) => `- **${name}** — ${text}`), '',
     '## Install and deploy',
     ...en.setup.map(([name, text, labels], index) => `- **${name}** — ${text.replace('http://localhost:3000', 'the local web interface')} ${labels.map((label, item) => `[${label}](${install[index][item]})`).join(' · ')}`), '',
-    '## Comparison',
-    ...en.comparison.flatMap(([topic, ...cells]) => [`\n### ${topic}`, ...cells.map((cell, index) => `- **${products[index]}** — ${cell}`)]), '',
+    '## Scope',
+    ...en.scopeColumns.flatMap(([title, items]) => [`\n### ${title}`, ...items.map(item => `- ${item}`)]), '',
     '## Official links',
     `- [English homepage](${absolute()})`, `- [简体中文首页](${absolute('zh/')})`,
     `- [Source repository](${repository})`, `- [Latest release](${latest})`,

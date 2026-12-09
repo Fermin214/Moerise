@@ -72,7 +72,7 @@ async function verifyStatic() {
     assert.equal(faq['@type'], 'FAQPage');
     const visibleFaq = [...html.matchAll(/<details><summary>([^]*?)<\/summary><p>([^]*?)<\/p><\/details>/g)]
       .map(([, question, answer]) => ({ '@type': 'Question', name: plain(question), acceptedAnswer: { '@type': 'Answer', text: plain(answer) } }));
-    assert.equal(visibleFaq.length, 7);
+    assert.equal(visibleFaq.length, 6);
     assert.deepEqual(faq.mainEntity, visibleFaq);
   }
   for (const file of documents.filter(file => file.endsWith('.html'))) {
@@ -233,9 +233,13 @@ async function browserScenarios(browser, host) {
         await quickStart(page);
         if (format === 'mobile' && lang === 'en') await shot(page, 'mobile-en-quick-start');
         if (format === 'desktop' && lang === 'en') {
+          const linksBox = await page.locator('.section-links').boundingBox();
+          const utilBox = await page.locator('.utilities').boundingBox();
+          const gap = utilBox.x - (linksBox.x + linksBox.width);
+          assert.ok(gap >= 0 && gap <= 40, `Expected section links near utilities, got gap ${gap}`);
           await shot(page, 'desktop-en-quick-start');
-          await anchor(page, page.locator('.section-links a[href="#compare"]'), 'compare');
-          await shot(page, 'desktop-en-comparison');
+          await page.locator('#scope').scrollIntoViewIfNeeded();
+          await shot(page, 'desktop-en-scope');
           await anchor(page, page.locator('.section-links a[href="#features"]'), 'features');
           await imageIs(page, boughImage, 'bough-growth.gif');
           await page.locator('[data-motion-toggle]').click();
@@ -248,6 +252,8 @@ async function browserScenarios(browser, host) {
           await shot(page, 'desktop-en-android');
         }
         if (format === 'desktop' && lang === 'zh') {
+          await page.locator('#scope').scrollIntoViewIfNeeded();
+          await shot(page, 'desktop-zh-scope-dark');
           const review = 'picture img[src$="/review-light.png"]';
           await page.locator(review).scrollIntoViewIfNeeded();
           await imageIs(page, review, 'review-dark.png');
@@ -257,7 +263,7 @@ async function browserScenarios(browser, host) {
     }
   }
 
-  await scenario('mobile 125% text, language, theme, table and FAQ', { ...mobile, colorScheme: 'light' }, async page => {
+  await scenario('mobile 125% text, language, theme, scope and FAQ', { ...mobile, colorScheme: 'light' }, async page => {
     const enlarge = () => page.addStyleTag({ content: ':root { font-size: 125%; }' });
     await page.goto(homepage(content.en));
     await enlarge();
@@ -275,15 +281,9 @@ async function browserScenarios(browser, host) {
     await imageIs(page, heroImage, 'home-dark.png');
     await noOverflow(page);
     await shot(page, 'large-zh-dark');
-    await anchor(page, page.locator('.section-links a[href="#compare"]'), 'compare');
-    const table = page.locator('.table-scroll');
-    assert.ok(await table.evaluate(element => element.scrollWidth > element.clientWidth));
-    await table.evaluate(element => element.focus({ preventScroll: true }));
-    await page.keyboard.press('ArrowRight');
-    await page.waitForFunction(() => document.querySelector('.table-scroll').scrollLeft > 0);
+    await page.locator('#scope').scrollIntoViewIfNeeded();
     await noOverflow(page);
-    await table.evaluate(element => element.scrollTo({ left: element.querySelector('th:nth-child(2)').offsetWidth, behavior: 'instant' }));
-    await shot(page, 'large-zh-table-scrolled');
+    await shot(page, 'large-zh-scope');
     await anchor(page, page.locator('.section-links a[href="#faq"]'), 'faq');
     const questions = page.locator('#faq summary');
     await questions.nth(0).press('Enter');
