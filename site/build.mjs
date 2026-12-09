@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { content, documents, install, latest, license, products, repository, skill } from './src/content.mjs';
 
-export const origin = new URL(process.env.SITE_ORIGIN ?? 'https://fermin214.github.io').origin;
-export const basePath = (process.env.SITE_BASE_PATH ?? '/Moerise').replace(/\/$/, '');
+export const origin = new URL(process.env.SITE_ORIGIN ?? 'https://moerise.hifermin.com').origin;
+export const basePath = (process.env.SITE_BASE_PATH ?? '').replace(/\/$/, '');
 export const sitePath = (path = '') => `${basePath}/${path}`;
 export const absolute = (path = '') => `${origin}${sitePath(path)}`;
 export const dist = fileURLToPath(new URL('./dist/', import.meta.url));
