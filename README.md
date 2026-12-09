@@ -4,6 +4,7 @@
   <p><strong>素纸风格的跨端随手记 —— 轻松写下当下，也与旧日念头自然重逢。</strong></p>
   <p>
     <a href="README.en.md">English</a> ·
+    <a href="https://fermin214.github.io/Moerise/zh/">官网</a> ·
     <a href="https://github.com/Fermin214/Moerise/releases/latest">下载发行版</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#文档导航">文档导航</a> ·
