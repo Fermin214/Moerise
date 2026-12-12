@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.fermin214.moerise.data.LanPairingLink
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectionScreen(controller: SessionController, strings: Strings, onConnected: () -> Unit = {}) {
     val context = LocalContext.current
@@ -39,15 +38,16 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
     var password by remember { mutableStateOf("") }
     var setupToken by remember(origin) { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
-    var changingServer by remember(state.profile?.origin) { mutableStateOf(state.profile == null) }
+    val paired = state.profile?.lanFingerprint != null
+    var connectComputer by rememberSaveable(paired) { mutableStateOf(paired) }
+    var errorOnComputer by remember(paired) { mutableStateOf(paired) }
+    var changingServer by remember(state.profile?.origin) { mutableStateOf(state.profile == null || paired) }
     var languageMenu by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var pasting by remember { mutableStateOf(false) }
     var cameraUnavailable by remember { mutableStateOf(false) }
     var replacement by remember { mutableStateOf<LanPairingLink?>(null) }
     var invalidLink by remember { mutableStateOf(false) }
-    val paired = state.profile?.lanFingerprint != null
-    val showPassword = !paired || changingServer
     fun paste(unavailable: Boolean = false) {
         scanning = false
         cameraUnavailable = unavailable
@@ -67,6 +67,7 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
     fun pair(link: LanPairingLink, replace: Boolean = false) {
         submitted = true
         invalidLink = false
+        errorOnComputer = true
         controller.pair(link, replace)
     }
     fun acceptLink(raw: String) {
@@ -84,6 +85,7 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
             focusManager.clearFocus()
             keyboard?.hide()
             submitted = true
+            errorOnComputer = false
             controller.login(origin, username.trim(), password, setupToken)
         }
     }
@@ -105,10 +107,10 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 MoeriseBrandMark(modifier = Modifier.testTag("login_brand_mark"))
-                Text("Moerise", modifier = Modifier.padding(start = 1.6.dp, top = 12.dp), fontFamily = FontFamily.Serif,
+                Text(if (connectComputer) strings.text("连接电脑", "Connect computer") else "Moerise", modifier = Modifier.padding(start = 1.6.dp, top = 12.dp), fontFamily = FontFamily.Serif,
                     fontSize = 23.sp, letterSpacing = 1.6.sp, color = MoeriseColors.BrandInk)
                 Spacer(Modifier.height(36.dp))
-                if (showPassword) Column(verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
+                if (!connectComputer) Column(verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
                     if (changingServer) PaperTextField(
                         origin, { origin = it }, strings.text("服务地址", "Server address"),
                         "server_origin", !state.busy, placeholder = "https://notes.example.org",
@@ -131,12 +133,13 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                         visibilityTag = "toggle_password", onSubmit = ::submitLogin,
                     )
                 }
-                Spacer(Modifier.height(if (showPassword) 28.dp else 8.dp))
-                (if (invalidLink) "INVALID_PAIRING_LINK" else state.error)?.let {
+                if (!connectComputer) Spacer(Modifier.height(28.dp))
+                (if (connectComputer && invalidLink) "INVALID_PAIRING_LINK"
+                    else state.error.takeIf { errorOnComputer == connectComputer })?.let {
                     Text(connectionError(it, strings), Modifier.align(Alignment.Start).padding(bottom = 8.dp),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
-                if (showPassword) WebAction(
+                if (!connectComputer) WebAction(
                     when {
                         state.busy -> strings.text("连接中…", "Connecting…")
                         setup -> strings.text("认领实例", "Claim instance")
@@ -147,19 +150,30 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("server_login"),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 )
-                Spacer(Modifier.height(12.dp))
-                FlowRow(horizontalArrangement = Arrangement.Center) {
-                    TextButton(onClick = ::scan, enabled = !state.busy, modifier = Modifier.testTag("scan_to_pair")) {
-                        Text(strings.text("扫码连接电脑", "Scan to connect to a computer"))
-                    }
-                    TextButton(onClick = { paste() }, enabled = !state.busy, modifier = Modifier.testTag("paste_to_pair")) {
+                else {
+                    WebAction(
+                        if (state.busy) strings.text("连接中…", "Connecting…")
+                        else strings.text("扫码连接电脑", "Scan to connect to a computer"),
+                        onClick = ::scan,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("scan_to_pair"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { paste() }, enabled = !state.busy, modifier = Modifier.testTag("paste_to_pair"),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.InkColophon)) {
                         Text(strings.text("粘贴配对链接", "Paste pairing link"))
                     }
                 }
-                if (!showPassword) TextButton(onClick = { changingServer = true }, enabled = !state.busy) {
-                    Text(strings.text("连接其他服务器", "Connect to another server"))
-                }
             }
+        }
+        TextButton(onClick = {
+            focusManager.clearFocus()
+            keyboard?.hide()
+            connectComputer = !connectComputer
+        }, enabled = !state.busy, modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 4.dp)
+            .testTag("connection_mode"), colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.InkColophon)) {
+            Text(if (connectComputer) strings.text("连接服务器", "Connect server") else strings.text("连接电脑", "Connect computer"))
         }
         Box(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 4.dp)) {
             TextButton(onClick = { languageMenu = true }, enabled = !state.busy, modifier = Modifier.testTag("login_language"),

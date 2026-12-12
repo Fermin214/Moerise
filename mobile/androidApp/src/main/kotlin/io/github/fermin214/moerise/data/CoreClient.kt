@@ -530,7 +530,7 @@ class CoreClient(
     }
 
     internal suspend fun retire() {
-        withContext(NonCancellable) { attachmentCommitLock.withLock { close() } }
+        withContext(NonCancellable + Dispatchers.IO) { attachmentCommitLock.withLock { close() } }
     }
 
     private companion object {

@@ -310,7 +310,7 @@ class SessionController(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (stamp == generation) mutableState.update { it.copy(busy = false, error = errorCode(error)) }
-            } finally { active?.close() }
+            } finally { active?.retire() }
         }
     }
 
@@ -332,9 +332,10 @@ class SessionController(
                 }
                 val (origin, trust) = probeLan(link.hosts.map(link::origin), link.fingerprint)
                 val temporary = PairingSecrets()
-                val identity = CoreClient(origin, SessionCookies(origin, temporary),
+                val temporaryClient = CoreClient(origin, SessionCookies(origin, temporary),
                     engine = platformHttpEngine(buildOkHttpClient(origin, trust.verifier())), onRequest = onNetworkRequest,
-                ).use { it.exchangePairing(link.token) }
+                )
+                val identity = try { temporaryClient.exchangePairing(link.token) } finally { temporaryClient.retire() }
                 val cookie = checkNotNull(temporary.read(sessionCookieKey(origin))) { "LAN_PAIRING_FAILED" }
                 val account = repository.pairProfile(origin, identity, trust.fingerprint, profile).accountKey
                 profile?.accountKey?.takeUnless { it == account }?.let { clearSettingsSnapshot(it) }
@@ -517,11 +518,17 @@ class SessionController(
                 if (error is CancellationException) throw error
                 runCatching { repository.recordLogoutFailure(errorCode(error)) }
             }
-            finally { active?.close() }
+            finally { active?.retire() }
         }
     }
 
-    override fun close() { ++generation; operation?.cancel(); core?.close() }
+    override fun close() {
+        ++generation
+        operation?.cancel()
+        val active = core
+        core = null
+        if (active != null) scope.launch(start = CoroutineStart.UNDISPATCHED) { active.retire() }
+    }
 }
 
 fun errorCode(error: Exception): String = when (error) {

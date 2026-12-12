@@ -71,7 +71,7 @@ const version = hash.digest('hex').slice(0, 20);
 const versioned = name => name.replace(/(\.[a-z]+)$/, `.${version}$1`);
 const preload = new Set();
 function dependencies(name) {
-  for (const match of modules.get(name).matchAll(/\bfrom\s+['"]\.\/([a-z][a-z0-9-]*\.js)['"]/g)) {
+  for (const match of modules.get(name).matchAll(/\b(?:from\s+|import\s+)['"]\.\/([a-z][a-z0-9-]*\.js)['"]/g)) {
     if (preload.has(match[1])) continue;
     preload.add(match[1]); dependencies(match[1]);
   }
@@ -82,9 +82,13 @@ html = html.replace(/\b(href|src)="\/([^"/]+)"/g, (match, attribute, name) =>
 html = html.replace('</head>', [...preload].map(name =>
   `  <link rel="modulepreload" href="/${versioned(name)}">`).join('\n') + '\n</head>');
 contents.set('index.html', html);
+const core = new Set(['app.js', 'styles.css', ...preload]);
+const lazy = [...contents.keys()].filter(name => !stableFiles.has(name) && !core.has(name));
+const assetPaths = names => JSON.stringify([...names].map(name => `/${versioned(name)}`));
 contents.set('sw.js', contents.get('sw.js').toString()
   .replace('__SHELL_VERSION__', JSON.stringify(version))
-  .replace('__SHELL_ASSETS__', JSON.stringify([...contents.keys()].filter(name => !stableFiles.has(name)).map(name => `/${versioned(name)}`))));
+  .replace('__SHELL_CORE__', assetPaths(core))
+  .replace('__SHELL_LAZY__', assetPaths(lazy)));
 const compressBrotli = promisify(brotliCompress), compressGzip = promisify(gzip);
 await Promise.all([...contents].map(async ([name, content]) => {
   if (name.endsWith('.js')) {

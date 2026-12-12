@@ -8,7 +8,7 @@ import { privacySettings } from './privacy.js';
 import { snackbar } from './snackbar.js';
 import { accountNames, openAccountDialog, openDataDialog, openMobileGuide, openPasswordDialog, openTrashDialog } from './settings-data.js';
 import { openTokensDialog, openRevisionsDialog } from './settings-ai.js';
-import { mountLANSettings } from './settings-lan.js';
+import { createLANSettings } from './settings-lan.js';
 
 const fields = {
   review: ['count', 'min_age_hours', 'recent_days', 'include_archived'],
@@ -930,8 +930,8 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         account.after(group);
         if (state.mode === 'local' && getIdentity()?.desktop_local === true) {
           const owner = lifecycle;
-          mountLANSettings(group, { row, toggle: switchInput('settings-lan-switch', false),
-            request: (path, options) => requestWhile(owner, path, options), signal: owner.signal });
+          group.after(createLANSettings({ row, toggle: switchInput('settings-lan-switch', false),
+            request: (path, options) => requestWhile(owner, path, options), signal: owner.signal }));
         }
       }
       if (state.version) {

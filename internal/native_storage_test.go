@@ -188,6 +188,39 @@ func TestStoreCloseWithCheckedOutConnection(t *testing.T) {
 	}
 }
 
+func TestNativeAttachmentUsesSniffedRasterType(t *testing.T) {
+	app, err := OpenApp(nativeTestSettings(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	for _, test := range []struct {
+		name, declared, data, kind, disposition string
+	}{
+		{"jpeg-name-png-content", "image/jpeg", "\x89PNG\r\n\x1a\n", "image/png", "inline"},
+		{"jpeg-name-avif-content", "image/jpeg", "\x00\x00\x00\x18ftypavif", "image/avif", "inline"},
+		{"jpeg-name-html-content", "image/jpeg", "<html>test</html>", "application/octet-stream", "attachment"},
+		{"svg-name-png-content", "image/svg+xml", "\x89PNG\r\n\x1a\n", "application/octet-stream", "attachment"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			note, _, err := app.Records.Create(t.Context(), test.name, CreateNote{Content: "图片",
+				Attachments: []CreateAttachment{{Filename: "photo.jpg", Type: test.declared, Content: []byte(test.data)}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest("GET", "/", nil)
+			if err := app.Store.serveNativeAttachment(recorder, request, note.Name, note.Attachments[0]["name"].(string)); err != nil {
+				t.Fatal(err)
+			}
+			if recorder.Code != 200 || recorder.Body.String() != test.data || recorder.Header().Get("Content-Type") != test.kind ||
+				!strings.HasPrefix(recorder.Header().Get("Content-Disposition"), test.disposition+";") {
+				t.Fatalf("attachment response: %d %v %q", recorder.Code, recorder.Header(), recorder.Body.String())
+			}
+		})
+	}
+}
+
 func TestNativeNoteTrashAndBackup(t *testing.T) {
 	settings := nativeTestSettings(t)
 	app, err := OpenApp(settings)

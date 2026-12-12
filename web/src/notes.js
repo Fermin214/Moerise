@@ -5,8 +5,43 @@ import { renderMarkdown } from './markdown.js';
 import { bindMenu } from './menus.js';
 import { prepareImage } from './media.js';
 import { snackbar } from './snackbar.js';
+import { showGallery } from './gallery.js';
 
-export function renderAttachments(note, referenced = new Set()) {
+function bindImageGallery(link, gallery, item) {
+  link.setAttribute('aria-haspopup', 'dialog');
+  link.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    showGallery(document.fullscreenElement || document.body, gallery, gallery.indexOf(item));
+  });
+}
+
+function renderAttachments(note, body) {
+  const gallery = (note.attachments || []).flatMap(item => {
+    const url = attachmentURL(note, item);
+    return url && rasterImage(item.type) ? [{ url, name: item.filename }] : [];
+  });
+  const byURL = new Map(gallery.map(item => [item.url, item]));
+  const referenced = new Set();
+  for (const image of body.querySelectorAll('img')) {
+    const item = byURL.get(image.getAttribute('src'));
+    if (!item) continue;
+    referenced.add(item.url);
+    const enclosingLink = image.closest('a[href]');
+    if (enclosingLink) {
+      bindImageGallery(enclosingLink, gallery, item);
+    } else {
+      const link = el('a', 'image-link');
+      link.href = item.url;
+      image.before(link);
+      link.append(image);
+      bindImageGallery(link, gallery, item);
+    }
+  }
+  for (const link of body.querySelectorAll('a[href]')) {
+    const item = byURL.get(link.getAttribute('href'));
+    if (item && !link.hasAttribute('aria-haspopup')) bindImageGallery(link, gallery, item);
+  }
   const box = el('div', 'attachment-list');
   const images = [];
   for (const item of note.attachments || []) {
@@ -16,7 +51,7 @@ export function renderAttachments(note, referenced = new Set()) {
     const link = el('a', rasterImage(item.type) ? 'image-link' : 'attachment');
     link.href = url;
     if (rasterImage(item.type)) {
-      link.target = '_blank'; link.rel = 'noopener noreferrer';
+      bindImageGallery(link, gallery, byURL.get(url));
       const image = el('img');
       image.src = url; setAttr(image, 'alt', item.filename || l("图片"));
       prepareImage(image, `${note.source_hash}:${url}`);
@@ -41,6 +76,16 @@ export function renderAttachments(note, referenced = new Set()) {
     const grid = el('div', `attachment-grid${images.length === 2 ? ' two' : ''}`);
     grid.append(...images);
     box.prepend(grid);
+  }
+  for (const { name, preview } of note.pendingAttachments || []) {
+    if (!preview) box.append(el('span', 'attachment', name));
+    else {
+      const image = el('img', 'pending-attachment-image');
+      image.src = preview;
+      image.alt = name;
+      image.addEventListener('error', () => image.replaceWith(el('span', 'attachment', name)), { once: true });
+      box.append(image);
+    }
   }
   return box;
 }
@@ -182,9 +227,9 @@ export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, h
   }
   const tags = el('div', 'note-tags');
   const renderedTags = new Set();
-  const body = noteBody(note, onTag, renderedTags), referenced = new Set([...body.querySelectorAll('img')].map(image => image.getAttribute('src')));
+  const body = noteBody(note, onTag, renderedTags);
   appendTags(tags, note.tags, renderedTags, onTag);
-  const attachments = renderAttachments(note, referenced);
+  const attachments = renderAttachments(note, body);
   if (detail) card.append(colophon);
   if (expandedNotes) {
     const content = el('div', 'note-fold-content');
@@ -209,12 +254,12 @@ export function renderReadingCard(note, { className = 'discovery-note', formatTi
   const card = el('article', className);
   card.dataset.name = note.name;
   const renderedTags = new Set();
-  const body = noteBody(note, onTag, renderedTags), referenced = new Set([...body.querySelectorAll('img')].map(image => image.getAttribute('src')));
+  const body = noteBody(note, onTag, renderedTags);
   const tags = el('div', bottomTags ? 'note-tags' : 'discovery-meta');
   appendTags(tags, note.tags, renderedTags, onTag);
   const time = el('time', '', (bottomTags ? formatDate : formatTime)(note.create_time));
   time.dateTime = note.create_time;
-  card.append(body, renderAttachments(note, referenced));
+  card.append(body, renderAttachments(note, body));
   if (bottomTags) {
     const colophon = el('footer', 'reading-colophon');
     colophon.append(tags, time);

@@ -71,7 +71,7 @@ async function fixture(t, language = 'zh-CN', options = {}) {
   notes.get('n02').content += '\n\n[资料](/file/attachments/doc/document.pdf) ![原图](/file/attachments/pic/image.png)';
   notes.set('old', { ...notes.get('n00'), name: 'memos/old', state: 'ARCHIVED', content: '归档原文 #想法', source_hash: 'v-old' });
   const state = { notes, requests: [], unknownCreate: false, unknownPatch: false, unknownDelete: false, conflict: false, csrfRejected: false,
-    created: 0, uploads: new Map(), uploadCounts: new Map(), session: false, instance: 'first', user: 'users/1', embeddingFailure: '', searchConfigured: true, searchChanged: false, searchDelay: 0 };
+    created: 0, attachmentFixtures: new Map(), uploads: new Map(), uploadCounts: new Map(), session: false, instance: 'first', user: 'users/1', embeddingFailure: '', searchConfigured: true, searchChanged: false, searchDelay: 0 };
   const idempotency = new Map();
   const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
@@ -183,6 +183,11 @@ async function fixture(t, language = 'zh-CN', options = {}) {
     }
     const attachment = /^\/notes\/([^/]+)\/attachments\/([^/]+)\/content$/.exec(path);
     if (attachment) {
+      const fixture = state.attachmentFixtures.get(path);
+      if (fixture) {
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Disposition': `inline; filename="${fixture.filename}"` });
+        res.end(fixture.bytes); return;
+      }
       res.writeHead(200, { 'Content-Type': attachment[2] === 'pic' ? 'image/png' : 'application/pdf', 'Content-Disposition': 'attachment; filename="file"' });
       res.end(attachment[2] === 'pic' ? png : Buffer.from('pdf')); return;
     }
@@ -1785,13 +1790,19 @@ test('note images share the left edge of body text and file attachments', async 
   const inline = card.locator('.note-content img');
   await inline.waitFor();
   assert.equal(await inline.evaluate(aligned), true);
+  await inline.click();
+  const gallery = page.locator('.image-gallery[open]');
+  await gallery.locator('img').evaluate(image => image.decode());
+  assert.equal(await gallery.locator('.gallery-count').textContent(), '1 / 1');
+  await page.keyboard.press('Escape');
+  await gallery.waitFor({ state: 'detached' });
 
   const portrait = await page.evaluate(() => {
     const canvas = document.createElement('canvas'); canvas.width = 80; canvas.height = 160;
     return canvas.toDataURL('image/png').split(',')[1];
   });
   const endpoint = '/api/app/v1/notes/n02/attachments/portrait/content';
-  await page.route(`**${endpoint}`, route => route.fulfill({ contentType: 'image/png', body: Buffer.from(portrait, 'base64') }));
+  state.attachmentFixtures.set(endpoint.slice('/api/app/v1'.length), { filename: 'portrait.png', bytes: Buffer.from(portrait, 'base64') });
   note.content = '多图与文件';
   note.attachments.push({ name: 'attachments/portrait', filename: 'portrait.png', type: 'image/png', content_url: endpoint });
   await page.reload();
@@ -1805,6 +1816,31 @@ test('note images share the left edge of body text and file attachments', async 
     const width = parseFloat(style.width) - 2, height = parseFloat(style.height) - 2;
     return [style.objectFit, Math.abs(height / width - node.naturalHeight / node.naturalWidth) < .03];
   }), ['contain', true]);
+  await tall.click();
+  assert.equal(await gallery.locator('.gallery-count').textContent(), '2 / 2');
+  const download = page.waitForEvent('download');
+  await gallery.getByRole('link', { name: '保存原图' }).click();
+  const original = await download;
+  assert.equal(original.suggestedFilename(), 'portrait.png');
+  assert.deepEqual(await readFile(await original.path()), Buffer.from(portrait, 'base64'));
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await gallery.locator('.gallery-count').textContent(), '1 / 2');
+  await page.mouse.click(4, 4);
+  await gallery.waitFor({ state: 'detached' });
+  await card.locator('.dlink').click();
+  const detail = page.locator('article.note[data-name="memos/n02"]');
+  await detail.getByAltText('portrait.png').click();
+  await gallery.locator('img').evaluate(image => image.decode());
+  assert.equal(page.context().pages().length, 1);
+  await page.keyboard.press('Escape');
+  await gallery.waitFor({ state: 'detached' });
+  await page.route('**/api/app/v1/notes/n02/attachments/portrait/content', route =>
+    route.fulfill({ contentType: 'image/png', body: 'invalid image' }));
+  await page.reload();
+  await detail.getByText('portrait.png，打开原图').click();
+  await gallery.getByText('图片暂时无法加载').waitFor();
+  await gallery.getByRole('button', { name: '关闭', exact: true }).click();
+  await gallery.waitFor({ state: 'detached' });
 });
 
 test('dark note headings and strong text use the optical weight', async t => {
@@ -2316,9 +2352,26 @@ test('composer and editor share a mixed attachment gallery through removal, retr
   await pick(composer)('移除附件 二.png').click();
   assert.equal(await alive(second), false);
   const first = await pick(composer)('一.png').locator('img').getAttribute('src');
+  const upload = Promise.withResolvers();
+  t.after(upload.resolve);
+  await page.route('**/api/app/v1/attachments', async route => {
+    await upload.promise;
+    await route.continue();
+  }, { times: 1 });
   await page.locator('#save').click();
+  const saving = page.locator('#notes article[data-saving]');
+  await saving.getByText('保存中…').waitFor();
+  await saving.getByText('说明.txt').waitFor();
+  const thumbnail = await source(saving, '一.png');
+  assert.match(thumbnail, /^blob:/);
+  assert.equal(await composer.locator('.composer-image-tile').count(), 0);
+  await page.route('**/notes/created-1/attachments/upload-0/content', route =>
+    route.fulfill({ contentType: 'image/png', body: png }));
+  upload.resolve();
   await page.locator('[data-name="memos/created-1"]').waitFor();
+  await saving.waitFor({ state: 'detached' });
   assert.equal(await alive(first), false);
+  assert.equal(await alive(thumbnail), false);
 
   await menu(page, 'n02', '编辑');
   const editor = page.getByRole('dialog', { name: '编辑笔记' });
@@ -2343,6 +2396,35 @@ test('composer and editor share a mixed attachment gallery through removal, retr
   await editor.waitFor({ state: 'detached' });
   assert.equal(await alive(pending), false);
   assert.equal(state.uploadCounts.get('待传.png'), 2);
+  const reject = Promise.withResolvers();
+  t.after(reject.resolve);
+  await page.route('**/api/app/v1/attachments', async route => {
+    await reject.promise;
+    await route.fulfill({ status: 409, json: { error: { code: 'WRITE_CONFLICT' } } });
+  }, { times: 1 });
+  await page.locator('#attachment-input').setInputFiles(staged('保存失败.png'));
+  await page.locator('#save').click();
+  const rejectedPreview = await source(saving, '保存失败.png');
+  reject.resolve();
+  await page.locator('#create-failures').getByText('笔记内容存在冲突。').waitFor();
+  await saving.waitFor({ state: 'detached' });
+  assert.equal(await alive(rejectedPreview), false);
+  const retryUpload = Promise.withResolvers();
+  t.after(retryUpload.resolve);
+  await page.route('**/api/app/v1/attachments', async route => {
+    await retryUpload.promise;
+    await route.continue();
+  }, { times: 1 });
+  await page.locator('#create-failures').getByRole('button', { name: '重试原提交' }).click();
+  await saving.getByText('保存中…').waitFor();
+  const retryPreview = await source(saving, '保存失败.png');
+  assert.notEqual(retryPreview, rejectedPreview);
+  await page.route('**/notes/created-2/attachments/upload-0/content', route =>
+    route.fulfill({ contentType: 'image/png', body: png }));
+  retryUpload.resolve();
+  await page.locator('[data-name="memos/created-2"]').waitFor();
+  await saving.waitFor({ state: 'detached' });
+  assert.equal(await alive(retryPreview), false);
   assert.deepEqual(errors, []);
 });
 
@@ -4045,6 +4127,20 @@ test('cached notes paint during session confirmation and survive an offline cold
   assert.equal(new URL((await resumed).url()).searchParams.get('cursor'), snapshot.cursor);
   await page.locator('#content[contenteditable="true"]').fill('断网前还没有提交的草稿');
   await page.waitForFunction(() => Object.values(localStorage).includes('断网前还没有提交的草稿'));
+  await page.evaluate(async () => {
+    const name = (await caches.keys()).find(name => name.startsWith('moerise.shell.'));
+    const cache = await caches.open(name);
+    const css = document.querySelector('link[rel="stylesheet"]').href;
+    for (const url of [new URL('/index.html', location.href), new URL(css)]) {
+      const response = await cache.match(url, { ignoreVary: true });
+      const headers = new Headers(response.headers);
+      headers.delete('Content-Encoding');
+      headers.delete('Content-Length');
+      headers.set('Vary', 'X-Proxy-Variant');
+      await cache.put(new Request(url, { headers: { 'X-Proxy-Variant': 'cached' } }), new Response(response.body, { headers }));
+      if (await cache.match(url)) throw new Error('Expected a different proxy cache variant');
+    }
+  });
   await page.close();
   await context.setOffline(true);
   const cold = await context.newPage();

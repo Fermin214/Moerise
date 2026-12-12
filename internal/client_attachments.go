@@ -19,6 +19,14 @@ type browserAttachmentSource interface {
 	OpenAttachment(context.Context, map[string]any, string, string) (*http.Response, error)
 }
 
+func inlineRasterImage(kind string) bool {
+	switch kind {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
+		return true
+	}
+	return false
+}
+
 func validByteRange(value string) bool {
 	if value == "" {
 		return true
@@ -104,10 +112,9 @@ func (a *ClientAPI) serveAttachment(w http.ResponseWriter, r *http.Request, name
 	filename, _ := file["filename"].(string)
 	kind, _ := file["type"].(string)
 	disposition := "attachment"
-	switch kind {
-	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
+	if inlineRasterImage(kind) {
 		disposition = "inline"
-	default:
+	} else {
 		kind = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", kind)

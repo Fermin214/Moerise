@@ -42,6 +42,41 @@ type coreWebViewVtbl struct {
 	RemoveNewWindowRequested  w32.ComProc
 }
 
+type coreWebView4 struct {
+	Vtbl *coreWebView4Vtbl
+}
+
+type coreWebView4Vtbl struct {
+	coreWebViewVtbl
+	_                      [15]w32.ComProc
+	_                      [7]w32.ComProc
+	_                      [5]w32.ComProc
+	_                      [2]w32.ComProc
+	AddDownloadStarting    w32.ComProc
+	RemoveDownloadStarting w32.ComProc
+}
+
+type downloadStartingArgs struct {
+	Vtbl *downloadStartingVtbl
+}
+
+type downloadStartingVtbl struct {
+	w32.IUnknownVtbl
+	_          [6]w32.ComProc
+	PutHandled w32.ComProc
+}
+
+var webView4IID = windows.GUID{Data1: 0x20d02d59, Data2: 0x6df2, Data3: 0x42dc,
+	Data4: [8]byte{0xbd, 0x06, 0xf9, 0x8a, 0x69, 0x4b, 0x13, 0x02}}
+
+func (view *coreWebView) downloads() *coreWebView4 {
+	var extended *coreWebView4
+	if view.Vtbl.QueryInterface != 0 {
+		_, _, _ = view.Vtbl.QueryInterface.Call(uintptr(unsafe.Pointer(view)), uintptr(unsafe.Pointer(&webView4IID)), uintptr(unsafe.Pointer(&extended)))
+	}
+	return extended
+}
+
 type webMessageArgs struct {
 	Vtbl *webMessageVtbl
 }

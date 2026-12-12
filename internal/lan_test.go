@@ -18,6 +18,22 @@ import (
 	"time"
 )
 
+func TestAllowedLANAddress(t *testing.T) {
+	for _, test := range []struct {
+		address string
+		allowed bool
+	}{
+		{"10.0.0.2", true}, {"172.16.1.2", true}, {"192.168.0.2", true},
+		{"100.64.0.0", true}, {"100.127.255.255", true},
+		{"100.63.255.255", false}, {"100.128.0.0", false}, {"8.8.8.8", false},
+		{"127.0.0.1", false}, {"fd00::1", false},
+	} {
+		if got := allowedLANAddr(netip.MustParseAddr(test.address)); got != test.allowed {
+			t.Errorf("allowedLANAddr(%s) = %t, want %t", test.address, got, test.allowed)
+		}
+	}
+}
+
 func TestLANCertificateChainAndAddressChange(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	now := time.Now()
@@ -27,7 +43,7 @@ func TestLANCertificateChainAndAddressChange(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.certificate)
-	for _, host := range []string{"192.168.0.8", "192.168.0.10"} {
+	for _, host := range []string{"192.168.0.8", "192.168.0.10", "100.64.0.2"} {
 		keys, err := ca.serverCertificate(net.ParseIP(host), now)
 		if err != nil || len(keys.Certificate) != 2 || !bytes.Equal(keys.Certificate[1], ca.certificate.Raw) {
 			t.Fatalf("server did not send the CA: %v", err)

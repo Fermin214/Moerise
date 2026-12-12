@@ -148,9 +148,12 @@ def release_package(root, repo, sha, component):
     if windows_version != value:
         raise SystemExit(f'Linux package and source Web versions differ: {value}, {windows_version}')
     try:
-        files.append(verify_artifact(root, sha, windows_version))
+        archive, digest = verify_artifact(root, sha, windows_version)
     except (OSError, ValueError, BadZipFile) as error:
         raise SystemExit(f'Invalid Windows release artifact: {error}') from error
+    digest_file = archive.with_suffix('.zip.sha256')
+    digest_file.write_bytes(f'{digest}  {archive.name}\n'.encode('ascii'))
+    files.extend((archive, digest_file))
     if source_has_macos(sha):
         files.extend(macos_release(root, sha, value))
     if component == 'both':

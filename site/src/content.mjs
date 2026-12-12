@@ -22,7 +22,7 @@ export const install = [
 
 export const content = {
   en: {
-    lang: 'en', locale: 'en_US', path: '', share: 'og-en.png',
+    lang: 'en', locale: 'en_US', path: 'en/', share: 'og-en.png',
     title: 'Moerise — Paper-Inspired Quick Notes for Web, Windows, and Android',
     description: 'Moerise is an open-source, self-hosted notebook for quick notes on Web, Windows, and Android. Capture thoughts offline and revisit them through Daily Review, Walk, and Bough.',
     heading: 'Quick notes worth coming back to',
@@ -74,7 +74,7 @@ export const content = {
     docs: { operations: 'Operations and recovery', windows: 'Windows guide', android: 'Android installation', api: 'API reference', bots: 'Bots and notifications', privacy: 'Privacy', roadmap: 'Roadmap', license: 'MIT license' },
   },
   zh: {
-    lang: 'zh-Hans', locale: 'zh_CN', path: 'zh/', share: 'og-zh.png',
+    lang: 'zh-Hans', locale: 'zh_CN', path: '', share: 'og-zh.png',
     title: 'Moerise — 素纸风格的跨端随手记与自托管碎片笔记',
     description: 'Moerise 是面向个人的开源自托管随手记，支持 Web、Windows 与 Android。离线写下零散念头，在每日回顾、漫步与折枝中重读旧笔记。',
     heading: ['写下随手记，', '重读旧时光'],

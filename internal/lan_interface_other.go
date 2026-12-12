@@ -4,6 +4,6 @@ package moerise
 
 import "net"
 
-func physicalLANInterface(device net.Interface) bool {
-	return len(device.HardwareAddr) > 0
+func classifyLANInterface(device net.Interface) (physical, excluded bool) {
+	return len(device.HardwareAddr) > 0, false
 }

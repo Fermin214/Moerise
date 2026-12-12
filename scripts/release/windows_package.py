@@ -57,7 +57,7 @@ def verify_artifact(root, sha, version):
         bad_entry = zipped.testzip()
         if bad_entry is not None:
             raise ValueError(f'Windows ZIP contains a corrupted file: {bad_entry}')
-    return archive
+    return archive, expected['sha256']
 
 
 def go_command(*args, env):

@@ -48,6 +48,7 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.leave-dialog)::ba
 #composer:has(#composer-status.shown) #composer-editor.is-empty .cm-placeholder { visibility:hidden; }
 .composer-tools { display:flex; align-items:center; gap:4px; }
 .note-colophon { display:flex; align-items:center; justify-content:space-between; min-height:36px; margin-top:2px; }
+.card[data-saving] .note-colophon { justify-content:flex-start; gap:12px; color:var(--ink-colophon); font-size:var(--t4); }
 .note-colophon .dlink { color:var(--ink-colophon); font-size:.75rem; line-height:20px; font-variant-numeric:tabular-nums; }
 .note-fold-toggle:not([hidden]) + .note-colophon { align-items:flex-start; margin-top:0; }
 .note-fold-toggle:not([hidden]) + .note-colophon .dlink { line-height:1; min-height:20px; }
@@ -178,6 +179,7 @@ button.inline-tag:hover { text-decoration:underline; }
 .attachment-grid.two { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .attachment-grid .image-link { width:100%; }
 .attachment-grid .image-link img { inline-size:100%; }
+.attachment-list .pending-attachment-image { display:inline-block; width:auto; max-width:min(100%,160px); max-height:120px; margin:4px 6px 4px 0; vertical-align:middle; }
 .attachment-list img,.note-content img { display:block; max-width:100%; max-height:460px; height:auto; margin-inline:0; object-fit:contain; border-radius:8px; border:1px solid var(--image-border); }
 .composer-image-strip { display:flex; gap:8px; overflow-x:auto; padding:14px 2px 4px; }
 .composer-image-tile { position:relative; flex:0 0 64px; height:64px; }
@@ -407,8 +409,8 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-lan-address { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 .settings-lan-qr { inline-size:min(100%, 238px); }
 .settings-lan-qr > svg { display:block; inline-size:100%; }
-.settings-lan-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
-.settings-lan-actions .settings-text-action:first-child { margin-inline-start:-8px; }
+.settings-lan-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; margin-inline-start:-8px; }
+.settings-lan-details > .settings-lan-actions + .sub { margin-top:4px; }
 .settings-lan-copy { inline-size:100%; min-block-size:96px; overflow-wrap:anywhere; }
 .settings-desktop > .error { overflow-wrap:anywhere; }
 .settings-data-group,.settings-card > .settings-advanced { margin-block-start:24px; }
@@ -494,9 +496,14 @@ input.settings-switch:checked { background:var(--accent); }
 html[data-desktop-frameless="1"] #sync-status { top:max(40px,env(safe-area-inset-top),calc(var(--shell-top,0px) + 4px)); }
 .menu { max-width:calc(100vw - 16px); max-height:calc(100dvh - 16px); overflow:auto; }
 .leave-dialog { max-width:calc(100vw - 32px); }
-.image-gallery { width:max-content; max-height:calc(100dvh - 24px); padding:clamp(8px,3vw,20px); }
-.image-gallery > img { display:block; max-width:100%; max-height:calc(100dvh - 116px); margin-inline:auto; object-fit:contain; border-radius:8px; }
-.image-gallery .bar { gap:8px; }
+html[data-desktop-frameless="1"] .image-gallery { --gallery-top:36px; }
+dialog.leave-dialog.image-gallery { inset-block-start:var(--gallery-top,0px); width:max-content; min-width:min(20rem,calc(100vw - 32px)); max-height:calc(100dvh - 24px - var(--gallery-top,0px)); padding:clamp(8px,3vw,20px); }
+.image-gallery .gallery-error { margin:0; padding:24px 8px; text-align:center; }
+.image-gallery > img { display:block; max-width:100%; max-height:calc(100dvh - 116px - var(--gallery-top,0px)); margin-inline:auto; object-fit:contain; border-radius:8px; }
+.image-gallery .bar { gap:4px 8px; flex-wrap:wrap; }
+.image-gallery .ghost:hover { background:color-mix(in srgb,var(--ink) 8%,transparent); }
+.gallery-actions { display:flex; align-items:center; gap:4px; margin-inline-start:auto; }
+.gallery-actions .ghost { display:inline-flex; align-items:center; min-height:44px; padding-inline:8px; text-decoration:none; font-size:var(--t4); }
 .gallery-navigation { display:flex; align-items:center; gap:4px; }
 .gallery-navigation .ghost { min-width:44px; min-height:44px; font-size:1.35rem; }
 .gallery-count { white-space:nowrap; font-variant-numeric:tabular-nums; color:var(--muted); }

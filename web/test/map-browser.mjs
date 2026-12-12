@@ -13,10 +13,10 @@ const runtime = process.env.MOERISE_PLAYWRIGHT_MODULE;
 const { [process.env.MOERISE_PLAYWRIGHT_ENGINE || 'chromium']: browserType } = runtime ? await import(pathToFileURL(runtime).href) : await import('playwright');
 
 async function fixture(t, { colorScheme = 'light', width = 1360, height = 960, data = boughFixture(), language = 'zh-CN',
-  bodies = {}, reducedMotion = 'reduce' } = {}) {
+  bodies = {}, attachments = {}, reducedMotion = 'reduce' } = {}) {
   const notes = data.points.map(point => ({ name: point.name, content: bodies[point.name] ?? point.excerpt, state: 'NORMAL',
     tags: point.tags.map(tag => tag.replace(/^#/, '')),
-    source_hash: point.source_hash, create_time: point.create_time, attachments: [] }));
+    source_hash: point.source_hash, create_time: point.create_time, attachments: attachments[point.name] ?? [] }));
   const sync = syncFixture();
   const state = { map: data, notes };
   const core = http.createServer((req, res) => {
@@ -228,6 +228,35 @@ test('fullscreen Bough shows a keep conflict and closes the menu when refresh re
     assert.equal(await card.getByRole('menu').count(), 0);
     assert.equal(await card.evaluate(node => node === document.activeElement), true);
   } finally { release.resolve(); }
+});
+
+test('Escape closes the fullscreen Bough gallery before closing the reader', async t => {
+  const images = ['first.png', 'second.png'].map((filename, index) => ({
+    name: `attachments/image-${index}`, filename, type: 'image/png',
+    content_url: `/api/app/v1/notes/n0/attachments/image-${index}/content`,
+  }));
+  const { page } = await fixture(t, { attachments: { 'memos/n0': images } });
+  const image = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]);
+  await page.route('**/notes/n0/attachments/*/content', route =>
+    route.fulfill({ contentType: 'image/png', body: Buffer.from(image, 'base64') }));
+  await ready(page);
+  await field(page).press('Tab');
+  await page.keyboard.press('Enter');
+  const card = reader(page);
+  const thumbnail = card.getByAltText('second.png');
+  await thumbnail.waitFor();
+  await page.getByRole('button', { name: '全屏预览' }).click();
+  const fullscreen = page.locator('.map-page:fullscreen');
+  await fullscreen.waitFor();
+  const gallery = fullscreen.locator('.image-gallery[open]');
+  await thumbnail.click();
+  await gallery.locator('img').evaluate(node => node.decode());
+  await page.keyboard.press('Escape');
+  await gallery.waitFor({ state: 'detached' });
+  assert.equal(await card.isVisible(), true);
+  assert.equal(await fullscreen.isVisible(), true);
+  await page.keyboard.press('Escape');
+  await card.waitFor({ state: 'hidden' });
 });
 
 test('dark Bough, English navigation and fixed document title across routes', async t => {
