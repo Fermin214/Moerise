@@ -235,18 +235,21 @@ test('Escape closes the fullscreen Bough gallery before closing the reader', asy
     name: `attachments/image-${index}`, filename, type: 'image/png',
     content_url: `/api/app/v1/notes/n0/attachments/image-${index}/content`,
   }));
-  const { page, state } = await fixture(t, { attachments: { 'memos/n0': images } });
+  const { page } = await fixture(t, { attachments: { 'memos/n0': images } });
   const image = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]);
   await page.route('**/notes/n0/attachments/*/content', route =>
     route.fulfill({ contentType: 'image/png', body: Buffer.from(image, 'base64') }));
   await ready(page);
+  await field(page).press('Tab');
+  await page.keyboard.press('Enter');
+  const card = reader(page);
+  const thumbnail = card.getByAltText('second.png');
+  await thumbnail.waitFor();
   await page.getByRole('button', { name: '全屏预览' }).click();
   const fullscreen = page.locator('.map-page:fullscreen');
   await fullscreen.waitFor();
-  const position = await screenPosition(page, state.map.points[0]);
-  await page.mouse.click(position.x, position.y);
-  const card = reader(page), gallery = fullscreen.locator('.image-gallery[open]');
-  await card.getByAltText('second.png').click();
+  const gallery = fullscreen.locator('.image-gallery[open]');
+  await thumbnail.click();
   await gallery.locator('img').evaluate(node => node.decode());
   await page.keyboard.press('Escape');
   await gallery.waitFor({ state: 'detached' });
