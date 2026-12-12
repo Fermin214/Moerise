@@ -65,7 +65,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -77,7 +76,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
@@ -557,7 +555,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                 val state by active.state.collectAsState()
                 state.draft?.let { draft ->
                     key(draft.id) {
-                        NoteComposerSheet(state.copy(error = state.error ?: localError), active, mobile.filterReads, strings, pickAttachments, filterRevision,
+                        NoteComposerSheet(state.copy(error = state.error ?: localError), active, mobile.filterReads, mobile.session.core, strings, pickAttachments, filterRevision,
                             editorId, picking = { pickingAttachments(draft.id) }, onConflict = { conflictKey = editorId ?: draft.id },
                             onSave = {
                                 if (editorId == null) {
@@ -570,7 +568,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                     }
                                 } else mobile.saveNote(editorId)
                             },
-                            onClose = { if (editorId == null) mobile.closeComposer() else mobile.finishEditing(editorId) })
+                            onClose = { result ->
+                                if (editorId == null) mobile.closeComposer(result) else mobile.finishEditing(editorId, result)
+                            })
                     }
                 }
             }
@@ -695,13 +695,14 @@ private fun MobileSnackbar(data: SnackbarData) {
 }
 
 @Composable
-private fun NoteComposerSheet(state: EditorUiState, controller: EditorController, filters: FilterReads, strings: Strings,
+private fun NoteComposerSheet(state: EditorUiState, controller: EditorController, filters: FilterReads, core: CoreClient?, strings: Strings,
     pick: (DraftEntity) -> Unit, filterRevision: Long, editorId: String?, picking: () -> Boolean,
     onConflict: () -> Unit, onSave: () -> Unit,
-    onClose: () -> Unit) {
-    val dismiss: () -> Unit = {
-        if (!state.busy && !state.importing) onClose()
+    onClose: ((Boolean) -> Unit) -> Unit) {
+    fun requestDismiss(onResult: (Boolean) -> Unit) {
+        if (!state.busy && !state.importing) onClose(onResult) else onResult(false)
     }
+    val dismiss: () -> Unit = { requestDismiss {} }
     val reducedMotion = LocalReducedMotion.current
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -715,10 +716,16 @@ private fun NoteComposerSheet(state: EditorUiState, controller: EditorController
         val keyboard = LocalSoftwareKeyboardController.current
         val leave: () -> Unit = { focus.clearFocus(); keyboard?.hide() }
         ClearWritingOnStop(leave)
+        val id = state.draft?.id ?: return@Dialog
+        var lightboxOpen by remember(id) { mutableStateOf(false) }
+        val (frozenImeBottom, exitAlpha) = rememberComposerImeExit({ picking() || lightboxOpen }, {
+            val current = controller.state.value
+            current.canDismissOnImeHide(id)
+        }, ::requestDismiss)
         CompositionLocalProvider(LocalLeaveWriting provides leave) {
-            ComposerEntrance(strings, dismiss) { motion ->
-                SheetEditor(state, controller, strings, onSave, onConflict, dismiss, editorId,
-                    pick, picking, filters, filterRevision, motion)
+            ComposerEntrance(strings, dismiss, frozenImeBottom, { exitAlpha.value }) { motion ->
+                SheetEditor(state, controller, core, strings, onSave, onConflict, dismiss, editorId,
+                    pick, { lightboxOpen = it }, filters, filterRevision, motion)
             }
         }
     }
@@ -755,7 +762,8 @@ internal fun ClearWritingOnStop(leaveWriting: () -> Unit) {
 }
 
 @Composable
-internal fun ComposerEntrance(strings: Strings, dismiss: () -> Unit, sheet: @Composable (Modifier) -> Unit) {
+internal fun ComposerEntrance(strings: Strings, dismiss: () -> Unit, frozenImeBottom: Int? = null, exitAlpha: () -> Float = { 1f },
+    sheet: @Composable (Modifier) -> Unit) {
     val reducedMotion = LocalReducedMotion.current
     val progress = remember { Animatable(if (reducedMotion) 1f else 0f) }
     LaunchedEffect(reducedMotion) {
@@ -764,75 +772,35 @@ internal fun ComposerEntrance(strings: Strings, dismiss: () -> Unit, sheet: @Com
     }
     val palette = MoeriseColors
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.matchParentSize().graphicsLayer { alpha = if (reducedMotion) 1f else progress.value.coerceIn(0f, 1f) }
+        Box(Modifier.matchParentSize().graphicsLayer { alpha = exitAlpha() * (if (reducedMotion) 1f else progress.value.coerceIn(0f, 1f)) }
             .background(palette.Scrim)
             .clickable(interactionSource = null, indication = null, onClick = dismiss)
             .semantics { contentDescription = strings.text("关闭写作", "Close writing") })
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().statusBarsPadding().displayCutoutPadding().imePadding(),
+        val imeInsets = if (frozenImeBottom == null) WindowInsets.ime else WindowInsets(bottom = frozenImeBottom)
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().statusBarsPadding().displayCutoutPadding().windowInsetsPadding(imeInsets),
             contentAlignment = Alignment.BottomCenter) {
             sheet(Modifier.graphicsLayer {
                 val fraction = if (reducedMotion) 1f else progress.value.coerceIn(0f, 1f)
-                alpha = fraction
+                alpha = exitAlpha() * fraction
                 translationY = 24.dp.toPx() * (1f - fraction)
             })
         }
     }
 }
 
-@Composable
-private fun DismissOnImeHide(id: String, controller: EditorController, picking: () -> Boolean, dismiss: () -> Unit) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val decor = (LocalView.current.parent as? DialogWindowProvider)?.window?.decorView
-    val ime = remember(decor) { mutableStateOf(false) }
-    DisposableEffect(decor) {
-        decor?.setOnApplyWindowInsetsListener { view, insets ->
-            ime.value = WindowInsetsCompat.toWindowInsetsCompat(insets, view).isVisible(WindowInsetsCompat.Type.ime())
-            view.onApplyWindowInsets(insets)
-        }
-        decor?.requestApplyInsets()
-        onDispose { decor?.setOnApplyWindowInsetsListener(null) }
-    }
-    val picker = rememberUpdatedState(picking)
-    val close = rememberUpdatedState(dismiss)
-    var stopped by remember(id, lifecycle) { mutableStateOf(!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) stopped = true
-            if (event == Lifecycle.Event.ON_START) stopped = false
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(id, lifecycle) {
-        var wasVisible = false
-        var armed = false
-        fun canDismiss(): Boolean {
-            val state = controller.state.value
-            val draft = state.draft ?: return false
-            if (draft.id != id || state.busy || state.importing || state.pending != null || draft.conflictJson != null ||
-                draft.attachmentEdits() != AttachmentEdits() || stopped || picker.value()) return false
-            val baseline = draft.baselineJson?.let { CoreJson.decodeFromString<Note>(it) }
-            return if (draft.targetName == null) draft.content.isBlank() else baseline?.content == draft.content
-        }
-        snapshotFlow { ime.value to (stopped || picker.value()) }.collectLatest { (visible, blocked) ->
-            if (blocked) armed = false
-            else if (visible && !wasVisible) armed = true
-            val closeNow = !visible && wasVisible && armed
-            wasVisible = visible
-            if (!visible) armed = false
-            if (closeNow && canDismiss()) {
-                delay(180)
-                if (!ime.value && canDismiss()) close.value()
-            }
-        }
-    }
+internal fun EditorUiState.canDismissOnImeHide(id: String): Boolean {
+    val draft = draft ?: return false
+    if (draft.id != id || busy || importing || pending != null || draft.conflictJson != null ||
+        draft.attachmentEdits() != AttachmentEdits()) return false
+    val baseline = draft.baselineJson?.let { CoreJson.decodeFromString<Note>(it) }
+    return if (draft.targetName == null) draft.content.isBlank() else baseline?.content == draft.content
 }
 
 @Composable
 private fun SheetEditor(
-    state: EditorUiState, controller: EditorController, strings: Strings, onSave: () -> Unit, onConflict: () -> Unit,
+    state: EditorUiState, controller: EditorController, core: CoreClient?, strings: Strings, onSave: () -> Unit, onConflict: () -> Unit,
     onCancel: () -> Unit, editorId: String?,
-    pick: (DraftEntity) -> Unit, picking: () -> Boolean, filters: FilterReads, filterRevision: Long, modifier: Modifier,
+    pick: (DraftEntity) -> Unit, onLightbox: (Boolean) -> Unit, filters: FilterReads, filterRevision: Long, modifier: Modifier,
 ) {
     val haptic = rememberMoeriseHaptic()
     val draft = state.draft ?: return
@@ -853,7 +821,6 @@ private fun SheetEditor(
             keyboard?.show()
         }
     }
-    DismissOnImeHide(draft.id, controller, picking, onCancel)
     val edits = draft.attachmentEdits()
     val baseline = remember(draft.baselineJson) {
         draft.baselineJson?.let { runCatching { CoreJson.decodeFromString<Note>(it) }.getOrNull() }
@@ -1022,19 +989,22 @@ private fun SheetEditor(
                     }
                 },
             )
-            edits.staged.forEach { file ->
+            val attachmentsEnabled = !state.busy && state.pending == null && draft.conflictJson == null
+            ComposerAttachmentPreviews(baseline, core, edits, strings, attachmentsEnabled,
+                controller::removeStaged, controller::toggleRemoval, onLightbox)
+            edits.staged.filterNot { it.type.startsWith("image/") }.forEach { file ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(file.filename, modifier = Modifier.weight(1f).padding(top = 12.dp))
-                    TextButton(onClick = { controller.removeStaged(file.id) }, enabled = !state.busy && state.pending == null && draft.conflictJson == null) {
+                    TextButton(onClick = { controller.removeStaged(file.id) }, enabled = attachmentsEnabled) {
                         Text(strings.text("移除", "Remove"))
                     }
                 }
             }
-            baseline?.attachments?.forEach { item ->
+            baseline?.attachments?.filterNot { core != null && it.isImageAttachment() }?.forEach { item ->
                 val name = item["name"]?.jsonPrimitive?.content ?: return@forEach
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(item["filename"]?.jsonPrimitive?.content ?: name, modifier = Modifier.weight(1f).padding(top = 12.dp))
-                    TextButton(onClick = { controller.toggleRemoval(name) }, enabled = !state.busy && state.pending == null && draft.conflictJson == null) {
+                    TextButton(onClick = { controller.toggleRemoval(name) }, enabled = attachmentsEnabled) {
                         Text(if (name in edits.removed) strings.text("保留", "Keep") else strings.text("移除", "Remove"))
                     }
                 }

@@ -62,6 +62,22 @@ class GalleryExportTest {
     private val bytes = byteArrayOf(6, 7, 8)
 
     @Test
+    fun stagedImageSavesTheOriginalBytes() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val photos = galleryProvider(context)
+        val files = androidAttachmentFiles(context)
+        val staged = bytes.inputStream().use { files.stage("draft.png", "image/png", it) }
+        try {
+            saveImageToGallery(context, staged)
+            assertEquals(listOf("draft.png"), photos.names())
+            assertContentEquals(bytes, photos.file("draft.png").readBytes())
+        } finally {
+            files.remove(staged)
+            photos.closeFiles()
+        }
+    }
+
+    @Test
     @Config(application = MoeriseApplication::class)
     fun fastBackgroundSyncWithoutActivityWaitsForStartupGalleryCleanup() = runBlocking<Unit> {
         val app = ApplicationProvider.getApplicationContext<MoeriseApplication>()

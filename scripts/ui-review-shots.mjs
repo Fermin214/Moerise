@@ -102,9 +102,32 @@ try {
   const noteEditor = page.locator('.note-edit-dialog[open]');
   await noteEditor.waitFor();
   if (await noteEditor.locator('.writing-tags').isVisible()) throw new Error('Suggestions opened upon editor focus');
+  const galleryFiles = await Promise.all(['home-light.png', 'review-dark.png'].map(async name => ({
+    name, mimeType: 'image/png', buffer: await readFile(new URL(`../docs/assets/${name}`, import.meta.url)),
+  })));
+  await noteEditor.locator('input[type=file]').setInputFiles([...galleryFiles,
+    { name: '行间注记.txt', mimeType: 'text/plain', buffer: Buffer.from('行间注记') }]);
+  await noteEditor.getByRole('button', { name: 'home-light.png', exact: true }).locator('img').evaluate(image => image.decode());
   await shot('07-note-editor');
   await page.emulateMedia({ colorScheme: 'dark' });
   await shot('07a-note-editor-dark');
+  const lightbox = page.locator('.image-gallery[open]');
+  const editImage = noteEditor.getByRole('button', { name: 'home-light.png', exact: true });
+  await editImage.click();
+  await lightbox.locator('img').evaluate(image => image.decode());
+  await hoverShot(lightbox.getByRole('button', { name: '下一张图片' }), '07a1-gallery-dark-hover');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await setUILanguage(page, 'en');
+  await page.keyboard.press('ArrowRight');
+  await lightbox.locator('img').evaluate(image => image.decode());
+  await shot('07a2-gallery-mobile-english');
+  await page.keyboard.press('Escape');
+  await hoverShot(noteEditor.getByRole('button', { name: 'Remove attachment home-light.png' }), '07a3-attachment-mobile-hover');
+  await setUILanguage(page, 'zh-CN');
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+
   await noteEditor.getByRole('button', { name: '插入标签' }).click();
   const suggestion = noteEditor.getByRole('option').first();
   const tags = noteEditor.locator('.writing-tags');

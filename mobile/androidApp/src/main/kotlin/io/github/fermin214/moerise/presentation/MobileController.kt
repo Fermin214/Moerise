@@ -451,16 +451,17 @@ class MobileController(
         mutableComposerOpen.value = true
     }
 
-    fun closeComposer() {
+    fun closeComposer(onResult: (Boolean) -> Unit = {}) {
         leaveWriting()
         scope.launch {
-            registryLock.withLock {
-                if (clearing.value) return@withLock
+            val closed = registryLock.withLock {
+                if (clearing.value) return@withLock false
                 editor.dismiss(::clearEditorMarker) {
                     mutableComposerOpen.value = false
                     mutableLocalError.value = null
                 }
             }
+            onResult(closed)
         }
     }
 
@@ -578,18 +579,19 @@ class MobileController(
         openEditing(note.name, note, onComposer = onComposer) {}
     }
     fun finishEditing() {
-        focusedEditor?.let(::finishEditing)
+        focusedEditor?.let { finishEditing(it) }
     }
-    fun finishEditing(key: String) {
+    fun finishEditing(key: String, onResult: (Boolean) -> Unit = {}) {
         scope.launch {
-            if (clearing.value) return@launch
-            registryLock.withLock {
-                val active = getNoteEditor(key) ?: return@withLock
+            val closed = registryLock.withLock {
+                if (clearing.value) return@withLock false
+                val active = getNoteEditor(key) ?: return@withLock false
                 active.dismiss(::clearEditorMarker) {
                     removeEditor(active, persist = false)
                     mutableLocalError.value = null
                 }
             }
+            onResult(closed)
         }
     }
 

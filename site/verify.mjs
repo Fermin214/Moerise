@@ -12,7 +12,7 @@ assert.notEqual(Boolean(values['static-only']), Boolean(values.browser), 'Choose
 
 const pages = Object.values(content);
 const alternateUrls = { en: absolute(), 'zh-Hans': absolute('zh/'), 'x-default': absolute() };
-const documents = ['index.html', 'zh/index.html', '404.html', 'llms.txt', 'sitemap.xml'];
+const documents = ['index.html', 'zh/index.html', '404.html', 'llms.txt', 'sitemap.xml', 'robots.txt'];
 const assets = ['android-showcase.png', 'bough-growth.gif', 'bough-still.png', 'favicon.svg', 'home-dark.png', 'home-light.png',
   'icon-192.png', 'icon-512.png', 'og-en.png', 'og-zh.png', 'review-dark.png', 'review-light.png', 'styles.css', 'theme.js'];
 const fileAt = path => join(dist, path.endsWith('/') ? `${path}index.html` : path);
@@ -80,6 +80,7 @@ async function verifyStatic() {
     const references = [...html.matchAll(/ (?:href|src|srcset)="([^"]+)"/g)].map(([, ref]) => ref);
     for (const ref of references) await checkTarget(ref, html);
   }
+  assert.equal(await read('robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${absolute('sitemap.xml')}\n`);
   const sitemap = await read('sitemap.xml');
   assert.ok(sitemap.includes('xmlns:xhtml="http://www.w3.org/1999/xhtml"'));
   const entries = [...sitemap.matchAll(/<url>\s*<loc>([^<]+)<\/loc>([^]*?)<\/url>/g)];
