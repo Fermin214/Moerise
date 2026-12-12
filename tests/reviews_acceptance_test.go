@@ -4,9 +4,7 @@ package acceptance
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,20 +42,14 @@ func (h *harness) reviewTool(name string, arguments any) map[string]any {
 }
 
 func TestReviewsAcrossRESTAndMCPAcceptance(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, func(h *harness) {
+		h.settings.Review.MinAgeHours = 0
+		h.settings.AccessTokens[0].Scopes = append(h.settings.AccessTokens[0].Scopes, "reviews:read")
+		h.settings.AccessTokens[1].Scopes = append(h.settings.AccessTokens[1].Scopes, "reviews:read")
+	})
 	for i := range 6 {
 		h.recordInProcess(fmt.Sprintf("review-%d", i), map[string]string{"content": fmt.Sprintf("review %d", i)}, 201)
 	}
-	h.stop()
-	h.settings.Review.MinAgeHours = 0
-	h.settings.AccessTokens[0].Scopes = append(h.settings.AccessTokens[0].Scopes, "reviews:read")
-	h.settings.AccessTokens[1].Scopes = append(h.settings.AccessTokens[1].Scopes, "reviews:read")
-	data, _ := json.Marshal(h.settings)
-	if err := os.WriteFile(h.config, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	h.start()
-	h.ready()
 	requireRecordError(t, h.call(h.base, "/api/ext/v1/reviews/daily", "POST", h.reader, map[string]any{}, 403), "FORBIDDEN")
 	h.call(h.base, "/api/ext/v1/reviews/daily", "POST", h.operator, map[string]any{}, 403)
 	var batch map[string]any

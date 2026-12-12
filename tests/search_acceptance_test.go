@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -74,7 +73,9 @@ func TestSearchAcceptance(t *testing.T) {
 		})
 	}))
 	defer model.Close()
-	h := newHarness(t)
+	h := newHarness(t, func(h *harness) {
+		h.settings.Sync.RetrySeconds, h.settings.Sync.PollSeconds, h.settings.Sync.FullSeconds = 1, 3600, 3600
+	})
 	decode := func(raw map[string]any) moerise.SearchResponse {
 		t.Helper()
 		data, err := json.Marshal(raw)
@@ -230,21 +231,8 @@ func TestSearchAcceptance(t *testing.T) {
 	}
 	t.Log("PASS edit, deletion, archive, and synchronous keyword index refresh")
 
-	h.stop()
-	h.settings.Embedding.Enabled = true
-	h.settings.Embedding.Dimensions, h.settings.Embedding.BatchSize, h.settings.Embedding.MaxRetries = 256, 2, 0
-	address, key := model.URL+"/api/v1", "search-acceptance-model-key"
-	h.settings.Embedding.BaseURL, h.settings.Embedding.APIKey = &address, &key
-	h.settings.Sync.RetrySeconds, h.settings.Sync.PollSeconds, h.settings.Sync.FullSeconds = 1, 3600, 3600
-	data, err := json.Marshal(h.settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(h.config, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	h.start()
-	h.ready()
+	c := managedClient(t, h)
+	c.enableEmbeddings(model.URL+"/api/v1", "search-acceptance-model-key")
 	wait(t, "search index awaiting document model", func() bool {
 		status := h.vectorStatus()
 		return status != nil && status.Building != nil && status.Building.LastError != nil

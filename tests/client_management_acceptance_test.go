@@ -33,6 +33,16 @@ func managedClient(t *testing.T, h *harness) *clientHarness {
 	return c
 }
 
+func (c *clientHarness) enableEmbeddings(address, key string) {
+	c.h.t.Helper()
+	state := c.call("GET", "/api/app/v1/settings", nil, 200)
+	c.call("PATCH", "/api/app/v1/settings", map[string]any{
+		"version": state["version"], "settings": map[string]any{"embedding": map[string]any{
+			"enabled": true, "base_url": address, "dimensions": 256, "batch_size": 2, "max_retries": 0,
+		}}, "secrets": map[string]any{"embedding_api_key": map[string]string{"action": "replace", "value": key}},
+	}, 200)
+}
+
 func clientNotePath(note map[string]any) string {
 	return "/api/app/v1/notes/" + strings.TrimPrefix(note["name"].(string), "memos/")
 }

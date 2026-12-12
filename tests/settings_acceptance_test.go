@@ -42,8 +42,9 @@ func TestClientSettingsAcceptance(t *testing.T) {
 		})
 	}))
 	defer embedding.Close()
-	h := newHarness(t)
-	h.settings.Review.MinAgeHours, h.settings.Review.RecentDays = 36, 2
+	h := newHarness(t, func(h *harness) {
+		h.settings.Review.MinAgeHours, h.settings.Review.RecentDays = 36, 2
+	})
 	c := managedClient(t, h)
 	first := c.call("GET", "/api/app/v1/settings", nil, 200)
 	initialReview := first["settings"].(map[string]any)["review"].(map[string]any)

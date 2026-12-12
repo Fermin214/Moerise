@@ -42,12 +42,13 @@ func TestClientDiscoveryAcceptance(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "usage": map[string]int{"total_tokens": len(data)}})
 	}))
 	defer model.Close()
-	h := newHarness(t)
-	h.settings.Review.Count, h.settings.Review.MinAgeHours = 3, 0
-	h.settings.Notifications.Times = []string{"08:00", "20:00"}
-	h.settings.AccessTokens[0].Scopes = append(h.settings.AccessTokens[0].Scopes, "reviews:read")
-	h.settings.AccessTokens[1].Scopes = append(h.settings.AccessTokens[1].Scopes,
-		"reviews:read")
+	h := newHarness(t, func(h *harness) {
+		h.settings.Review.Count, h.settings.Review.MinAgeHours = 3, 0
+		h.settings.Notifications.Times = []string{"08:00", "20:00"}
+		h.settings.AccessTokens[0].Scopes = append(h.settings.AccessTokens[0].Scopes, "reviews:read")
+		h.settings.AccessTokens[1].Scopes = append(h.settings.AccessTokens[1].Scopes,
+			"reviews:read")
+	})
 	c := managedClient(t, h)
 	(&clientHarness{h: h}).call("GET", "/api/app/v1/reviews/daily", nil, 401)
 	for _, path := range []string{"/api/app/v1/reviews/daily", "/api/app/v1/walks/start"} {

@@ -231,15 +231,15 @@ func (h *harness) allNotes(state string) []map[string]any {
 	return nil
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, configure ...func(*harness)) *harness {
 	t.Helper()
-	h := newNativeHarness(t, "")
+	h := newNativeHarness(t, "", configure...)
 	h.start()
 	h.ready()
 	return h
 }
 
-func newNativeHarness(t *testing.T, binary string) *harness {
+func newNativeHarness(t *testing.T, binary string, configure ...func(*harness)) *harness {
 	t.Helper()
 	root := t.TempDir()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -274,6 +274,9 @@ func newNativeHarness(t *testing.T, binary string) *harness {
 	}
 	h.settings.CursorSecret = randomToken()
 	h.settings.Web.StateEncryptionKey = randomStateKey()
+	for _, apply := range configure {
+		apply(h)
+	}
 	h.saveConfig(false)
 	h.commandWithInput(true, h.password, "init-account", "--username", "acceptance-owner", "--password-stdin")
 	t.Cleanup(func() {
