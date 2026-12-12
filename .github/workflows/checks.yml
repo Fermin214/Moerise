@@ -61,7 +61,7 @@ jobs:
             compose.yaml scripts/lib/process.mjs scripts/acceptance/{check-compose,check-telemetry}.mjs \
             scripts/release/{build-images,smoke-core}.sh .github/workflows/{checks,main-smoke,publish,release}.yml
           select_check release_guards scripts/release .github/actions/windows-package \
-            .github/workflows/{checks,main-smoke,publish,android-release,windows-release}.yml
+            .github/workflows/{checks,main-smoke,publish,android-release,windows-release,macos-release}.yml
       - name: Check packaged documentation exists
         run: test -f docs/OPERATIONS.md && test -f docs/WINDOWS.md
       - name: Check release guards

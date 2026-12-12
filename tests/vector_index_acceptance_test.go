@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -81,7 +80,7 @@ func TestVectorIndexAcceptance(t *testing.T) {
 			"output": map[string]any{"embeddings": items}, "usage": map[string]int{"total_tokens": len(items)}})
 	}))
 	defer model.Close()
-	h := newHarness(t)
+	h := newHarness(t, func(h *harness) { h.settings.Sync.RetrySeconds = 1 })
 	names := []string{}
 	bodies := []string{"fictional balcony herbs", "fictional bicycle brakes", "fictional reading list", "fictional archived note",
 		strings.Repeat("\u865a", 1100) + "\n\n" + strings.Repeat("\u6784", 1100)}
@@ -90,22 +89,8 @@ func TestVectorIndexAcceptance(t *testing.T) {
 		names = append(names, note["name"].(string))
 	}
 
-	h.stop()
-	config := h.settings.Embedding
-	config.Enabled, config.Dimensions, config.BatchSize, config.MaxRetries = true, 256, 2, 0
-	address, key := model.URL+"/api/v1", "acceptance-model-credential"
-	config.BaseURL, config.APIKey = &address, &key
-	h.settings.Embedding, h.settings.Sync.RetrySeconds = config, 1
-	saveConfig := func() {
-		t.Helper()
-		data, _ := json.Marshal(h.settings)
-		if err := os.WriteFile(h.config, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	saveConfig()
-	h.start()
-	h.ready()
+	c := managedClient(t, h)
+	c.enableEmbeddings(model.URL+"/api/v1", "acceptance-model-credential")
 	var partial *moerise.VectorIndexStatus
 	wait(t, "persisted model failure after first batch", func() bool {
 		partial = h.vectorStatus()
@@ -161,14 +146,13 @@ func TestVectorIndexAcceptance(t *testing.T) {
 	t.Log("PASS metadata reuse, paragraph-level incremental update, and source deletion")
 
 	oldID := active.Active.ID
-	h.stop()
-	h.settings.Embedding.Dimensions = 512
 	mu.Lock()
 	remaining = 0
 	mu.Unlock()
-	saveConfig()
-	h.start()
-	h.ready()
+	settings := c.call("GET", "/api/app/v1/settings", nil, 200)
+	c.call("PATCH", "/api/app/v1/settings", map[string]any{
+		"version": settings["version"], "settings": map[string]any{"embedding": map[string]int{"dimensions": 512}},
+	}, 200)
 	wait(t, "replacement model failure", func() bool {
 		status := h.vectorStatus()
 		return status != nil && status.Building != nil && status.Building.LastError != nil

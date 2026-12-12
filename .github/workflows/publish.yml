@@ -48,6 +48,9 @@ jobs:
           if [[ "$COMPONENT" != android ]]; then
             gh run download "$MAIN_RUN" --dir "$RUNNER_TEMP/release" -p 'linux-*' -p 'image-*'
             gh run download "$MAIN_RUN" --dir "$RUNNER_TEMP/release/windows-amd64" -n windows-amd64
+            if git cat-file -e "$sha:.github/workflows/macos-release.yml"; then
+              gh run download "$MAIN_RUN" --dir "$RUNNER_TEMP/release/macos-cli" -n macos-cli
+            fi
           fi
           if [[ "$COMPONENT" != core-web ]]; then
             gh run download "$MAIN_RUN" --dir "$RUNNER_TEMP/release/android/android-release" -n android-release

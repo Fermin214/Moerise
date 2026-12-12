@@ -6,7 +6,7 @@
 
 ## 一、环境与本地启动
 
-- **Go 1.27.4+**：纯 Go SQLite 驱动，构建无需 C 编译器；运行 `go test -race` 需 C 工具链。
+- **Go 1.27.5+**：纯 Go SQLite 驱动，构建无需 C 编译器；运行 `go test -race` 需 C 工具链。
 - **Node.js 24+ 与 npm**：Web 构建（`esbuild` + `CodeMirror`）与 Playwright 测试。
 - **Docker Engine + Compose 2.24+**（按需）：运行 Memos 迁移夹具与 Compose 联合验收。
 - **Python 3.11+**：运行发布守护、CI 范围与 Android 打包辅助脚本。

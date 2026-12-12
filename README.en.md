@@ -70,20 +70,23 @@ Download `moerise_*_windows_amd64.zip` from [Releases](https://github.com/Fermin
 
 ### 2. Self-Host with Docker Compose (Web + Multi-Device Sync)
 
-Copy the environment template, generate two secrets for `.env`, and start Core:
+Start Core from the repository directory. On first startup, Core generates and saves its instance keys.
 
 ```bash
-cp .env.example .env
-openssl rand -hex 32     # MOERISE_CURSOR_SECRET
-openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
-docker compose up -d moerise
+docker compose up -d --build moerise
 ```
 
-Open `http://localhost:3000`, claim the instance using `MOERISE_SETUP_TOKEN` (or the token generated at `/data/state/.setup-token`), and create your local account. For remote access, serve Core over HTTPS and set `MOERISE_PUBLIC_ORIGIN` to your public origin. See [Operations](docs/OPERATIONS.md) for deployment, backups, and Memos migration.
+Open `http://localhost:3000`, claim the instance using `MOERISE_SETUP_TOKEN` (or the token generated at `/data/state/.setup-token`), and create your local account. To customize the port or domain, copy `.env.example` to `.env` and edit it. For remote access, serve Core over HTTPS and set `MOERISE_PUBLIC_ORIGIN` to your public origin. See [Operations](docs/OPERATIONS.md) for the full steps.
 
 ### 3. Android App
 
 Download the latest APK from [Releases](https://github.com/Fermin214/Moerise/releases/latest) and sign in with your self-hosted account. See [Android Install](docs/android/INSTALL.md) for verification and upgrade notes.
+
+### 4. Linux and macOS CLI
+
+Download the archive for your platform from Releases, unpack it, and follow the Core startup commands. On macOS, choose `darwin_arm64` for Apple silicon or `darwin_amd64` for Intel. [Startup commands](docs/OPERATIONS.md#3-linux-与-macos-命令行)
+
+Under **Settings → General**, you can import Moerise ZIP, Memos ZIP, flomo HTML or ZIP with images, and standard Markdown ZIP archives.
 
 ---
 

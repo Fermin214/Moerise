@@ -1,9 +1,11 @@
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import call, patch
@@ -42,13 +44,36 @@ def write_android_artifact(root, sha, version='0.2.0'):
     return metadata, info
 
 
-def write_linux_artifacts(root, version='0.2.0'):
+def write_core_artifacts(root, sha, version):
     for arch in publish.ARCHES:
         artifact = root / f'linux-{arch}'
         artifact.mkdir(exist_ok=True)
         (artifact / f'version-{arch}.txt').write_text(version)
         (artifact / f'moerise_{version}_linux_{arch}.tar.gz').write_bytes(arch.encode())
         (artifact / f'core-{arch}.txt').write_text(f'ghcr.io/{REPO}@sha256:' + 'a' * 64)
+    if publish.source_has_macos(sha):
+        return write_macos_artifacts(root, sha, version)
+    return []
+
+
+def write_macos_artifacts(root, sha, version):
+    artifact = root / 'macos-cli'
+    artifact.mkdir(exist_ok=True)
+    (artifact / 'version-darwin.txt').write_text(version)
+    (artifact / 'commit-darwin.txt').write_text(sha)
+    archives = []
+    for arch in publish.ARCHES:
+        name = f'moerise_{version}_darwin_{arch}'
+        archive = artifact / f'{name}.tar.gz'
+        with tarfile.open(archive, 'w:gz') as package:
+            for file in ('moerise', 'config.example.json', '.env.example', 'LICENSE', 'MEMOS-LICENSE', 'docs/OPERATIONS.md'):
+                contents = file.encode()
+                entry = tarfile.TarInfo(f'{name}/{file}')
+                entry.size = len(contents)
+                entry.mode = 0o755 if file == 'moerise' else 0o644
+                package.addfile(entry, BytesIO(contents))
+        archives.append(archive)
+    return archives
 
 
 def source_web_version(sha):
@@ -106,7 +131,7 @@ class PublishTests(unittest.TestCase):
             sha = publish.output('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
             version = source_web_version(sha)
             metadata, _ = write_android_artifact(root, sha, version)
-            write_linux_artifacts(root, version)
+            write_core_artifacts(root, sha, version)
             _, android_files, _, _ = publish.release_package(root, REPO, sha, 'android')
             self.assertEqual(android_files, [metadata.with_suffix('')])
             write_windows_artifact(root, sha, version)
@@ -137,7 +162,7 @@ class PublishTests(unittest.TestCase):
             root = Path(directory)
             sha = publish.output('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
             version = source_web_version(sha)
-            write_linux_artifacts(root, version)
+            write_core_artifacts(root, sha, version)
             with self.assertRaisesRegex(SystemExit, 'Invalid Windows release artifact'):
                 publish.release_package(root, REPO, sha, 'core-web')
             archive, metadata = write_windows_artifact(root, sha, version)
@@ -161,6 +186,24 @@ class PublishTests(unittest.TestCase):
             metadata.write_text(json.dumps(record | {'sha256': publish.checksum(archive)}))
             with self.assertRaisesRegex(SystemExit, 'missing required files'):
                 publish.release_package(root, REPO, sha, 'core-web')
+
+    def test_macos_release_requires_same_commit_and_both_complete_archives(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            version = '0.7.0'
+            archives = write_macos_artifacts(root, SHA, version)
+            self.assertEqual(publish.macos_release(root, SHA, version), archives)
+            with self.assertRaisesRegex(SystemExit, 'commit does not match'):
+                publish.macos_release(root, 'b' * 40, version)
+            with self.assertRaisesRegex(SystemExit, 'version does not match'):
+                publish.macos_release(root, SHA, '0.6.2')
+            archives[-1].unlink()
+            with self.assertRaisesRegex(SystemExit, 'Invalid macOS release artifact'):
+                publish.macos_release(root, SHA, version)
+            with tarfile.open(archives[-1], 'w:gz'):
+                pass
+            with self.assertRaisesRegex(SystemExit, 'Unexpected or empty files'):
+                publish.macos_release(root, SHA, version)
 
     def test_signed_android_metadata_must_match_package(self):
         with TemporaryDirectory() as directory:
@@ -204,15 +247,15 @@ class PublishTests(unittest.TestCase):
             with patch.dict('os.environ', GH_REPO=REPO), \
                     patch('sys.argv', ['publish.py', directory, sha, 'both', '--dry-run']), \
                     patch.object(publish, 'prepare', return_value=(None, {}, {})) as prepare:
-                write_linux_artifacts(root, '0.1.0')
+                write_core_artifacts(root, sha, '0.1.0')
                 with self.assertRaisesRegex(SystemExit, 'versions differ'):
                     publish.main()
                 prepare.assert_not_called()
-                write_linux_artifacts(root, version)
+                macos = write_core_artifacts(root, sha, version)
                 publish.main()
                 prepare.assert_called_once_with(REPO, sha, f'v{version}', [
                     root / f'linux-amd64/moerise_{version}_linux_amd64.tar.gz',
-                    root / f'linux-arm64/moerise_{version}_linux_arm64.tar.gz', archive, metadata.with_suffix('')])
+                    root / f'linux-arm64/moerise_{version}_linux_arm64.tar.gz', archive, *macos, metadata.with_suffix('')])
 
     def test_release_notes_skip_author_attribution_and_pr_suffix(self):
         tags = '\n'.join(['v0.3.0', 'android-v0.1.0', 'v0.2.0', 'v0.1.2'])

@@ -340,7 +340,16 @@ func TestNotificationChannelDefaultsAndTelegramEnvironment(t *testing.T) {
 		configured(loaded.Channel.Destination) != "-1001234567890" {
 		t.Fatalf("Telegram environment configuration: %v", err)
 	}
-	for _, value := range []string{"", "0", "@username", "1/other", "9223372036854775808"} {
+	withoutDestination := loaded
+	withoutDestination.Channel.Destination = new("")
+	if err := withoutDestination.Validate(); err != nil {
+		t.Fatalf("Telegram private chat configuration with managed keys: %v", err)
+	}
+	withoutDestination.Web.StateEncryptionKey = ""
+	if withoutDestination.Validate() == nil {
+		t.Fatal("enabled Telegram notifications require a chat ID when private chat binding is unavailable")
+	}
+	for _, value := range []string{"0", "@username", "1/other", "9223372036854775808"} {
 		candidate := loaded
 		candidate.Channel.Destination = &value
 		if candidate.Validate() == nil {

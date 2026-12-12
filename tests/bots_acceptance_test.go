@@ -220,16 +220,16 @@ func (fixture *acceptancePrivateBots) telegram(peer, id int, chat, text string) 
 }
 
 func TestKnownPrivateBotAddressesAcceptance(t *testing.T) {
-	h := newHarness(t)
-	h.stop()
 	fixture := privatePlatforms(t)
+	h := newHarness(t, func(h *harness) {
+		h.settings.Channel = moerise.ChannelConfig{Kind: "qq", QQAppID: new("41009"), QQAppSecret: new(randomToken()),
+			BotToken: new(acceptanceTelegramID + ":" + randomToken())}
+		h.settings.Notifications.Enabled = true
+		h.settings.Review = moerise.ReviewConfig{Count: 1}
+		h.settings.Timezone = "UTC"
+	})
+	h.stop()
 	settings := h.settings
-	settings.Channel = moerise.ChannelConfig{Kind: "qq", QQAppID: new("41009"), QQAppSecret: new(randomToken()),
-		BotToken: new(acceptanceTelegramID + ":" + randomToken())}
-	settings.Web.StateEncryptionKey = randomStateKey()
-	settings.Notifications.Enabled = true
-	settings.Review = moerise.ReviewConfig{Count: 1}
-	settings.Timezone = "UTC"
 	app, err := moerise.OpenApp(settings)
 	if err != nil {
 		t.Fatal(err)

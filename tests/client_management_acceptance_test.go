@@ -15,15 +15,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	moerise "moerise/internal"
 )
 
 func managedClient(t *testing.T, h *harness) *clientHarness {
 	t.Helper()
 	h.stop()
-	h.settings.Web = moerise.WebConfig{Enabled: true, PublicOrigin: h.base,
-		StateEncryptionKey: randomStateKey()}
+	h.settings.Web.Enabled = true
+	h.settings.Web.PublicOrigin = h.base
 	data, _ := json.Marshal(h.settings)
 	if err := os.WriteFile(h.config, data, 0600); err != nil {
 		t.Fatal(err)
@@ -33,6 +31,16 @@ func managedClient(t *testing.T, h *harness) *clientHarness {
 	c.call("POST", "/api/app/v1/session",
 		map[string]string{"username": "acceptance-owner", "password": h.password}, 200)
 	return c
+}
+
+func (c *clientHarness) enableEmbeddings(address, key string) {
+	c.h.t.Helper()
+	state := c.call("GET", "/api/app/v1/settings", nil, 200)
+	c.call("PATCH", "/api/app/v1/settings", map[string]any{
+		"version": state["version"], "settings": map[string]any{"embedding": map[string]any{
+			"enabled": true, "base_url": address, "dimensions": 256, "batch_size": 2, "max_retries": 0,
+		}}, "secrets": map[string]any{"embedding_api_key": map[string]string{"action": "replace", "value": key}},
+	}, 200)
 }
 
 func clientNotePath(note map[string]any) string {

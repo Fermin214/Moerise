@@ -36,14 +36,15 @@ func AcquireWriter(directory string) (*flock.Flock, error) {
 }
 
 type Manifest struct {
-	Format      int               `json:"format"`
-	AppVersion  string            `json:"app_version"`
-	CreatedAt   string            `json:"created_at"`
-	InstanceID  string            `json:"instance_id"`
-	User        string            `json:"user"`
-	StateSHA256 string            `json:"state_sha256"`
-	Projection  string            `json:"projection"`
-	Attachments map[string]string `json:"attachments"`
+	Format             int               `json:"format"`
+	AppVersion         string            `json:"app_version"`
+	CreatedAt          string            `json:"created_at"`
+	InstanceID         string            `json:"instance_id"`
+	User               string            `json:"user"`
+	StateSHA256        string            `json:"state_sha256"`
+	InstanceKeysSHA256 string            `json:"instance_keys_sha256,omitempty"`
+	Projection         string            `json:"projection"`
+	Attachments        map[string]string `json:"attachments"`
 }
 
 func fileHash(path string) (string, error) {
@@ -146,6 +147,11 @@ func (s *Store) Backup(output string) (Manifest, error) {
 
 func backupSnapshot(settings Settings, db *sql.DB, output string) (Manifest, error) {
 	var manifest Manifest
+	keysLock, err := lockInstanceKeys(settings.StateDir)
+	if err != nil {
+		return manifest, err
+	}
+	defer keysLock.Close()
 	destination, err := filepath.Abs(output)
 	if err != nil {
 		return manifest, err
@@ -185,6 +191,18 @@ func backupSnapshot(settings Settings, db *sql.DB, output string) (Manifest, err
 	manifest = Manifest{Format: 2, AppVersion: Version, CreatedAt: nowText(),
 		InstanceID: settings.Memos.InstanceID, User: settings.Memos.User, StateSHA256: checksum,
 		Projection: "rebuild-from-state", Attachments: attachments}
+	if _, err := readInstanceKeys(settings.StateDir); err == nil {
+		keys := filepath.Join(temp, instanceKeysFile)
+		if err := copyFileAtomic(filepath.Join(settings.StateDir, instanceKeysFile), keys); err != nil {
+			return manifest, err
+		}
+		manifest.InstanceKeysSHA256, err = fileHash(keys)
+		if err != nil {
+			return manifest, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return manifest, err
+	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return manifest, err

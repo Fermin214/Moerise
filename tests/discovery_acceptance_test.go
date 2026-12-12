@@ -38,7 +38,12 @@ func (p *discoveryEmbeddings) Embed(_ context.Context, texts []string, purpose m
 }
 
 func TestDiscoveryAcrossEntrypointsAcceptance(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, func(h *harness) {
+		h.settings.AccessTokens[1].Scopes = append(h.settings.AccessTokens[1].Scopes, "sync:read")
+		h.settings.Embedding.Enabled, h.settings.Embedding.Dimensions = true, 256
+		address, key := "http://embedding.test/api/v1", strings.Repeat("k", 32)
+		h.settings.Embedding.BaseURL, h.settings.Embedding.APIKey = &address, &key
+	})
 	record := func(key, body, tag string) string {
 		return h.recordInProcess(key, map[string]any{"content": "#" + tag + "\n\n" + body}, 201)["name"].(string)
 	}
@@ -49,13 +54,6 @@ func TestDiscoveryAcrossEntrypointsAcceptance(t *testing.T) {
 
 	h.stop()
 	settings := h.settings
-	settings.AccessTokens[1].Scopes = append(settings.AccessTokens[1].Scopes, "sync:read")
-	settings.Embedding.Enabled, settings.Embedding.Dimensions = true, 256
-	address, key := "http://embedding.test/api/v1", strings.Repeat("k", 32)
-	settings.Embedding.BaseURL, settings.Embedding.APIKey = &address, &key
-	if err := settings.Validate(); err != nil {
-		t.Fatal(err)
-	}
 	app, err := moerise.OpenApp(settings)
 	if err != nil {
 		t.Fatal(err)

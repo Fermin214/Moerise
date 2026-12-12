@@ -70,20 +70,23 @@ Web、Windows 与 Android 共享同一套素纸视觉与浅/深色主题。手�
 
 ### 2. Docker Compose 自托管（Web + 多端同步）
 
-克隆仓库后复制环境变量模板，生成密钥填入 `.env` 并启动：
+在仓库目录启动服务。首次启动会自动生成并保存实例密钥。
 
 ```bash
-cp .env.example .env
-openssl rand -hex 32     # 填入 MOERISE_CURSOR_SECRET
-openssl rand -base64 32  # 填入 MOERISE_STATE_ENCRYPTION_KEY
-docker compose up -d moerise
+docker compose up -d --build moerise
 ```
 
-打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN`（或 `/data/state/.setup-token` 中自动生成的令牌）认领实例并设置本地账号密码。远程访问请配置 HTTPS，并将 `MOERISE_PUBLIC_ORIGIN` 设为实际访问地址。完整部署、备份与 Memos 迁移见[运行与恢复](docs/OPERATIONS.md)。
+打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN`（或 `/data/state/.setup-token` 中自动生成的令牌）认领实例并设置本地账号密码。需要自定义端口或域名时，把 `.env.example` 复制为 `.env` 后修改。远程访问请配置 HTTPS，并将 `MOERISE_PUBLIC_ORIGIN` 设为实际访问地址。完整步骤见[运行与恢复](docs/OPERATIONS.md)。
 
 ### 3. Android 客户端
 
 前往 [Releases](https://github.com/Fermin214/Moerise/releases/latest) 下载最新 APK，安装后填写自托管服务地址并使用同一账号登录。校验与升级说明见[Android 安装与升级](docs/android/INSTALL.md)。
+
+### 4. Linux 与 macOS 命令行
+
+从发布页下载对应平台的压缩包，解压后按运行指南启动 Core。macOS 的 Apple 芯片选 `darwin_arm64`，Intel 芯片选 `darwin_amd64`。[启动步骤](docs/OPERATIONS.md#3-linux-与-macos-命令行)
+
+在「设置 → 通用」可以导入 Moerise ZIP、Memos ZIP、flomo HTML 或含图片的 flomo ZIP，以及标准 Markdown ZIP。
 
 ---
 

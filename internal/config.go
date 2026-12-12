@@ -231,11 +231,22 @@ func rejectNull(value any, kind reflect.Type) error {
 }
 
 func LoadSettings(path string) (Settings, error) {
+	return loadSettings(path, true)
+}
+
+func LoadInspectionSettings(path string) (Settings, error) {
+	return loadSettings(path, false)
+}
+
+func loadSettings(path string, persistKeys bool) (Settings, error) {
 	settings, err := LoadDeploymentSettings(path)
 	if err != nil {
 		return settings, err
 	}
 	if err := settings.loadBinding(); err != nil {
+		return settings, err
+	}
+	if err := settings.resolveInstanceKeys(persistKeys); err != nil {
 		return settings, err
 	}
 	settings, err = loadPersistedProduct(settings)

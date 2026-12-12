@@ -467,8 +467,15 @@ func TestNativeImportFormats(t *testing.T) {
 	pixel := imageFixture(t)
 	flomoZIP := archiveFile("flomo.zip", map[string]string{
 		"用户的笔记.html": `<div class="memo"><div class="time">2026-01-30 15:38:14</div>
-		<div class="content"><p>本地 flomo 图片</p></div><div class="files"><img src="file/2026-01-30/101/一张图.png"/></div></div>`,
-		"file/2026-01-30/101/一张图.png": string(pixel),
+		<div class="content"><p>本地 flomo 图片</p></div><div class="files">
+		<img src="file/2026-01-30/101/%E4%B8%80%E5%BC%A0%E5%9B%BE.png"/>
+		<img src="file/2026-01-30/101/另一张图.png"/>
+		<a href="file/2026-01-30/101/note.txt">note.txt</a></div></div>
+		<div class="memo"><div class="content"><p>重复便签 #读书/摘录 &amp; 想法</p></div></div>
+		<div class="memo"><div class="time"></div><div class="content"><p>重复便签 #读书/摘录 &amp; 想法</p></div></div>`,
+		"file/2026-01-30/101/一张图.png":  string(pixel),
+		"file/2026-01-30/101/另一张图.png": string(append(bytes.Clone(pixel), 0)),
+		"file/2026-01-30/101/note.txt": "not an image",
 	})
 	markdown := archiveFile("markdown.zip", map[string]string{
 		"README.md":  "无 frontmatter #笔记\n\n![图][local]\n\n[local]: <资源/图 一.png>\n",
@@ -491,7 +498,7 @@ func TestNativeImportFormats(t *testing.T) {
 		format, filename string
 		notes, files     int
 	}{
-		{"flomo", flomo, 1, 0}, {"flomo", flomoZIP, 1, 1},
+		{"flomo", flomo, 1, 0}, {"flomo", flomoZIP, 3, 2},
 		{"markdown-zip", markdown, 1, 1}, {"markdown-zip", secondMarkdown, 1, 0},
 		{"memos-zip", memos, 3, 1},
 	} {
@@ -516,13 +523,27 @@ func TestNativeImportFormats(t *testing.T) {
 		t.Fatalf("local media notes missing: %v %v", notes, err)
 	}
 	for _, note := range notes {
-		if len(note.Files) != 1 || !strings.Contains(note.Content, importedAttachmentLink(note.Name, note.Files[0].Name)) {
-			t.Fatalf("portable image link was not installed: %+v", note)
+		want := 1
+		if strings.Contains(note.Content, "本地 flomo 图片") {
+			want = 2
 		}
-		data, err := os.ReadFile(filepath.Join(app.Store.attachmentDirectory(), note.Files[0].Key))
-		if err != nil || !bytes.Equal(data, pixel) {
-			t.Fatalf("incorrect image bytes: %v", err)
+		if len(note.Files) != want {
+			t.Fatalf("unexpected imported image count: %+v", note)
 		}
+		for _, file := range note.Files {
+			if !strings.Contains(note.Content, importedAttachmentLink(note.Name, file.Name)) {
+				t.Fatalf("portable image link was not installed: %+v", file)
+			}
+			data, err := os.ReadFile(filepath.Join(app.Store.attachmentDirectory(), file.Key))
+			if err != nil || !bytes.HasPrefix(data, pixel) {
+				t.Fatalf("incorrect image bytes: %v", err)
+			}
+		}
+	}
+	repeated, err := app.Store.readNativeNotes(t.Context(), `content LIKE '%重复便签%'`, nil)
+	if err != nil || len(repeated) != 2 || repeated[0].Name == repeated[1].Name ||
+		!strings.Contains(repeated[0].Content, "#读书/摘录 & 想法") {
+		t.Fatalf("flomo duplicates or nested tags were lost: %v %v", repeated, err)
 	}
 }
 
