@@ -6,7 +6,7 @@ import { createPaperPicker } from './picker.js';
 
 const statusPath = '/desktop/lan', pairingPath = '/desktop/lan-pairing';
 
-export function mountLANSettings(parent, { row, toggle, request, signal }) {
+export function createLANSettings({ row, toggle, request, signal }) {
   const section = el('section', 'settings-data-group settings-lan');
   const heading = el('h3', '', l("手机同步"));
   const details = el('div', 'settings-lan-details');
@@ -23,7 +23,7 @@ export function mountLANSettings(parent, { row, toggle, request, signal }) {
   error.setAttribute('role', 'alert');
   const actions = el('div', 'settings-lan-actions');
   const controls = el('div', 'settings-lan-actions');
-  const hint = el('p', 'sub', l("若手机连不上，请确认两台设备在同一 Wi-Fi，并允许 Windows 防火墙的专用网络访问。"));
+  const hint = el('p', 'sub', l("若手机连不上，请确认两台设备在同一 Wi-Fi 或 Tailscale 网络，并允许 Windows 防火墙的专用网络访问。"));
   let state, pairing, busy = false, pendingEnabled, dialog;
 
   function paint() {
@@ -152,11 +152,10 @@ export function mountLANSettings(parent, { row, toggle, request, signal }) {
   }));
   actions.append(refresh, copy);
   controls.append(revoke, reset);
-  details.append(address, network, status, qr, expiry, actions, hint, controls);
+  details.append(address, network, status, qr, expiry, actions, controls, hint);
   section.append(heading);
   row(section, l("允许局域网手机连接"), toggle);
   section.append(details, error);
-  parent.append(section);
   paint();
   void run(async () => {
     applyStatus(await request(statusPath));
@@ -175,4 +174,5 @@ export function mountLANSettings(parent, { row, toggle, request, signal }) {
     clearInterval(poll);
     dialog?.destroy();
   }, { once: true });
+  return section;
 }

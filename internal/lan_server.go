@@ -56,33 +56,51 @@ type lanServer struct {
 	expires     time.Time
 }
 
+var sharedLANRange = netip.MustParsePrefix("100.64.0.0/10")
+
+func allowedLANAddr(ip netip.Addr) bool {
+	return ip.Is4() && (ip.IsPrivate() || sharedLANRange.Contains(ip))
+}
+
 func desktopLANAddresses() ([]netip.Addr, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return nil, err
 	}
-	var physical, other []netip.Addr
+	var physical, shared, other, virtual []netip.Addr
 	for _, device := range interfaces {
-		if device.Flags&net.FlagUp == 0 || device.Flags&net.FlagBroadcast == 0 || device.Flags&net.FlagLoopback != 0 {
+		if device.Flags&net.FlagUp == 0 || device.Flags&net.FlagLoopback != 0 {
 			continue
 		}
 		addresses, err := device.Addrs()
 		if err != nil {
 			continue
 		}
-		preferred := physicalLANInterface(device)
+		preferred, excluded := classifyLANInterface(device)
 		for _, address := range addresses {
 			prefix, err := netip.ParsePrefix(address.String())
-			if ip := prefix.Addr(); err == nil && ip.Is4() && ip.IsPrivate() {
-				if preferred {
-					physical = append(physical, ip)
-				} else {
-					other = append(other, ip)
-				}
+			ip := prefix.Addr()
+			if err != nil || !allowedLANAddr(ip) {
+				continue
+			}
+			switch {
+			case sharedLANRange.Contains(ip):
+				shared = append(shared, ip)
+			case device.Flags&net.FlagBroadcast == 0:
+			case excluded:
+				virtual = append(virtual, ip)
+			case preferred:
+				physical = append(physical, ip)
+			default:
+				other = append(other, ip)
 			}
 		}
 	}
-	return append(physical, other...), nil
+	ordered := append(append(physical, shared...), other...)
+	if len(ordered) == 0 {
+		return virtual, nil
+	}
+	return ordered, nil
 }
 
 func listenDesktopLAN(address string, preferred int) (net.Listener, error) {

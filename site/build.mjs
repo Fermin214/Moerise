@@ -12,7 +12,7 @@ export const dist = fileURLToPath(new URL('./dist/', import.meta.url));
 const assets = ['android-showcase.png', 'bough-growth.gif', 'home-light.png', 'home-dark.png', 'review-light.png', 'review-dark.png'];
 const icons = ['favicon.svg', 'icon-192.png', 'icon-512.png'];
 const localAssets = ['styles.css', 'theme.js', 'bough-still.png', 'og-en.png', 'og-zh.png'];
-const pages = Object.values(content);
+const pages = [content.zh, content.en];
 const asset = name => sitePath(`assets/${name}`);
 const alternates = [...pages.map(page => [page.lang, absolute(page.path)]), ['x-default', absolute()]];
 const docs = { ...documents, license };
@@ -202,16 +202,16 @@ ${header(page)}
 
 function notFound() {
   return `<!doctype html>
-<html lang="en">
-${head('Page not found · 页面未找到 | Moerise')}
+<html lang="zh-Hans">
+${head('页面未找到 · Page not found | Moerise')}
 <body>
-<header class="site-header"><div class="shell topbar">${brand(content.en)}</div></header>
+<header class="site-header"><div class="shell topbar">${brand(content.zh)}</div></header>
 <main class="shell not-found">
   <p class="platforms">404</p>
-  <h1>Page not found <span lang="zh-Hans">页面未找到</span></h1>
+  <h1>页面未找到 <span lang="en">Page not found</span></h1>
   <div class="hero-actions">
-    ${link(sitePath(), 'English homepage')}
-    <a href="${sitePath('zh/')}" lang="zh-Hans">简体中文首页</a>
+    ${link(sitePath(content.zh.path), '简体中文首页')}
+    <a href="${sitePath(content.en.path)}" lang="en">English homepage</a>
   </div>
 </main>
 </body>
@@ -241,7 +241,7 @@ function llms() {
     '## Scope',
     ...en.scopeColumns.flatMap(([title, items]) => [`\n### ${title}`, ...items.map(item => `- ${item}`)]), '',
     '## Official links',
-    `- [English homepage](${absolute()})`, `- [简体中文首页](${absolute('zh/')})`,
+    `- [English homepage](${absolute(en.path)})`, `- [简体中文首页](${absolute()})`,
     `- [Source repository](${repository})`, `- [Latest release](${latest})`,
     ...Object.entries(en.docs).map(([key, title]) => `- [${title}](${docs[key]})`),
     `- [Official Moerise Skill](${skill})`, '',
@@ -252,7 +252,7 @@ function llms() {
 if (import.meta.main) {
   await rm(dist, { recursive: true, force: true });
   await mkdir(join(dist, 'assets'), { recursive: true });
-  await mkdir(join(dist, 'zh'));
+  await mkdir(join(dist, content.en.path));
   for (const [directory, names] of [['../docs/assets/', assets], ['../web/src/', icons], ['./src/', localAssets]]) {
     for (const name of names) await cp(new URL(`${directory}${name}`, import.meta.url), join(dist, 'assets', name));
   }

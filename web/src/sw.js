@@ -1,15 +1,17 @@
 const version = __SHELL_VERSION__;
-const assets = __SHELL_ASSETS__;
+const core = __SHELL_CORE__;
+const lazy = __SHELL_LAZY__;
 const prefix = 'moerise.shell.';
 const cacheName = prefix + version;
 const index = '/index.html';
-const staticAsset = /^\/[a-z0-9-]+\.[a-f0-9]{20}\.(js|css|svg)$/;
+const staticAsset = /^\/[a-z0-9-]+\.([a-f0-9]{20})\.(?:js|css|svg)$/;
 const appPage = /^\/(?:index\.html|archived|review|walk|map|settings|notes\/[A-Za-z0-9_-]+)?$/;
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName);
-    await cache.addAll([index, ...assets].map(url => new Request(url, { cache: url === index ? 'no-cache' : 'default', redirect: 'error' })));
+    await cache.addAll([index, ...core].map(url => new Request(url, { cache: url === index ? 'no-cache' : 'default', redirect: 'error' })));
+    await Promise.allSettled(lazy.map(url => cache.add(new Request(url, { redirect: 'error' }))));
     await self.skipWaiting();
   })());
 });
@@ -26,7 +28,7 @@ self.addEventListener('fetch', event => {
   const request = event.request, url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.mode === 'navigate' && appPage.test(url.pathname)) {
-    const cached = caches.match(index, { cacheName });
+    const cached = caches.match(index, { cacheName, ignoreVary: true });
     event.respondWith(cached.then(response => response || fetch(request)));
     event.waitUntil(cached.then(async response => {
       if (!response) return;
@@ -36,7 +38,19 @@ self.addEventListener('fetch', event => {
         await self.registration.unregister();
       }
     }).catch(() => {}));
-  } else if (staticAsset.test(url.pathname)) {
-    event.respondWith(caches.match(request).then(response => response || fetch(request)));
+    return;
+  }
+  const assetVersion = staticAsset.exec(url.pathname)?.[1];
+  if (assetVersion) {
+    event.respondWith((async () => {
+      const cached = await caches.match(request, { cacheName: prefix + assetVersion, ignoreVary: true });
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (assetVersion === version && response.ok && !response.redirected) {
+        const cache = await caches.open(cacheName);
+        await cache.put(request, response.clone()).catch(() => {});
+      }
+      return response;
+    })());
   }
 });

@@ -91,6 +91,17 @@ if (process.argv.includes('--lan')) {
     state: 'NORMAL', source_hash: `review-${index}`, revision: 1, create_time: new Date(Date.parse('2026-12-07T09:00:00Z') - index * 600_000).toISOString(),
     tags: index === 0 ? ['阅读', '散步'] : point.tags.map(tag => tag.replace(/^#/, '')), attachments: [],
   }));
+  const galleryFiles = await Promise.all(['home-light.png', 'review-dark.png'].map(async name => ({
+    name, mimeType: 'image/png', buffer: await readFile(new URL(`../docs/assets/${name}`, import.meta.url)),
+  })));
+  const notesImages = state.notes[0];
+  for (const [index, file] of [{ ...galleryFiles[0], name: '窗边随笔.png' }, { ...galleryFiles[1], name: '冬日回顾.png' },
+    { name: '暂不可用.png', buffer: Buffer.from('invalid image') }].entries()) {
+    const id = `gallery-${index}`;
+    const endpoint = `/api/app/v1/notes/${notesImages.name.split('/').at(-1)}/attachments/${id}/content`;
+    notesImages.attachments.push({ name: `attachments/${id}`, filename: file.name, type: 'image/png', content_url: endpoint });
+    await page.route(`**${endpoint}`, route => route.fulfill({ contentType: 'image/png', body: file.buffer }));
+  }
   state.value.settings.embedding.enabled = true;
   state.value.secrets.embedding_api_key.configured = true;
   state.index = 'ready';
@@ -126,6 +137,9 @@ if (process.argv.includes('--lan')) {
   await page.locator('#login').click();
   await page.locator('#notes article').first().waitFor();
   await pushDesktop();
+  for (const name of ['窗边随笔.png', '冬日回顾.png']) {
+    await page.getByAltText(name, { exact: true }).evaluate(image => image.decode());
+  }
   await shot('05-home-light');
   await page.emulateMedia({ colorScheme: 'dark' });
   await shot('06-home-dark');
@@ -143,6 +157,11 @@ if (process.argv.includes('--lan')) {
   await page.emulateMedia({ forcedColors: 'none' });
   await page.keyboard.press('Escape');
   const note = page.locator('#notes article').first();
+  const lightbox = page.locator('.image-gallery[open]');
+  await note.getByAltText('窗边随笔.png', { exact: true }).click();
+  await lightbox.locator('img').evaluate(image => image.decode());
+  await hoverShot(lightbox.getByRole('link', { name: '保存原图' }), '06e-card-gallery-light');
+  await page.keyboard.press('Escape');
   await note.hover();
   await note.locator('.more').click();
   const keepAction = page.getByRole('menuitem', { name: '取消珍藏', exact: true });
@@ -151,16 +170,12 @@ if (process.argv.includes('--lan')) {
   const noteEditor = page.locator('.note-edit-dialog[open]');
   await noteEditor.waitFor();
   if (await noteEditor.locator('.writing-tags').isVisible()) throw new Error('Suggestions opened upon editor focus');
-  const galleryFiles = await Promise.all(['home-light.png', 'review-dark.png'].map(async name => ({
-    name, mimeType: 'image/png', buffer: await readFile(new URL(`../docs/assets/${name}`, import.meta.url)),
-  })));
   await noteEditor.locator('input[type=file]').setInputFiles([...galleryFiles,
     { name: '行间注记.txt', mimeType: 'text/plain', buffer: Buffer.from('行间注记') }]);
   await noteEditor.getByRole('button', { name: 'home-light.png', exact: true }).locator('img').evaluate(image => image.decode());
   await shot('07-note-editor');
   await page.emulateMedia({ colorScheme: 'dark' });
   await shot('07a-note-editor-dark');
-  const lightbox = page.locator('.image-gallery[open]');
   const editImage = noteEditor.getByRole('button', { name: 'home-light.png', exact: true });
   await editImage.click();
   await lightbox.locator('img').evaluate(image => image.decode());
@@ -197,6 +212,16 @@ if (process.argv.includes('--lan')) {
   await note.locator('.dlink').click();
   await page.locator('.note-actions .note-keep').waitFor();
   await hoverShot(page.locator('.note-actions .note-keep'), '07b-note-detail');
+  const detail = page.locator('article.note').filter({ has: page.locator('.note-actions') });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await detail.getByAltText('冬日回顾.png', { exact: true }).click();
+  await lightbox.locator('img').evaluate(image => image.decode());
+  await hoverShot(lightbox.getByRole('button', { name: '上一张图片' }), '07b1-detail-gallery-dark');
+  await page.keyboard.press('ArrowRight');
+  await lightbox.getByText('图片暂时无法加载').waitFor();
+  await shot('07b2-detail-gallery-unavailable');
+  await page.keyboard.press('Escape');
+  await page.emulateMedia({ colorScheme: 'light' });
   await page.locator('#back').click();
 
   const settingsLink = page.locator('#account-settings');
@@ -313,6 +338,21 @@ if (process.argv.includes('--lan')) {
     await page.keyboard.press('Enter');
     await reader.locator('.map-note').waitFor();
   }
+  async function shotFullscreenGallery(name) {
+    const fullscreen = page.getByRole('button', { name: '全屏预览' });
+    await fullscreen.click();
+    const map = page.locator('.map-page:fullscreen');
+    await map.waitFor();
+    await reader.getByAltText('窗边随笔.png', { exact: true }).click();
+    await lightbox.locator('img').evaluate(image => image.decode());
+    await hoverShot(lightbox.getByRole('button', { name: '下一张图片' }), `${name}-open`);
+    await page.keyboard.press('Escape');
+    await lightbox.waitFor({ state: 'detached' });
+    await map.locator('.map-reader').waitFor();
+    await shot(`${name}-closed`);
+    await fullscreen.click();
+    await map.waitFor({ state: 'hidden' });
+  }
   async function shotFullscreenConflict(name) {
     const fullscreen = page.getByRole('button', { name: '全屏预览' });
     await fullscreen.click();
@@ -338,6 +378,7 @@ if (process.argv.includes('--lan')) {
   const walk = reader.getByRole('menuitem', { name: '从这里漫步' });
   await hoverShot(walk, '20b-bough-menu-light');
   await page.keyboard.press('Escape');
+  await shotFullscreenGallery('20b0-bough-gallery-light');
   await shotFullscreenConflict('20b1-bough-fullscreen-conflict-light');
   await page.keyboard.press('Escape');
   await reader.waitFor({ state: 'hidden' });
@@ -374,6 +415,7 @@ if (process.argv.includes('--lan')) {
   await more.click();
   await hoverShot(walk, '22b-bough-menu-dark');
   await page.keyboard.press('Escape');
+  await shotFullscreenGallery('22b0-bough-gallery-dark');
   await shotFullscreenConflict('22b1-bough-fullscreen-conflict-dark');
   await page.locator('.snackbar').waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 390, height: 740 });
@@ -404,10 +446,12 @@ if (process.argv.includes('--lan')) {
   await page.setViewportSize({ width: 1200, height: 920 });
   const reply = Promise.withResolvers();
   try {
-    await page.route('**/api/app/v1/notes', async route => {
+    await page.route('**/api/app/v1/attachments', async route => {
       await reply.promise;
       await route.fulfill({ status: 409, json: { error: { code: 'WRITE_CONFLICT' } } });
     }, { times: 1 });
+    await page.locator('#attachment-input').setInputFiles([galleryFiles[0],
+      { name: '路边片段.txt', mimeType: 'text/plain', buffer: Buffer.from('路边片段') }]);
     await page.locator('#content').fill('走过街角，面包店刚开门。');
     await page.locator('#save').click();
     await page.locator('#notes article[data-saving]').waitFor();
@@ -416,7 +460,22 @@ if (process.argv.includes('--lan')) {
     await shot('26-saving-light');
   } finally { reply.resolve(); }
   await page.locator('#create-failures').getByText('笔记内容存在冲突。').waitFor();
-  await hoverShot(page.getByRole('button', { name: '重试原提交' }), '27-save-retry-hover-light');
+  const retry = page.getByRole('button', { name: '重试原提交' });
+  await hoverShot(retry, '27-save-retry-hover-light');
+  const retryUpload = Promise.withResolvers();
+  try {
+    await page.route('**/api/app/v1/attachments', async route => {
+      await retryUpload.promise;
+      await route.fulfill({ status: 409, json: { error: { code: 'WRITE_CONFLICT' } } });
+    }, { times: 1 });
+    await retry.click();
+    const saving = page.locator('#notes article[data-saving]');
+    await saving.locator('img').evaluate(image => image.decode());
+    await shot('28-save-retry-upload-light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await shot('29-save-retry-upload-dark');
+  } finally { retryUpload.resolve(); }
+  await retry.waitFor();
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(fileURLToPath(output));
 } finally {

@@ -11,8 +11,8 @@ const { values } = parseArgs({ options: { 'static-only': { type: 'boolean' }, br
 assert.notEqual(Boolean(values['static-only']), Boolean(values.browser), 'Choose --static-only or --browser');
 
 const pages = Object.values(content);
-const alternateUrls = { en: absolute(), 'zh-Hans': absolute('zh/'), 'x-default': absolute() };
-const documents = ['index.html', 'zh/index.html', '404.html', 'llms.txt', 'sitemap.xml', 'robots.txt'];
+const alternateUrls = { en: absolute('en/'), 'zh-Hans': absolute(), 'x-default': absolute() };
+const documents = ['index.html', 'en/index.html', '404.html', 'llms.txt', 'sitemap.xml', 'robots.txt'];
 const assets = ['android-showcase.png', 'bough-growth.gif', 'bough-still.png', 'favicon.svg', 'home-dark.png', 'home-light.png',
   'icon-192.png', 'icon-512.png', 'og-en.png', 'og-zh.png', 'review-dark.png', 'review-light.png', 'styles.css', 'theme.js'];
 const fileAt = path => join(dist, path.endsWith('/') ? `${path}index.html` : path);
@@ -80,16 +80,19 @@ async function verifyStatic() {
     const references = [...html.matchAll(/ (?:href|src|srcset)="([^"]+)"/g)].map(([, ref]) => ref);
     for (const ref of references) await checkTarget(ref, html);
   }
+  const missing = await read('404.html');
+  for (const path of ['', 'en/']) assert.ok(missing.includes(`href="${sitePath(path)}"`));
+  await assert.rejects(stat(join(dist, 'zh')), { code: 'ENOENT' });
   assert.equal(await read('robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${absolute('sitemap.xml')}\n`);
   const sitemap = await read('sitemap.xml');
   assert.ok(sitemap.includes('xmlns:xhtml="http://www.w3.org/1999/xhtml"'));
   const entries = [...sitemap.matchAll(/<url>\s*<loc>([^<]+)<\/loc>([^]*?)<\/url>/g)];
-  assert.deepEqual(entries.map(([, url]) => httpsUrl(url).href), [absolute(), absolute('zh/')]);
+  assert.deepEqual(entries.map(([, url]) => httpsUrl(url).href), [absolute(), absolute('en/')]);
   for (const [, , entry] of entries) checkAlternates(entry, 'xhtml:link');
   const llms = await read('llms.txt');
   assert.ok(llms.startsWith('# Moerise\n\n> '));
   const links = [...llms.matchAll(/\]\(([^)]+)\)/g)].map(([, url]) => url);
-  for (const url of [absolute(), absolute('zh/'), repository, latest, license]) assert.ok(links.includes(url), url);
+  for (const url of [absolute(), absolute('en/'), repository, latest, license]) assert.ok(links.includes(url), url);
   for (const url of links) {
     httpsUrl(url);
     await checkTarget(url, '');

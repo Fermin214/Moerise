@@ -48,7 +48,7 @@ internal data class LanPairingLink(val hosts: List<String>, val port: Int, val f
             val numbers = octets.map(String::toInt)
             if (numbers.any { it > 255 }) return false
             val (first, second) = numbers
-            return first == 10 || first == 172 && second in 16..31 || first == 192 && second == 168
+            return first == 10 || first == 172 && second in 16..31 || first == 192 && second == 168 || first == 100 && second in 64..127
         }
     }
 }

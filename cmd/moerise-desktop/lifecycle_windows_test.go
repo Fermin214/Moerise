@@ -764,6 +764,12 @@ func verifyNativeDesktop(ctx context.Context, host *desktopHost, workspace, atta
 	if err := waitNativeDesktop(ctx, "attachment preview", func() bool { return preview.guard.source() == attachment }); err != nil {
 		return err
 	}
+	style := application.InvokeSyncWithResult(func() int32 {
+		return w32.GetWindowLong(w32.HWND(preview.window.NativeWindow()), w32.GWL_STYLE)
+	})
+	if style&w32.WS_CAPTION != w32.WS_CAPTION {
+		return errors.New("attachment preview has no native title bar")
+	}
 	if err := verifyRendererRecovery(ctx, &preview.guard, attachment, attachmentLoads); err != nil {
 		return err
 	}

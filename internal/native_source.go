@@ -113,11 +113,8 @@ func (s *Store) serveNativeAttachment(w http.ResponseWriter, r *http.Request, pa
 		(string(header[8:12]) == "avif" || string(header[8:12]) == "avis") {
 		detected = "image/avif"
 	}
-	switch file.MediaType {
-	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
-		if detected == file.MediaType {
-			kind, disposition = file.MediaType, "inline"
-		}
+	if inlineRasterImage(file.MediaType) && inlineRasterImage(detected) {
+		kind, disposition = detected, "inline"
 	}
 	w.Header().Set("Content-Type", kind)
 	w.Header().Set("Cache-Control", "private, no-store")

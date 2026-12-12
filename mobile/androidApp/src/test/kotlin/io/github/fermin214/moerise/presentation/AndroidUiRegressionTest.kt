@@ -76,6 +76,9 @@ import io.github.fermin214.moerise.data.DraftEntity
 import io.github.fermin214.moerise.data.MemorySecrets
 import io.github.fermin214.moerise.data.LocalRemovalCounts
 import io.github.fermin214.moerise.data.NoteRepository
+import io.github.fermin214.moerise.data.LanPairingLink
+import io.github.fermin214.moerise.data.lanLoopbackTLS
+import io.github.fermin214.moerise.data.sessionCookieKey
 import io.github.fermin214.moerise.data.SessionCookies
 import io.github.fermin214.moerise.data.SecretStore
 import io.github.fermin214.moerise.data.StagedAttachment
@@ -3080,6 +3083,60 @@ class AndroidUiRegressionTest {
             compose.onNodeWithTag("attachment_page").assertTextEquals("2 / 2")
             assertEquals(2, downloads.get())
         } finally { client.close(); runBlocking { ProtectedImageCache.clear(context) } }
+    }
+
+    @Test
+    fun computerPairingUsesPinnedHttpsAndReopensInComputerMode() {
+        createHost()
+        val (tls, fingerprint) = lanLoopbackTLS()
+        val token = "a".repeat(43)
+        val server = MockWebServer().apply {
+            useHttps(tls.socketFactory, false)
+            enqueue(MockResponse().setBody("ready"))
+            enqueue(MockResponse().setHeader("Set-Cookie", "__Host-moerise_session=paired-value; Path=/; Max-Age=86400; Secure; HttpOnly")
+                .setBody("""{"instance_id":"paired","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"fixture-csrf"}"""))
+            start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+        }
+        val link = LanPairingLink(listOf("127.0.0.1"), server.port, fingerprint, token)
+        val secrets = MemorySecrets()
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        val session = SessionController(secrets, true, scope)
+        val screen = mutableStateOf(0)
+        try {
+            compose.runOnUiThread { host.get().setContent { MoeriseTheme {
+                androidx.compose.runtime.key(screen.value) { ConnectionScreen(session, strings) }
+            } } }
+            val mode = compose.onNodeWithTag("connection_mode")
+            mode.assertTextEquals("Connect computer").performClick()
+            compose.onNodeWithTag("server_login").assertDoesNotExist()
+            compose.onNodeWithTag("scan_to_pair").assertIsDisplayed()
+            compose.onNodeWithTag("paste_to_pair").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("pairing_link").assertIsDisplayed()
+            compose.onNodeWithText("Cancel").performClick()
+            mode.assertTextEquals("Connect server").performClick()
+            compose.onNodeWithTag("server_login").assertIsDisplayed()
+            compose.onNodeWithTag("scan_to_pair").assertDoesNotExist()
+            mode.performClick()
+            compose.runOnIdle { session.pair(link) }
+            waitForMainCondition("computer pairing succeeds") { !session.state.value.busy }
+            assertTrue(session.state.value.connected, "Pairing ended with ${session.state.value.error}")
+            assertEquals(fingerprint, session.state.value.profile?.lanFingerprint)
+            assertEquals("/health/live", server.takeRequest(1, TimeUnit.SECONDS)?.path)
+            val exchange = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+            assertEquals("/api/app/v1/pairing/exchange", exchange.path)
+            assertEquals(link.origin("127.0.0.1"), exchange.getHeader("Origin"))
+            assertEquals(CoreJson.parseToJsonElement("""{"token":"$token"}"""), CoreJson.parseToJsonElement(exchange.body.readUtf8()))
+            assertNotNull(runBlocking { secrets.read(sessionCookieKey(link.origin("127.0.0.1"))) })
+            compose.runOnIdle { screen.value++ }
+            mode.assertTextEquals("Connect server")
+            compose.onNodeWithTag("scan_to_pair").assertIsDisplayed()
+            mode.performClick()
+            compose.onNodeWithTag("server_login").assertIsDisplayed()
+        } finally {
+            compose.runOnUiThread { session.close(); job.cancel() }
+            server.shutdown()
+        }
     }
 
     @Test

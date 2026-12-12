@@ -19,14 +19,16 @@ import (
 	"time"
 )
 
-const latestReleaseAPI = "https://api.github.com/repos/Fermin214/Moerise/releases/latest"
-const ReleasePage = "https://github.com/Fermin214/Moerise/releases/latest"
+const releaseBase = "https://github.com/Fermin214/Moerise/releases"
+const releaseAPI = "https://api.github.com/repos/Fermin214/Moerise/releases"
+const ReleasePage = releaseBase + "/latest"
+const maxUpdateBytes = 512 << 20
 
 const desktopExecutable = "Moerise.exe"
 
 var updateFiles = [...]string{"moerise-cli.exe", "LICENSE", "MEMOS-LICENSE", "WINDOWS.md", "THIRD-PARTY-NOTICES.txt", desktopExecutable}
 var releaseTag = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)\.([0-9]+)$`)
-var assetDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var assetDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type UpdateRelease struct {
 	Version, ReleaseURL string
@@ -68,26 +70,80 @@ func newerVersion(remote, current string) (bool, error) {
 }
 
 func CheckLatestRelease(ctx context.Context, client *http.Client, endpoint, current string) (*UpdateRelease, error) {
-	if endpoint == "" {
-		endpoint = latestReleaseAPI
-		checker := *client
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if endpoint != "" {
+		return checkReleaseAPI(ctx, client, endpoint, current, "")
+	}
+	checker := *client
+	checker.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response, err := releaseRequest(ctx, &checker, ReleasePage, current, "")
+	if err != nil {
+		return nil, err
+	}
+	response.Body.Close()
+	if response.StatusCode < 300 || response.StatusCode >= 400 {
+		return nil, fmt.Errorf("检查更新失败（HTTP %d）", response.StatusCode)
+	}
+	location, err := response.Location()
+	const tagPath = "/Fermin214/Moerise/releases/tag/"
+	if err != nil || !strings.HasPrefix(location.Path, tagPath) || location.String() != "https://github.com"+location.Path {
+		return nil, errors.New("正式版本查询重定向地址不受信任")
+	}
+	tag := strings.TrimPrefix(location.Path, tagPath)
+	if newer, err := newerVersion(tag, current); err != nil || !newer {
+		return nil, err
+	}
+	version := tag[1:]
+	name := windowsUpdateName(version)
+	archiveURL := releaseBase + "/download/" + tag + "/" + name
+	checker.CheckRedirect = updateRedirect
+	checksum, err := releaseRequest(ctx, &checker, archiveURL+".sha256", current, "")
+	if err != nil {
+		return nil, err
+	}
+	defer checksum.Body.Close()
+	if checksum.StatusCode == http.StatusNotFound {
 		checker.CheckRedirect = func(request *http.Request, via []*http.Request) error {
-			if request.URL.Scheme != "https" || request.URL.Host != "api.github.com" || len(via) >= 10 {
+			if request.URL.Scheme != "https" || request.URL.Host != "api.github.com" || request.URL.User != nil || len(via) >= 10 {
 				return errors.New("正式版本查询重定向地址不受信任或重定向次数过多")
 			}
 			return nil
 		}
-		client = &checker
+		return checkReleaseAPI(ctx, &checker, releaseAPI+"/tags/"+tag, current, tag)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	if checksum.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("检查更新失败（HTTP %d）", checksum.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(checksum.Body, 512))
+	if err != nil {
+		return nil, err
+	}
+	digest, filename, found := strings.Cut(strings.TrimSuffix(string(body), "\n"), "  ")
+	if !found || filename != name || !assetDigest.MatchString(digest) {
+		return nil, errors.New("Windows 更新包 SHA-256 摘要文件无效")
+	}
+	return &UpdateRelease{Version: version, ReleaseURL: location.String(), archiveURL: archiveURL, digest: digest}, nil
+}
+
+func windowsUpdateName(version string) string {
+	return "moerise_" + version + "_windows_amd64.zip"
+}
+
+func releaseRequest(ctx context.Context, client *http.Client, endpoint, current, accept string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Accept", "application/vnd.github+json")
+	if accept != "" {
+		request.Header.Set("Accept", accept)
+	}
 	request.Header.Set("User-Agent", "Moerise-Desktop/"+current)
-	response, err := client.Do(request)
+	return client.Do(request)
+}
+
+func checkReleaseAPI(ctx context.Context, client *http.Client, endpoint, current, expectedTag string) (*UpdateRelease, error) {
+	response, err := releaseRequest(ctx, client, endpoint, current, "application/vnd.github+json")
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +165,7 @@ func CheckLatestRelease(ctx context.Context, client *http.Client, endpoint, curr
 	if err := json.NewDecoder(response.Body).Decode(&release); err != nil {
 		return nil, err
 	}
-	if release.Draft || release.Prerelease {
+	if release.Draft || release.Prerelease || expectedTag != "" && release.Tag != expectedTag {
 		return nil, errors.New("更新源未返回正式版本")
 	}
 	if newer, err := newerVersion(release.Tag, current); err != nil || !newer {
@@ -117,15 +173,16 @@ func CheckLatestRelease(ctx context.Context, client *http.Client, endpoint, curr
 	}
 	version := release.Tag[1:]
 	for _, asset := range release.Assets {
-		if asset.Name != "moerise_"+version+"_windows_amd64.zip" {
+		if asset.Name != windowsUpdateName(version) {
 			continue
 		}
 		download, err := url.Parse(asset.URL)
-		if err != nil || !allowedUpdateURL(download) || !assetDigest.MatchString(asset.Digest) || asset.Size <= 0 {
+		digest, hasDigest := strings.CutPrefix(asset.Digest, "sha256:")
+		if err != nil || !allowedUpdateURL(download) || !hasDigest || !assetDigest.MatchString(digest) || asset.Size <= 0 || asset.Size > maxUpdateBytes {
 			return nil, errors.New("Windows 更新包缺少有效的下载地址、大小或 SHA-256 摘要")
 		}
-		return &UpdateRelease{Version: version, ReleaseURL: "https://github.com/Fermin214/Moerise/releases/tag/" + release.Tag,
-			archiveURL: asset.URL, size: asset.Size, digest: strings.TrimPrefix(asset.Digest, "sha256:")}, nil
+		return &UpdateRelease{Version: version, ReleaseURL: releaseBase + "/tag/" + release.Tag,
+			archiveURL: asset.URL, size: asset.Size, digest: digest}, nil
 	}
 	return nil, errors.New("正式版本缺少 Windows 更新包")
 }
@@ -134,6 +191,13 @@ func allowedUpdateURL(address *url.URL) bool {
 	host := strings.ToLower(address.Hostname())
 	return address.Scheme == "https" && address.User == nil &&
 		(host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com"))
+}
+
+func updateRedirect(request *http.Request, via []*http.Request) error {
+	if !allowedUpdateURL(request.URL) || len(via) >= 10 {
+		return errors.New("更新包重定向地址不受信任或重定向次数过多")
+	}
+	return nil
 }
 
 func DownloadAndStage(ctx context.Context, client *http.Client, updates string, release *UpdateRelease, progress func(int)) (string, error) {
@@ -145,12 +209,7 @@ func DownloadAndStage(ctx context.Context, client *http.Client, updates string, 
 		return "", errors.New("更新包下载地址不受信任")
 	}
 	downloader := *client
-	downloader.CheckRedirect = func(request *http.Request, via []*http.Request) error {
-		if !allowedUpdateURL(request.URL) || len(via) >= 10 {
-			return errors.New("更新包重定向地址不受信任或重定向次数过多")
-		}
-		return nil
-	}
+	downloader.CheckRedirect = updateRedirect
 	if err := os.MkdirAll(updates, 0700); err != nil {
 		return "", err
 	}
@@ -179,6 +238,17 @@ func downloadArchive(client *http.Client, request *http.Request, path string, re
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("下载更新失败（HTTP %d）", response.StatusCode)
 	}
+	size := release.size
+	if response.ContentLength >= 0 {
+		if response.ContentLength == 0 || response.ContentLength > maxUpdateBytes || size > 0 && size != response.ContentLength {
+			return errors.New("更新包大小不匹配")
+		}
+		size = response.ContentLength
+	}
+	limit := int64(maxUpdateBytes)
+	if size > 0 {
+		limit = size
+	}
 	file, err := os.Create(path)
 	if err != nil {
 		return err
@@ -193,15 +263,15 @@ func downloadArchive(client *http.Client, request *http.Request, path string, re
 		n, readErr := response.Body.Read(buffer)
 		if n > 0 {
 			received += int64(n)
-			if received > release.size {
+			if received > limit {
 				copyErr = errors.New("更新包大小不匹配")
 				break
 			}
 			if _, copyErr = writer.Write(buffer[:n]); copyErr != nil {
 				break
 			}
-			if progress != nil && time.Since(reported) >= 150*time.Millisecond {
-				progress(int(float64(received) / float64(release.size) * 100))
+			if progress != nil && size > 0 && time.Since(reported) >= 150*time.Millisecond {
+				progress(int(float64(received) / float64(size) * 100))
 				reported = time.Now()
 			}
 		}
@@ -215,7 +285,7 @@ func downloadArchive(client *http.Client, request *http.Request, path string, re
 	if err := errors.Join(copyErr, file.Close()); err != nil {
 		return err
 	}
-	if received != release.size || hex.EncodeToString(hash.Sum(nil)) != release.digest {
+	if received == 0 || size > 0 && received != size || hex.EncodeToString(hash.Sum(nil)) != release.digest {
 		return errors.New("更新包大小或 SHA-256 摘要不匹配")
 	}
 	return request.Context().Err()

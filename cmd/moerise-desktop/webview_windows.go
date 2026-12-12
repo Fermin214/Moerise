@@ -41,6 +41,7 @@ func init() {
 	registerWebViewEvent[navigationCompletedArgs]("{D33A35BF-1C49-4F98-93AB-006E0533FE1C}")
 	registerWebViewEvent[newWindowRequestedArgs]("{D4C185FE-C81C-4989-97AF-2D3FA7AB5651}")
 	registerWebViewEvent[scriptDialogOpeningArgs]("{EF381BF9-AFA8-4E37-91C4-8AC48524BDFB}")
+	registerWebViewEvent[downloadStartingArgs]("{EFEDC989-C396-41CA-83F7-07F845A55724}")
 	registerWebViewEvent[webMessageArgs]("{57213F19-00E6-49FA-8E07-898EA01ECBD2}")
 }
 
@@ -54,23 +55,30 @@ func bindWebViewEvent[Args any](guard *guardedWebView, add, remove w32.ComProc, 
 	if view == nil {
 		return errWebViewUnavailable
 	}
+	subscription, err := subscribeWebView(unsafe.Pointer(view), add, remove, callback)
+	if err == nil {
+		guard.subscriptions = append(guard.subscriptions, subscription)
+	}
+	return err
+}
+
+func subscribeWebView[Args any](view unsafe.Pointer, add, remove w32.ComProc, callback webViewCallback[Args]) (webViewSubscription, error) {
 	event := combridge.New[webViewEvent[Args]](callback)
 	defer event.Close()
 	var token uint64
-	result, _, _ := add.Call(uintptr(unsafe.Pointer(view)), event.Ref(), uintptr(unsafe.Pointer(&token)))
+	result, _, _ := add.Call(uintptr(view), event.Ref(), uintptr(unsafe.Pointer(&token)))
 	if result != 0 {
-		return syscall.Errno(result)
+		return webViewSubscription{}, syscall.Errno(result)
 	}
-	guard.subscriptions = append(guard.subscriptions, webViewSubscription{remove: remove, token: token})
-	return nil
+	return webViewSubscription{remove: remove, token: token}, nil
 }
 
-func (event webViewSubscription) unsubscribe(view *coreWebView) {
+func (event webViewSubscription) unsubscribe(view unsafe.Pointer) {
 	if unsafe.Sizeof(uintptr(0)) == 4 {
-		_, _, _ = event.remove.Call(uintptr(unsafe.Pointer(view)), uintptr(event.token), uintptr(event.token>>32))
+		_, _, _ = event.remove.Call(uintptr(view), uintptr(event.token), uintptr(event.token>>32))
 		return
 	}
-	_, _, _ = event.remove.Call(uintptr(unsafe.Pointer(view)), uintptr(event.token))
+	_, _, _ = event.remove.Call(uintptr(view), uintptr(event.token))
 }
 
 func webViewString(object unsafe.Pointer, getter w32.ComProc) (string, error) {
@@ -144,24 +152,25 @@ func wailsWebView(window *application.WebviewWindow) webViewBinding {
 var errWebViewUnavailable = errors.New("WebView2 尚未就绪")
 
 type guardedWebView struct {
-	lookup        func() webViewBinding
-	chrome        windowChromeState
-	binding       webViewBinding
-	subscriptions []webViewSubscription
-	closed        bool
-	previewOnly   bool
-	origin        string
-	target        string
-	navigationID  uint64
-	navigating    bool
-	generation    uint64
-	quiet         bool
-	firstRemote   desktop.FirstRemoteNavigation
-	onOffline     func()
-	onDocument    func()
-	onLoaded      func()
-	onPopup       func(string)
-	onMessage     func(string, desktopMessage)
+	lookup          func() webViewBinding
+	chrome          windowChromeState
+	binding         webViewBinding
+	subscriptions   []webViewSubscription
+	unbindDownloads func(bool)
+	closed          bool
+	previewOnly     bool
+	origin          string
+	target          string
+	navigationID    uint64
+	navigating      bool
+	generation      uint64
+	quiet           bool
+	firstRemote     desktop.FirstRemoteNavigation
+	onOffline       func()
+	onDocument      func()
+	onLoaded        func()
+	onPopup         func(string)
+	onMessage       func(string, desktopMessage)
 }
 
 func (guard *guardedWebView) current() *coreWebView {
@@ -198,7 +207,34 @@ func (guard *guardedWebView) attach() (bool, error) {
 		guard.detach()
 		return false, err
 	}
+	guard.bindDownloads(binding.view)
 	return true, nil
+}
+
+func (guard *guardedWebView) bindDownloads(view *coreWebView) {
+	downloads := view.downloads()
+	if downloads == nil {
+		return
+	}
+	pointer := unsafe.Pointer(downloads)
+	table := downloads.Vtbl
+	subscription, err := subscribeWebView(pointer, table.AddDownloadStarting, table.RemoveDownloadStarting,
+		func(_ *coreWebView, args *downloadStartingArgs) uintptr {
+			if guard.current() == view && webViewFlag(unsafe.Pointer(args), args.Vtbl.PutHandled, true) == nil && !guard.previewOnly {
+				_ = guard.execJS(`window.dispatchEvent(new Event('moerisedownloadstart'));`)
+			}
+			return 0
+		})
+	if err != nil {
+		_ = table.CallRelease(pointer)
+		return
+	}
+	guard.unbindDownloads = func(attached bool) {
+		if attached {
+			subscription.unsubscribe(pointer)
+		}
+		_ = table.CallRelease(pointer)
+	}
 }
 
 func (guard *guardedWebView) messageReceived(view *coreWebView, args *webMessageArgs) uintptr {
@@ -241,11 +277,15 @@ func (guard *guardedWebView) acknowledgeWindowAction(source string, message desk
 func (guard *guardedWebView) detach() {
 	binding, subscriptions := guard.binding, guard.subscriptions
 	guard.binding, guard.subscriptions = webViewBinding{}, nil
+	if guard.unbindDownloads != nil {
+		guard.unbindDownloads(guard.lookup() == binding)
+		guard.unbindDownloads = nil
+	}
 	for _, event := range subscriptions {
 		if guard.lookup() != binding {
 			return
 		}
-		event.unsubscribe(binding.view)
+		event.unsubscribe(unsafe.Pointer(binding.view))
 	}
 }
 

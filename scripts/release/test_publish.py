@@ -168,6 +168,10 @@ class PublishTests(unittest.TestCase):
             archive, metadata = write_windows_artifact(root, sha, version)
             result = verify_release(root, sha, 'core-web')
             self.assertEqual(result.returncode, 0, result.stderr)
+            _, assets, _, _ = publish.release_package(root, REPO, sha, 'core-web')
+            sidecar = archive.with_suffix('.zip.sha256')
+            self.assertIn(sidecar, assets)
+            self.assertEqual(sidecar.read_bytes(), f'{publish.checksum(archive)}  {archive.name}\n'.encode('ascii'))
             record = json.loads(metadata.read_text())
             for changes in ({'commit': 'b' * 40}, {'sha256': '0' * 64}, {'version': '0.0.0'},
                             {'archive': 'unverified.zip'}):
@@ -255,7 +259,8 @@ class PublishTests(unittest.TestCase):
                 publish.main()
                 prepare.assert_called_once_with(REPO, sha, f'v{version}', [
                     root / f'linux-amd64/moerise_{version}_linux_amd64.tar.gz',
-                    root / f'linux-arm64/moerise_{version}_linux_arm64.tar.gz', archive, *macos, metadata.with_suffix('')])
+                    root / f'linux-arm64/moerise_{version}_linux_arm64.tar.gz', archive, archive.with_suffix('.zip.sha256'),
+                    *macos, metadata.with_suffix('')])
 
     def test_release_notes_skip_author_attribution_and_pr_suffix(self):
         tags = '\n'.join(['v0.3.0', 'android-v0.1.0', 'v0.2.0', 'v0.1.2'])

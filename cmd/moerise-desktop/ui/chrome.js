@@ -237,7 +237,6 @@
     maximized = value;
     sync();
   };
-  window.__moerisePreviewTheme = value => { root.dataset.theme = value ? 'dark' : 'light'; };
   new MutationObserver(sync).observe(root, { attributes: true, attributeFilter: ['data-theme', 'lang'] });
   scheme.addEventListener('change', sync);
   document.addEventListener('fullscreenchange', () => { placeControls(); sync(); });

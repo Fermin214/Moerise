@@ -1,45 +1,7 @@
 import { button, el } from './dom.js';
 import { l, setAttr } from './i18n.js';
-import { createModal } from './modal.js';
+import { showGallery } from './gallery.js';
 import { attachmentURL, rasterImage } from './routes.js';
-
-function showGallery(parent, images, initialIndex, onClose) {
-  const modal = createModal({ parent, className: 'leave-dialog image-gallery',
-    label: images[initialIndex].name || l("附件"), onClose });
-  const image = el('img');
-  const bar = el('div', 'bar');
-  const navigation = el('div', 'gallery-navigation');
-  const count = el('span', 'gallery-count');
-  count.setAttribute('aria-live', 'polite');
-  let index = initialIndex;
-  function turn(delta) {
-    index = (index + delta + images.length) % images.length;
-    const item = images[index], name = item.name || l("附件");
-    image.src = item.url;
-    setAttr(image, 'alt', name);
-    setAttr(modal.dialog, 'aria-label', name);
-    count.textContent = `${index + 1} / ${images.length}`;
-  }
-  if (images.length > 1) {
-    const previous = button('‹', 'ghost', () => turn(-1));
-    const next = button('›', 'ghost', () => turn(1));
-    setAttr(previous, 'aria-label', l("上一张图片"));
-    setAttr(next, 'aria-label', l("下一张图片"));
-    navigation.append(previous, count, next);
-    modal.dialog.addEventListener('keydown', event => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      event.preventDefault();
-      turn(event.key === 'ArrowLeft' ? -1 : 1);
-    });
-  }
-  const close = button(l("关闭"), 'ghost', () => modal.close());
-  close.autofocus = true;
-  bar.append(navigation, close);
-  modal.dialog.append(image, bar);
-  turn(0);
-  modal.show();
-  return modal;
-}
 
 export function createComposerAttachments(box, model, changed, workspace) {
   const urls = new Map();

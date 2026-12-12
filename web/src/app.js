@@ -1,7 +1,7 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
 import { Draft, readAttachments, readDraft, readPendingCreates, rejectedDraft, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
-import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote } from './routes.js';
+import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage } from './routes.js';
 import { el, button } from './dom.js';
 import { observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
 import { bindAttachmentDrop, createMarkdownEditor } from './editor.js';
@@ -25,6 +25,7 @@ import { serviceDate, nextServiceDay, timelineTime } from './timeline-time.js';
 import { createPaperPicker, closePaperPicker } from './picker.js';
 import { initTheme } from './theme.js';
 import { createComposerAttachments } from './composer-attachments.js';
+import { closeGallery } from './gallery.js';
 
 const $ = id => document.getElementById(id);
 const authEyes = ['password', 'setup-token', 'setup-password'].map(id => passwordVisibility($(id)));
@@ -210,6 +211,8 @@ function invalidate() {
   cancelAnimationFrame(replicaIdleFrame); replicaIdleFrame = null;
   for (const release of replicaIdleWaiters.keys()) release();
   replicaIdleWaiters.clear();
+  closeGallery();
+  for (const task of createQueue.values()) releaseCreatePreview(task);
   createRecovery?.destroy();
   timeline?.destroy(); timeline = null;
   sessionSettings?.dispose(); settingsPage = sessionSettings = null;
@@ -1375,6 +1378,7 @@ async function showRoute(options) {
 async function mountRoute({ focus = false } = {}) {
   if (!identity) return;
   shell.closeNavigation();
+  closeGallery();
   timeline?.destroy(); timeline = null;
   settingsPage?.destroy(); settingsPage = null;
   settingsAccount?.remove(); settingsAccount = null;
@@ -1713,12 +1717,19 @@ function enqueueCreate(attempt, composer = null) {
 }
 function showPendingCreate(task) {
   const { attempt } = task;
-  if (attempt.attachments.length) return;
   const name = task.optimisticName = `memos/pending-${attempt.key}`;
   const preview = attempt.content.slice(0, 1_000);
+  const pendingAttachments = task.previews = attempt.attachments.map(file => ({
+    name: file.name, preview: rasterImage(file.type) ? URL.createObjectURL(file) : '',
+  }));
   store.setOptimistic(name, { name, source_hash: name, saving: true, state: 'NORMAL',
     content: preview.length < attempt.content.length ? `${preview}…` : preview,
-    create_time: new Date().toISOString(), tags: [], attachments: [] }, { entering: name });
+    create_time: new Date().toISOString(), tags: [], attachments: [], pendingAttachments }, { entering: name });
+}
+function releaseCreatePreview(task) {
+  for (const { preview } of task.previews || []) if (preview) URL.revokeObjectURL(preview);
+  task.previews = null;
+  task.optimisticName = null;
 }
 function forgetCreate(task) {
   createQueue.delete(task.attempt.key);
@@ -1809,7 +1820,9 @@ function renderCreateFailures() {
     } else {
       actions.append(button(l("重试原提交"), 'ghost', () => {
         if (!allowWrite($('save-error'))) return;
-        task.status = 'queued'; renderCreateFailures(); sendCreates();
+        task.status = 'queued';
+        if (task.attempt.attachments.length) showPendingCreate(task);
+        renderCreateFailures(); sendCreates();
       }));
     }
     row.append(message, actions);
@@ -1829,7 +1842,6 @@ async function sendCreates() {
     stale(generation);
     if (!validNote(note)) throw Object.assign(new Error('Invalid create response'), { code: 'NOTE_SAVE_UNCONFIRMED' });
     transfer('success'); usage('create', 'success'); usage('save_ack', 'success', performance.now() - started);
-    forgetCreate(task);
     if (task.composer) {
       const owner = sessionOwner(identity);
       await withComposerDraft(owner, ({ read, clear }) => {
@@ -1846,6 +1858,8 @@ async function sendCreates() {
     }
     store.applyNote(note, { created: true, optimisticName: task.optimisticName });
     if (task.optimisticName && timeline && !visibleNoteCard(note.name) && !$('composer').hidden) echoSaved();
+    releaseCreatePreview(task);
+    forgetCreate(task);
     if (store.pendingSync) syncReplica();
   } catch (err) {
     transfer(resultOf(err));
@@ -1854,7 +1868,7 @@ async function sendCreates() {
     diagnose(err);
     task.status = 'failed'; task.error = err;
     if (task.optimisticName) store.clearOptimistic(task.optimisticName);
-    task.optimisticName = null;
+    releaseCreatePreview(task);
     if (err.status === 401) expire(err);
   } finally {
     if (generation === epoch) {
@@ -1901,6 +1915,7 @@ for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout',
 window.addEventListener('pagehide', () => { noteCache.flush(); clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
 window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
 window.addEventListener('focus', syncOnFocus);
+window.addEventListener('moerisedownloadstart', () => snackbar(l("已开始下载")));
 window.addEventListener('online', () => { reconnect(); scheduleRoutePreheat(); });
 window.addEventListener('offline', () => {
   if (sessionOnline()) setSessionPhase('checking');

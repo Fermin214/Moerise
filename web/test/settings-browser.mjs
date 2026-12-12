@@ -1696,13 +1696,21 @@ test('Windows phone sync can pair, renew, revoke and close from local settings',
   await page.clock.install({ time: new Date(state.lanClock) });
   await login(page, url);
   await injectDesktopChrome(page, false);
-  await page.evaluate(() => window.__moeriseDesktopState({ mode: 'local', closeAction: '', shortcutEnabled: true }));
+  await page.evaluate(() => window.__moeriseDesktopState({ mode: 'local', closeAction: '', shortcutEnabled: true, version: '0.7.0' }));
+  assert.equal(await page.locator('#settings-desktop-update').evaluate(version =>
+    version.parentElement.matches('.settings-desktop') && version.previousElementSibling.textContent.includes('打开数据目录') &&
+    version.parentElement.nextElementSibling.matches('.settings-lan')), true);
   const toggle = page.getByRole('switch', { name: '允许局域网手机连接' });
   await toggle.waitFor();
   assert.equal(await toggle.isChecked(), false);
   await toggle.check();
   const qr = page.getByRole('img', { name: '手机配对二维码' });
   await qr.waitFor();
+  assert.equal(await page.locator('.settings-lan-details').evaluate(details => {
+    const groups = details.querySelectorAll('.settings-lan-actions');
+    return groups[0].nextElementSibling === groups[1] && groups[1].nextElementSibling === details.lastElementChild &&
+      details.lastElementChild.textContent.includes('防火墙');
+  }), true);
   assert.ok(await page.getByText('https://192.168.1.10:8788', { exact: true }).isVisible());
   state.nextLANAddress = '192.168.1.11';
   const original = await qr.locator('path').last().getAttribute('d');

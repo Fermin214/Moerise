@@ -889,7 +889,7 @@ func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *
 				if window == host.window {
 					host.dark = message.Dark
 					if host.preview != nil {
-						runWindowScript(&host.preview.guard, fmt.Sprintf(`window.__moerisePreviewTheme?.(%t)`, *message.Dark))
+						setTitleTheme(host.preview.window, *message.Dark)
 					}
 				}
 			}
@@ -1060,27 +1060,13 @@ func (host *desktopHost) openPreview(target, origin string) {
 	host.closePreview()
 	window := application.NewWindow(application.WebviewWindowOptions{
 		Name: "preview", Title: "Moerise · 预览", URL: "/preview", Width: 880, Height: 680, Hidden: true,
-		Frameless: true, BackgroundColour: windowPaper(w32.IsSystemCurrentlyDarkMode()),
-		Permissions: map[application.PermissionType]application.Permission{application.PermissionClipboardRead: application.PermissionDefault},
-		Windows:     application.WindowsWindow{Theme: application.SystemDefault, WebView2CompositionHosting: true},
+		BackgroundColour: windowPaper(w32.IsSystemCurrentlyDarkMode()),
+		Permissions:      map[application.PermissionType]application.Permission{application.PermissionClipboardRead: application.PermissionDefault},
+		Windows:          application.WindowsWindow{Theme: application.SystemDefault, WebView2CompositionHosting: true},
 	})
 	preview := &attachmentPreview{window: window}
 	preview.guard.lookup = func() webViewBinding { return wailsWebView(window) }
 	preview.guard.previewOnly = true
-	preview.guard.onLoaded = func() {
-		go application.InvokeAsync(func() {
-			if host.preview == preview && !host.closing.Load() && preview.guard.current() != nil {
-				script := mountWindowChrome(window, &preview.guard, false)
-				if host.dark != nil {
-					script += fmt.Sprintf(`window.__moerisePreviewTheme?.(%t)`, *host.dark)
-				}
-				runWindowScript(&preview.guard, script)
-			}
-		})
-	}
-	preview.guard.onMessage = func(source string, message desktopMessage) {
-		host.queueMessage(window, &preview.guard, source, message)
-	}
 	host.preview = preview
 	window.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		application.InvokeAsync(func() {
@@ -1100,6 +1086,9 @@ func (host *desktopHost) openPreview(target, origin string) {
 				return
 			}
 			setWindowIcon(window)
+			if host.dark != nil {
+				setTitleTheme(window, *host.dark)
+			}
 			window.Show()
 		})
 	})
