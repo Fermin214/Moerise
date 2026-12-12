@@ -80,7 +80,7 @@ Open `http://localhost:3000`, claim the instance using `MOERISE_SETUP_TOKEN` (or
 
 ### 3. Android App
 
-Download the latest APK from [Releases](https://github.com/Fermin214/Moerise/releases/latest) and sign in with your self-hosted account. See [Android Install](docs/android/INSTALL.md) for verification and upgrade notes.
+Download the latest APK from [Releases](https://github.com/Fermin214/Moerise/releases/latest) and scan the pairing code from Windows local mode or sign in to your self-hosted server. See [Android Install](docs/android/INSTALL.md) for verification and upgrade notes.
 
 ### 4. Linux and macOS CLI
 

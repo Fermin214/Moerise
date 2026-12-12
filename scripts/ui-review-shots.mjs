@@ -1,6 +1,6 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { settingsFixture } from '../web/test/settings-fixture.mjs';
+import { settingsFixture, loginSettings } from '../web/test/settings-fixture.mjs';
 import { assertPaperPopup, selectPaperOption, setUILanguage } from '../web/test/browser-helpers.mjs';
 import { injectDesktopChrome, installDesktopProbe } from '../web/test/desktop-browser-helpers.mjs';
 import { boughFixture } from '../web/test/bough-fixture.mjs';
@@ -9,7 +9,50 @@ const output = new URL('../.local/tmp/ui-review/', import.meta.url);
 const desktop = new URL('../cmd/moerise-desktop/', import.meta.url);
 const cleanups = [];
 await mkdir(output, { recursive: true });
-try {
+if (process.argv.includes('--lan')) {
+  try {
+    const { page, state, url, errors } = await settingsFixture({ after: action => cleanups.push(action) }, {
+      viewport: { width: 1200, height: 920 },
+    });
+    const shot = async name => {
+      await page.evaluate(() => document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(resolve))));
+      await page.screenshot({ path: fileURLToPath(new URL(`${name}.png`, output)), animations: 'disabled' });
+    };
+    state.account.desktop_local = true;
+    await page.emulateMedia({ colorScheme: 'light' });
+    await loginSettings(page, url);
+    await injectDesktopChrome(page, false);
+    await page.evaluate(() => window.__moeriseDesktopState({ mode: 'local', closeAction: '', shortcutEnabled: true, version: '0.7.0' }));
+    const toggle = page.getByRole('switch', { name: '允许局域网手机连接' });
+    await toggle.scrollIntoViewIfNeeded();
+    await shot('lan-01-off-light');
+    await toggle.check();
+    const qr = page.getByRole('img', { name: '手机配对二维码' });
+    await qr.waitFor();
+    const refresh = page.getByRole('button', { name: '刷新二维码' });
+    await refresh.hover();
+    await shot('lan-02-code-light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await shot('lan-03-code-dark');
+    await page.getByRole('button', { name: '断开所有已配对手机' }).click();
+    const revoke = page.getByRole('dialog', { name: '断开所有已配对手机？' });
+    await revoke.waitFor();
+    await shot('lan-04-revoke-dark');
+    await revoke.getByRole('button', { name: '取消' }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setUILanguage(page, 'en');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
+    await page.getByRole('button', { name: 'Refresh QR code' }).scrollIntoViewIfNeeded();
+    await shot('lan-05-code-narrow');
+    await page.getByRole('button', { name: 'Regenerate certificate' }).click();
+    await page.getByRole('dialog', { name: 'Regenerate the pairing certificate?' }).waitFor();
+    await shot('lan-06-reset-narrow');
+    if (errors.length) throw new Error(errors.join('\n'));
+    console.log(fileURLToPath(output));
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup();
+  }
+} else try {
   const { page, state, url, errors } = await settingsFixture({ after: action => cleanups.push(action) }, {
     viewport: { width: 1200, height: 920 },
   });

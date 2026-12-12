@@ -2,6 +2,10 @@
 
 Moerise Android 客户端支持 Android 10（API 29）及以上系统，发行 APK 包含 `arm64-v8a` 与 `x86_64` 架构。服务地址填写 Moerise 对外 Web 的 HTTPS 入口（仅包含协议、主机名和可选端口）。
 
+## 连接 Windows 本机笔记库
+
+在 Windows Moerise 的「设置 → 通用 → 桌面应用 → 手机同步」开启局域网连接。手机连到同一 Wi-Fi，在 Android Moerise 的连接页点「扫码连接电脑」。相机权限关闭或设备没有可用相机时，复制电脑上的完整配对链接并粘贴到手机。若地址变化，从 Android「设置 → 通用 → 同步与数据」重新配对，原笔记、草稿和待传附件会保留。
+
 ## 安装
 
 从对应版本的 [GitHub Releases](https://github.com/Fermin214/Moerise/releases) 下载 `moerise-android-v<版本号>.apk`，通过文件管理器安装（如系统提示，请允许文件管理器安装未知应用）。可在 Release 的 APK 详情查看 SHA-256 摘要。

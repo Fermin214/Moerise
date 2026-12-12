@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	moerise "moerise/internal"
 )
 
 type SourceMode string
@@ -17,11 +19,12 @@ const (
 )
 
 type Settings struct {
-	Mode          SourceMode      `json:"mode"`
-	RemoteOrigin  string          `json:"remote_origin,omitempty"`
-	DisableHotkey bool            `json:"disable_hotkey,omitempty"`
-	CloseAction   string          `json:"close_action,omitempty"`
-	Window        *WindowGeometry `json:"window,omitempty"`
+	Mode          SourceMode                `json:"mode"`
+	RemoteOrigin  string                    `json:"remote_origin,omitempty"`
+	DisableHotkey bool                      `json:"disable_hotkey,omitempty"`
+	CloseAction   string                    `json:"close_action,omitempty"`
+	Window        *WindowGeometry           `json:"window,omitempty"`
+	LAN           *moerise.DesktopLANConfig `json:"lan,omitempty"`
 }
 
 func (settings Settings) validated() (Settings, error) {

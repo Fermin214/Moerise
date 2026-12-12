@@ -1,5 +1,10 @@
 package io.github.fermin214.moerise.presentation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -18,9 +24,12 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.fermin214.moerise.data.LanPairingLink
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectionScreen(controller: SessionController, strings: Strings, onConnected: () -> Unit = {}) {
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val state by controller.state.collectAsState()
@@ -32,6 +41,41 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
     var submitted by remember { mutableStateOf(false) }
     var changingServer by remember(state.profile?.origin) { mutableStateOf(state.profile == null) }
     var languageMenu by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var pasting by remember { mutableStateOf(false) }
+    var cameraUnavailable by remember { mutableStateOf(false) }
+    var replacement by remember { mutableStateOf<LanPairingLink?>(null) }
+    var invalidLink by remember { mutableStateOf(false) }
+    val paired = state.profile?.lanFingerprint != null
+    val showPassword = !paired || changingServer
+    fun paste(unavailable: Boolean = false) {
+        scanning = false
+        cameraUnavailable = unavailable
+        pasting = true
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) scanning = true else paste(true)
+    }
+    fun scan() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA)) paste(true)
+        else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+            scanning = true
+        else permission.launch(Manifest.permission.CAMERA)
+    }
+    fun pair(link: LanPairingLink, replace: Boolean = false) {
+        submitted = true
+        invalidLink = false
+        controller.pair(link, replace)
+    }
+    fun acceptLink(raw: String) {
+        scanning = false
+        pasting = false
+        val link = runCatching { LanPairingLink.parse(raw) }.getOrElse { invalidLink = true; return }
+        val existing = state.profile?.lanFingerprint
+        if (existing != null && existing != link.fingerprint) replacement = link else pair(link)
+    }
     val setup = state.setupOrigin == origin
     val canLogin = !state.busy && origin.isNotBlank() && username.isNotBlank() && password.isNotBlank() &&
         (!setup || setupToken.isNotBlank())
@@ -64,7 +108,7 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                 Text("Moerise", modifier = Modifier.padding(start = 1.6.dp, top = 12.dp), fontFamily = FontFamily.Serif,
                     fontSize = 23.sp, letterSpacing = 1.6.sp, color = MoeriseColors.BrandInk)
                 Spacer(Modifier.height(36.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
+                if (showPassword) Column(verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {
                     if (changingServer) PaperTextField(
                         origin, { origin = it }, strings.text("服务地址", "Server address"),
                         "server_origin", !state.busy, placeholder = "https://notes.example.org",
@@ -87,12 +131,12 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                         visibilityTag = "toggle_password", onSubmit = ::submitLogin,
                     )
                 }
-                Spacer(Modifier.height(28.dp))
-                state.error?.let {
+                Spacer(Modifier.height(if (showPassword) 28.dp else 8.dp))
+                (if (invalidLink) "INVALID_PAIRING_LINK" else state.error)?.let {
                     Text(connectionError(it, strings), Modifier.align(Alignment.Start).padding(bottom = 8.dp),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
-                WebAction(
+                if (showPassword) WebAction(
                     when {
                         state.busy -> strings.text("连接中…", "Connecting…")
                         setup -> strings.text("认领实例", "Claim instance")
@@ -103,6 +147,18 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("server_login"),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 )
+                Spacer(Modifier.height(12.dp))
+                FlowRow(horizontalArrangement = Arrangement.Center) {
+                    TextButton(onClick = ::scan, enabled = !state.busy, modifier = Modifier.testTag("scan_to_pair")) {
+                        Text(strings.text("扫码连接电脑", "Scan to connect to a computer"))
+                    }
+                    TextButton(onClick = { paste() }, enabled = !state.busy, modifier = Modifier.testTag("paste_to_pair")) {
+                        Text(strings.text("粘贴配对链接", "Paste pairing link"))
+                    }
+                }
+                if (!showPassword) TextButton(onClick = { changingServer = true }, enabled = !state.busy) {
+                    Text(strings.text("连接其他服务器", "Connect to another server"))
+                }
             }
         }
         Box(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 4.dp)) {
@@ -123,9 +179,24 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
             }
         }
     }
+    if (scanning) PairingScanner(strings, { scanning = false }, { paste() }, { paste(true) }, ::acceptLink)
+    if (pasting) PastePairingLink(strings, cameraUnavailable, { pasting = false }, ::acceptLink)
+    replacement?.let { link ->
+        PaperPrompt(strings.text("使用新的配对证书？", "Use the new pairing certificate?"), { replacement = null }, body = {
+            Text(strings.text("证书与上次连接不同。请确认配对链接来自你要连接的电脑。",
+                "This certificate differs from the previous one. Confirm that the link came from the computer you want to connect to."))
+        }, actions = {
+            PaperPromptAction(strings.text("取消", "Cancel"), { replacement = null })
+            PaperPromptAction(strings.text("继续配对", "Continue pairing"), { replacement = null; pair(link, true) }, primary = true)
+        })
+    }
 }
 
 fun connectionError(code: String, strings: Strings): String = when (code) {
+    "INVALID_PAIRING_LINK" -> strings.text("请粘贴从电脑复制的完整配对链接。", "Paste the full pairing link from your computer.")
+    "PAIRING_REJECTED" -> strings.text("配对码已失效，请在电脑上刷新后再扫。", "Refresh the pairing code on your computer and scan again.")
+    "LAN_REPAIR_REQUIRED" -> strings.text("请在电脑上刷新二维码，重新配对。", "Refresh the code on your computer and pair again.")
+    "LAN_CONNECTION_FAILED" -> strings.text("无法连接电脑。请确认在同一 Wi-Fi，或重新扫码更新地址。", "Could not reach your computer. Join the same Wi-Fi or scan again to update the address.")
     "SETUP_TOKEN_REJECTED" -> strings.text("认领令牌无效。", "The setup token is invalid.")
     "MIGRATING_FROM_MEMOS" -> strings.text("请完成 Memos 数据迁移后登录。", "Complete the Memos migration to sign in.")
     "LOCAL_REMOVE_FAILED" -> strings.text("本机数据清理未完成，请重试。", "Local cleanup is incomplete. Try again.")

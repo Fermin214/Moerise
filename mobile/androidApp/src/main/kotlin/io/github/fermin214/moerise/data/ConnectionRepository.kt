@@ -19,9 +19,14 @@ data class ConnectionProfile(
     val displayName: String,
     val timezone: String,
     val stargazingEnabled: Boolean = true,
-)
+    val lanFingerprint: String? = null,
+) {
+    internal val accountNamespace get() = accountKey.substringBefore('\u0000')
+}
 
 private const val selectedProfile = "selected-profile"
+
+private fun lanTrustKey(fingerprint: String, origin: String) = "lan-authority:$fingerprint:$origin"
 
 class AndroidConnectionProfileStore internal constructor(private val preferences: SharedPreferences) {
     constructor(context: Context) : this(context.applicationContext.getSharedPreferences("session-profile", Context.MODE_PRIVATE))
@@ -72,19 +77,48 @@ class ConnectionRepository(private val secrets: SecretStore, private val profile
         }
     }
 
+    internal suspend fun lanTrust(profile: ConnectionProfile): LanTrust? = profile.lanFingerprint?.let { fingerprint ->
+        val saved = secrets.read(lanTrustKey(fingerprint, profile.origin))?.let { CoreJson.decodeFromString<LanTrust>(it) }
+        require(saved != null && saved.fingerprint == fingerprint && profile.origin in saved.candidateOrigins) { "LAN_REPAIR_REQUIRED" }
+        saved
+    }
+
+    internal suspend fun selectPaired(
+        origin: String, identity: SessionIdentity, trust: LanTrust, cookie: String, previous: ConnectionProfile?,
+    ): ConnectionProfile = lock.withLock {
+        val profile = pairedProfile(origin, identity, trust.fingerprint, previous)
+        secrets.write(lanTrustKey(trust.fingerprint, origin), CoreJson.encodeToString(trust))
+        secrets.write(sessionCookieKey(origin), cookie)
+        writeSelection(profile)
+        if (previous?.lanFingerprint != null && (previous.lanFingerprint != trust.fingerprint || previous.origin != origin))
+            removeLANCredentials(previous)
+        if (previous?.lanFingerprint != null && previous.origin != origin)
+            secrets.write(sessionCookieKey(previous.origin), null)
+        profile
+    }
+
+    internal suspend fun removeLANCredentials(profile: ConnectionProfile?) {
+        profile?.lanFingerprint?.let { secrets.write(lanTrustKey(it, profile.origin), null) }
+    }
+
     suspend fun selected(): ConnectionProfile? = lock.withLock { readSelection() }
 
     suspend fun select(
         origin: String,
         identity: SessionIdentity,
+        previous: ConnectionProfile? = null,
         accept: (ConnectionProfile) -> ConnectionProfile = { it },
     ): ConnectionProfile = lock.withLock {
-        val profile = accept(ConnectionProfile(origin, identity.accountKey(origin), identity.instanceId,
-            identity.user.name, identity.user.displayName, identity.timezone, identity.stargazingEnabled))
+        val profile = accept(if (previous?.lanFingerprint != null) pairedProfile(origin, identity, previous.lanFingerprint, previous)
+            else connectionProfile(origin, identity, identity.accountKey(origin)))
         writeSelection(profile)
         profile
     }
-    suspend fun clear() = lock.withLock { writeSelection(null) }
+    suspend fun clear() = lock.withLock {
+        val saved = profiles?.read()?.let { CoreJson.decodeFromString<ConnectionProfile>(it) }
+        removeLANCredentials(if (profiles == null) readSelection() else saved)
+        writeSelection(null)
+    }
     suspend fun updateSettings(accountKey: String, profile: () -> ConnectionProfile?): ConnectionProfile? = lock.withLock {
         val selected = readSelection()
             ?.takeIf { it.accountKey == accountKey } ?: return@withLock null
@@ -93,4 +127,15 @@ class ConnectionRepository(private val secrets: SecretStore, private val profile
             .also { writeSelection(it) }
     }
     suspend fun recordLogoutFailure(code: String) { secrets.write("logout-error", "${epochMillis()}:$code") }
+}
+
+private fun connectionProfile(origin: String, identity: SessionIdentity, key: String) =
+    ConnectionProfile(origin, key, identity.instanceId, identity.user.name, identity.user.displayName,
+        identity.timezone, identity.stargazingEnabled)
+
+internal fun pairedProfile(origin: String, identity: SessionIdentity, fingerprint: String, previous: ConnectionProfile?): ConnectionProfile {
+    val previousKey = previous?.takeIf { it.lanFingerprint != null && it.instanceId == identity.instanceId &&
+        it.userName == identity.user.name }?.accountKey
+    val key = previousKey ?: identity.accountKey("lan:$fingerprint")
+    return connectionProfile(origin, identity, key).copy(lanFingerprint = fingerprint)
 }

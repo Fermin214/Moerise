@@ -124,12 +124,17 @@ class SessionController(
         mutableThemeError.value = if (applied) null else "LOCAL_PREFERENCES_FAILED"
     }
 
-    private fun client(origin: String, stamp: Long): CoreClient =
-        CoreClient(origin, SessionCookies(origin, secrets), onUnauthorized = { account ->
+    private fun client(origin: String, stamp: Long, trust: LanTrust? = null, namespace: String = origin): CoreClient =
+        CoreClient(origin, SessionCookies(origin, secrets),
+            engine = if (trust == null) platformHttpEngine() else platformHttpEngine(buildOkHttpClient(origin, trust.verifier())),
+            accountNamespace = namespace, onUnauthorized = { account ->
             invalidateDownloads(stamp, account)
         }, onRequestFailure = { started, error ->
             scope.launch { if (generation == stamp) onRequestFailure(started, error) }
         }, onRequest = onNetworkRequest)
+
+    private suspend fun client(profile: ConnectionProfile, stamp: Long): CoreClient =
+        client(profile.origin, stamp, repository.lanTrust(profile), profile.accountNamespace).also { it.bindAccount(profile.accountKey) }
 
     private fun pendingInvalidation(account: String) = "protected-download-cleanup:$account"
 
@@ -140,7 +145,10 @@ class SessionController(
                     if (generation != stamp || state.value.profile?.accountKey != account || state.value.needsLogin)
                         return@withContext
                     secrets.write(pendingInvalidation(account), "pending")
-                    if (generation == stamp) mutableState.update { it.copy(connected = false, needsLogin = true) }
+                    if (generation == stamp) mutableState.update {
+                        it.copy(connected = false, needsLogin = true,
+                            error = if (it.profile?.lanFingerprint != null) "LAN_REPAIR_REQUIRED" else it.error)
+                    }
                     cleanupTaskLocked(account)
                 }
                 task.start()
@@ -193,7 +201,6 @@ class SessionController(
             val profile = restoreSelection()
             if (stamp != generation) return
             val waitingForStartupFrame = waitForFrame && profile != null
-            if (!waitingForStartupFrame && profile != null) core = client(profile.origin, stamp).also { it.bindAccount(profile.accountKey) }
             val frame = if (waitingForStartupFrame) CompletableDeferred<Unit>() else null
             val probe = if (waitingForStartupFrame) StartupProbe(stamp) else null
             startupFrame = frame
@@ -232,7 +239,7 @@ class SessionController(
             val pendingLogout = notes?.hasPendingLogout(key) == true
             downloads.await()
             if (!pendingLogout) {
-                if (!credential.await()) {
+                if (!credential.await() && profile.lanFingerprint == null) {
                     clearSettingsSnapshot(key)
                     repository.clear()
                     return@coroutineScope null
@@ -293,6 +300,9 @@ class SessionController(
                     if (stamp != generation) throw CancellationException("Account changed")
                     it
                 }
+                repository.removeLANCredentials(previousProfile)
+                if (previousProfile?.lanFingerprint != null && previousProfile.origin != origin)
+                    SessionCookies(previousProfile.origin, secrets).clear()
                 core = active
                 active = null
                 mutableState.value = SessionUiState(loading = false, profile = profile, connected = true)
@@ -300,6 +310,43 @@ class SessionController(
                 if (error is CancellationException) throw error
                 if (stamp == generation) mutableState.update { it.copy(busy = false, error = errorCode(error)) }
             } finally { active?.close() }
+        }
+    }
+
+    internal fun pair(link: LanPairingLink, allowNewAuthority: Boolean = false) {
+        if (state.value.busy) return
+        val stamp = ++generation
+        val previousCore = core
+        core = null
+        mutableState.update { it.copy(busy = true, error = null, connected = false) }
+        val previous = operation
+        previous?.cancel()
+        operation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                previousCore?.retire()
+                previous?.join()
+                val profile = restoreSelection()
+                require(profile?.lanFingerprint == null || profile.lanFingerprint == link.fingerprint || allowNewAuthority) {
+                    "LAN_REPAIR_REQUIRED"
+                }
+                val (origin, trust) = probeLan(link.hosts.map(link::origin), link.fingerprint)
+                val temporary = PairingSecrets()
+                val identity = CoreClient(origin, SessionCookies(origin, temporary),
+                    engine = platformHttpEngine(buildOkHttpClient(origin, trust.verifier())), onRequest = onNetworkRequest,
+                ).use { it.exchangePairing(link.token) }
+                val cookie = checkNotNull(temporary.read(sessionCookieKey(origin))) { "LAN_PAIRING_FAILED" }
+                val account = pairedProfile(origin, identity, trust.fingerprint, profile).accountKey
+                profile?.accountKey?.takeUnless { it == account }?.let { clearSettingsSnapshot(it) }
+                awaitInvalidation(account)
+                currentCoroutineContext().ensureActive()
+                val selected = withContext(NonCancellable) { repository.selectPaired(origin, identity, trust, cookie, profile) }
+                if (stamp != generation) return@launch
+                core = client(origin, stamp, trust, selected.accountNamespace).also { it.bindAccount(account) }
+                mutableState.value = SessionUiState(loading = false, profile = selected, connected = true)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (stamp == generation) mutableState.update { it.copy(busy = false, error = errorCode(error)) }
+            }
         }
     }
 
@@ -330,20 +377,22 @@ class SessionController(
         val timeStamp = settingsRevision
         val connectionStamp = connectionRevision
         val profile = state.value.profile ?: return false
-        val active = core ?: client(profile.origin, stamp).also {
-            it.bindAccount(profile.accountKey)
-            core = it
-        }
         return try {
+            val active = core ?: client(profile, stamp).also { core = it }
             refreshConnection(active, profile, stamp, timeStamp, connectionStamp)
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
             onConnectionFailure(error)
             if (stamp == generation) mutableState.update {
-                it.copy(connected = false,
-                    needsLogin = it.needsLogin || error is IdentityChangedException ||
-                        error is CoreException && error.status == 401,
-                    error = errorCode(error))
+                val unauthorized = error is IdentityChangedException || error is CoreException && error.status == 401
+                val code = errorCode(error)
+                val repair = profile.lanFingerprint != null && (unauthorized || code == "LAN_REPAIR_REQUIRED")
+                it.copy(connected = false, needsLogin = it.needsLogin || unauthorized || repair,
+                    error = when {
+                        repair -> "LAN_REPAIR_REQUIRED"
+                        profile.lanFingerprint != null -> "LAN_CONNECTION_FAILED"
+                        else -> code
+                    })
             }
             false
         }
@@ -354,7 +403,7 @@ class SessionController(
         val sessionGeneration = active.sessionGeneration
         val identity = withTimeout(CORE_REQUEST_TIMEOUT_MILLIS) { active.session() }
         if (stamp != generation || !active.isSessionCurrent(sessionGeneration)) return false
-        val refreshed = repository.select(profile.origin, identity) { selected ->
+        val refreshed = repository.select(profile.origin, identity, profile) { selected ->
             if (stamp != generation) throw CancellationException("Account changed")
             if (!active.isSessionCurrent(sessionGeneration)) throw CoreException(401, ApiError("SESSION_UNAUTHORIZED"))
             if (timeStamp == settingsRevision) selected else selected.copy(

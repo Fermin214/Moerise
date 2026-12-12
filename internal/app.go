@@ -31,6 +31,7 @@ type App struct {
 	Notes         *NoteService
 	localSessions *localSessions
 	desktopLocal  bool
+	desktopLAN    *desktopLAN
 	closers       []func()
 	closeOnce     sync.Once
 	serveMu       sync.Mutex
@@ -113,7 +114,7 @@ func openApp(settings Settings, desktop bool) (_ *App, result error) {
 		a.Vector = NewVectorIndexService(store, source, provider)
 	}
 	bindings := store.localSessionBindings()
-	if err := store.pruneLocalSessions(context.Background(), bindings); err != nil {
+	if err := store.pruneLocalSessions(context.Background(), bindings, desktop); err != nil {
 		return nil, err
 	}
 	if settings.Web.Enabled {

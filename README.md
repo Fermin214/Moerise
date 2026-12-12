@@ -80,7 +80,7 @@ docker compose up -d --build moerise
 
 ### 3. Android 客户端
 
-前往 [Releases](https://github.com/Fermin214/Moerise/releases/latest) 下载最新 APK，安装后填写自托管服务地址并使用同一账号登录。校验与升级说明见[Android 安装与升级](docs/android/INSTALL.md)。
+前往 [Releases](https://github.com/Fermin214/Moerise/releases/latest) 下载最新 APK，安装后可扫描 Windows 本机模式的配对码，或填写自托管服务地址登录。校验与升级说明见[Android 安装与升级](docs/android/INSTALL.md)。
 
 ### 4. Linux 与 macOS 命令行
 

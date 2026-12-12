@@ -30,6 +30,20 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 统计请求采用 `application/json`，上限 48 KiB、1–256 行，每行计数 1–65,535。Core 按平台每 24 小时最多尝试转发一次。返回 `204` 后客户端丢弃该批次。实例禁止时返回 `403 TELEMETRY_DISABLED`，超限或字段不符时返回 `422 INVALID_ARGUMENT`。字段表与计数口径见[统计说明](PRIVACY.md)和[版本 1 协议](../internal/telemetry/schema-v1.json)。
 
+#### Windows 本机局域网配对
+
+前四项仅在桌面回环入口接受本人会话，写操作校验 `Origin` 与 `X-CSRF-Token`。
+
+| 方法 | 路径 | 功能说明 |
+| --- | --- | --- |
+| `GET/PATCH` | `/api/app/v1/desktop/lan` | 查询 `enabled`、`origin` 和 `paired`。用 `{"enabled":true}` 开启，关闭时撤销配对会话。 |
+| `POST` | `/api/app/v1/desktop/lan-pairing` | 生成 `lan_ips`、`port`、`ca_sha256`、`expires_at` 和 `qr_payload`，并废止旧配对码。 |
+| `DELETE` | `/api/app/v1/desktop/lan-pairing` | 废止配对码，撤销所有配对会话并取消其正在处理的请求。 |
+| `POST` | `/api/app/v1/desktop/lan-certificate` | 撤销配对并为桌面实例生成新的证书。 |
+| `POST` | `/api/app/v1/pairing/exchange` | 仅在局域网 HTTPS 入口使用，校验同源 `Origin` 和 JSON 中的 `token`。有效码成功交换一次，返回本人会话与 `csrf_token`，签发 `Secure` Cookie。 |
+
+`qr_payload` 是 `moerise-pair://v1?hosts=<IPv4>&port=<端口>&fp=<CA 的 SHA-256>&token=<配对码>`。配对码有效期五分钟。局域网 TLS 握手发送服务证书与签发 CA，手机校验 CA 指纹、服务证书签名、使用期限及 IP SAN。配对会话绑定局域网 Origin，剩余有效期少于十五天时续至三十天并重发 Cookie。更换地址需重新配对。
+
 ### 2. 笔记管理与时间线
 
 | 方法 | 路径 | 功能说明 |

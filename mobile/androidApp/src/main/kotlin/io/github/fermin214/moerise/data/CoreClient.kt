@@ -44,6 +44,7 @@ class CoreClient(
     private val onUnauthorized: suspend (String) -> Unit = {},
     private val onRequestFailure: (Long, Exception) -> Unit = { _, _ -> },
     private val onRequest: () -> Unit = {},
+    private val accountNamespace: String = origin,
 ) : AutoCloseable {
     private data class SessionState(
         val account: String? = null,
@@ -80,7 +81,7 @@ class CoreClient(
     internal suspend fun attachmentAccount(): String {
         val current = sessionState.get()
         require(!current.revoked) { "SESSION_UNAUTHORIZED" }
-        return current.account ?: session().accountKey(origin)
+        return current.account ?: session().accountKey(accountNamespace)
     }
 
     internal data class AttachmentAccess(val account: String, val generation: Long)
@@ -255,13 +256,19 @@ class CoreClient(
         return text
     }
 
-    suspend fun login(username: String, password: String): SessionIdentity = sessionLock.withLock {
+    suspend fun login(username: String, password: String): SessionIdentity = openSession("/session", buildJsonObject {
+        put("username", username); put("password", password)
+    }.toString())
+
+    internal suspend fun exchangePairing(token: String): SessionIdentity =
+        openSession("/pairing/exchange", buildJsonObject { put("token", token) }.toString())
+
+    private suspend fun openSession(path: String, body: String): SessionIdentity = sessionLock.withLock {
         val before = sessionState.get()
-        val body = buildJsonObject { put("username", username); put("password", password) }.toString()
-        val next = CoreJson.decodeFromString<SessionIdentity>(send(HttpMethod.Post, "/session", body))
+        val next = CoreJson.decodeFromString<SessionIdentity>(send(HttpMethod.Post, path, body))
         require(next.csrfToken.isNotBlank() && next.instanceId.isNotBlank() && next.user.name.isNotBlank())
         if (!attachmentCommitLock.withLock {
-                sessionState.compareAndSet(before, before.copy(account = next.accountKey(origin), identity = next,
+                sessionState.compareAndSet(before, before.copy(account = next.accountKey(accountNamespace), identity = next,
                     generation = before.generation + 1, revoked = false))
             })
             throw sessionUnauthorized()
@@ -307,7 +314,7 @@ class CoreClient(
             CoreJson.decodeFromString<SessionIdentity>(send(HttpMethod.Get, "/session"))
         }
         if (!isSessionCurrent(before.generation)) throw sessionUnauthorized()
-        val key = next.accountKey(origin)
+        val key = next.accountKey(accountNamespace)
         if (before.account != null && before.account != key) {
             invalidateSession()
             throw IdentityChangedException()
@@ -515,7 +522,12 @@ class CoreClient(
         revokeSession(clearLocalSession())
     }
 
-    override fun close() { revokeLocalSession(clearAccount = true); client.close() }
+    override fun close() {
+        revokeLocalSession(clearAccount = true)
+        client.close()
+        engine.close()
+        closeIdleHttpConnections(engine)
+    }
 
     internal suspend fun retire() {
         withContext(NonCancellable) { attachmentCommitLock.withLock { close() } }

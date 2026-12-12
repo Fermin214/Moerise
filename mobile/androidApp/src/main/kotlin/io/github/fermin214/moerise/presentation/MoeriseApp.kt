@@ -380,7 +380,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                     when {
                         !canDraw -> Unit
                         account == null || connection.needsLogin || page == "connect" -> ConnectionScreen(session, strings) { page = "home" }
-                        page == "settings" -> SettingsScreen(mobile, strings, onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen })
+                        page == "settings" -> SettingsScreen(mobile, strings, onMenu = ::openDrawer,
+                            onSearch = { searchOpen = !searchOpen }, onPairAgain = { navigate("connect") })
                         page in setOf("review", "walk") -> key(page) { DiscoveryScreen(page, mobile, strings, onMenu = ::openDrawer,
                             onSearch = { searchOpen = !searchOpen }, onWalk = ::startWalk,
                             onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading, composerEcho = echoVisible) }

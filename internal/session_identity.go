@@ -32,6 +32,7 @@ type SessionIdentity struct {
 	PasswordConfigured *bool       `json:"password_configured,omitempty"`
 
 	sessionHash        string
+	clientKind         string
 	binding            string
 	revision           int64
 	authEpoch          uint64

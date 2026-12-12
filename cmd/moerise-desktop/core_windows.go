@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"moerise/cmd/moerise-desktop/internal/desktop"
 	moerise "moerise/internal"
 	"moerise/web"
 )
@@ -32,7 +33,7 @@ type localService struct {
 	err    error
 }
 
-func startLocalService(root string) (*localService, error) {
+func startLocalService(root string, lan moerise.DesktopLANConfig, persist func(moerise.DesktopLANConfig) error) (*localService, error) {
 	moerise.ConfigureRuntime()
 	core, err := moerise.OpenDesktopCore(root)
 	if err != nil {
@@ -43,7 +44,9 @@ func startLocalService(root string) (*localService, error) {
 		core.Close()
 		return nil, err
 	}
+	core.StartLAN(api, lan, persist)
 	ctx, cancel := context.WithCancel(context.Background())
+	context.AfterFunc(ctx, core.StopLAN)
 	service := &localService{DesktopCore: core, cancel: cancel, done: make(chan struct{})}
 	listener := &readyListener{Listener: core.Listener, ready: make(chan struct{})}
 	server := &http.Server{
@@ -52,6 +55,7 @@ func startLocalService(root string) (*localService, error) {
 	}
 	go func() {
 		service.err = core.App.Serve(ctx, listener, server)
+		cancel()
 		core.Close()
 		close(service.done)
 	}()
@@ -80,4 +84,25 @@ func (service *localService) running() bool {
 	default:
 		return true
 	}
+}
+
+func (host *desktopHost) localLANConfig() moerise.DesktopLANConfig {
+	host.settingsMu.Lock()
+	defer host.settingsMu.Unlock()
+	if host.savedSettings.LAN != nil {
+		return *host.savedSettings.LAN
+	}
+	return moerise.DesktopLANConfig{}
+}
+
+func (host *desktopHost) saveLANConfig(config moerise.DesktopLANConfig) error {
+	host.settingsMu.Lock()
+	defer host.settingsMu.Unlock()
+	next := host.savedSettings
+	next.LAN = &config
+	if err := desktop.SaveSettings(host.paths.DesktopConfig, next); err != nil {
+		return err
+	}
+	host.savedSettings = next
+	return nil
 }

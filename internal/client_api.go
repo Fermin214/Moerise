@@ -92,6 +92,7 @@ func (a *ClientAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeClientError(w, errors.New("client handler panic"), id)
 		}
 	}()
+	unlock := func() {}
 	if mapRead || liveRead {
 		if err := a.lockTimedRequest(r.Context()); err != nil {
 			if mapRead {
@@ -106,10 +107,15 @@ func (a *ClientAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(a.app.Store.runtimeReadContext(r.Context()))
 	} else if !check && (r.URL.Path != "/api/app/v1/settings" || r.Method != http.MethodPatch) {
 		a.app.runtimeMu.RLock()
-		defer a.app.runtimeMu.RUnlock()
+		if isDesktopLANPath(r.URL.Path) {
+			unlock = sync.OnceFunc(a.app.runtimeMu.RUnlock)
+			defer unlock()
+		} else {
+			defer a.app.runtimeMu.RUnlock()
+		}
 		r = r.WithContext(a.app.Store.runtimeReadContext(r.Context()))
 	}
-	result, status, err := a.route(w, r)
+	result, status, err := a.route(w, r, unlock)
 	if check {
 		err = candidateCheckError(r, err)
 	}
@@ -234,12 +240,19 @@ func readClientJSON(w http.ResponseWriter, r *http.Request, size int64, fields [
 	return nil
 }
 
-func (a *ClientAPI) allowLogin(r *http.Request, username string) bool {
+func loginPeer(r *http.Request) string {
 	address, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		address = r.RemoteAddr
 	}
-	keys := []string{"ip:" + address, "account:" + hashBytes([]byte(strings.ToLower(strings.TrimSpace(username))))}
+	return address
+}
+
+func (a *ClientAPI) allowLogin(r *http.Request, username string) bool {
+	return a.allowAttempts("ip:"+loginPeer(r), "account:"+hashBytes([]byte(strings.ToLower(strings.TrimSpace(username)))))
+}
+
+func (a *ClientAPI) allowAttempts(keys ...string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
@@ -312,15 +325,20 @@ func (a *ClientAPI) sessionResponse(identity *SessionIdentity, desktopLocal bool
 	return identity
 }
 
-func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, error) {
+func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request, unlock func()) (any, int, error) {
 	notFound := failure("NOT_FOUND", "Not Found", 404, false)
 	local := a.app.localSessions
 	if !a.app.startup.Web.Enabled || local == nil {
 		return nil, 0, notFound
 	}
-	origin, err := a.app.startup.Web.requestOrigin(r)
-	if err != nil {
-		return nil, 0, err
+	lan, _ := r.Context().Value(lanOriginKey{}).(string)
+	origin := lan
+	if origin == "" {
+		var err error
+		origin, err = a.app.startup.Web.requestOrigin(r)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	r = r.WithContext(context.WithValue(r.Context(), sessionOriginKey{}, origin))
 	if len(r.Header.Values("Authorization")) != 0 {
@@ -331,6 +349,15 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 	}
 	path, method := r.URL.Path, r.Method
 	desktopLocal := a.desktopLocalRequest(r, origin)
+	if path == lanExchangePath {
+		if lan == "" || a.app.desktopLAN == nil {
+			return nil, 0, notFound
+		}
+		return a.exchangePairing(w, r, origin)
+	}
+	if isDesktopLANPath(path) && (!desktopLocal || a.app.desktopLAN == nil) {
+		return nil, 0, notFound
+	}
 	if path == "/api/app/v1/setup" {
 		exists, err := a.app.Store.hasLocalAccount(r.Context())
 		if err != nil {
@@ -426,19 +453,29 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request) (any, int, err
 	if err != nil {
 		return nil, 0, err
 	}
+	if method != http.MethodGet && method != http.MethodHead {
+		if err := checkCSRF(r, identity); err != nil {
+			return nil, 0, err
+		}
+	}
+	previousExpiry := identity.ExpiresAt
 	ctx, release, err := local.BindRequest(r.Context(), identity)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer release()
 	r = r.WithContext(ctx)
+	if identity.ExpiresAt.After(previousExpiry) || (identity.clientKind == lanPairedClient && path == "/api/app/v1/session" && method == http.MethodGet) {
+		setLocalSessionCookie(w, origin, rawID, identity.ExpiresAt)
+	}
 	if method != http.MethodGet && method != http.MethodHead {
-		if err := checkCSRF(r, identity); err != nil {
-			return nil, 0, err
-		}
 		if err := local.CheckActive(r.Context(), identity); err != nil {
 			return nil, 0, err
 		}
+	}
+	if isDesktopLANPath(path) {
+		unlock()
+		return a.desktopLANRoute(w, r)
 	}
 	if strings.HasPrefix(path, "/api/app/v1/ai/") {
 		if strings.HasPrefix(path, "/api/app/v1/ai/tokens/") || path == "/api/app/v1/ai/tokens" {
