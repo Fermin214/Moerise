@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -713,6 +714,77 @@ class AndroidUiRegressionTest {
             database.close()
             folder.deleteRecursively()
         }
+    }
+
+    @Test
+    fun imeExitFreezesAtTheFirstHideFrameAndCancelsOnReversalOrInterruption() {
+        val exit = ComposerImeExit()
+        exit.insets(220, visible = true, canDismiss = true)
+        exit.progress(215) { true }
+        assertEquals(220, exit.frozenBottom)
+        assertFalse(exit.hidden)
+        exit.progress(160) { true }
+        exit.progress(165) { true }
+        assertNull(exit.frozenBottom)
+        exit.finish(visible = true, canDismiss = true)
+        exit.startHide(canDismiss = true)
+        assertEquals(165, exit.frozenBottom)
+        exit.cancel()
+        exit.progress(100) { false }
+        exit.finish(visible = false, canDismiss = false)
+        assertFalse(exit.hidden)
+        assertNull(exit.frozenBottom)
+
+        exit.insets(220, visible = true, canDismiss = true)
+        exit.startHide(canDismiss = true)
+        exit.progress(0) { true }
+        exit.finish(visible = false, canDismiss = true)
+        assertEquals(220, exit.frozenBottom)
+        assertTrue(exit.hidden)
+        exit.insets(0, visible = false, canDismiss = true)
+        assertTrue(exit.hidden)
+        exit.insets(170, visible = true, canDismiss = true)
+        assertFalse(exit.hidden)
+        assertNull(exit.frozenBottom)
+    }
+
+    @Test
+    fun galleryStartsAtTheTappedImageAndSavesThePageSelectedBySwipe() {
+        createHost()
+        val bitmap = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888).asImageBitmap()
+        val saved = mutableListOf<String>()
+        val images = listOf("first.png", "second.png", "third.png").map { name ->
+            LightboxItem(name, name, { bitmap }, { bitmap }, { saved.add(name) })
+        }
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme { ImageGalleryDialog(images, GallerySelection(1, bitmap), strings) {} }
+            }
+        }
+        val index = compose.onNodeWithTag("attachment_page")
+        val photo = { name: String -> compose.onNodeWithContentDescription(name) }
+        fun swipe(name: String, left: Boolean) = photo(name).performTouchInput {
+            val endX = if (left) center.x * .12f else width - center.x * .12f
+            swipe(center, Offset(endX, center.y), 200)
+        }
+        index.assertTextEquals("2 / 3")
+        swipe("second.png", left = true)
+        index.assertTextEquals("3 / 3")
+        photo("third.png").performTouchInput { doubleClick(center) }
+        swipe("third.png", left = false)
+        index.assertTextEquals("3 / 3")
+        photo("third.png").performTouchInput { doubleClick(center) }
+        swipe("third.png", left = false)
+        index.assertTextEquals("2 / 3")
+        photo("second.png").performTouchInput { longClick(center) }
+        compose.onNodeWithText("Save to gallery").performClick()
+        compose.runOnIdle { assertEquals(listOf("second.png"), saved) }
+        photo("second.png").performTouchInput { doubleClick(center) }
+        photo("second.png").performTouchInput { doubleClick(center) }
+        swipe("second.png", left = true)
+        index.assertTextEquals("3 / 3")
+        compose.onNodeWithTag("attachment_save").performClick()
+        compose.runOnIdle { assertEquals(listOf("second.png", "third.png"), saved) }
     }
 
     @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)

@@ -30,6 +30,8 @@ import androidx.core.content.FileProvider
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.Note
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
@@ -91,41 +93,58 @@ internal suspend fun recoverGalleryExports(context: Context) = withContext(Dispa
 
 internal suspend fun saveImageToGallery(context: Context, note: Note, item: JsonObject, core: CoreClient) {
     val cacheStamp = ProtectedImageCache.epoch.value
-    val stamp = GalleryExports.generation.get()
     val access = core.imageExportAccess(note, item)
     val mime = item.getValue("type").jsonPrimitive.content
+    exportGalleryImage(context, item["filename"]?.jsonPrimitive?.content.orEmpty(), mime,
+        checkAccess = {
+            core.checkAttachmentAccess(access)
+            if (cacheStamp != ProtectedImageCache.epoch.value) throw CancellationException("Attachment cache cleared")
+        }, commit = { core.withAttachmentCommit(access, it) }) { output, checkCurrent ->
+        val cached = ProtectedImageCache.openOriginal(context, core, access, note, item, cacheStamp)
+        if (cached != null) cached.use { input -> copyGalleryImage(input, output, checkCurrent) }
+        else core.downloadAttachment(note, item) { buffer, count ->
+            checkCurrent()
+            output.write(buffer, 0, count)
+        }
+    }
+}
+
+internal suspend fun saveImageToGallery(context: Context, file: StagedAttachment) {
+    exportGalleryImage(context, file.filename, file.type) { output, checkCurrent ->
+        androidAttachmentFiles(context).original(file).inputStream().use { input -> copyGalleryImage(input, output, checkCurrent) }
+    }
+}
+
+private fun copyGalleryImage(input: InputStream, output: OutputStream, checkCurrent: () -> Unit) {
+    val buffer = ByteArray(16 * 1024)
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        checkCurrent()
+        output.write(buffer, 0, count)
+    }
+}
+
+private suspend fun exportGalleryImage(context: Context, originalName: String, mime: String,
+    checkAccess: () -> Unit = {}, commit: suspend (() -> Unit) -> Unit = { it() },
+    writeOriginal: suspend (OutputStream, () -> Unit) -> Unit) {
+    val stamp = GalleryExports.generation.get()
     val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
-    val filename = item["filename"]?.jsonPrimitive?.content?.takeIf(::validFilename) ?: "Moerise.$extension"
+    val filename = originalName.takeIf(::validFilename) ?: "Moerise.$extension"
     val temporary = "moerise-pending-${UUID.randomUUID()}.$extension"
     val app = context.applicationContext
     withContext(Dispatchers.IO) {
         val job = currentCoroutineContext()
         fun current() {
             job.ensureActive()
-            core.checkAttachmentAccess(access)
-            if (stamp != GalleryExports.generation.get() || cacheStamp != ProtectedImageCache.epoch.value)
-                throw CancellationException("Attachment cache cleared")
+            checkAccess()
+            if (stamp != GalleryExports.generation.get()) throw CancellationException("Attachment cache cleared")
         }
         var uri: Uri? = null
         try {
             uri = GalleryExports.begin(app, temporary, mime, ::current)
-            val resolver = app.contentResolver
-            requireNotNull(resolver.openOutputStream(uri, "w")).use { output ->
-                val cached = ProtectedImageCache.openOriginal(app, core, access, note, item, cacheStamp)
-                if (cached != null) cached.use { input ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        current()
-                        output.write(buffer, 0, count)
-                    }
-                } else core.downloadAttachment(note, item) { buffer, count ->
-                    current()
-                    output.write(buffer, 0, count)
-                }
-            }
-            GalleryExports.publish(app, temporary, uri, filename, core, access, ::current)
+            requireNotNull(app.contentResolver.openOutputStream(uri, "w")).use { output -> writeOriginal(output, ::current) }
+            GalleryExports.publish(app, temporary, uri, filename, commit, ::current)
         } finally {
             withContext(NonCancellable) { GalleryExports.discard(app, temporary, uri) }
         }
@@ -174,9 +193,9 @@ internal object GalleryExports {
         uri
     }
 
-    suspend fun publish(context: Context, temporary: String, uri: Uri, filename: String, core: CoreClient,
-        access: CoreClient.AttachmentAccess, checkCurrent: () -> Unit) = lock.withLock {
-        core.withAttachmentCommit(access) {
+    suspend fun publish(context: Context, temporary: String, uri: Uri, filename: String, commit: suspend (() -> Unit) -> Unit,
+        checkCurrent: () -> Unit) = lock.withLock {
+        commit {
             checkCurrent()
             check(context.contentResolver.update(uri, ContentValues().apply {
                 put(name, filename); put(pending, 0)

@@ -259,6 +259,7 @@ if (import.meta.main) {
   for (const page of pages) await writeFile(join(dist, page.path, 'index.html'), home(page));
   await writeFile(join(dist, '404.html'), notFound());
   await writeFile(join(dist, 'sitemap.xml'), sitemap());
+  await writeFile(join(dist, 'robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${absolute('sitemap.xml')}\n`);
   await writeFile(join(dist, 'llms.txt'), llms());
   console.log('Built site/dist');
 }

@@ -1,7 +1,7 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
 import { Draft, readAttachments, readDraft, readPendingCreates, rejectedDraft, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
-import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage } from './routes.js';
+import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote } from './routes.js';
 import { el, button } from './dom.js';
 import { observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
 import { bindAttachmentDrop, createMarkdownEditor } from './editor.js';
@@ -24,6 +24,7 @@ import { animateMotion, motionPositions, moveFrom } from './motion.js';
 import { serviceDate, nextServiceDay, timelineTime } from './timeline-time.js';
 import { createPaperPicker, closePaperPicker } from './picker.js';
 import { initTheme } from './theme.js';
+import { createComposerAttachments } from './composer-attachments.js';
 
 const $ = id => document.getElementById(id);
 const authEyes = ['password', 'setup-token', 'setup-password'].map(id => passwordVisibility($(id)));
@@ -39,6 +40,7 @@ function setLogoutCSRF(token) {
 }
 const shell = initShell(loadSidebar, updateSearchModes);
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
+const composerAttachments = createComposerAttachments($('draft-attachments'), draft, updateComposer);
 let composerDraftKey = null, storedComposerDraft = null;
 const writingTags = () => store?.selectWritingTags() ?? [];
 const composerEditor = createMarkdownEditor({
@@ -253,7 +255,7 @@ function clearDrafts({ discard = false } = {}) {
 }
 function hidePrivate({ resume = false, probing = false, discard = false } = {}) {
   shell.reset();
-  closeAttachmentPreview($('draft-attachments'));
+  composerAttachments.reset();
   clearTimeout(savedEcho);
   $('composer-status').classList.remove('shown'); setText($('composer-status'), '');
   let discardedDraft;
@@ -273,7 +275,7 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   setSessionPhase('checking');
   $('auth').hidden = probing;
   $('retry-session').hidden = true;
-  for (const id of ['notes', 'tags', 'filters', 'calendar', 'draft-attachments', 'create-failures']) $(id).replaceChildren();
+  for (const id of ['notes', 'tags', 'filters', 'calendar', 'create-failures']) $(id).replaceChildren();
   composerEditor.setValue('');
   for (const id of ['q', 'attachment-input', 'username', 'password']) $(id).value = '';
   for (const update of authEyes) update(true);
@@ -1123,41 +1125,6 @@ async function performWrite(note) {
     }
   }
 }
-let attachmentPreview;
-function closeAttachmentPreview(box) {
-  if (attachmentPreview?.box === box) attachmentPreview.modal.close();
-}
-function showAttachmentPreview(box, file) {
-  attachmentPreview?.modal.close();
-  const url = URL.createObjectURL(file);
-  const modal = createModal({
-    parent: $('workspace'), className: 'leave-dialog', label: file.name,
-    onClose() { URL.revokeObjectURL(url); attachmentPreview = null; },
-  });
-  const image = el('img'), media = el('div', 'attachment-list'), bar = el('div', 'bar');
-  image.src = url; image.alt = file.name;
-  media.append(image);
-  const close = button(l("关闭"), 'ghost', () => modal.close());
-  close.autofocus = true;
-  bar.append(el('span'), close);
-  modal.dialog.append(media, bar);
-  attachmentPreview = { box, file, modal };
-  modal.show();
-}
-function selectedFiles(box, model, locked, update) {
-  if (attachmentPreview?.box === box && !model.attachments.includes(attachmentPreview.file)) closeAttachmentPreview(box);
-  box.replaceChildren();
-  model.attachments.forEach((item, index) => {
-    const row = el('span', 'attachment');
-    if (rasterImage(item.type)) {
-      const preview = button(item.name, 'dlink inline-tag', () => showAttachmentPreview(box, item));
-      preview.setAttribute('aria-haspopup', 'dialog');
-      row.append(preview);
-    } else row.textContent = item.name;
-    const remove = button('×', 'dlink', () => { if (!locked()) { model.attachments.splice(index, 1); update(); } });
-    setAttr(remove, 'aria-label', l("移除附件 {0}", { 0: item.name })); remove.disabled = locked(); row.append(remove); box.append(row);
-  });
-}
 function updateSaveCaption(button, caption) {
   if (button.textContent !== resolveText(caption) || !button.firstChild) setText(button, caption);
 }
@@ -1176,7 +1143,8 @@ function startEdit(note) {
   const form = el('form', 'composer editor');
   form.dataset.name = note.name; setAttr(form, 'aria-label', l("编辑笔记"));
   const text = el('div', 'writing-editor'); text.setAttribute('data-user-content', '');
-  const retained = el('div', 'attachment-list'), added = el('div', 'attachment-list');
+  const files = el('div', 'attachment-list');
+  const attachments = createComposerAttachments(files, model, changed);
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions'), input = el('input', 'sr');
   input.type = 'file'; input.multiple = true; input.tabIndex = -1;
   const add = button('+', 'btn', () => { if (allowWrite(message)) input.click(); }); setAttr(add, 'aria-label', l("添加附件"));
@@ -1212,15 +1180,7 @@ function startEdit(note) {
     updateSaveCaption(save, model.locked && failures.has(note.name) ? l("重试原提交") :
       comparisonHash ? l("合并并保存") : l("保存"));
     leaveGuard.update();
-    selectedFiles(added, model, () => model.locked, changed);
-    retained.replaceChildren();
-    for (const item of note.attachments || []) {
-      if (removed.has(item.name)) continue;
-      const row = el('span', 'attachment', item.filename || l("附件"));
-      const remove = button('×', 'dlink', () => { if (!model.locked && !busy) { removed.add(item.name); changed(); } });
-      setAttr(remove, 'aria-label', l("移除附件 {0}", { 0: item.filename || l("附件") })); remove.disabled = model.locked || busy;
-      row.append(remove); retained.append(row);
-    }
+    attachments.update(model.locked || busy, note, removed);
   }
   function changed() {
     noteRefreshes.delete(note.name);
@@ -1240,7 +1200,7 @@ function startEdit(note) {
     refreshTags: () => editor?.refreshTags(),
     hasChanges: () => model.locked || model.content !== baselineContent || !!model.attachments.length || !!removed.size,
     suspend() {
-      closeAttachmentPreview(added);
+      attachments.reset();
       resetDrop();
       editor?.destroy(); editor = null;
       modal?.destroy(); modal = null;
@@ -1306,7 +1266,7 @@ function startEdit(note) {
   const tools = el('div', 'composer-tools');
   tools.append(add, tag, input);
   bar.append(tools, actions); actions.append(cancel, save);
-  form.append(text, retained, added, message, refresh, comparison, bar);
+  form.append(text, files, message, refresh, comparison, bar);
   context.show();
 }
 function startFromNote(note) {
@@ -1569,7 +1529,7 @@ function getSettings(module) {
 }
 function updateComposer() {
   $('save').disabled = !identity || createQueue.has(composerDraftKey) || (!draft.content.trim() && !draft.attachments.length);
-  selectedFiles($('draft-attachments'), draft, () => draft.locked, updateComposer);
+  composerAttachments.update(draft.locked);
   leaveGuard.update();
   releaseReplicaWhenIdle();
 }
@@ -1779,6 +1739,7 @@ function recoverCreate(task) {
   const form = el('form', 'composer');
   const host = el('div', 'writing-editor'); host.setAttribute('data-user-content', '');
   const files = el('div', 'attachment-list');
+  const attachments = createComposerAttachments(files, model, update);
   const message = el('p', 'error'); message.setAttribute('role', 'alert'); message.hidden = true;
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions');
   const save = el('button', 'save', l("保存")); save.type = 'submit';
@@ -1797,11 +1758,11 @@ function recoverCreate(task) {
   const modal = createRecovery = createModal({
     parent: document.body, label: title, className: 'note-edit-dialog',
     canClose() { close(); return false; },
-    onClose() { closeAttachmentPreview(files); editor.destroy(); createRecovery = null; },
+    onClose() { attachments.reset(); editor.destroy(); createRecovery = null; },
   });
   function update() {
     save.disabled = !model.content.trim() && !model.attachments.length;
-    selectedFiles(files, model, () => false, update);
+    attachments.update();
   }
   const editor = createMarkdownEditor({
     host, ariaLabel: l("写点什么"), placeholder: l("此刻……"), initialValue: model.content,

@@ -2280,6 +2280,72 @@ test('a unique exact tag match ignores case and leaves Enter available for a new
   assert.equal(await editorValue(field), '正文 #work\n');
 });
 
+test('composer and editor share a mixed attachment gallery through removal, retry and save', async t => {
+  const { page, state, url, errors } = await fixture(t, 'zh-CN', { viewport: { width: 390, height: 844 } });
+  state.notes.get('n02').attachments[0].filename = '访客照片';
+  await page.goto(url); await login(page);
+  const staged = name => ({ name, mimeType: 'image/png', buffer: png });
+  const file = { name: '说明.txt', mimeType: 'text/plain', buffer: Buffer.from('说明') };
+  const composer = page.locator('#draft-attachments');
+  const pick = scope => name => scope.getByRole('button', { name, exact: true });
+  const preview = page.locator('.image-gallery[open]');
+  const source = (scope, name) => scope.locator('img').evaluate(async (image, expected) => {
+    await image.decode();
+    if (expected && image.alt !== expected) throw new Error(`Expected ${expected}, got ${image.alt}`);
+    return image.src;
+  }, name);
+  const alive = url => page.evaluate(value => {
+    const image = new Image();
+    image.src = value;
+    return image.decode().then(() => true, () => false);
+  }, url);
+  await page.locator('#attachment-input').setInputFiles([staged('一.png'), file, staged('二.png')]);
+  assert.equal(await composer.locator('.composer-image-tile').count(), 2);
+  assert.equal(await composer.locator('.attachment').count(), 1);
+  const tile = await pick(composer)('二.png').boundingBox();
+  assert.deepEqual([tile.width, tile.height], [64, 64]);
+  await pick(composer)('二.png').click();
+  const second = await source(preview, '二.png');
+  assert.match(second, /^blob:/);
+  assert.equal(await preview.locator('.gallery-count').textContent(), '2 / 2');
+  await page.keyboard.press('ArrowLeft');
+  await source(preview, '一.png');
+  await page.keyboard.press('Escape');
+  await preview.waitFor({ state: 'detached' });
+  assert.equal(await alive(second), true);
+  await pick(composer)('移除附件 二.png').click();
+  assert.equal(await alive(second), false);
+  const first = await pick(composer)('一.png').locator('img').getAttribute('src');
+  await page.locator('#save').click();
+  await page.locator('[data-name="memos/created-1"]').waitFor();
+  assert.equal(await alive(first), false);
+
+  await menu(page, 'n02', '编辑');
+  const editor = page.getByRole('dialog', { name: '编辑笔记' });
+  await editor.locator('input[type=file]').setInputFiles([staged('待传.png'), file]);
+  await pick(editor)('访客照片').click();
+  assert.match(await source(preview, '访客照片'), /\/notes\/n02\/attachments\/pic\/content$/);
+  await pick(preview)('下一张图片').click();
+  const pending = await source(preview, '待传.png');
+  await page.keyboard.press('Escape');
+  await pick(editor)('移除附件 访客照片').click();
+  assert.equal(await editor.locator('.composer-image-tile[data-removed]').count(), 1);
+  await pick(editor)('恢复附件 访客照片').click();
+  assert.equal(await editor.locator('.composer-image-tile[data-removed]').count(), 0);
+  assert.equal(await editor.locator('.attachment').count(), 2);
+  state.failUpload = name => name === '待传.png' && state.uploadCounts.get(name) === 1;
+  await pick(editor)('保存').click();
+  await editor.getByRole('alert').waitFor({ state: 'visible' });
+  await pick(editor)('待传.png').click();
+  assert.equal(await source(preview, '待传.png'), pending);
+  await page.keyboard.press('Escape');
+  await pick(editor)('重试原提交').click();
+  await editor.waitFor({ state: 'detached' });
+  assert.equal(await alive(pending), false);
+  assert.equal(state.uploadCounts.get('待传.png'), 2);
+  assert.deepEqual(errors, []);
+});
+
 test('dropping onto CodeMirror and pasting an image attach files without changing the note text', async t => {
   const { page, state, url } = await fixture(t);
   await page.goto(url); await login(page);
@@ -3676,7 +3742,7 @@ test('English fallback, live language switching and stored preference preserve o
   assert.equal(await field.getAttribute('aria-placeholder'), '此刻……');
   assert.equal(await field.getAttribute('aria-label'), '编辑笔记内容');
   assert.equal(await editorValue(page.locator('#content')), '未保存的想法 #标签');
-  assert.match(await page.locator('#draft-attachments').textContent(), /图片.png/);
+  assert.equal(await page.locator('#draft-attachments').getByRole('button', { name: '图片.png', exact: true }).count(), 1);
   await setUILanguage(page, 'en');
   assert.equal(await page.locator('#draft-attachments').getByRole('button', { name: 'Remove attachment 图片.png' }).count(), 1);
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
