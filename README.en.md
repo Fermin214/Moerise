@@ -73,7 +73,7 @@ Download `moerise_*_windows_amd64.zip` from [Releases](https://github.com/Fermin
 Start Core from the repository directory. On first startup, Core generates and saves its instance keys.
 
 ```bash
-docker compose up -d moerise
+docker compose up -d --build moerise
 ```
 
 Open `http://localhost:3000`, claim the instance using `MOERISE_SETUP_TOKEN` (or the token generated at `/data/state/.setup-token`), and create your local account. To customize the port or domain, copy `.env.example` to `.env` and edit it. For remote access, serve Core over HTTPS and set `MOERISE_PUBLIC_ORIGIN` to your public origin. See [Operations](docs/OPERATIONS.md) for the full steps.

@@ -51,9 +51,10 @@ openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
 在仓库目录启动。需要修改端口、域名或镜像版本时，将 `.env.example` 复制为 `.env` 后修改。
 
 ```bash
-docker compose up -d moerise
+docker compose up -d --build moerise
 ```
 
+- 直接部署已发布镜像时，将 `MOERISE_IMAGE_TAG` 设为所需版本，并省略 `--build`。
 - 容器使用只读根文件系统，自定义编排需为非 root 用户挂载可写 `/tmp`（权限 `1777`）供 SQLite 临时文件使用。
 - 打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN`（未设置时通过 `docker compose cp moerise:/data/state/.setup-token - | tar -xO` 读取）认领实例并设置登录名和密码；也可停服执行 `docker compose run --rm --no-deps moerise init-account --username <登录名>`。
 - 改密可在设置页操作或停服运行 `docker compose run --rm --no-deps moerise reset-password`（自动化支持 `--password-stdin`），改密后各端需重新登录。
@@ -83,6 +84,8 @@ MOERISE_STATE_DIR=./state MOERISE_INDEX_DIR=./index MOERISE_WEB_ENABLED=true MOE
 ```
 
 用 `state/.setup-token` 中的令牌在 `http://localhost:3000` 认领实例。
+
+如果 macOS 拦截从 Moerise 发布页下载的二进制文件，可以在「系统设置 → 隐私与安全性」中为这一次启动选择「仍要打开」，再运行命令。[Apple 启动说明](https://support.apple.com/zh-cn/102445)
 
 ### 4. 旧版折枝升级
 

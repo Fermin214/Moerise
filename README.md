@@ -73,7 +73,7 @@ Web、Windows 与 Android 共享同一套素纸视觉与浅/深色主题。手�
 在仓库目录启动服务。首次启动会自动生成并保存实例密钥。
 
 ```bash
-docker compose up -d moerise
+docker compose up -d --build moerise
 ```
 
 打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN`（或 `/data/state/.setup-token` 中自动生成的令牌）认领实例并设置本地账号密码。需要自定义端口或域名时，把 `.env.example` 复制为 `.env` 后修改。远程访问请配置 HTTPS，并将 `MOERISE_PUBLIC_ORIGIN` 设为实际访问地址。完整步骤见[运行与恢复](docs/OPERATIONS.md)。

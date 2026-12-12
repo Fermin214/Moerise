@@ -433,7 +433,7 @@ func (s *Settings) Validate() error {
 		return bad("notifications require a messaging channel")
 	}
 	token, chat := configured(channel.BotToken), configured(channel.Destination)
-	if token != "" && !validTelegramToken(token) || channel.Destination != nil && !validTelegramChat(chat) ||
+	if token != "" && !validTelegramToken(token) || chat != "" && !validTelegramChat(chat) ||
 		s.Notifications.Enabled && channel.Kind == "telegram" && (token == "" || chat == "" && s.Web.StateEncryptionKey == "") {
 		return bad("channel Telegram bot token or chat ID")
 	}

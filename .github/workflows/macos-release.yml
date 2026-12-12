@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 20
     env:
       CGO_ENABLED: '0'
+      PROJECT_TELEMETRY_RECEIVER: ${{ vars.PROJECT_TELEMETRY_RECEIVER }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
@@ -34,7 +35,9 @@ jobs:
             name="moerise_${version}_darwin_${arch}"
             package="build/$name"
             mkdir -p "$package/docs"
-            GOOS=darwin GOARCH="$arch" go build -trimpath -o "$package/moerise" .
+            GOOS=darwin GOARCH="$arch" go build -trimpath \
+              -ldflags="-s -w -X moerise/internal.telemetryReceiverURL=${PROJECT_TELEMETRY_RECEIVER}" \
+              -o "$package/moerise" .
             if [[ "$arch" == arm64 ]]; then
               [[ $(lipo -archs "$package/moerise") == arm64 ]]
               [[ $("$package/moerise" version) == "$version" ]]
