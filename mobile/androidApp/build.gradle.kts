@@ -15,9 +15,9 @@ android {
         applicationId = "io.github.fermin214.moerise"
         minSdk = providers.gradleProperty("moerise.minSdk").get().toInt()
         targetSdk = 36
-        versionCode = providers.gradleProperty("moeriseVersionCode").orElse("128").get().toInt()
+        versionCode = providers.gradleProperty("moeriseVersionCode").orElse("132").get().toInt()
             .also { require(it > 0) { "moeriseVersionCode 必须为正整数" } }
-        versionName = "0.6.2"
+        versionName = "0.7.0"
         manifestPlaceholders["appLabel"] = "Moerise"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("boolean", "ALLOW_LOOPBACK_HTTP", "false")
@@ -95,6 +95,10 @@ dependencies {
     testImplementation(libs.androidx.test.runner)
     testImplementation(libs.androidx.compose.test)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.zxing)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.core)
     implementation(libs.androidx.viewmodel)

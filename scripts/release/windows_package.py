@@ -88,9 +88,11 @@ def third_party_notices(env):
         directory = ROOT / 'web' / package
         if package and not info.get('dev') and directory.is_dir():
             licenses = notices_for(directory)
+            if package == 'node_modules/qrcode-generator' and not licenses:
+                licenses = [ROOT / 'web/src/QR-CODE-LICENSE']
             if licenses or not info.get('optional'):
                 entries[f'{package.rsplit("node_modules/", 1)[1]} {info["version"]}'] = licenses
-    missing = sorted(name for name, paths in entries.items() if not paths)
+    missing = sorted(name for name, paths in entries.items() if not paths or not all(path.is_file() for path in paths))
     if missing:
         raise ValueError(f'Cannot locate third-party notices for {", ".join(missing)}')
     return '\n\n'.join('\n'.join([name, '=' * len(name), *(

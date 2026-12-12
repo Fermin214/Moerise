@@ -8,7 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
 
 fun epochMillis(): Long = System.currentTimeMillis()
 
@@ -16,8 +18,23 @@ internal class StateRequestNotSent(cause: Exception? = null) : IOException("Stat
 
 private class StateRequestTransmission(var started: Boolean = false)
 
-fun platformHttpEngine(): HttpClientEngine = OkHttp.create {
-    preconfigured = OkHttpClient()
+internal fun buildOkHttpClient(origin: String, verifier: LanTrustManager): OkHttpClient {
+    val target = io.ktor.http.Url(origin)
+    val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(verifier), null) }
+    return OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY).sslSocketFactory(context.socketFactory, verifier)
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .addInterceptor { chain ->
+            val url = chain.request().url
+            if (!url.isHttps || url.host != target.host || url.port != target.port) throw IOException("LAN origin changed")
+            chain.proceed(chain.request())
+        }.build()
+}
+
+fun platformHttpEngine(): HttpClientEngine = platformHttpEngine(OkHttpClient())
+
+internal fun platformHttpEngine(http: OkHttpClient): HttpClientEngine = OkHttp.create {
+    preconfigured = http
     config {
         followRedirects(false)
         followSslRedirects(false)
@@ -50,8 +67,12 @@ fun platformHttpEngine(): HttpClientEngine = OkHttp.create {
 
 internal suspend fun discardIdleHttpConnections(engine: HttpClientEngine) {
     withContext(Dispatchers.IO) {
-        (engine as? OkHttpEngine)?.config?.preconfigured?.connectionPool?.evictAll()
+        closeIdleHttpConnections(engine)
     }
+}
+
+internal fun closeIdleHttpConnections(engine: HttpClientEngine) {
+    (engine as? OkHttpEngine)?.config?.preconfigured?.connectionPool?.evictAll()
 }
 
 internal fun logClientFailure(operation: String, error: Exception) {

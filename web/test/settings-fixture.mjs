@@ -40,7 +40,8 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
     mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
     hold: null, holdCheck: null, holdNotes: null, notesFail: null, nextSettingsRead: null, csrf: false,
     notes: [], notesReads: [], trash: [], revisions: [], tokens: [], importGate: null,
-    mapData: null, modelVersion: null, holdLogout: null };
+    mapData: null, modelVersion: null, holdLogout: null,
+    lan: { enabled: false, paired: false }, pairingCount: 0 };
   const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
@@ -74,6 +75,35 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
       return;
     }
     if (!csrf) { error('SESSION_UNAUTHORIZED', 401); return; }
+    if (path.startsWith('/api/app/v1/desktop/lan')) {
+      if (!state.account.desktop_local) { error('NOT_FOUND', 404); return; }
+      if (req.method !== 'GET') assert.equal(req.headers['x-csrf-token'], csrf);
+      if (path.endsWith('/lan')) {
+        if (req.method === 'PATCH') {
+          const { enabled = state.lan.enabled, address = state.lanAddresses?.[0] || '192.168.1.10' } = JSON.parse(raw);
+          state.lan = { enabled, paired: false, ...(enabled && { origin: `https://${address}:8788`, addresses: state.lanAddresses || [address] }) };
+        }
+        json(state.lan);
+      } else if (req.method === 'DELETE') {
+        state.lan.paired = false;
+        res.writeHead(204); res.end();
+      } else if (path.endsWith('/lan-certificate')) {
+        state.lan.paired = false;
+        json(state.lan);
+      } else {
+        if (state.nextLANAddress) {
+          state.lan.origin = `https://${state.nextLANAddress}:8788`;
+          state.nextLANAddress = null;
+        }
+        const host = new URL(state.lan.origin).hostname;
+        const token = String(++state.pairingCount).padStart(43, 'a');
+        const expires = state.lanClock || Date.now();
+        json({ lan_ips: [host], port: 8788, ca_sha256: 'b'.repeat(64),
+          expires_at: new Date(expires + 300_000).toISOString(),
+          qr_payload: `moerise-pair://v1?fp=${'b'.repeat(64)}&hosts=${host}&port=8788&token=${token}` });
+      }
+      return;
+    }
     if (path === '/api/app/v1/capabilities') {
       json({ version: '1.2.3', telemetry: { schema: 1, allowed: state.telemetry } }); return;
     }

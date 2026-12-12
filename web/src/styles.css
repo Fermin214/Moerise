@@ -401,6 +401,15 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-trash-row > .settings-inline-actions { flex:none; flex-wrap:nowrap; }
 .desktop-update-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:end; column-gap:18px; }
 .desktop-update-actions .settings-text-action { min-block-size:44px; }
+.settings-lan-details { display:grid; justify-items:start; gap:8px; padding:12px 0 4px; }
+.settings-lan-details > p { margin:0; }
+.settings-lan-details:has(#settings-lan-address) > div:has(> .settings-row) { inline-size:100%; }
+.settings-lan-address { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.settings-lan-qr { inline-size:min(100%, 238px); }
+.settings-lan-qr > svg { display:block; inline-size:100%; }
+.settings-lan-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
+.settings-lan-actions .settings-text-action:first-child { margin-inline-start:-8px; }
+.settings-lan-copy { inline-size:100%; min-block-size:96px; overflow-wrap:anywhere; }
 .settings-desktop > .error { overflow-wrap:anywhere; }
 .settings-data-group,.settings-card > .settings-advanced { margin-block-start:24px; }
 .settings-card > .settings-channels { margin-block-start:16px; }

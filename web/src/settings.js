@@ -8,6 +8,7 @@ import { privacySettings } from './privacy.js';
 import { snackbar } from './snackbar.js';
 import { accountNames, openAccountDialog, openDataDialog, openMobileGuide, openPasswordDialog, openTrashDialog } from './settings-data.js';
 import { openTokensDialog, openRevisionsDialog } from './settings-ai.js';
+import { mountLANSettings } from './settings-lan.js';
 
 const fields = {
   review: ['count', 'min_age_hours', 'recent_days', 'include_archived'],
@@ -927,6 +928,11 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         row(group, l("全局快捷键 Ctrl+Alt+M"), shortcut);
         entryRow(group, l("打开数据目录"), () => desktop.openDataDir());
         account.after(group);
+        if (state.mode === 'local' && getIdentity()?.desktop_local === true) {
+          const owner = lifecycle;
+          mountLANSettings(group, { row, toggle: switchInput('settings-lan-switch', false),
+            request: (path, options) => requestWhile(owner, path, options), signal: owner.signal });
+        }
       }
       if (state.version) {
         updateVersion ||= desktopVersionRow(group, desktop);

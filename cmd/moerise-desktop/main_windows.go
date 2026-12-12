@@ -167,7 +167,7 @@ func runDesktop(instance *singleInstance, update **pendingDesktopUpdate) error {
 		return err
 	}
 	defer windows.CloseHandle(stop)
-	host := &desktopHost{root: root, paths: paths, page: startingPage, settings: settings, executable: executable,
+	host := &desktopHost{root: root, paths: paths, page: startingPage, settings: settings, savedSettings: settings, executable: executable,
 		updateClient: desktopUpdateClient(), update: desktopUpdateState{Status: "idle", ReleaseURL: desktop.ReleasePage}}
 	if settings.Mode == desktop.LocalMode {
 		prepared := make(chan startupSource, 1)
@@ -641,7 +641,7 @@ func (host *desktopHost) prepareSource(previous, next desktop.Settings, persist 
 		return next.RemoteOrigin + "/", next.RemoteOrigin, nil
 	}
 	if !host.core.running() {
-		service, err := startLocalService(host.root)
+		service, err := startLocalService(host.root, host.localLANConfig(), host.saveLANConfig)
 		if err != nil {
 			if persist {
 				err = errors.Join(err, host.savePreferences(previous))

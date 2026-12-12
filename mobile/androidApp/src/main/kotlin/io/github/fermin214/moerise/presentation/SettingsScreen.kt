@@ -42,6 +42,7 @@ fun SettingsScreen(
     strings: Strings,
     onMenu: () -> Unit,
     onSearch: () -> Unit,
+    onPairAgain: () -> Unit = {},
 ) {
     val controller = mobile.settings
     val state by controller.state.collectAsState()
@@ -127,6 +128,13 @@ fun SettingsScreen(
                     val action = LocalWebSyncAction.current ?: mobile::synchronize
                     SettingsStatusAction(strings.text("上次同步", "Last sync"), lastSync ?: strings.text("尚未同步", "No sync yet")) {
                         SettingsGhost(strings.text("立即同步", "Sync now"), action, Modifier.testTag("settings_sync"))
+                    }
+                    if (connection.profile?.lanFingerprint != null) {
+                        HorizontalDivider(color = MoeriseColors.Line)
+                        SettingsBookRow(strings.text("重新配对电脑", "Pair with a computer again"), connection.profile?.origin.orEmpty(),
+                            onPairAgain, Modifier.testTag("settings_pair_again"))
+                        if (connection.error == "LAN_CONNECTION_FAILED")
+                            SettingsMessage(connectionError("LAN_CONNECTION_FAILED", strings), error = true)
                     }
                     HorizontalDivider(color = MoeriseColors.Line)
                     SettingsBookRow(strings.text("导入与导出", "Import and export"), "", { dataDialog = "transfer" },

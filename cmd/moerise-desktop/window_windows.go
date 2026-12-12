@@ -25,7 +25,6 @@ func (host *desktopHost) restoreWindow() {
 		}
 	}
 	placement := desktop.RestoreWindow(host.settings.Window, primary, others)
-	host.savedSettings = host.settings
 	host.windowPlacement = placement
 	if primary.Width > 0 && primary.Height > 0 {
 		host.window.SetBounds(application.Rect(placement.Bounds))
@@ -52,6 +51,7 @@ func (host *desktopHost) savePreferences(next desktop.Settings) error {
 	host.settingsMu.Lock()
 	defer host.settingsMu.Unlock()
 	next.Window = host.savedSettings.Window
+	next.LAN = host.savedSettings.LAN
 	if err := desktop.SaveSettings(host.paths.DesktopConfig, next); err != nil {
 		return err
 	}

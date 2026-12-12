@@ -53,6 +53,7 @@ func OpenDesktopCore(root string) (*DesktopCore, error) {
 
 func (d *DesktopCore) Close() {
 	_ = d.Listener.Close()
+	d.StopLAN()
 	d.App.Close()
 }
 

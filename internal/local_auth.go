@@ -24,11 +24,15 @@ const localSessionLifetime = 30 * 24 * time.Hour
 
 type localSessions struct {
 	store      *Store
+	instance   string
+	author     string
 	bindings   map[string]string
 	origin     string
 	setupToken string
 	securityMu sync.Mutex
 	active     map[string]map[*sessionRequest]struct{}
+	lanOrigin  string
+	pairing    lanPairingToken
 }
 
 type accountSetup struct {
@@ -142,10 +146,13 @@ func (s *Store) localSessionBindings() map[string]string {
 	return bindings
 }
 
-func (s *Store) pruneLocalSessions(ctx context.Context, bindings map[string]string) error {
+func (s *Store) pruneLocalSessions(ctx context.Context, bindings map[string]string, desktop bool) error {
 	query := `DELETE FROM local_sessions WHERE instance_id=?`
 	args := make([]any, 1, len(bindings)+1)
 	args[0] = s.Settings.Memos.InstanceID
+	if desktop {
+		query += ` AND client_kind<>'lan-paired'`
+	}
 	if len(bindings) != 0 {
 		query += ` AND binding_hash NOT IN (` + strings.Repeat("?,", len(bindings)-1) + `?)`
 		for _, binding := range bindings {
@@ -157,7 +164,7 @@ func (s *Store) pruneLocalSessions(ctx context.Context, bindings map[string]stri
 }
 
 func newLocalSessions(store *Store, bindings map[string]string) (*localSessions, error) {
-	result := &localSessions{store: store, origin: store.Settings.Web.PublicOrigin, bindings: bindings,
+	result := &localSessions{store: store, instance: store.Settings.Memos.InstanceID, author: store.Settings.Memos.User, origin: store.Settings.Web.PublicOrigin, bindings: bindings,
 		active: map[string]map[*sessionRequest]struct{}{}}
 	ctx := context.Background()
 	exists, err := store.hasLocalAccount(ctx)
@@ -202,6 +209,9 @@ func (s *localSessions) binding(ctx context.Context) string {
 	origin, ok := ctx.Value(sessionOriginKey{}).(string)
 	if !ok {
 		origin = s.origin
+	}
+	if lan, _ := ctx.Value(lanOriginKey{}).(string); lan != "" {
+		return hashBytes(canonicalJSON([]string{s.instance, s.author, lan}))
 	}
 	return s.bindings[origin]
 }
@@ -271,6 +281,9 @@ func (s *localSessions) issue(ctx context.Context, identity *SessionIdentity) (s
 }
 
 func prepareLocalSession(identity *SessionIdentity, now time.Time) (string, error) {
+	if identity.clientKind == "" {
+		identity.clientKind = "login"
+	}
 	raw, err := rawSessionID()
 	if err != nil {
 		return "", err
@@ -286,23 +299,29 @@ func prepareLocalSession(identity *SessionIdentity, now time.Time) (string, erro
 
 func insertLocalSession(ctx context.Context, tx *sql.Tx, identity *SessionIdentity, now time.Time) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO local_sessions(session_hash,instance_id,author_id,binding_hash,
-		csrf_token,password_epoch,expires_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)`, identity.sessionHash,
-		identity.InstanceID, identity.User.Name, identity.binding, identity.CSRFToken, identity.revision, identity.ExpiresAt.Unix(), now.Unix())
+		csrf_token,password_epoch,expires_at,last_seen_at,client_kind) VALUES(?,?,?,?,?,?,?,?,?)`, identity.sessionHash,
+		identity.InstanceID, identity.User.Name, identity.binding, identity.CSRFToken, identity.revision, identity.ExpiresAt.Unix(), now.Unix(),
+		identity.clientKind)
 	return err
 }
 
 func (s *localSessions) identity(ctx context.Context, hash string) (*SessionIdentity, error) {
 	result := &SessionIdentity{InstanceID: s.store.Settings.Memos.InstanceID, sessionHash: hash, binding: s.binding(ctx)}
 	var expires int64
+	kind := "login"
+	if lan, _ := ctx.Value(lanOriginKey{}).(string); lan != "" {
+		kind = lanPairedClient
+	}
 	err := s.store.state.QueryRowContext(ctx, `SELECT a.author_id,a.display_name,s.csrf_token,s.password_epoch,s.expires_at,a.login_name,a.password_configured
 		FROM local_sessions s JOIN local_accounts a ON a.instance_id=s.instance_id AND a.author_id=s.author_id
-		WHERE s.session_hash=? AND s.instance_id=? AND s.binding_hash=? AND s.password_epoch=a.password_epoch AND s.expires_at>?`,
-		hash, result.InstanceID, result.binding, time.Now().Unix()).
+		WHERE s.session_hash=? AND s.instance_id=? AND s.binding_hash=? AND s.password_epoch=a.password_epoch AND s.expires_at>? AND s.client_kind=?`,
+		hash, result.InstanceID, result.binding, time.Now().Unix(), kind).
 		Scan(&result.User.Name, &result.User.DisplayName, &result.CSRFToken, &result.revision, &expires, &result.Username, &result.passwordConfigured)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, sessionUnauthorized()
 	}
 	result.ExpiresAt = time.Unix(expires, 0).UTC()
+	result.clientKind = kind
 	return result, err
 }
 
@@ -326,12 +345,20 @@ func (s *localSessions) CheckActive(ctx context.Context, identity *SessionIdenti
 func (s *localSessions) BindRequest(ctx context.Context, identity *SessionIdentity) (context.Context, func(), error) {
 	s.securityMu.Lock()
 	defer s.securityMu.Unlock()
-	if err := s.CheckActive(ctx, identity); err != nil {
+	current, err := s.identity(ctx, identity.sessionHash)
+	if err != nil {
 		return ctx, nil, err
 	}
-	now := time.Now().Unix()
-	if _, err := s.store.state.ExecContext(ctx, `UPDATE local_sessions SET last_seen_at=? WHERE session_hash=? AND last_seen_at<?`,
-		now, identity.sessionHash, now-300); err != nil {
+	now := time.Now().UTC()
+	identity.ExpiresAt = current.ExpiresAt
+	if current.clientKind == lanPairedClient && current.ExpiresAt.Sub(now) < localSessionLifetime/2 {
+		identity.ExpiresAt = now.Add(localSessionLifetime).Truncate(time.Second)
+		if _, err := s.store.state.ExecContext(ctx, `UPDATE local_sessions SET expires_at=?, last_seen_at=? WHERE session_hash=?`,
+			identity.ExpiresAt.Unix(), now.Unix(), identity.sessionHash); err != nil {
+			return ctx, nil, err
+		}
+	} else if _, err := s.store.state.ExecContext(ctx, `UPDATE local_sessions SET last_seen_at=? WHERE session_hash=? AND last_seen_at<?`,
+		now.Unix(), identity.sessionHash, now.Unix()-300); err != nil {
 		return ctx, nil, err
 	}
 	active, cancel := context.WithCancel(ctx)

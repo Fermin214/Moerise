@@ -10,12 +10,12 @@ const source = fileURLToPath(new URL('./src/', import.meta.url));
 const output = fileURLToPath(new URL('./dist/', import.meta.url));
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-await cp(source, output, { recursive: true, filter: path => basename(path) !== 'cm-vendor.js' });
+await cp(source, output, { recursive: true, filter: path => !['cm-vendor.js', 'qr-vendor.js', 'QR-CODE-LICENSE'].includes(basename(path)) });
 let html = await readFile(`${output}/index.html`, 'utf8');
 const pkg = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
 html = html.replace('</head>', `  <meta name="moerise-version" content="${pkg.version}">\n</head>`);
 const modules = new Map();
-for (const name of (await readdir(source)).filter(name => name.endsWith('.js') && !['cm-vendor.js', 'sw.js'].includes(name)).sort()) {
+for (const name of (await readdir(source)).filter(name => name.endsWith('.js') && !['cm-vendor.js', 'qr-vendor.js', 'sw.js'].includes(name)).sort()) {
   modules.set(name, await readFile(`${source}/${name}`, 'utf8'));
 }
 let shimmedStyles = false;
@@ -42,6 +42,11 @@ const packages = new Set(Object.keys(editor.metafile.inputs).flatMap(path => {
 }));
 const licenses = await Promise.all([...packages].sort().map(path => readFile(`${path}/LICENSE`, 'utf8')));
 modules.set('cm-editor.js', editor.outputFiles[0].text + licenses.map(text => `\n/*! ${text.trim()} */\n`).join(''));
+const qr = await build({ entryPoints: [`${source}/qr-vendor.js`], bundle: true, format: 'esm', minify: true, write: false });
+const qrLicense = await readFile(`${source}/QR-CODE-LICENSE`, 'utf8');
+modules.set('qr-code.js', `${qr.outputFiles[0].text}
+/*! ${qrLicense.trim()} */
+`);
 const styles = await readFile(`${source}/styles.css`, 'utf8');
 const layerOrder = styles.match(/^@layer [^;{]+;$/m)?.[0] || '';
 const imports = /^@import url\('\/([a-z-]+\.css)'\)(?: layer\(([a-z-]+)\))?;$/gm;
