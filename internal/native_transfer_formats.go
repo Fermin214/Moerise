@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -132,6 +133,7 @@ func (p *importPackage) eachFlomoNote(ctx context.Context, consume func(string, 
 		documents = append(documents, "")
 	}
 	seen := map[string]bool{}
+	occurrences := map[string]int{}
 	for _, member := range documents {
 		var content []byte
 		var err error
@@ -180,10 +182,18 @@ func (p *importPackage) eachFlomoNote(ctx context.Context, consume func(string, 
 			if raw == "" {
 				continue
 			}
-			ID := "memos/" + hashBytes(canonicalJSON([]string{stamp, raw}))[:32]
+			var ID string
 			for _, attr := range node.Attr {
 				if attr.Key == "data-id" && memoPattern.MatchString("memos/"+attr.Val) {
 					ID = "memos/" + attr.Val
+				}
+			}
+			if ID == "" {
+				base := "memos/" + hashBytes(canonicalJSON([]string{stamp, raw}))[:32]
+				occurrences[base]++
+				ID = base
+				if ordinal := occurrences[base]; ordinal > 1 {
+					ID += "-" + strconv.Itoa(ordinal)
 				}
 			}
 			if seen[ID] {

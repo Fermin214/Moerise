@@ -109,6 +109,7 @@ class ScopeTest(unittest.TestCase):
             ".github/workflows/publish.yml": ["linux_release", "release_guards"],
             ".github/workflows/android-release.yml": ["release_guards"],
             ".github/workflows/windows-release.yml": ["go", "release_guards"],
+            ".github/workflows/macos-release.yml": ["release_guards"],
         }
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -204,6 +205,16 @@ class ScopeTest(unittest.TestCase):
             uses = step.get("uses", "")
             if uses.startswith("actions/"):
                 self.assertRegex(uses, r"^actions/[\w-]+@[0-9a-f]{40}$")
+
+    def test_macos_packages_use_main_ci_commit(self):
+        main = workflow("workflows/main-smoke.yml")
+        self.assertEqual(main["jobs"]["macos"]["uses"], "./.github/workflows/macos-release.yml")
+        package = workflow("workflows/macos-release.yml")["jobs"]["package"]
+        self.assertEqual(package["runs-on"], "macos-15")
+        self.assertEqual(package["steps"][-1]["with"]["name"], "macos-cli")
+        for step in package["steps"]:
+            if "uses" in step:
+                self.assertRegex(step["uses"], r"^actions/[\w-]+@[0-9a-f]{40}$")
 
     def test_android_jobs_and_cache_wiring(self):
         checks = workflow("workflows/android-checks.yml")

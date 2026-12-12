@@ -106,6 +106,11 @@ func Restore(settings Settings, source, safety string, options ...RestoreOptions
 		return err
 	}
 	defer lock.Close()
+	keysLock, err := lockInstanceKeys(settings.StateDir)
+	if err != nil {
+		return err
+	}
+	defer keysLock.Close()
 	confirmUnreadable := len(options) != 0 && options[0].ConfirmUnreadableState
 	if err := checkRestoreBinding(settings.StateDir, manifest, confirmUnreadable); err != nil {
 		return err
@@ -124,6 +129,9 @@ func Restore(settings Settings, source, safety string, options ...RestoreOptions
 		return errors.New("backup database checksum is invalid")
 	}
 	if err := verifySnapshot(settings, stageState); err != nil {
+		return err
+	}
+	if err := verifyRestoredKeys(settings, manifest, source, staging, stageState); err != nil {
 		return err
 	}
 	hashes, err := snapshotAttachmentHashes(stageState)
@@ -148,6 +156,50 @@ func Restore(settings Settings, source, safety string, options ...RestoreOptions
 		return err
 	}
 	return installNativeBackup(settings, staging)
+}
+
+func verifyRestoredKeys(settings Settings, manifest Manifest, source, staging, snapshot string) error {
+	if manifest.InstanceKeysSHA256 != "" {
+		if _, err := readInstanceKeys(source); err != nil {
+			return err
+		}
+		path := filepath.Join(staging, instanceKeysFile)
+		if err := copyFileAtomic(filepath.Join(source, instanceKeysFile), path); err != nil {
+			return err
+		}
+		checksum, err := fileHash(path)
+		if err != nil || checksum != manifest.InstanceKeysSHA256 {
+			return errors.New("backup instance keys checksum is invalid")
+		}
+		keys, err := readInstanceKeys(staging)
+		if err != nil {
+			return err
+		}
+		keys.apply(&settings)
+	} else if _, err := os.Lstat(filepath.Join(source, instanceKeysFile)); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("backup instance keys are missing from the manifest")
+	}
+	if settings.Web.StateEncryptionKey == "" {
+		encrypted, err := stateContainsCiphertext(snapshot)
+		if err != nil {
+			return err
+		}
+		if encrypted {
+			return missingStateKey
+		}
+		return nil
+	}
+	db, err := openDB(snapshot, true)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	exists, err := hasTable(db, "product_settings")
+	if err != nil || !exists {
+		return err
+	}
+	_, _, err = storedProduct(db, settings)
+	return err
 }
 
 func checkRestoreBinding(stateDir string, manifest Manifest, confirmUnreadable bool) error {
@@ -182,7 +234,7 @@ func saveReplacedState(stateDir, safety string) (result error) {
 			result = errors.Join(result, os.RemoveAll(safety))
 		}
 	}()
-	for _, name := range []string{"state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm", "state.sqlite3-journal"} {
+	for _, name := range []string{"state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm", "state.sqlite3-journal", instanceKeysFile} {
 		source := filepath.Join(stateDir, name)
 		if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
 			continue
@@ -221,37 +273,45 @@ func checkSafetyPath(state, safety string) error {
 	return nil
 }
 
-func installNativeBackup(settings Settings, staging string) error {
-	state := filepath.Join(settings.StateDir, "state.sqlite3")
-	currentAttachments := filepath.Join(settings.StateDir, "attachments")
-	replacedAttachments := filepath.Join(staging, "replaced-attachments")
-	oldAttachments := true
-	if err := os.Rename(currentAttachments, replacedAttachments); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		oldAttachments = false
-	}
-	if err := os.Rename(filepath.Join(staging, "attachments"), currentAttachments); err != nil {
-		if oldAttachments {
-			err = errors.Join(err, os.Rename(replacedAttachments, currentAttachments))
-		}
-		return err
-	}
-	if err := replaceStateDatabase(state, filepath.Join(staging, "state.sqlite3"), os.Rename); err != nil {
-		err = errors.Join(err, os.Rename(currentAttachments, filepath.Join(staging, "attachments")))
-		if oldAttachments {
-			err = errors.Join(err, os.Rename(replacedAttachments, currentAttachments))
-		}
-		return err
-	}
+func installNativeBackup(settings Settings, staging string) (result error) {
 	if err := removeDatabase(filepath.Join(settings.IndexDir, "index.sqlite3")); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(settings.StateDir, ".setup-token")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	type restoreFile struct {
+		live, incoming, replaced string
+		hasReplaced, installed   bool
 	}
-	return nil
+	files := []restoreFile{}
+	defer func() {
+		if result == nil {
+			return
+		}
+		for i := len(files) - 1; i >= 0; i-- {
+			file := files[i]
+			if file.installed {
+				result = errors.Join(result, os.Rename(file.live, file.incoming))
+			}
+			if file.hasReplaced {
+				result = errors.Join(result, os.Rename(file.replaced, file.live))
+			}
+		}
+	}()
+	for _, name := range []string{"attachments", instanceKeysFile, ".setup-token"} {
+		file := restoreFile{live: filepath.Join(settings.StateDir, name), incoming: filepath.Join(staging, name),
+			replaced: filepath.Join(staging, "replaced-"+name)}
+		if err := os.Rename(file.live, file.replaced); err == nil {
+			file.hasReplaced = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		files = append(files, file)
+		if err := os.Rename(file.incoming, file.live); err == nil {
+			files[len(files)-1].installed = true
+		} else if name == "attachments" || !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return replaceStateDatabase(filepath.Join(settings.StateDir, "state.sqlite3"), filepath.Join(staging, "state.sqlite3"), os.Rename)
 }
 
 func checkpointRollbackState(state string) error {

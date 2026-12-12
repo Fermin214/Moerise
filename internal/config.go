@@ -231,11 +231,22 @@ func rejectNull(value any, kind reflect.Type) error {
 }
 
 func LoadSettings(path string) (Settings, error) {
+	return loadSettings(path, true)
+}
+
+func LoadInspectionSettings(path string) (Settings, error) {
+	return loadSettings(path, false)
+}
+
+func loadSettings(path string, persistKeys bool) (Settings, error) {
 	settings, err := LoadDeploymentSettings(path)
 	if err != nil {
 		return settings, err
 	}
 	if err := settings.loadBinding(); err != nil {
+		return settings, err
+	}
+	if err := settings.resolveInstanceKeys(persistKeys); err != nil {
 		return settings, err
 	}
 	settings, err = loadPersistedProduct(settings)
@@ -422,7 +433,7 @@ func (s *Settings) Validate() error {
 		return bad("notifications require a messaging channel")
 	}
 	token, chat := configured(channel.BotToken), configured(channel.Destination)
-	if token != "" && !validTelegramToken(token) || chat != "" && !validTelegramChat(chat) ||
+	if token != "" && !validTelegramToken(token) || channel.Destination != nil && !validTelegramChat(chat) ||
 		s.Notifications.Enabled && channel.Kind == "telegram" && (token == "" || chat == "" && s.Web.StateEncryptionKey == "") {
 		return bad("channel Telegram bot token or chat ID")
 	}

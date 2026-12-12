@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 from time import sleep
 from urllib.parse import urlencode
 from zipfile import BadZipFile
@@ -46,6 +47,38 @@ def linux_release(root, repo):
     if any(not re.fullmatch(re.escape(image) + r'@sha256:[0-9a-f]{64}', ref) for ref in refs):
         raise SystemExit(f'Invalid image digest for {image}')
     return f'v{value}', files, {f'{image}:{value}': refs}, None
+
+
+def source_has_macos(sha):
+    return subprocess.run(['git', 'cat-file', '-e', f'{sha}:.github/workflows/macos-release.yml'],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def macos_release(root, sha, value):
+    artifact = root / 'macos-cli'
+    try:
+        if (artifact / 'version-darwin.txt').read_text().strip() != value:
+            raise ValueError('macOS package version does not match the source version')
+        if (artifact / 'commit-darwin.txt').read_text().strip() != sha:
+            raise ValueError('macOS package commit does not match the source commit')
+        files = []
+        for arch in ARCHES:
+            name = f'moerise_{value}_darwin_{arch}'
+            archive = artifact / f'{name}.tar.gz'
+            with tarfile.open(archive, 'r:gz') as package:
+                expected = {f'{name}/{path}' for path in
+                            ('moerise', 'config.example.json', '.env.example', 'LICENSE', 'MEMOS-LICENSE', 'docs/OPERATIONS.md')}
+                members = [member for member in package if not member.isdir()]
+                if set(member.name for member in members) != expected or len(members) != len(expected) or any(
+                        not member.isfile() or member.size == 0 for member in members):
+                    raise ValueError(f'Unexpected or empty files in {archive.name}')
+                binary = package.getmember(f'{name}/moerise')
+                if not binary.mode & 0o111:
+                    raise ValueError(f'Missing execute permission in {archive.name}')
+            files.append(archive)
+        return files
+    except (OSError, ValueError, tarfile.TarError) as error:
+        raise SystemExit(f'Invalid macOS release artifact: {error}') from error
 
 
 def previous_release_tag(sha, tag):
@@ -118,6 +151,8 @@ def release_package(root, repo, sha, component):
         files.append(verify_artifact(root, sha, windows_version))
     except (OSError, ValueError, BadZipFile) as error:
         raise SystemExit(f'Invalid Windows release artifact: {error}') from error
+    if source_has_macos(sha):
+        files.extend(macos_release(root, sha, value))
     if component == 'both':
         files.extend(android_files)
     return tag, files, images, notes

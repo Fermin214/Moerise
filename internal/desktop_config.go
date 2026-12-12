@@ -3,7 +3,6 @@ package moerise
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -131,14 +130,6 @@ func randBytes32() []byte {
 }
 
 func writeDesktopConfig(path string, settings Settings) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".desktop-config-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
 	config := struct {
 		Web          WebConfig `json:"web"`
 		CursorSecret string    `json:"cursor_secret"`
@@ -146,12 +137,7 @@ func writeDesktopConfig(path string, settings Settings) error {
 		StateDir     string    `json:"state_dir"`
 		IndexDir     string    `json:"index_dir"`
 	}{settings.Web, settings.CursorSecret, settings.Timezone, settings.StateDir, settings.IndexDir}
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	if err := errors.Join(encoder.Encode(config), file.Sync(), file.Close()); err != nil {
-		return err
-	}
-	return os.Link(file.Name(), path)
+	return writePrivateJSON(path, config, os.Link)
 }
 
 func desktopTimeZone() string {

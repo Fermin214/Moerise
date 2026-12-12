@@ -47,8 +47,7 @@ const origin = `http://127.0.0.1:${port}`;
 await mkdir(directory, { recursive: true, mode: 0o700 });
 await writeFile(envFile, [
   `MOERISE_IMAGE_TAG=${imageTag}`, `MOERISE_PORT=${port}`, `MOERISE_PUBLIC_ORIGIN=${origin}`,
-  `MOERISE_SETUP_TOKEN=${setupToken}`, `MOERISE_CURSOR_SECRET=${randomBytes(32).toString('hex')}`,
-  `MOERISE_STATE_ENCRYPTION_KEY=${randomBytes(32).toString('base64')}`, `MOERISE_ACCESS_TOKEN=${token}`,
+  `MOERISE_SETUP_TOKEN=${setupToken}`, `MOERISE_ACCESS_TOKEN=${token}`,
 ].join('\n') + '\n', { mode: 0o600 });
 env.MOERISE_ENV_FILE = envFile;
 const compose = (args, { override, ...options } = {}) => runDocker(['compose', '--file', resolve(repo, 'compose.yaml'),
@@ -117,6 +116,9 @@ try {
   await api('POST', '/api/app/v1/setup', { username, password, setup_token: setupToken }, 204);
   await api('POST', '/api/app/v1/setup', {}, 404);
   csrf = (await api('POST', '/api/app/v1/session', { username, password })).csrf_token;
+  const product = await api('GET', '/api/app/v1/settings');
+  const timezone = 'Asia/Tokyo';
+  await api('PATCH', '/api/app/v1/settings', { version: product.version, settings: { timezone } });
   const note = await api('POST', '/api/app/v1/notes', { content: 'Compose 本地真源 #验收',
     attachments: [{ filename: 'readme.txt', type: 'text/plain', content: 'VGVzdA==' }] }, 201);
   const bough = await api('GET', '/api/app/v1/map');
@@ -141,6 +143,7 @@ try {
   assert.match(rebuild, /Note index rebuilt from the local state/);
   await runCompose(['up', '-d', '--no-build', 'moerise']);
   await ready();
+  assert.equal((await api('GET', '/api/app/v1/settings')).settings.timezone, timezone);
   const rebuiltSearch = await api('POST', '/api/app/v1/search', { query: '本地真源', mode: 'keyword' });
   assert.ok(rebuiltSearch.notes.some(item => item.name === note.name));
   if (flags.has('--browser')) {
@@ -360,6 +363,7 @@ try {
   await ready();
   await api('GET', '/api/app/v1/session', undefined, 401);
   csrf = (await api('POST', '/api/app/v1/session', { username, password })).csrf_token;
+  assert.equal((await api('GET', '/api/app/v1/settings')).settings.timezone, timezone);
   assert.equal((await api('GET', notePath)).name, note.name);
   assert.doesNotMatch(await runCompose(['logs', '--no-color', 'moerise']), /\b6410\b|disk I\/O error/i);
   const spillFixture = resolve(directory, 'sqlite-spill.zip');

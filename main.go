@@ -86,7 +86,9 @@ func run(args []string) error {
 		*config = ".local/config.json"
 	}
 	loadSettings := moerise.LoadSettings
-	if args[0] == "restore" {
+	if args[0] == "check-config" || args[0] == "check-embedding" {
+		loadSettings = moerise.LoadInspectionSettings
+	} else if args[0] == "restore" {
 		loadSettings = moerise.LoadDeploymentSettings
 	} else if args[0] == "rollback" && *backup != "" {
 		if info, err := os.Stat(*backup); err == nil && info.IsDir() {

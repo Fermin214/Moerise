@@ -1,6 +1,6 @@
 # Moerise 运行、维护与恢复指南
 
-Moerise Core 支持 Docker Compose、Linux 二进制与 Windows 本机模式运行。单个进程提供内嵌 Web、客户端 API、检索、回顾、折枝与机器人收发。
+Moerise Core 支持 Docker Compose、Linux 与 macOS 命令行、Windows 本机模式。单个进程提供内嵌 Web、客户端 API、检索、回顾、折枝与机器人收发。
 
 ---
 
@@ -16,8 +16,8 @@ Moerise 配置分三层：
 | --- | --- | --- | --- |
 | `MOERISE_INSTANCE_ID` | `instance_id` | 首次生成 | 单作者实例标识，已有实例沿用状态库中的值 |
 | `MOERISE_SETUP_TOKEN` | — | 自动生成 `.setup-token` | 首次认领实例用令牌 |
-| `MOERISE_CURSOR_SECRET` | `cursor_secret` | 必填 | 分页签名与安全哈希随机密钥（至少 32 字符） |
-| `MOERISE_STATE_ENCRYPTION_KEY` | `web.state_encryption_key` | Web 或机器人收件必填 | 32 字节 Base64 主密钥，用于加密凭据与待写正文 |
+| `MOERISE_CURSOR_SECRET` | `cursor_secret` | 自动生成 | 分页签名与安全哈希随机密钥（至少 32 字符） |
+| `MOERISE_STATE_ENCRYPTION_KEY` | `web.state_encryption_key` | 自动生成 | 32 字节 Base64 主密钥，用于加密凭据与待写正文 |
 | `MOERISE_WEB_ENABLED` | `web.enabled` | Compose 为 `true`；Core 默认 `false` | 启用内嵌 Web 与本人会话接口 |
 | `MOERISE_PUBLIC_ORIGIN` | `web.public_origin` | Web 启用时必填 | 浏览器访问的完整 origin（协议 + 主机名 + 端口） |
 | `MOERISE_EXTRA_ORIGINS` | `web.extra_origins` | `[]` | 本人会话与客户端同步的额外 HTTPS origin（逗号分隔，最多 4 个不同主机名） |
@@ -32,7 +32,9 @@ Moerise 配置分三层：
 
 沿用旧模板的部署若需要取消配额，可移除旧的正数配置或设为 `0`。回退至 0.6.1 前需移除显式的 `0`，使旧版采用其内置上限。
 
-### 独立随机密钥生成
+未显式配置的实例密钥保存在 `<state_dir>/instance-keys.json`。已有环境变量或 `config.json` 中的密钥继续生效，升级时保留它们。状态库已有加密数据时，启动必须能读取它原来使用的主密钥。
+
+需要显式配置时，分别生成独立随机值。
 
 ```bash
 openssl rand -hex 32     # MOERISE_ACCESS_TOKEN
@@ -46,17 +48,16 @@ openssl rand -base64 32  # MOERISE_STATE_ENCRYPTION_KEY
 
 ### 1. 部署与账号
 
-复制 `.env.example` 为 `.env`，填入独立密钥后启动（发布镜像可指定 `MOERISE_IMAGE_TAG`）：
+在仓库目录启动。需要修改端口、域名或镜像版本时，将 `.env.example` 复制为 `.env` 后修改。
 
 ```bash
-cp .env.example .env
-docker compose up -d --build moerise
+docker compose up -d moerise
 ```
 
 - 容器使用只读根文件系统，自定义编排需为非 root 用户挂载可写 `/tmp`（权限 `1777`）供 SQLite 临时文件使用。
 - 打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN`（未设置时通过 `docker compose cp moerise:/data/state/.setup-token - | tar -xO` 读取）认领实例并设置登录名和密码；也可停服执行 `docker compose run --rm --no-deps moerise init-account --username <登录名>`。
 - 改密可在设置页操作或停服运行 `docker compose run --rm --no-deps moerise reset-password`（自动化支持 `--password-stdin`），改密后各端需重新登录。
-- 日常数据迁入迁出（Moerise ZIP、Memos ZIP、flomo HTML、Markdown ZIP）与 30 天回收站均位于「设置 → 通用」。
+- 「设置 → 通用」支持导入 Moerise ZIP、Memos ZIP、flomo HTML 或含图片的 flomo ZIP，以及标准 Markdown ZIP。数据导出和 30 天回收站也在此处。
 
 ### 2. HTTPS、多入口与健康检查
 
@@ -73,14 +74,17 @@ curl --fail http://localhost:3000/health/ready
 docker compose logs --tail=100 moerise
 ```
 
-### 3. Linux 二进制与旧版折枝升级
+### 3. Linux 与 macOS 命令行
 
-Linux 发行二进制内嵌 Web：
+Linux 和 macOS 的命令行包内嵌 Web。macOS 在发布页按芯片选择 `darwin_arm64`（Apple 芯片）或 `darwin_amd64`（Intel）。解压后在包目录运行：
 
 ```bash
-./build/moerise check-config --config .local/config.json
-./build/moerise serve --config .local/config.json --host 127.0.0.1
+MOERISE_STATE_DIR=./state MOERISE_INDEX_DIR=./index MOERISE_WEB_ENABLED=true MOERISE_PUBLIC_ORIGIN=http://localhost:3000 ./moerise serve --host 127.0.0.1 --port 3000
 ```
+
+用 `state/.setup-token` 中的令牌在 `http://localhost:3000` 认领实例。
+
+### 4. 旧版折枝升级
 
 若从包含独立 `layout` 副服务的旧版 Compose 升级：先完整备份，执行 `docker compose stop layout && docker compose rm -f layout`，清理 `.env` 中的 `MOERISE_LAYOUT_*`、`LAYOUT_*` 及 `stargazing` profile 后启动新版单容器 `moerise`，并同步升级 Android APK。
 
@@ -103,7 +107,7 @@ Core 自动读取 Linux cgroup v1/v2 配额计算 Go 内存预算与后台并发
 
 ## 四、备份、恢复和索引重建
 
-**必须备份的范围**：`state.sqlite3`、`<state_dir>/attachments/` 以及 `.env`（或 `config.json`）中的状态加密主密钥。`index.sqlite3` 仅存可重建的投影、FTS5 与向量索引，重建索引不会丢失笔记、设置、账号或回顾计划。
+完整备份包含 `state.sqlite3`、`<state_dir>/attachments/` 和已有的 `instance-keys.json`。如果通过 `.env` 或 `config.json` 指定了状态加密主密钥，另外保存该配置，恢复时继续提供原密钥。`index.sqlite3` 中的投影、FTS5 与向量索引可从状态库重建。
 
 停服后执行备份（输出目录必须尚未存在；Core 迁移前自动生成的 `<state_dir>/backups/` 仅含数据库文件，完整备份请使用 `backup` 命令）：
 
@@ -113,7 +117,7 @@ docker compose run --rm --no-deps -T moerise backup --output /backups/state-snap
 docker compose up -d moerise
 ```
 
-恢复与同版本回滚会校验全部文件 SHA-256 与数据库完整性，通过后才替换现用数据，并将原状态库与附件保全到 `--safety-backup` 指定的新目录。恢复后自动撤销旧会话与动态令牌、将未完成的通知任务转为失败避免重发，并在启动后自动重建索引：
+恢复与同版本回滚会校验文件 SHA-256、数据库完整性和加密设置，通过后才替换数据。原状态库、附件和已有的 `instance-keys.json` 会保全到 `--safety-backup` 指定的新目录。恢复后自动撤销旧会话与动态令牌，停止旧通知重发，并在启动后重建索引。
 
 ```bash
 docker compose stop moerise
