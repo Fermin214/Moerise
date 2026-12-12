@@ -553,6 +553,7 @@ export const english = {
   "最近发送记录": "Recent deliveries",
   "私人应用可留空以绑定首个私聊，支持随时私聊速记与查回顾。多人应用请指定用户。": "Leave blank to bind the first private chat (supports quick notes and review queries). Specify a user for shared apps.",
   "附件笔记": "Attachment note",
+  "局域网地址": "Local network address",
   "手机同步": "Phone sync",
   "允许局域网手机连接": "Allow phones on the local network",
   "若手机连不上，请确认两台设备在同一 Wi-Fi，并允许 Windows 防火墙的专用网络访问。": "If the phone cannot connect, join the same Wi-Fi and allow private network access in Windows Firewall.",

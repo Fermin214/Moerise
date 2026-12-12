@@ -7,24 +7,28 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 )
 
 type DesktopLANConfig struct {
-	Enabled bool `json:"enabled"`
-	Port    int  `json:"port,omitempty"`
+	Enabled bool   `json:"enabled"`
+	Port    int    `json:"port,omitempty"`
+	Address string `json:"address,omitempty"`
 }
 
 type DesktopLANUpdate struct {
-	Enabled *bool `json:"enabled"`
+	Enabled *bool  `json:"enabled,omitempty"`
+	Address string `json:"address,omitempty"`
 }
 
 type DesktopLANStatus struct {
-	Enabled bool   `json:"enabled"`
-	Origin  string `json:"origin,omitempty"`
-	Paired  bool   `json:"paired"`
+	Enabled   bool     `json:"enabled"`
+	Origin    string   `json:"origin,omitempty"`
+	Paired    bool     `json:"paired"`
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 type desktopLAN struct {
@@ -34,7 +38,7 @@ type desktopLAN struct {
 	persist   func(DesktopLANConfig) error
 	sessions  *localSessions
 	directory string
-	address   func() (netip.Addr, error)
+	addresses func() ([]netip.Addr, error)
 	handler   http.Handler
 	listener  *lanServer
 	stop      chan struct{}
@@ -52,41 +56,33 @@ type lanServer struct {
 	expires     time.Time
 }
 
-func desktopLANAddress() (netip.Addr, error) {
+func desktopLANAddresses() ([]netip.Addr, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
-		return netip.Addr{}, err
+		return nil, err
 	}
-	var candidates []netip.Addr
+	var physical, other []netip.Addr
 	for _, device := range interfaces {
-		if device.Flags&net.FlagUp == 0 || device.Flags&net.FlagLoopback != 0 {
+		if device.Flags&net.FlagUp == 0 || device.Flags&net.FlagBroadcast == 0 || device.Flags&net.FlagLoopback != 0 {
 			continue
 		}
 		addresses, err := device.Addrs()
 		if err != nil {
 			continue
 		}
+		preferred := physicalLANInterface(device)
 		for _, address := range addresses {
 			prefix, err := netip.ParsePrefix(address.String())
 			if ip := prefix.Addr(); err == nil && ip.Is4() && ip.IsPrivate() {
-				candidates = append(candidates, ip)
+				if preferred {
+					physical = append(physical, ip)
+				} else {
+					other = append(other, ip)
+				}
 			}
 		}
 	}
-	if len(candidates) == 0 {
-		return netip.Addr{}, errors.New("no private IPv4 address is available")
-	}
-	conn, err := net.Dial("udp4", "192.0.2.1:9")
-	if err == nil {
-		defer conn.Close()
-		preferred := conn.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap()
-		for _, ip := range candidates {
-			if ip == preferred {
-				return ip, nil
-			}
-		}
-	}
-	return candidates[0], nil
+	return append(physical, other...), nil
 }
 
 func listenDesktopLAN(address string, preferred int) (net.Listener, error) {
@@ -109,12 +105,12 @@ func listenDesktopLAN(address string, preferred int) (net.Listener, error) {
 }
 
 func (d *DesktopCore) StartLAN(handler http.Handler, config DesktopLANConfig, persist func(DesktopLANConfig) error) {
-	d.startLAN(handler, config, persist, desktopLANAddress)
+	d.startLAN(handler, config, persist, desktopLANAddresses)
 }
 
-func (d *DesktopCore) startLAN(handler http.Handler, config DesktopLANConfig, persist func(DesktopLANConfig) error, address func() (netip.Addr, error)) {
+func (d *DesktopCore) startLAN(handler http.Handler, config DesktopLANConfig, persist func(DesktopLANConfig) error, addresses func() ([]netip.Addr, error)) {
 	lan := &desktopLAN{config: config, persist: persist, handler: handler, sessions: d.App.localSessions,
-		directory: d.App.Store.Settings.StateDir, address: address, stop: make(chan struct{}), done: make(chan struct{})}
+		directory: d.App.Store.Settings.StateDir, addresses: addresses, stop: make(chan struct{}), done: make(chan struct{})}
 	d.App.desktopLAN = lan
 	if config.Enabled {
 		lan.mu.Lock()
@@ -180,6 +176,12 @@ func (l *desktopLAN) statusLocked() DesktopLANStatus {
 	if l.listener != nil {
 		status.Origin = l.listener.origin
 	}
+	if status.Enabled {
+		addresses, _ := l.addresses()
+		for _, address := range addresses {
+			status.Addresses = append(status.Addresses, address.String())
+		}
+	}
 	return status
 }
 
@@ -196,7 +198,7 @@ func (l *desktopLAN) status(ctx context.Context) (DesktopLANStatus, error) {
 	return status, err
 }
 
-func (l *desktopLAN) configure(ctx context.Context, enabled bool) (DesktopLANStatus, error) {
+func (l *desktopLAN) configure(ctx context.Context, update DesktopLANUpdate) (DesktopLANStatus, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	select {
@@ -204,11 +206,11 @@ func (l *desktopLAN) configure(ctx context.Context, enabled bool) (DesktopLANSta
 		return l.statusLocked(), context.Canceled
 	default:
 	}
-	if !enabled {
+	if update.Enabled != nil && !*update.Enabled {
 		if err := l.sessions.revokeLANPairings(ctx); err != nil {
 			return l.statusLocked(), err
 		}
-		next := DesktopLANConfig{Port: l.config.Port}
+		next := DesktopLANConfig{Port: l.config.Port, Address: l.config.Address}
 		if err := l.persist(next); err != nil {
 			return l.statusLocked(), err
 		}
@@ -216,35 +218,63 @@ func (l *desktopLAN) configure(ctx context.Context, enabled bool) (DesktopLANSta
 		l.stopLocked()
 		return l.statusLocked(), nil
 	}
-	if err := l.refreshLocked(); err != nil {
-		return l.statusLocked(), err
-	}
-	return l.statusLocked(), nil
+	return l.statusAfterRefresh(update.Address)
 }
 
-func (l *desktopLAN) refreshLocked() error {
+func (l *desktopLAN) statusAfterRefresh(address string) (DesktopLANStatus, error) {
+	err := l.refreshAddressLocked(address)
+	return l.statusLocked(), err
+}
+
+func (l *desktopLAN) refreshLocked() error { return l.refreshAddressLocked("") }
+
+func (l *desktopLAN) refreshAddressLocked(requested string) error {
 	select {
 	case <-l.stop:
 		return context.Canceled
 	default:
 	}
-	address, err := l.address()
-	if err != nil {
+	addresses, err := l.addresses()
+	if err != nil || len(addresses) == 0 {
 		l.stopLocked()
-		return err
+		return errors.New("no local network address is available")
+	}
+	preferred := requested
+	if preferred == "" {
+		preferred = l.config.Address
+	}
+	address, _ := netip.ParseAddr(preferred)
+	if !slices.Contains(addresses, address) {
+		if requested != "" {
+			return errors.New("the selected network address is unavailable")
+		}
+		address = addresses[0]
+		if l.listener != nil {
+			if current, _ := netip.ParseAddr(l.listener.address); slices.Contains(addresses, current) {
+				address = current
+			}
+		}
 	}
 	if l.listener != nil && l.listener.address == address.String() && time.Until(l.listener.expires) > 30*24*time.Hour {
 		select {
 		case <-l.listener.done:
 		default:
+			if preferred != l.config.Address {
+				next := l.config
+				next.Address = preferred
+				if err := l.persist(next); err != nil {
+					return err
+				}
+				l.config = next
+			}
 			return nil
 		}
 	}
 	l.stopLocked()
-	return l.startLocked(address)
+	return l.startLocked(address, preferred)
 }
 
-func (l *desktopLAN) startLocked(address netip.Addr) error {
+func (l *desktopLAN) startLocked(address netip.Addr, preferred string) error {
 	listener, err := listenDesktopLAN(address.String(), l.config.Port)
 	if err != nil {
 		return err
@@ -265,7 +295,7 @@ func (l *desktopLAN) startLocked(address netip.Addr) error {
 		return err
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
-	next := DesktopLANConfig{Enabled: true, Port: port}
+	next := DesktopLANConfig{Enabled: true, Port: port, Address: preferred}
 	if next != l.config {
 		if err := l.persist(next); err != nil {
 			return err

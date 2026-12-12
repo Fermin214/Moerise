@@ -58,6 +58,7 @@ class SyncController internal constructor(
     private var networkLossRevision = 0L
 
     init {
+        session.onPaired = { key -> if (currentAccount(key)) request(SyncTrigger.NETWORK_RECOVERED) }
         scope.launch {
             session.state.map { it.profile?.accountKey }.distinctUntilChanged().collectLatest { key ->
                 account = null

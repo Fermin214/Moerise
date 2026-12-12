@@ -36,7 +36,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 | 方法 | 路径 | 功能说明 |
 | --- | --- | --- |
-| `GET/PATCH` | `/api/app/v1/desktop/lan` | 查询 `enabled`、`origin` 和 `paired`。用 `{"enabled":true}` 开启，关闭时撤销配对会话。 |
+| `GET/PATCH` | `/api/app/v1/desktop/lan` | 查询 `enabled`、`origin`、`paired` 和 `addresses`。用 `{"enabled":true}` 开启，用 `{"address":"192.168.1.10"}` 选择返回列表中的地址，关闭时撤销配对会话。 |
 | `POST` | `/api/app/v1/desktop/lan-pairing` | 生成 `lan_ips`、`port`、`ca_sha256`、`expires_at` 和 `qr_payload`，并废止旧配对码。 |
 | `DELETE` | `/api/app/v1/desktop/lan-pairing` | 废止配对码，撤销所有配对会话并取消其正在处理的请求。 |
 | `POST` | `/api/app/v1/desktop/lan-certificate` | 撤销配对并为桌面实例生成新的证书。 |

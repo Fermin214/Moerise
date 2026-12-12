@@ -72,6 +72,7 @@ class SessionController(
         var connectionRevision = 0L
     }
     private var startupProbe: StartupProbe? = null
+    internal var onPaired: (String) -> Unit = {}
     internal var onRequestFailure: (Long, Exception) -> Unit = { _, _ -> }
     internal var clearSettingsSnapshot: suspend (String) -> Unit = { account ->
         removalRepository?.invoke()?.deleteCachedSnapshot(account, "settings")
@@ -335,7 +336,7 @@ class SessionController(
                     engine = platformHttpEngine(buildOkHttpClient(origin, trust.verifier())), onRequest = onNetworkRequest,
                 ).use { it.exchangePairing(link.token) }
                 val cookie = checkNotNull(temporary.read(sessionCookieKey(origin))) { "LAN_PAIRING_FAILED" }
-                val account = pairedProfile(origin, identity, trust.fingerprint, profile).accountKey
+                val account = repository.pairProfile(origin, identity, trust.fingerprint, profile).accountKey
                 profile?.accountKey?.takeUnless { it == account }?.let { clearSettingsSnapshot(it) }
                 awaitInvalidation(account)
                 currentCoroutineContext().ensureActive()
@@ -343,6 +344,7 @@ class SessionController(
                 if (stamp != generation) return@launch
                 core = client(origin, stamp, trust, selected.accountNamespace).also { it.bindAccount(account) }
                 mutableState.value = SessionUiState(loading = false, profile = selected, connected = true)
+                onPaired(account)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (stamp == generation) mutableState.update { it.copy(busy = false, error = errorCode(error)) }
@@ -481,6 +483,7 @@ class SessionController(
         try {
             clearDownloads()
             clearSettingsSnapshot(account)
+            repository.forgetLANPartition(account)
             finishLogout()
             notes.completePendingLogout(account)
         } catch (error: Exception) {

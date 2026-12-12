@@ -68,7 +68,7 @@ func TestLANPairingSessionLifecycle(t *testing.T) {
 	core.startLAN(api, config, func(next DesktopLANConfig) error {
 		config = next
 		return nil
-	}, func() (netip.Addr, error) { return netip.MustParseAddr("127.0.0.1"), nil })
+	}, func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil })
 	callLoop := func(method, path, body string, cookie *http.Cookie, csrf string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(method, core.Origin+path, strings.NewReader(body))
@@ -224,7 +224,7 @@ func TestLANPairingSessionLifecycle(t *testing.T) {
 	core.startLAN(api, config, func(next DesktopLANConfig) error {
 		config = next
 		return nil
-	}, func() (netip.Addr, error) { return netip.MustParseAddr("127.0.0.1"), nil })
+	}, func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil })
 	if code, _, _ := callLAN(http.MethodGet, "/api/app/v1/session", "", status.Origin, issued.cookie, ""); code != 200 {
 		t.Fatalf("paired session was lost after restarting: %d", code)
 	}

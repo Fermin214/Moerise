@@ -2,6 +2,7 @@ import { button, el } from './dom.js';
 import { l, setText, resolveText } from './i18n.js';
 import { createModal } from './modal.js';
 import { snackbar } from './snackbar.js';
+import { createPaperPicker } from './picker.js';
 
 const statusPath = '/desktop/lan', pairingPath = '/desktop/lan-pairing';
 
@@ -10,6 +11,11 @@ export function mountLANSettings(parent, { row, toggle, request, signal }) {
   const heading = el('h3', '', l("手机同步"));
   const details = el('div', 'settings-lan-details');
   const address = el('p', 'settings-lan-address');
+  const network = el('div');
+  const picker = createPaperPicker([]);
+  picker.id = 'settings-lan-address';
+  row(network, l("局域网地址"), picker);
+  let options = [];
   const status = el('p', 'sub');
   const qr = el('div', 'settings-lan-qr');
   const expiry = el('p', 'sub');
@@ -26,7 +32,9 @@ export function mountLANSettings(parent, { row, toggle, request, signal }) {
     toggle.disabled = !state || busy;
     details.hidden = !toggle.checked;
     setText(address, state?.origin || '');
-    address.hidden = !connected;
+    network.hidden = (state?.addresses?.length || 0) < 2;
+    address.hidden = !connected || !network.hidden;
+    picker.disabled = busy;
     setText(status, !connected ? l("等待连接局域网") : state.paired ? l("已配对") : l("等待手机配对"));
     const seconds = pairing ? Math.max(0, Math.ceil((Date.parse(pairing.expires_at) - Date.now()) / 1000)) : 0;
     qr.hidden = seconds === 0;
@@ -40,8 +48,14 @@ export function mountLANSettings(parent, { row, toggle, request, signal }) {
   }
 
   function applyStatus(next) {
-    if (state?.origin !== next.origin) pairing = null;
+    if (pairing && !pairing.lan_ips.some(ip => `https://${ip}:${pairing.port}` === next.origin)) pairing = null;
     state = next;
+    const current = next.addresses || [];
+    if (current.join(',') !== options.join(',')) {
+      options = current;
+      picker.setOptions(options.map(ip => [ip, ip]));
+    }
+    picker.value = next.origin ? new URL(next.origin).hostname : '';
   }
 
   async function generate() {
@@ -74,10 +88,10 @@ export function mountLANSettings(parent, { row, toggle, request, signal }) {
     dialog = createModal({ parent: section, className: 'card settings-edit', label: title,
       onClose: () => { dialog = null; } });
     const body = el('div', 'settings-card');
-    const buttons = el('div', 'settings-lan-actions');
+    const buttons = el('div', 'settings-inline-actions settings-edit-actions');
     buttons.append(button(l("取消"), 'ghost settings-text-action', () => dialog.close()),
-      button(actionLabel, 'danger', () => { dialog.close(); void run(action); }));
-    body.append(el('h3', '', title), el('p', 'sub', message), buttons);
+      button(actionLabel, 'ghost settings-danger', () => { dialog.close(); void run(action); }));
+    body.append(el('h2', '', title), el('p', 'sub', message), buttons);
     dialog.dialog.append(body);
     dialog.show();
   }
@@ -127,9 +141,18 @@ export function mountLANSettings(parent, { row, toggle, request, signal }) {
       } finally { pendingEnabled = undefined; }
     });
   });
+  picker.addEventListener('change', () => void run(async () => {
+    try {
+      applyStatus(await request(statusPath, { method: 'PATCH', body: { address: picker.value } }));
+      await generate();
+    } catch (error) {
+      applyStatus(await request(statusPath));
+      throw error;
+    }
+  }));
   actions.append(refresh, copy);
   controls.append(revoke, reset);
-  details.append(address, status, qr, expiry, actions, hint, controls);
+  details.append(address, network, status, qr, expiry, actions, hint, controls);
   section.append(heading);
   row(section, l("允许局域网手机连接"), toggle);
   section.append(details, error);

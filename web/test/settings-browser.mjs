@@ -1704,9 +1704,12 @@ test('Windows phone sync can pair, renew, revoke and close from local settings',
   const qr = page.getByRole('img', { name: '手机配对二维码' });
   await qr.waitFor();
   assert.ok(await page.getByText('https://192.168.1.10:8788', { exact: true }).isVisible());
+  state.nextLANAddress = '192.168.1.11';
   const original = await qr.locator('path').last().getAttribute('d');
   await page.getByRole('button', { name: '刷新二维码' }).click();
   await page.waitForFunction(previous => document.querySelector('.settings-lan-qr path:last-child')?.getAttribute('d') !== previous, original);
+  await page.getByText('https://192.168.1.11:8788', { exact: true }).waitFor();
+  assert.equal(await qr.isVisible(), true);
   assert.equal(state.pairingCount, 2);
   await page.clock.fastForward(301_000);
   await page.getByText('配对码已过期', { exact: true }).waitFor();

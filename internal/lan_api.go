@@ -68,13 +68,13 @@ func (a *ClientAPI) desktopLANRoute(w http.ResponseWriter, r *http.Request) (any
 		return status, 200, err
 	case r.URL.Path == lanStatusPath && r.Method == http.MethodPatch:
 		var input DesktopLANUpdate
-		if err := readClientJSON(w, r, 1024, []string{"enabled"}, &input); err != nil {
+		if err := readClientJSON(w, r, 1024, []string{"enabled", "address"}, &input); err != nil {
 			return nil, 0, err
 		}
-		if input.Enabled == nil {
-			return nil, 0, failure("INVALID_ARGUMENT", "Enabled is required", 422, false)
+		if input.Enabled == nil && input.Address == "" {
+			return nil, 0, failure("INVALID_ARGUMENT", "Enabled or address is required", 422, false)
 		}
-		status, err := lan.configure(r.Context(), *input.Enabled)
+		status, err := lan.configure(r.Context(), input)
 		if err != nil {
 			return nil, 0, unavailableLAN()
 		}

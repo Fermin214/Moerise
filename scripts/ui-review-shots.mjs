@@ -19,6 +19,7 @@ if (process.argv.includes('--lan')) {
       await page.screenshot({ path: fileURLToPath(new URL(`${name}.png`, output)), animations: 'disabled' });
     };
     state.account.desktop_local = true;
+    state.lanAddresses = ['192.168.1.10', '192.168.2.10'];
     await page.emulateMedia({ colorScheme: 'light' });
     await loginSettings(page, url);
     await injectDesktopChrome(page, false);
@@ -32,6 +33,11 @@ if (process.argv.includes('--lan')) {
     const refresh = page.getByRole('button', { name: '刷新二维码' });
     await refresh.hover();
     await shot('lan-02-code-light');
+    const network = page.getByRole('combobox', { name: '局域网地址' });
+    await network.click();
+    await assertPaperPopup(network);
+    await shot('lan-02a-network-picker');
+    await network.press('Escape');
     await page.emulateMedia({ colorScheme: 'dark' });
     await shot('lan-03-code-dark');
     await page.getByRole('button', { name: '断开所有已配对手机' }).click();

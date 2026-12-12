@@ -403,6 +403,7 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .desktop-update-actions .settings-text-action { min-block-size:44px; }
 .settings-lan-details { display:grid; justify-items:start; gap:8px; padding:12px 0 4px; }
 .settings-lan-details > p { margin:0; }
+.settings-lan-details:has(#settings-lan-address) > div:has(> .settings-row) { inline-size:100%; }
 .settings-lan-address { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 .settings-lan-qr { inline-size:min(100%, 238px); }
 .settings-lan-qr > svg { display:block; inline-size:100%; }

@@ -88,6 +88,13 @@ class LanPairingTest {
         assertEquals(updated.accountKey, rotated.accountKey)
         assertNotEquals(rotated.accountKey, pairedProfile(next, identity.copy(instanceId = "other"), fingerprint, updated).accountKey)
         assertNotEquals(rotated.accountKey, pairedProfile(next, identity.copy(user = SessionUser("users/2")), fingerprint, updated).accountKey)
+        val rotatedPin = "a".repeat(64)
+        repository.selectPaired(next, identity, LanTrust(rotatedPin, "rotated", listOf(next)), "rotation cookie", updated)
+        repository.clear()
+        val restored = ConnectionRepository(store)
+        assertEquals(updated.accountKey, restored.pairProfile(next, identity, rotatedPin, null).accountKey)
+        restored.forgetLANPartition(updated.accountKey)
+        assertNotEquals(updated.accountKey, restored.pairProfile(next, identity, rotatedPin, null).accountKey)
         repository.clear()
         assertNull(repository.selected())
     }
