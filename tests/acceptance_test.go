@@ -273,6 +273,7 @@ func newNativeHarness(t *testing.T, binary string) *harness {
 		{Name: "operator", Token: h.operator, Scopes: []string{"notes:read", "sync:read"}},
 	}
 	h.settings.CursorSecret = randomToken()
+	h.settings.Web.StateEncryptionKey = randomStateKey()
 	h.saveConfig(false)
 	h.commandWithInput(true, h.password, "init-account", "--username", "acceptance-owner", "--password-stdin")
 	t.Cleanup(func() {

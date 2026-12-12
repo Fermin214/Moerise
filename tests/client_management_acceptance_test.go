@@ -15,15 +15,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	moerise "moerise/internal"
 )
 
 func managedClient(t *testing.T, h *harness) *clientHarness {
 	t.Helper()
 	h.stop()
-	h.settings.Web = moerise.WebConfig{Enabled: true, PublicOrigin: h.base,
-		StateEncryptionKey: randomStateKey()}
+	h.settings.Web.Enabled = true
+	h.settings.Web.PublicOrigin = h.base
 	data, _ := json.Marshal(h.settings)
 	if err := os.WriteFile(h.config, data, 0600); err != nil {
 		t.Fatal(err)
