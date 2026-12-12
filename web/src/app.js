@@ -40,7 +40,7 @@ function setLogoutCSRF(token) {
 }
 const shell = initShell(loadSidebar, updateSearchModes);
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
-const composerAttachments = createComposerAttachments($('draft-attachments'), draft, updateComposer);
+const composerAttachments = createComposerAttachments($('draft-attachments'), draft, updateComposer, $('workspace'));
 let composerDraftKey = null, storedComposerDraft = null;
 const writingTags = () => store?.selectWritingTags() ?? [];
 const composerEditor = createMarkdownEditor({
@@ -1144,7 +1144,7 @@ function startEdit(note) {
   form.dataset.name = note.name; setAttr(form, 'aria-label', l("编辑笔记"));
   const text = el('div', 'writing-editor'); text.setAttribute('data-user-content', '');
   const files = el('div', 'attachment-list');
-  const attachments = createComposerAttachments(files, model, changed);
+  const attachments = createComposerAttachments(files, model, changed, $('workspace'));
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions'), input = el('input', 'sr');
   input.type = 'file'; input.multiple = true; input.tabIndex = -1;
   const add = button('+', 'btn', () => { if (allowWrite(message)) input.click(); }); setAttr(add, 'aria-label', l("添加附件"));
@@ -1739,7 +1739,7 @@ function recoverCreate(task) {
   const form = el('form', 'composer');
   const host = el('div', 'writing-editor'); host.setAttribute('data-user-content', '');
   const files = el('div', 'attachment-list');
-  const attachments = createComposerAttachments(files, model, update);
+  const attachments = createComposerAttachments(files, model, update, $('workspace'));
   const message = el('p', 'error'); message.setAttribute('role', 'alert'); message.hidden = true;
   const bar = el('div', 'bar'), actions = el('div', 'editor-actions');
   const save = el('button', 'save', l("保存")); save.type = 'submit';

@@ -3899,7 +3899,7 @@ test('a composer saved in quota fallback preserves another tab’s newer draft v
   assert.equal(await editorValue(composer), short);
 });
 
-test('desktop previews pending images in the workspace and releases each object URL', async t => {
+test('desktop previews images in the workspace and releases each URL when its attachment leaves', async t => {
   const { page, context, errors, state, url } = await fixture(t, 'zh-CN', { viewport: { width: 1080, height: 720 } });
   await page.addInitScript(() => {
     const revoke = URL.revokeObjectURL;
@@ -3928,9 +3928,10 @@ test('desktop previews pending images in the workspace and releases each object 
     assert.equal(context.pages().length, 1);
     return objectURL;
   }
+  const revocations = objectURL => page.evaluate(url => window.revokedPreviews.filter(value => value === url).length, objectURL);
   async function released(objectURL) {
     await page.locator('#workspace > dialog').waitFor({ state: 'detached' });
-    assert.equal(await page.evaluate(url => window.revokedPreviews.filter(value => value === url).length, objectURL), 1);
+    assert.equal(await revocations(objectURL), 1);
   }
   for (const theme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: theme });
@@ -3940,9 +3941,11 @@ test('desktop previews pending images in the workspace and releases each object 
     await close.hover();
     await screenshot(page, `pending-image-${theme}-home.png`);
     await close.click();
-    await released(homeURL);
+    await preview.waitFor({ state: 'detached' });
+    assert.equal(await revocations(homeURL), 0);
     assert.equal(await open(composer).evaluate(node => node === document.activeElement), true);
     await composer.getByRole('button', { name: `移除附件 ${filename}` }).click();
+    await released(homeURL);
 
     const note = page.locator('[data-name="memos/n00"]');
     await note.getByRole('button', { name: '更多操作' }).click();
@@ -3955,9 +3958,11 @@ test('desktop previews pending images in the workspace and releases each object 
     const editURL = await show(editor);
     await screenshot(page, `pending-image-${theme}-edit.png`);
     await page.keyboard.press('Escape');
-    await released(editURL);
+    await preview.waitFor({ state: 'detached' });
+    assert.equal(await revocations(editURL), 0);
     assert.equal(await open(editor).evaluate(node => node === document.activeElement), true);
     await editor.getByRole('button', { name: `移除附件 ${filename}` }).click();
+    await released(editURL);
     await editor.getByRole('button', { name: '取消' }).click();
     await editor.waitFor({ state: 'detached' });
   }

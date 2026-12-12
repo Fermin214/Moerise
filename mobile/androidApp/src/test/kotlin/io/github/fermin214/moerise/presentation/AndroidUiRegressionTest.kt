@@ -62,6 +62,8 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.fermin214.moerise.MainActivity
 import io.github.fermin214.moerise.data.ACTIVE_NOTE_EDITOR
@@ -749,12 +751,59 @@ class AndroidUiRegressionTest {
     }
 
     @Test
+    @Config(sdk = [31])
+    fun failedImeDismissRestoresTheWritingSheet() {
+        createHost()
+        var complete: ((Boolean) -> Unit)? = null
+        var visibility = 1f
+        var frozen: Int? = null
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                        val (bottom, alpha) = rememberComposerImeExit({ false }, { true }) { complete = it }
+                        frozen = bottom
+                        visibility = alpha.value
+                        Text("Writing")
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Writing").assertExists()
+        fun dispatchIme(visible: Boolean) = compose.runOnUiThread {
+            val decor = requireNotNull(ShadowDialog.getLatestDialog()?.window).decorView
+            decor.dispatchApplyWindowInsets(WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.NONE)
+                .setVisible(WindowInsets.Type.ime(), visible).build())
+        }
+        dispatchIme(true)
+        compose.waitForIdle()
+        dispatchIme(false)
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(200)
+        waitForMainCondition("the close attempt starts") { complete != null }
+        compose.runOnIdle {
+            assertEquals(0, frozen)
+            assertEquals(0f, visibility)
+            requireNotNull(complete)(false)
+        }
+        compose.runOnIdle {
+            assertNull(frozen)
+            assertEquals(1f, visibility)
+        }
+    }
+
+    @Test
     fun galleryStartsAtTheTappedImageAndSavesThePageSelectedBySwipe() {
         createHost()
         val bitmap = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888).asImageBitmap()
         val saved = mutableListOf<String>()
+        var firstImageAvailable = false
         val images = listOf("first.png", "second.png", "third.png").map { name ->
-            LightboxItem(name, name, { bitmap }, { bitmap }, { saved.add(name) })
+            LightboxItem(name, name, { bitmap.takeUnless { name == "first.png" } }, {
+                if (name != "first.png" || firstImageAvailable) ProtectedImageResult.Loaded(bitmap)
+                else ProtectedImageResult.Failed(retryable = true)
+            }, { saved.add(name) })
         }
         compose.runOnUiThread {
             host.get().setContent {
@@ -785,6 +834,12 @@ class AndroidUiRegressionTest {
         index.assertTextEquals("3 / 3")
         compose.onNodeWithTag("attachment_save").performClick()
         compose.runOnIdle { assertEquals(listOf("second.png", "third.png"), saved) }
+        swipe("third.png", left = false)
+        swipe("second.png", left = false)
+        index.assertTextEquals("1 / 3")
+        compose.runOnIdle { firstImageAvailable = true }
+        compose.onNodeWithText("Retry").performClick()
+        photo("first.png").assertIsDisplayed()
     }
 
     @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
@@ -3019,6 +3074,10 @@ class AndroidUiRegressionTest {
             compose.runOnIdle { shown.value = multiple }
             assertEquals(left, compose.onNodeWithTag("note_image_grid").getUnclippedBoundsInRoot().left)
             compose.onAllNodesWithTag("decoded_attachment_image", useUnmergedTree = true).assertCountEquals(2)
+            compose.onNodeWithContentDescription("two.png").performClick()
+            compose.onNodeWithTag("attachment_page").assertTextEquals("2 / 2")
+            compose.runOnIdle { shown.value = multiple.copy(content = "New body", sourceHash = "new-hash") }
+            compose.onNodeWithTag("attachment_page").assertTextEquals("2 / 2")
             assertEquals(2, downloads.get())
         } finally { client.close(); runBlocking { ProtectedImageCache.clear(context) } }
     }

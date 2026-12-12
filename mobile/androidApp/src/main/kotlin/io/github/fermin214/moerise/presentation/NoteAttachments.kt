@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -64,7 +65,7 @@ internal class LightboxItem(
     val id: String,
     val filename: String,
     val thumbnail: () -> ImageBitmap?,
-    val loadFull: suspend () -> ImageBitmap?,
+    val loadFull: suspend () -> ProtectedImageResult,
     val saveToGallery: suspend () -> Unit,
 )
 
@@ -72,7 +73,8 @@ internal data class GallerySelection(val index: Int, val bitmap: ImageBitmap?)
 
 private fun stagedLightboxItem(context: Context, file: StagedAttachment) = LightboxItem(
     id = file.id, filename = file.filename, thumbnail = { cachedStagedImage(file) },
-    loadFull = { loadStagedImage(context, file, ATTACHMENT_PREVIEW_EDGE) },
+    loadFull = { loadStagedImage(context, file, ATTACHMENT_PREVIEW_EDGE)?.let { ProtectedImageResult.Loaded(it) }
+        ?: ProtectedImageResult.Failed(retryable = false) },
     saveToGallery = { saveImageToGallery(context, file) },
 )
 
@@ -81,8 +83,7 @@ private fun protectedLightboxItem(context: Context, core: CoreClient, note: Note
     id = item["name"]?.jsonPrimitive?.content ?: item.toString(),
     filename = item["filename"]?.jsonPrimitive?.content ?: strings.text("图片", "Image"),
     thumbnail = { ProtectedImageCache.peek(core, note, item, epoch) },
-    loadFull = { (ProtectedImageCache.load(context, core, note, item, epoch, target = ATTACHMENT_PREVIEW_EDGE)
-        as? ProtectedImageResult.Loaded)?.bitmap },
+    loadFull = { ProtectedImageCache.load(context, core, note, item, epoch, target = ATTACHMENT_PREVIEW_EDGE) },
     saveToGallery = { saveImageToGallery(context, note, item, core) },
 )
 
@@ -94,7 +95,7 @@ fun NoteAttachments(note: Note?, core: CoreClient?, strings: Strings, staged: Li
     val (localImages, localFiles) = staged.partition { it.type.startsWith("image/") }
     val context = LocalContext.current.applicationContext
     val epoch by ProtectedImageCache.epoch.collectAsState()
-    val gallery = remember(core, note, staged, epoch, strings) {
+    val gallery = remember(core, note?.instanceId, note?.name, remoteImages, localImages, epoch, strings) {
         buildList {
             if (note != null && core != null) remoteImages.forEach { add(protectedLightboxItem(context, core, note, it, epoch, strings)) }
             localImages.forEach { add(stagedLightboxItem(context, it)) }
@@ -138,7 +139,7 @@ internal fun ComposerAttachmentPreviews(note: Note?, core: CoreClient?, edits: A
     val epoch by ProtectedImageCache.epoch.collectAsState()
     val remote = if (core != null) note?.attachments.orEmpty().filter { it.isImageAttachment() } else emptyList()
     val staged = edits.staged.filter { it.type.startsWith("image/") }
-    val gallery = remember(core, note, edits.staged, epoch, strings) {
+    val gallery = remember(core, note?.instanceId, note?.name, remote, staged, epoch, strings) {
         buildList {
             if (note != null && core != null) remote.forEach { add(protectedLightboxItem(context, core, note, it, epoch, strings)) }
             staged.forEach { add(stagedLightboxItem(context, it)) }
@@ -240,7 +241,7 @@ internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreCl
     onPreview: ((ImageBitmap?) -> Unit)? = null, compact: Boolean = false) {
     val context = LocalContext.current.applicationContext
     val epoch by ProtectedImageCache.epoch.collectAsState()
-    key(epoch, core, note.name, item["name"], item["content_url"]) {
+    key(epoch, core, note.instanceId, note.name, item["name"], item["content_url"]) {
         var retry by remember { mutableIntStateOf(0) }
         var visible by remember { mutableStateOf(false) }
         var result by remember {
@@ -277,9 +278,9 @@ internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreCl
             })
         }
         selection?.let { selected ->
-            val gallery = remember(note, item, strings) {
-                note.attachments.filter(JsonObject::isImageAttachment).ifEmpty { listOf(item) }
-                    .map { protectedLightboxItem(context, core, note, it, epoch, strings) }
+            val images = note.attachments.filter(JsonObject::isImageAttachment).ifEmpty { listOf(item) }
+            val gallery = remember(images, strings) {
+                images.map { protectedLightboxItem(context, core, note, it, epoch, strings) }
             }
             ImageGalleryDialog(gallery, selected, strings) { selection = null }
         }
@@ -322,9 +323,26 @@ internal fun ImageGalleryDialog(items: List<LightboxItem>, selection: GallerySel
             HorizontalPager(state = pager, userScrollEnabled = transform.zoom <= 1.01f && !menu,
                 key = { items[it].id }, modifier = Modifier.fillMaxSize().testTag("attachment_gallery")) { index ->
                 val item = items[index]
-                var bitmap by remember(item) { mutableStateOf(if (index == selection.index) selection.bitmap ?: item.thumbnail() else item.thumbnail()) }
-                LaunchedEffect(item) { item.loadFull()?.let { bitmap = it } }
-                GalleryImage(bitmap, item.filename, if (page == index) transform else null, dismiss, openMenu)
+                val thumbnail = remember(item) { (if (index == selection.index) selection.bitmap else null) ?: item.thumbnail() }
+                var attempt by remember(item) { mutableIntStateOf(0) }
+                var result by remember(item, attempt) { mutableStateOf<ProtectedImageResult?>(null) }
+                LaunchedEffect(item, attempt) { result = item.loadFull() }
+                val bitmap = (result as? ProtectedImageResult.Loaded)?.bitmap ?: thumbnail
+                val failure = result as? ProtectedImageResult.Failed
+                Box(Modifier.fillMaxSize()) {
+                    GalleryImage(bitmap, item.filename, if (page == index) transform else null, dismiss, openMenu)
+                    if (bitmap == null && result == null) CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp),
+                        color = MoeriseColors.OnImageOverlay, strokeWidth = 2.dp)
+                    if (failure != null && (bitmap == null || failure.retryable)) {
+                        Column(Modifier.align(if (bitmap == null) Alignment.Center else Alignment.BottomCenter)
+                            .padding(start = 56.dp, end = 56.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (bitmap == null) Text(item.filename, color = MoeriseColors.OnImageOverlay)
+                            if (failure.retryable) Surface(color = MoeriseColors.Surface, shape = CircleShape) {
+                                TextButton(onClick = { attempt++ }) { Text(strings.text("重试", "Retry")) }
+                            }
+                        }
+                    }
+                }
             }
             if (items.size > 1) Text("${page + 1} / ${items.size}", Modifier.align(Alignment.TopCenter)
                 .padding(top = 12.dp).background(Color.Black.copy(alpha = .45f), CircleShape)
@@ -370,9 +388,7 @@ private fun GalleryImage(bitmap: ImageBitmap?, filename: String, transform: Imag
     val onMenu by rememberUpdatedState(menu)
     BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { onDismiss() }) },
         contentAlignment = Alignment.Center) {
-        if (bitmap == null) {
-            Text(filename, Modifier.padding(16.dp), color = MoeriseColors.OnImageOverlay)
-        } else {
+        if (bitmap != null) {
             val ratio = bitmap.width.toFloat() / bitmap.height
             val imageWidth = minOf(maxWidth, maxHeight * ratio)
             val imageHeight = imageWidth / ratio

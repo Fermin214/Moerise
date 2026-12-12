@@ -3,8 +3,8 @@ import { l, setAttr } from './i18n.js';
 import { createModal } from './modal.js';
 import { attachmentURL, rasterImage } from './routes.js';
 
-function showGallery(images, initialIndex, onClose) {
-  const modal = createModal({ parent: document.body, className: 'leave-dialog image-gallery',
+function showGallery(parent, images, initialIndex, onClose) {
+  const modal = createModal({ parent, className: 'leave-dialog image-gallery',
     label: images[initialIndex].name || l("附件"), onClose });
   const image = el('img');
   const bar = el('div', 'bar');
@@ -41,7 +41,7 @@ function showGallery(images, initialIndex, onClose) {
   return modal;
 }
 
-export function createComposerAttachments(box, model, changed) {
+export function createComposerAttachments(box, model, changed, workspace) {
   const urls = new Map();
   let gallery, rendered = [], disabled;
   function reset() {
@@ -105,9 +105,11 @@ export function createComposerAttachments(box, model, changed) {
       if (item.url) {
         const tile = el('div', 'composer-image-tile');
         const preview = button('', 'composer-image-preview', () => {
-          gallery = showGallery(images, images.indexOf(item), () => { gallery = null; });
+          gallery = showGallery(workspace, images, images.indexOf(item), () => { gallery = null; });
         });
         const image = el('img');
+        image.loading = 'lazy';
+        image.decoding = 'async';
         image.src = item.url;
         image.alt = '';
         preview.setAttribute('aria-haspopup', 'dialog');

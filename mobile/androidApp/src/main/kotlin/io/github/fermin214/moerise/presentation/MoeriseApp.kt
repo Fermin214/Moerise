@@ -568,7 +568,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                     }
                                 } else mobile.saveNote(editorId)
                             },
-                            onClose = { if (editorId == null) mobile.closeComposer() else mobile.finishEditing(editorId) })
+                            onClose = { result ->
+                                if (editorId == null) mobile.closeComposer(result) else mobile.finishEditing(editorId, result)
+                            })
                     }
                 }
             }
@@ -696,10 +698,11 @@ private fun MobileSnackbar(data: SnackbarData) {
 private fun NoteComposerSheet(state: EditorUiState, controller: EditorController, filters: FilterReads, core: CoreClient?, strings: Strings,
     pick: (DraftEntity) -> Unit, filterRevision: Long, editorId: String?, picking: () -> Boolean,
     onConflict: () -> Unit, onSave: () -> Unit,
-    onClose: () -> Unit) {
-    val dismiss: () -> Unit = {
-        if (!state.busy && !state.importing) onClose()
+    onClose: ((Boolean) -> Unit) -> Unit) {
+    fun requestDismiss(onResult: (Boolean) -> Unit) {
+        if (!state.busy && !state.importing) onClose(onResult) else onResult(false)
     }
+    val dismiss: () -> Unit = { requestDismiss {} }
     val reducedMotion = LocalReducedMotion.current
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -718,7 +721,7 @@ private fun NoteComposerSheet(state: EditorUiState, controller: EditorController
         val (frozenImeBottom, exitAlpha) = rememberComposerImeExit({ picking() || lightboxOpen }, {
             val current = controller.state.value
             current.canDismissOnImeHide(id)
-        }, dismiss)
+        }, ::requestDismiss)
         CompositionLocalProvider(LocalLeaveWriting provides leave) {
             ComposerEntrance(strings, dismiss, frozenImeBottom, { exitAlpha.value }) { motion ->
                 SheetEditor(state, controller, core, strings, onSave, onConflict, dismiss, editorId,

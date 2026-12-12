@@ -64,7 +64,7 @@ internal class ComposerImeExit {
 }
 
 @Composable
-internal fun rememberComposerImeExit(blocked: () -> Boolean, canDismiss: () -> Boolean, dismiss: () -> Unit): Pair<Int?, State<Float>> {
+internal fun rememberComposerImeExit(blocked: () -> Boolean, canDismiss: () -> Boolean, dismiss: ((Boolean) -> Unit) -> Unit): Pair<Int?, State<Float>> {
     val decor = (LocalView.current.parent as? DialogWindowProvider)?.window?.decorView
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val latestBlocked by rememberUpdatedState(blocked)
@@ -132,7 +132,7 @@ internal fun rememberComposerImeExit(blocked: () -> Boolean, canDismiss: () -> B
         } else {
             if (reducedMotion) alpha.snapTo(0f) else alpha.animateTo(0f, tween(130))
             snapshotFlow { exit.hidden }.first { it }
-            if (allowed()) latestDismiss() else exit.cancel()
+            if (allowed()) latestDismiss { closed -> if (!closed) exit.cancel() } else exit.cancel()
         }
     }
     return frozen to alpha.asState()
