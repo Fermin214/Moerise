@@ -1,11 +1,22 @@
 const dimensions = new Map();
 let generation = 0;
 
+export function carryImageSize(from, to) {
+  const size = dimensions.get(from);
+  if (size) dimensions.set(to, size);
+  dimensions.delete(from);
+}
+
 export function prepareImage(image, key) {
   image.loading = 'lazy';
   image.decoding = 'async';
   const cached = dimensions.get(key);
-  if (cached) { image.width = cached.width; image.height = cached.height; }
+  if (cached) {
+    image.width = cached.width;
+    image.height = cached.height;
+    image.style.setProperty('--image-width', `${cached.width}px`);
+    image.style.setProperty('--image-ratio', cached.width / cached.height);
+  }
   const expected = generation;
   image.addEventListener('load', () => {
     if (expected !== generation || !image.naturalWidth || !image.naturalHeight) return;

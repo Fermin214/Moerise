@@ -64,6 +64,9 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 	mux.HandleFunc("/bootstrap", func(response http.ResponseWriter, request *http.Request) {
 		http.Redirect(response, request, workspacePath, http.StatusSeeOther)
 	})
+	mux.HandleFunc("/held-remote", func(_ http.ResponseWriter, request *http.Request) {
+		<-request.Context().Done()
+	})
 	mux.HandleFunc(workspacePath, func(response http.ResponseWriter, _ *http.Request) {
 		workspaceLoads.Add(1)
 		response.Header().Set("Content-Type", "text/html")
@@ -127,7 +130,7 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 	t.Cleanup(releaseSource)
 	firstFrameTimer := time.NewTimer(time.Hour)
 	t.Cleanup(func() { firstFrameTimer.Stop() })
-	host := &desktopHost{paths: paths, page: startingPage, settings: settings,
+	host := &desktopHost{paths: paths, page: startingPage, settings: settings, savedSettings: settings,
 		initialSource: initialSource, firstFrameTimer: firstFrameTimer}
 	host.app = application.New(application.Options{
 		Name: "Moerise WebView2 regression",
@@ -141,7 +144,7 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 		OnShutdown: host.shutdown,
 	})
 	host.window = host.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		HTML: startupPaper, Hidden: true, Frameless: true,
+		URL: startingPage, Hidden: true, Frameless: true,
 		Windows: application.WindowsWindow{WebView2CompositionHosting: true},
 	})
 	menu := application.NewMenu()
@@ -183,6 +186,27 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 				}
 				return nil
 			})
+			if err == nil {
+				application.InvokeSync(host.revealWindow)
+				err = chooseNativeClose(ctx, host, desktop.CloseToTray, true)
+			}
+			if err == nil {
+				err = waitNativeDesktop(ctx, "remembered close during local startup", func() bool {
+					return !host.window.IsVisible() && host.closeRequest == ""
+				})
+			}
+			if err == nil {
+				saved, loadErr := desktop.LoadSettings(paths.DesktopConfig)
+				if loadErr != nil {
+					err = loadErr
+				} else if saved.CloseAction != desktop.CloseToTray {
+					err = errors.New("close choice was not saved during local startup")
+				}
+				application.InvokeSync(func() {
+					host.saveCloseAction("")
+					host.activate(false)
+				})
+			}
 			releaseSource()
 			if err == nil {
 				frame, cancelFrame := context.WithTimeout(ctx, 5*time.Second)
@@ -205,7 +229,7 @@ func TestNativeDesktopLifecycle(t *testing.T) {
 			}
 			if err == nil {
 				trayPreview = application.InvokeSyncWithResult(func() *attachmentPreview { return host.preview })
-				err = chooseNativeClose(ctx, host, desktop.CloseToQuit)
+				err = chooseNativeClose(ctx, host, desktop.CloseToQuit, false)
 			}
 			result <- err
 			if err != nil {
@@ -435,7 +459,7 @@ func clickNativeButton(ctx context.Context, guard *guardedWebView, button int) e
 	return sendNativeDevTools(guard, "Input.dispatchMouseEvent", click("mouseReleased", 0), func(string, error) {})
 }
 
-func chooseNativeClose(ctx context.Context, host *desktopHost, choice string) error {
+func chooseNativeClose(ctx context.Context, host *desktopHost, choice string, remember bool) error {
 	if err := application.InvokeSyncWithError(func() error {
 		host.activate(false)
 		if !w32.PostMessage(uintptr(host.window.NativeWindow()), w32.WM_CLOSE, 0, 0) {
@@ -447,6 +471,17 @@ func chooseNativeClose(ctx context.Context, host *desktopHost, choice string) er
 	}
 	if err := waitNativeDesktop(ctx, "native close choice", func() bool { return host.closeRequest != "" }); err != nil {
 		return err
+	}
+	if remember {
+		checkbox, err := findNativeNode(ctx, &host.guard, "remember close choice", func(node nativeDOMNode) bool {
+			return node.NodeName == "INPUT" && node.hasAttribute("type", "checkbox")
+		})
+		if err != nil {
+			return err
+		}
+		if err := clickNativeButton(ctx, &host.guard, checkbox); err != nil {
+			return err
+		}
 	}
 	button, err := findNativeNode(ctx, &host.guard, "close button "+choice, func(node nativeDOMNode) bool {
 		return node.NodeName == "BUTTON" && node.hasAttribute("value", choice)
@@ -586,6 +621,24 @@ func verifyNativeMessageBridge(ctx context.Context, host *desktopHost, secure, l
 	if err := verifyCloseWhileLoading(ctx, host, releaseLoad); err != nil {
 		return err
 	}
+	application.InvokeSync(func() {
+		host.activate(false)
+		host.openSource(local+"/held-remote", local, true, false)
+	})
+	if err := waitNativeDesktop(ctx, "remote navigation from starting page", func() bool {
+		return host.page == "" && host.guard.navigating && host.guard.onStartingPage()
+	}); err != nil {
+		return err
+	}
+	if err := chooseNativeClose(ctx, host, desktop.CloseToTray, false); err != nil {
+		return err
+	}
+	if err := waitNativeDesktop(ctx, "closed while waiting for remote server", func() bool {
+		return !host.window.IsVisible() && host.guard.navigating
+	}); err != nil {
+		return err
+	}
+	application.InvokeSync(func() { host.activate(false) })
 	if err := readNativeDevTools(ctx, &host.guard, "Security.setIgnoreCertificateErrors", `{"ignore":true}`, nil); err != nil {
 		return err
 	}

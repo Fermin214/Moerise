@@ -25,10 +25,11 @@ type DesktopLANUpdate struct {
 }
 
 type DesktopLANStatus struct {
-	Enabled   bool     `json:"enabled"`
-	Origin    string   `json:"origin,omitempty"`
-	Paired    bool     `json:"paired"`
-	Addresses []string `json:"addresses,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	Origin         string   `json:"origin,omitempty"`
+	Paired         bool     `json:"paired"`
+	PairingPending bool     `json:"pairing_pending"`
+	Addresses      []string `json:"addresses,omitempty"`
 }
 
 type desktopLAN struct {
@@ -193,6 +194,9 @@ func (l *desktopLAN) statusLocked() DesktopLANStatus {
 	status := DesktopLANStatus{Enabled: l.config.Enabled}
 	if l.listener != nil {
 		status.Origin = l.listener.origin
+		l.sessions.securityMu.Lock()
+		status.PairingPending = time.Now().Before(l.sessions.pairing.expires)
+		l.sessions.securityMu.Unlock()
 	}
 	if status.Enabled {
 		addresses, _ := l.addresses()
@@ -206,6 +210,10 @@ func (l *desktopLAN) statusLocked() DesktopLANStatus {
 func (l *desktopLAN) status(ctx context.Context) (DesktopLANStatus, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.statusWithPairedLocked(ctx)
+}
+
+func (l *desktopLAN) statusWithPairedLocked(ctx context.Context) (DesktopLANStatus, error) {
 	status := l.statusLocked()
 	if status.Origin == "" {
 		return status, nil
@@ -236,12 +244,10 @@ func (l *desktopLAN) configure(ctx context.Context, update DesktopLANUpdate) (De
 		l.stopLocked()
 		return l.statusLocked(), nil
 	}
-	return l.statusAfterRefresh(update.Address)
-}
-
-func (l *desktopLAN) statusAfterRefresh(address string) (DesktopLANStatus, error) {
-	err := l.refreshAddressLocked(address)
-	return l.statusLocked(), err
+	if err := l.refreshAddressLocked(update.Address); err != nil {
+		return l.statusLocked(), err
+	}
+	return l.statusWithPairedLocked(ctx)
 }
 
 func (l *desktopLAN) refreshLocked() error { return l.refreshAddressLocked("") }

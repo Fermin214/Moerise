@@ -102,12 +102,13 @@ fun ConnectionScreen(controller: SessionController, strings: Strings, onConnecte
     DisposableEffect(Unit) { onDispose { password = "" } }
     BoxWithConstraints(Modifier.fillMaxSize().background(MoeriseColors.ScrollPaper).safeDrawingPadding().imePadding()) {
         val fieldSpace = maxHeight
+        val brandTop = maxOf(56.dp, (fieldSpace - 408.dp) / 2)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = fieldSpace)
-            .padding(horizontal = 16.dp, vertical = 56.dp),
-            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            .padding(start = 16.dp, end = 16.dp, top = brandTop, bottom = 56.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 MoeriseBrandMark(modifier = Modifier.testTag("login_brand_mark"))
-                Text(if (connectComputer) strings.text("连接电脑", "Connect computer") else "Moerise", modifier = Modifier.padding(start = 1.6.dp, top = 12.dp), fontFamily = FontFamily.Serif,
+                Text("Moerise", modifier = Modifier.padding(start = 1.6.dp, top = 12.dp), fontFamily = FontFamily.Serif,
                     fontSize = 23.sp, letterSpacing = 1.6.sp, color = MoeriseColors.BrandInk)
                 Spacer(Modifier.height(36.dp))
                 if (!connectComputer) Column(verticalArrangement = Arrangement.spacedBy(paperFormSpacing)) {

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -97,7 +98,15 @@ func windowsUpdateProxy(target *url.URL) (*url.URL, error) {
 	return url.Parse(server)
 }
 
+func (host *desktopHost) stopUpdateNotice() {
+	if host.updateNotice != nil {
+		host.updateNotice.Stop()
+		host.updateNotice = nil
+	}
+}
+
 func (host *desktopHost) publishUpdate(status string, err error) {
+	host.stopUpdateNotice()
 	host.update.Status, host.update.Error = status, ""
 	if err != nil {
 		host.update.Error = err.Error()
@@ -107,6 +116,16 @@ func (host *desktopHost) publishUpdate(status string, err error) {
 	switch status {
 	case "checking":
 		label, enabled = "正在检查更新…", false
+	case "current":
+		var notice *time.Timer
+		notice = time.AfterFunc(5*time.Second, func() {
+			application.InvokeAsync(func() {
+				if !host.closing.Load() && host.updateNotice == notice {
+					host.publishUpdate("", nil)
+				}
+			})
+		})
+		host.updateNotice = notice
 	case "available":
 		label = "更新到 " + host.update.LatestVersion
 	case "downloading":

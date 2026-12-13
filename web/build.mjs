@@ -76,13 +76,15 @@ function dependencies(name) {
     preload.add(match[1]); dependencies(match[1]);
   }
 }
-dependencies('app.js');
+const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="\/([^"/]+\.js)"/g)]
+  .map(([, name]) => name).filter(name => modules.has(name));
+for (const name of scripts) dependencies(name);
 html = html.replace(/\b(href|src)="\/([^"/]+)"/g, (match, attribute, name) =>
   contents.has(name) && !stableFiles.has(name) ? `${attribute}="/${versioned(name)}"` : match);
 html = html.replace('</head>', [...preload].map(name =>
   `  <link rel="modulepreload" href="/${versioned(name)}">`).join('\n') + '\n</head>');
 contents.set('index.html', html);
-const core = new Set(['app.js', 'styles.css', ...preload]);
+const core = new Set(['styles.css', ...scripts, ...preload]);
 const lazy = [...contents.keys()].filter(name => !stableFiles.has(name) && !core.has(name));
 const assetPaths = names => JSON.stringify([...names].map(name => `/${versioned(name)}`));
 contents.set('sw.js', contents.get('sw.js').toString()

@@ -1672,6 +1672,9 @@ test('the desktop version row follows the host and sends update actions through 
   assert.equal(await row.getByRole('button', { name: '检查更新' }).isDisabled(), true);
   await push('current');
   assert.match(await row.innerText(), /已是最新版本/);
+  await push('');
+  assert.equal(await row.locator('.sub').innerText(), 'v0.6.2');
+  assert.equal(await row.getByRole('button', { name: '检查更新' }).isEnabled(), true);
   await push('available');
   await row.getByRole('button', { name: '更新到 v0.7.0' }).click();
   await push('downloading');
@@ -1689,9 +1692,10 @@ test('the desktop version row follows the host and sends update actions through 
 });
 
 
-test('Windows phone sync can pair, renew, revoke and close from local settings', async t => {
+test('Windows phone sync preserves live codes and collapses after each pairing', async t => {
   const { page, state, url, errors } = await fixture(t);
   state.account.desktop_local = true;
+  state.lanAddresses = ['192.168.1.10', '192.168.1.11'];
   state.lanClock = Date.now();
   await page.clock.install({ time: new Date(state.lanClock) });
   await login(page, url);
@@ -1706,28 +1710,79 @@ test('Windows phone sync can pair, renew, revoke and close from local settings',
   await toggle.check();
   const qr = page.getByRole('img', { name: '手机配对二维码' });
   await qr.waitFor();
+  const refresh = page.getByRole('button', { name: '刷新二维码' });
+  const revoke = page.getByRole('button', { name: '断开连接', exact: true });
+  const addDevice = page.getByRole('button', { name: '配对其他设备' });
+  const hint = page.getByText(/并允许 Windows 防火墙/);
+  const code = () => qr.locator('path').last().getAttribute('d');
+  const waitForNewCode = previous => page.waitForFunction(oldCode => {
+    const nextCode = document.querySelector('.settings-lan-qr path:last-child')?.getAttribute('d');
+    return nextCode && nextCode !== oldCode;
+  }, previous);
   assert.equal(await page.locator('.settings-lan-details').evaluate(details => {
     const groups = details.querySelectorAll('.settings-lan-actions');
-    return groups[0].nextElementSibling === groups[1] && groups[1].nextElementSibling === details.lastElementChild &&
-      details.lastElementChild.textContent.includes('防火墙');
+    const visible = [...groups[0].querySelectorAll('button:not([hidden])')];
+    return groups.length === 1 && groups[0].nextElementSibling === details.lastElementChild &&
+      visible.length === 2 && visible[0].offsetTop === visible[1].offsetTop;
   }), true);
-  assert.ok(await page.getByText('https://192.168.1.10:8788', { exact: true }).isVisible());
-  state.nextLANAddress = '192.168.1.11';
-  const original = await qr.locator('path').last().getAttribute('d');
-  await page.getByRole('button', { name: '刷新二维码' }).click();
-  await page.waitForFunction(previous => document.querySelector('.settings-lan-qr path:last-child')?.getAttribute('d') !== previous, original);
-  await page.getByText('https://192.168.1.11:8788', { exact: true }).waitFor();
-  assert.equal(await qr.isVisible(), true);
+  assert.equal(await revoke.isVisible(), false);
+  const original = await code();
+  const revisit = async () => {
+    await page.locator('nav a[href="/"]').click();
+    await toggle.waitFor({ state: 'detached' });
+    await page.locator('#account-settings').click();
+  };
+  await page.clock.fastForward(6_000);
+  await revisit();
+  await qr.waitFor();
+  assert.equal(await code(), original);
+  const countdown = await page.getByText(/配对码剩余/).innerText();
+  const [minutes, seconds] = countdown.match(/\d+:\d+/)[0].split(':').map(Number);
+  assert.ok(minutes * 60 + seconds <= 294);
+  assert.equal(state.pairingCount, 1);
+  await refresh.click();
+  await waitForNewCode(original);
   assert.equal(state.pairingCount, 2);
-  await page.clock.fastForward(301_000);
-  await page.getByText('配对码已过期', { exact: true }).waitFor();
+  const refreshed = await code();
+  await selectPaperOption(page.locator('#settings-lan-address'), '192.168.1.11');
+  await waitForNewCode(refreshed);
+  assert.equal(await page.locator('#settings-lan-address').evaluate(picker => picker.value), '192.168.1.11');
+  assert.equal(state.pairingCount, 3);
+  const paired = async () => {
+    state.lan.paired = true;
+    state.lan.pairing_pending = false;
+    await page.clock.fastForward(5_001);
+    await addDevice.waitFor();
+    assert.equal(await qr.isVisible(), false);
+    assert.equal(await hint.isVisible(), false);
+    assert.equal(await refresh.isVisible(), false);
+  };
+  await paired();
+  await revisit();
+  await addDevice.waitFor();
+  assert.equal(state.pairingCount, 3);
+  await addDevice.click();
+  await qr.waitFor();
+  const collapse = page.locator('.settings-lan').getByRole('button', { name: '收起' });
+  await collapse.click();
   assert.equal(await qr.isVisible(), false);
-  await page.getByRole('button', { name: '断开所有已配对手机' }).click();
-  const prompt = page.getByRole('dialog', { name: '断开所有已配对手机？' });
+  await addDevice.click();
+  await qr.waitFor();
+  await paired();
+  await addDevice.click();
+  await qr.waitFor();
+  await page.clock.fastForward(301_000);
+  await addDevice.waitFor();
+  assert.equal(await qr.isVisible(), false);
+  await revoke.click();
+  const prompt = page.getByRole('dialog', { name: '断开手机连接？' });
+  await prompt.getByText('已配对的手机下次同步前需要重新配对。').waitFor();
+  state.lanClock = await page.evaluate(() => Date.now());
   await prompt.getByRole('button', { name: '断开连接' }).click();
-  await prompt.waitFor({ state: 'hidden' });
+  await qr.waitFor();
+  assert.equal(await revoke.isVisible(), false);
   await toggle.uncheck();
-  await page.getByRole('button', { name: '刷新二维码' }).waitFor({ state: 'hidden' });
+  await refresh.waitFor({ state: 'hidden' });
   assert.equal(state.lan.enabled, false);
   assert.deepEqual(errors, []);
 });

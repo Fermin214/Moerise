@@ -39,20 +39,35 @@ if (process.argv.includes('--lan')) {
     await shot('lan-02a-network-picker');
     await network.press('Escape');
     await page.emulateMedia({ colorScheme: 'dark' });
+    await refresh.hover();
     await shot('lan-03-code-dark');
-    await page.getByRole('button', { name: '断开所有已配对手机' }).click();
-    const revoke = page.getByRole('dialog', { name: '断开所有已配对手机？' });
+    state.lan.paired = true;
+    state.lan.pairing_pending = false;
+    const addDevice = page.getByRole('button', { name: '配对其他设备' });
+    await addDevice.hover();
+    await shot('lan-04-paired-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await shot('lan-05-paired-light');
+    await addDevice.click();
+    await refresh.hover();
+    await qr.waitFor();
+    await shot('lan-06-add-device-light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await shot('lan-07-add-device-dark');
+    await page.locator('.settings-lan').getByRole('button', { name: '收起' }).click();
+    await page.getByRole('button', { name: '断开连接', exact: true }).click();
+    const revoke = page.getByRole('dialog', { name: '断开手机连接？' });
     await revoke.waitFor();
-    await shot('lan-04-revoke-dark');
+    await shot('lan-08-revoke-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await shot('lan-09-revoke-light');
     await revoke.getByRole('button', { name: '取消' }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     await setUILanguage(page, 'en');
     await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
-    await page.getByRole('button', { name: 'Refresh QR code' }).scrollIntoViewIfNeeded();
-    await shot('lan-05-code-narrow');
-    await page.getByRole('button', { name: 'Regenerate certificate' }).click();
-    await page.getByRole('dialog', { name: 'Regenerate the pairing certificate?' }).waitFor();
-    await shot('lan-06-reset-narrow');
+    await page.getByRole('button', { name: 'Pair another device' }).click();
+    await page.locator('.settings-lan').evaluate(node => node.scrollIntoView({ block: 'center' }));
+    await shot('lan-10-add-device-narrow');
     if (errors.length) throw new Error(errors.join('\n'));
     console.log(fileURLToPath(output));
   } finally {
@@ -67,7 +82,8 @@ if (process.argv.includes('--lan')) {
     await page.screenshot({ path: fileURLToPath(new URL(`${name}.png`, output)), animations: 'disabled' });
   };
   const files = {
-    '/choose': ['ui/desktop.html', 'text/html'], '/desktop.css': ['ui/desktop.css', 'text/css'],
+    '/choose': ['ui/desktop.html', 'text/html'], '/starting': ['ui/desktop.html', 'text/html'],
+    '/desktop.css': ['ui/desktop.css', 'text/css'],
     '/desktop.js': ['ui/desktop.js', 'text/javascript'], '/window-chrome.js': ['ui/chrome.js', 'text/javascript'],
     '/Moerise.ico': ['resources/Moerise.ico', 'image/x-icon'],
   };
@@ -77,7 +93,37 @@ if (process.argv.includes('--lan')) {
     const [file, contentType] = files[path], body = await readFile(new URL(file, desktop));
     await route.fulfill({ contentType, body: path === '/window-chrome.js' ? `${body}(false, false);` : body });
   });
+  await page.goto(`${url}/starting`);
+  await page.mouse.move(1177, 16);
+  await shot('00-starting-light-hover');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.mouse.move(20, 16);
+  await page.mouse.down();
+  await page.mouse.move(38, 20, { steps: 4 });
+  await page.mouse.up();
+  if (!await page.evaluate(() => window.desktopMessages.some(message => message.action === 'window-drag'))) {
+    throw new Error('Starting page drag did not reach the desktop bridge');
+  }
+  await page.mouse.click(1177, 16);
+  await page.waitForFunction(() => window.desktopMessages.some(message => message.action === 'window-close'));
+  await shot('00-starting-dark');
+  const [rememberAt, trayAt] = await page.evaluate(() => {
+    const close = window.desktopMessages.find(message => message.action === 'window-close');
+    window.__moeriseWindowActionHandled(close.windowActionId);
+    window.__moeriseChooseClose('starting-review');
+    return ['input[type="checkbox"]', 'button[value="tray"]'].map(selector => {
+      const { x, y, width, height } = window.desktopShadow.querySelector(selector).getBoundingClientRect();
+      return [x + width / 2, y + height / 2];
+    });
+  });
+  await page.mouse.click(...rememberAt);
+  await page.mouse.move(...trayAt);
+  await shot('00a-starting-close-dark');
   await page.emulateMedia({ colorScheme: 'light' });
+  await shot('00a-starting-close-light');
+  await page.mouse.click(...trayAt);
+  await page.waitForFunction(() => window.desktopMessages.some(message =>
+    message.action === 'close-choice' && message.requestId === 'starting-review' && message.remember));
   await page.goto(`${url}/choose`);
   await page.getByRole('button', { name: /本机使用/ }).waitFor();
   await shot('01-start');
@@ -102,6 +148,14 @@ if (process.argv.includes('--lan')) {
     notesImages.attachments.push({ name: `attachments/${id}`, filename: file.name, type: 'image/png', content_url: endpoint });
     await page.route(`**${endpoint}`, route => route.fulfill({ contentType: 'image/png', body: file.buffer }));
   }
+  const tallImage = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 400; canvas.height = 670;
+    const context = canvas.getContext('2d'), wash = context.createLinearGradient(0, 0, 400, 670);
+    wash.addColorStop(0, '#d5d0c3'); wash.addColorStop(1, '#2f5d62');
+    context.fillStyle = wash; context.fillRect(0, 0, 400, 670);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }), 'base64');
   state.value.settings.embedding.enabled = true;
   state.value.secrets.embedding_api_key.configured = true;
   state.index = 'ready';
@@ -234,6 +288,10 @@ if (process.argv.includes('--lan')) {
   await updateRow.getByRole('button', { name: '检查更新' }).click();
   await pushDesktop('checking');
   await shot('08b-update-checking-light');
+  await pushDesktop('current');
+  await shot('08b1-update-current-light');
+  await pushDesktop('');
+  await shot('08b2-update-idle-light');
   await pushDesktop('available');
   await updateRow.getByRole('button', { name: '更新到 v0.7.0' }).click();
   await pushDesktop('downloading');
@@ -454,7 +512,7 @@ if (process.argv.includes('--lan')) {
       { name: '路边片段.txt', mimeType: 'text/plain', buffer: Buffer.from('路边片段') }]);
     await page.locator('#content').fill('走过街角，面包店刚开门。');
     await page.locator('#save').click();
-    await page.locator('#notes article[data-saving]').waitFor();
+    await page.locator('#notes article[data-saving] img').evaluate(image => image.decode());
     await shot('25-saving-dark');
     await page.emulateMedia({ colorScheme: 'light' });
     await shot('26-saving-light');
@@ -476,6 +534,74 @@ if (process.argv.includes('--lan')) {
     await shot('29-save-retry-upload-dark');
   } finally { retryUpload.resolve(); }
   await retry.waitFor();
+  const portrait = { name: '长幅照片.png', mimeType: 'image/png', buffer: tallImage };
+  for (const { name, scheme, body, images } of [
+    { name: '30-single-light', scheme: 'light', body: '留下一张长幅照片。\n\n#旅行\n\n#街景', images: [portrait] },
+    { name: '31-fold-dark', scheme: 'dark', images: [portrait],
+      body: Array.from({ length: 22 }, (_, index) => `第 ${index + 1} 段记下了沿途的光影。`).join('\n\n') },
+    { name: '32-grid-dark', scheme: 'dark', body: '把两张图放在一起。', images: [portrait, galleryFiles[1]] },
+  ]) {
+    const release = Promise.withResolvers();
+    const id = `shot-${name}`;
+    const note = { name: `memos/${id}`, content: body, state: 'NORMAL', source_hash: id, revision: 1,
+      create_time: new Date().toISOString(), tags: name.includes('single') ? ['旅行', '街景'] : [], attachments: images.map((file, index) => ({
+        name: `attachments/image-${index}`, filename: file.name, type: file.mimeType,
+        content_url: `/api/app/v1/notes/${id}/attachments/image-${index}/content`,
+      })) };
+    for (const [index, item] of note.attachments.entries()) {
+      await page.route(`**${item.content_url}`, route => route.fulfill({ contentType: item.type, body: images[index].buffer }));
+    }
+    await page.route('**/api/app/v1/attachments', route => route.fulfill({ status: 201, json: { token: 'shot-image' } }));
+    const noteRoute = async route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await release.promise;
+      state.notes.unshift(note);
+      await route.fulfill({ status: 201, json: note });
+    };
+    await page.route('**/api/app/v1/notes', noteRoute);
+    try {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.locator('#attachment-input').setInputFiles(images);
+      await page.locator('#content').fill(body);
+      await page.locator('#save').click();
+      const pending = page.locator('#notes article[data-saving]');
+      const saved = page.locator(`#notes article[data-name="${note.name}"]`);
+      const cardShot = async (card, phase) => {
+        for (const image of await card.locator('.attachment-list img').all()) await image.evaluate(node => node.decode());
+        await card.screenshot({ path: fileURLToPath(new URL(`${name}-${phase}.png`, output)), animations: 'disabled' });
+      };
+      await pending.locator('.attachment-list img').first().waitFor();
+      await cardShot(pending, 'saving');
+      release.resolve();
+      await saved.locator('.attachment-list img').first().waitFor();
+      const expand = saved.getByRole('button', { name: '展开', exact: true });
+      if (name.includes('fold')) await expand.hover();
+      await cardShot(saved, 'saved');
+      if (name.includes('fold')) {
+        await expand.click();
+        await cardShot(saved, 'expanded');
+        const image = '![长幅照片](/file/attachments/image-0/photo.png)';
+        const steps = `3. 到街角停一停\n4. ${image}\n5. 继续往前走`;
+        note.content = `${steps}\n\n${image}`;
+        note.source_hash += '-short';
+        note.revision++;
+        await page.reload();
+        await saved.getByAltText('长幅照片', { exact: true }).last().evaluate(node => node.decode());
+        await cardShot(saved, 'inline-short');
+        note.content = `先走过几段老街。\n\n这是途中记下的照片和路线。\n\n${steps}\n\n${body}\n\n${image}`;
+        note.source_hash += '-long';
+        note.revision++;
+        await page.reload();
+        await expand.hover();
+        await cardShot(saved, 'inline-collapsed');
+        await expand.click();
+        await cardShot(saved, 'inline-expanded');
+      }
+    } finally {
+      release.resolve();
+      await page.unroute('**/api/app/v1/notes', noteRoute);
+    }
+  }
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(fileURLToPath(output));
 } finally {

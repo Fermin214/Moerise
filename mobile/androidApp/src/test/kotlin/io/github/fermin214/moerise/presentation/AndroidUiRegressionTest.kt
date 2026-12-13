@@ -3108,7 +3108,14 @@ class AndroidUiRegressionTest {
                 androidx.compose.runtime.key(screen.value) { ConnectionScreen(session, strings) }
             } } }
             val mode = compose.onNodeWithTag("connection_mode")
+            val brand = compose.onNodeWithText("Moerise").assertIsDisplayed()
+            val mark = compose.onNodeWithTag("login_brand_mark").assertIsDisplayed()
+            val brandBounds = brand.getUnclippedBoundsInRoot()
+            val markBounds = mark.getUnclippedBoundsInRoot()
             mode.assertTextEquals("Connect computer").performClick()
+            assertEquals(brandBounds, brand.getUnclippedBoundsInRoot())
+            assertEquals(markBounds, mark.getUnclippedBoundsInRoot())
+            compose.onNodeWithText("Connect computer").assertDoesNotExist()
             compose.onNodeWithTag("server_login").assertDoesNotExist()
             compose.onNodeWithTag("scan_to_pair").assertIsDisplayed()
             compose.onNodeWithTag("paste_to_pair").assertIsDisplayed().performClick()
