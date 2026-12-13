@@ -124,10 +124,10 @@ func TestShellETagMatchesSelectedRepresentation(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	for _, path := range []string{"/", "/sw.js"} {
+	for path, cache := range map[string]string{"/": "no-cache", "/sw.js": "private, no-store, no-cache, must-revalidate"} {
 		first := serve(path, "", "")
 		tag := first.Header().Get("ETag")
-		if first.Code != 200 || first.Header().Get("Cache-Control") != "no-cache" || !strings.HasPrefix(tag, `"`) {
+		if first.Code != 200 || first.Header().Get("Cache-Control") != cache || !strings.HasPrefix(tag, `"`) {
 			t.Fatalf("%s: %d %v", path, first.Code, first.Header())
 		}
 		cached := serve(path, "", `"older", W/`+tag)

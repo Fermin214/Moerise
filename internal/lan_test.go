@@ -134,6 +134,12 @@ func TestLANPairingSessionLifecycle(t *testing.T) {
 	}
 	old := pair()
 	token := pair()
+	readStatus := func() DesktopLANStatus {
+		return readRevisionResponse[DesktopLANStatus](t, callLoop(http.MethodGet, lanStatusPath, "", loopCookie, ""), 200)
+	}
+	if status := readStatus(); status.Paired || !status.PairingPending {
+		t.Fatalf("unexpected status with an unused pairing code: %+v", status)
+	}
 	ca, err := loadLANAuthority(core.App.Store.Settings.StateDir, false, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +222,15 @@ func TestLANPairingSessionLifecycle(t *testing.T) {
 	if issued.cookie == nil || !issued.cookie.Secure || !issued.cookie.HttpOnly || issued.cookie.Path != "/" ||
 		issued.cookie.Name != sessionCookieName(status.Origin) || issued.identity.User != loopIdentity.User {
 		t.Fatalf("exchange did not issue a secure session: %+v", issued.identity)
+	}
+	if status := readStatus(); !status.Paired || status.PairingPending {
+		t.Fatalf("unexpected status after pairing: %+v", status)
+	}
+	if next := pair(); next == token {
+		t.Fatal("pairing code did not change")
+	}
+	if status := readStatus(); !status.Paired || !status.PairingPending {
+		t.Fatalf("unexpected status while pairing another device: %+v", status)
 	}
 	if code, _, _ := callLAN(http.MethodPost, "/api/app/v1/notes", `{"content":"csrf"}`, status.Origin, issued.cookie, ""); code != 403 {
 		t.Fatalf("paired session bypassed CSRF: %d", code)

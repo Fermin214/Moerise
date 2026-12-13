@@ -8,7 +8,7 @@ import { privacySettings } from './privacy.js';
 import { snackbar } from './snackbar.js';
 import { accountNames, openAccountDialog, openDataDialog, openMobileGuide, openPasswordDialog, openTrashDialog } from './settings-data.js';
 import { openTokensDialog, openRevisionsDialog } from './settings-ai.js';
-import { createLANSettings } from './settings-lan.js';
+import { clearLANPairing, createLANSettings } from './settings-lan.js';
 
 const fields = {
   review: ['count', 'min_age_hours', 'recent_days', 'include_archived'],
@@ -1239,7 +1239,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       tabs.clear(); panels.clear(); summaries.clear();
       refreshView = () => {};
     },
-    dispose() { disposed = true; session.abort(); this.destroy(); },
+    dispose() { disposed = true; session.abort(); this.destroy(); clearLANPairing(); },
     hasChanges,
     hasPendingWrites: () => pending > 0,
   };

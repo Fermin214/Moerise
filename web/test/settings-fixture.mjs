@@ -81,23 +81,19 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
       if (path.endsWith('/lan')) {
         if (req.method === 'PATCH') {
           const { enabled = state.lan.enabled, address = state.lanAddresses?.[0] || '192.168.1.10' } = JSON.parse(raw);
-          state.lan = { enabled, paired: false, ...(enabled && { origin: `https://${address}:8788`, addresses: state.lanAddresses || [address] }) };
+          state.lan = { enabled, paired: false, pairing_pending: false,
+            ...(enabled && { origin: `https://${address}:8788`, addresses: state.lanAddresses || [address] }) };
         }
         json(state.lan);
       } else if (req.method === 'DELETE') {
         state.lan.paired = false;
+        state.lan.pairing_pending = false;
         res.writeHead(204); res.end();
-      } else if (path.endsWith('/lan-certificate')) {
-        state.lan.paired = false;
-        json(state.lan);
       } else {
-        if (state.nextLANAddress) {
-          state.lan.origin = `https://${state.nextLANAddress}:8788`;
-          state.nextLANAddress = null;
-        }
         const host = new URL(state.lan.origin).hostname;
         const token = String(++state.pairingCount).padStart(43, 'a');
         const expires = state.lanClock || Date.now();
+        state.lan.pairing_pending = true;
         json({ lan_ips: [host], port: 8788, ca_sha256: 'b'.repeat(64),
           expires_at: new Date(expires + 300_000).toISOString(),
           qr_payload: `moerise-pair://v1?fp=${'b'.repeat(64)}&hosts=${host}&port=8788&token=${token}` });

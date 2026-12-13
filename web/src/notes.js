@@ -16,7 +16,7 @@ function bindImageGallery(link, gallery, item) {
   });
 }
 
-function renderAttachments(note, body) {
+function renderAttachments(note, body, foldImages = false) {
   const gallery = (note.attachments || []).flatMap(item => {
     const url = attachmentURL(note, item);
     return url && rasterImage(item.type) ? [{ url, name: item.filename }] : [];
@@ -43,11 +43,15 @@ function renderAttachments(note, body) {
     if (item && !link.hasAttribute('aria-haspopup')) bindImageGallery(link, gallery, item);
   }
   const box = el('div', 'attachment-list');
-  const images = [];
+  const links = [];
   for (const item of note.attachments || []) {
     const url = attachmentURL(note, item);
-    if (referenced.has(url) && rasterImage(item.type)) continue;
-    if (!url) { box.append(el('span', 'attachment sub', l("{0}，暂时无法打开", { 0: item.filename || l("附件") }))); continue; }
+    const inlineURL = referenced.has(url) ? url : null;
+    if (inlineURL && !foldImages) continue;
+    if (!url) {
+      links.push({ link: el('span', 'attachment sub', l("{0}，暂时无法打开", { 0: item.filename || l("附件") })) });
+      continue;
+    }
     const link = el('a', rasterImage(item.type) ? 'image-link' : 'attachment');
     link.href = url;
     if (rasterImage(item.type)) {
@@ -64,30 +68,43 @@ function renderAttachments(note, body) {
         }
       }, { once: true });
       link.append(image);
-      images.push(link);
     } else {
       link.download = item.filename || 'attachment';
       setText(link, item.filename || l("下载附件"));
       if (Number.isFinite(item.size)) link.append(el('span', 'sub', item.size < 1024 ? `${item.size} B` : `${Math.ceil(item.size / 1024)} KiB`));
     }
-    box.append(link);
-  }
-  if (images.length > 1) {
-    const grid = el('div', `attachment-grid${images.length === 2 ? ' two' : ''}`);
-    grid.append(...images);
-    box.prepend(grid);
+    links.push({ link, inlineURL });
   }
   for (const { name, preview } of note.pendingAttachments || []) {
-    if (!preview) box.append(el('span', 'attachment', name));
+    if (!preview) links.push({ link: el('span', 'attachment', name) });
     else {
-      const image = el('img', 'pending-attachment-image');
+      const tile = el('span', 'image-link');
+      const image = el('img');
       image.src = preview;
       image.alt = name;
-      image.addEventListener('error', () => image.replaceWith(el('span', 'attachment', name)), { once: true });
-      box.append(image);
+      prepareImage(image, preview);
+      image.addEventListener('error', () => {
+        const grid = tile.closest('.attachment-grid');
+        tile.remove();
+        box.append(el('span', 'attachment', name));
+        if (grid && !grid.childElementCount) grid.remove();
+      }, { once: true });
+      tile.append(image);
+      links.push({ link: tile });
     }
   }
-  return box;
+  function showClippedImages(clipped = new Set()) {
+    const visible = links.filter(({ inlineURL }) => !inlineURL || clipped.has(inlineURL)).map(({ link }) => link);
+    const images = visible.filter(link => link.classList.contains('image-link'));
+    box.replaceChildren(...visible);
+    if (images.length > 1) {
+      const grid = el('div', `attachment-grid${images.length === 2 ? ' two' : ''}`);
+      grid.append(...images);
+      box.prepend(grid);
+    }
+  }
+  showClippedImages();
+  return { box, showClippedImages };
 }
 
 function noteBody(note, onTag, renderedTags) {
@@ -146,7 +163,7 @@ export function observeFoldedBodies(list) {
   for (const body of list.querySelectorAll('.note-fold-content')) bodyObserver.observe(body);
 }
 
-function foldBody(card, body, expandedNotes) {
+function foldBody(card, body, expandedNotes, showClippedImages) {
   const preview = el('div', 'note-fold-body');
   const caption = el('span');
   const toggle = button('', 'ghost note-fold-toggle', () => {
@@ -163,17 +180,40 @@ function foldBody(card, body, expandedNotes) {
     }
   });
   toggle.append(caption);
-  let long = false;
+  const content = body.querySelector('.note-content');
+  const images = [...content.querySelectorAll('img')];
+  let long = false, cut = 0, clipped = new Set();
   function update() {
     const expanded = expandedNotes.has(card.dataset.name);
-    preview.classList.toggle('note-fold-collapsed', long && !expanded);
+    const collapsed = long && !expanded;
+    preview.classList.toggle('note-fold-collapsed', collapsed);
+    if (images.length) {
+      let limit = cut;
+      const hidden = new Set();
+      if (collapsed) {
+        for (const image of images) {
+          const top = image.offsetTop;
+          if (top + image.offsetHeight <= limit) continue;
+          limit = Math.min(limit, top);
+          hidden.add(image.getAttribute('src'));
+        }
+      }
+      preview.style.setProperty('--fold-cut', `${limit}px`);
+      if (hidden.size !== clipped.size || [...hidden].some(url => !clipped.has(url))) {
+        clipped = hidden;
+        showClippedImages(clipped);
+      }
+    }
     toggle.hidden = !long;
     toggle.setAttribute('aria-expanded', String(expanded));
     setText(caption, expanded ? l("收起") : l("展开"));
   }
   foldReaders.set(body, height => {
     if (!height || card.skipped) return;
-    long = height > 17 * (parseFloat(getComputedStyle(body.querySelector('.note-content')).lineHeight) || 24);
+    const lineHeight = parseFloat(getComputedStyle(content).lineHeight) || 24;
+    cut = 11 * lineHeight;
+    const textHeight = height - images.reduce((total, image) => total + image.offsetHeight, 0);
+    long = textHeight > 17 * lineHeight;
     update();
   });
   card.addEventListener('contentvisibilityautostatechange', event => {
@@ -229,13 +269,14 @@ export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, h
   const renderedTags = new Set();
   const body = noteBody(note, onTag, renderedTags);
   appendTags(tags, note.tags, renderedTags, onTag);
-  const attachments = renderAttachments(note, body);
+  const attachments = renderAttachments(note, body, !!expandedNotes);
   if (detail) card.append(colophon);
   if (expandedNotes) {
     const content = el('div', 'note-fold-content');
-    content.append(body, attachments, tags);
-    card.append(...foldBody(card, content, expandedNotes));
-  } else card.append(body, attachments, tags);
+    content.append(body);
+    card.append(...foldBody(card, content, expandedNotes, attachments.showClippedImages));
+  } else card.append(body);
+  card.append(attachments.box, tags);
   if (!detail) card.append(colophon);
   if (detail) {
     const bar = el('div', 'note-actions');
@@ -259,7 +300,7 @@ export function renderReadingCard(note, { className = 'discovery-note', formatTi
   appendTags(tags, note.tags, renderedTags, onTag);
   const time = el('time', '', (bottomTags ? formatDate : formatTime)(note.create_time));
   time.dateTime = note.create_time;
-  card.append(body, renderAttachments(note, body));
+  card.append(body, renderAttachments(note, body).box);
   if (bottomTags) {
     const colophon = el('footer', 'reading-colophon');
     colophon.append(tags, time);

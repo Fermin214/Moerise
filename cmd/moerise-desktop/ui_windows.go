@@ -21,11 +21,6 @@ var windowChromeJS string
 
 const startingPage = "/starting"
 
-const startupPaper = `<!doctype html><meta charset="utf-8"><style>
-html{background:#F7F6F2;color-scheme:light dark}
-@media(prefers-color-scheme:dark){html{background:#161614}}
-</style>`
-
 const firstFrameJS = `(() => {
 	function ready() {
 		const app = document.getElementById('app');

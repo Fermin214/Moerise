@@ -635,6 +635,20 @@ export function createMarkdownPreview(text, note) {
   return markdownPreviewScanner(note)(text);
 }
 
+export function markdownTags(text) {
+  if (!text.includes('#')) return [];
+  const tags = new Set();
+  for (const { kind, from, to } of markdownPreviewScanner(undefined, true)(text)()) {
+    if (kind !== 'tag' || to <= from + 1) continue;
+    let path = '';
+    for (const part of text.slice(from + 1, to).split('/')) {
+      path = path ? `${path}/${part}` : part;
+      tags.add(path);
+    }
+  }
+  return [...tags];
+}
+
 export function initialEditorSelection(content, scan = markdownPreviewScanner(undefined, true)) {
   if (!content.includes('#')) return content.length;
   const tags = [...scan(content)()].filter(token => token.kind === 'tag' && token.to > token.from + 1);

@@ -261,6 +261,11 @@ func (guard *guardedWebView) checkMessageSource(source string, message desktopMe
 	return false
 }
 
+func (guard *guardedWebView) onStartingPage() bool {
+	page, origin := desktop.WebURL(guard.source())
+	return origin == desktop.ControlOrigin && page.Path == startingPage
+}
+
 func (guard *guardedWebView) acknowledgeWindowAction(source string, message desktopMessage) {
 	waitsForPaint := message.Action == "window-close" || message.Action == "window-minimize" ||
 		message.Action == "close-choice" && message.Choice == desktop.CloseToTray

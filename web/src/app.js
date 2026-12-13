@@ -1,7 +1,7 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
 import { Draft, readAttachments, readDraft, readPendingCreates, rejectedDraft, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
-import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage } from './routes.js';
+import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage, attachmentURL } from './routes.js';
 import { el, button } from './dom.js';
 import { observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
 import { bindAttachmentDrop, createMarkdownEditor } from './editor.js';
@@ -15,7 +15,8 @@ import { createLeaveGuard } from './leave-guard.js';
 import { createModal } from './modal.js';
 import { passwordVisibility } from './forms.js';
 import { createRouter } from './router.js';
-import { clearMedia } from './media.js';
+import { carryImageSize, clearMedia } from './media.js';
+import { markdownTags } from './markdown.js';
 import { initShell } from './shell.js';
 import { connectPrivacy, disconnectPrivacy, diagnose, resultOf, usage } from './privacy.js';
 import { syncStatus } from './sync-status.js';
@@ -1718,13 +1719,12 @@ function enqueueCreate(attempt, composer = null) {
 function showPendingCreate(task) {
   const { attempt } = task;
   const name = task.optimisticName = `memos/pending-${attempt.key}`;
-  const preview = attempt.content.slice(0, 1_000);
   const pendingAttachments = task.previews = attempt.attachments.map(file => ({
     name: file.name, preview: rasterImage(file.type) ? URL.createObjectURL(file) : '',
   }));
   store.setOptimistic(name, { name, source_hash: name, saving: true, state: 'NORMAL',
-    content: preview.length < attempt.content.length ? `${preview}…` : preview,
-    create_time: new Date().toISOString(), tags: [], attachments: [], pendingAttachments }, { entering: name });
+    content: attempt.content,
+    create_time: new Date().toISOString(), tags: markdownTags(attempt.content), attachments: [], pendingAttachments }, { entering: name });
 }
 function releaseCreatePreview(task) {
   for (const { preview } of task.previews || []) if (preview) URL.revokeObjectURL(preview);
@@ -1855,6 +1855,19 @@ async function sendCreates() {
         }
       });
       stale(generation); updateComposer();
+    }
+    if (note.attachment_receipts?.length) {
+      const attachments = new Map(note.attachments.map(item => [item.name, item]));
+      const ordered = [];
+      for (const { position, name } of note.attachment_receipts) {
+        const attachment = attachments.get(name);
+        if (!attachment) continue;
+        const preview = task.previews?.[position]?.preview;
+        if (preview) carryImageSize(preview, `${note.source_hash}:${attachmentURL(note, attachment)}`);
+        ordered[position] = attachment;
+        attachments.delete(name);
+      }
+      note.attachments = [...ordered.filter(Boolean), ...attachments.values()];
     }
     store.applyNote(note, { created: true, optimisticName: task.optimisticName });
     if (task.optimisticName && timeline && !visibleNoteCard(note.name) && !$('composer').hidden) echoSaved();

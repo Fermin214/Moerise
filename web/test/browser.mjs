@@ -177,7 +177,11 @@ async function fixture(t, language = 'zh-CN', options = {}) {
         name: `attachments/upload-${i}`, filename: item.filename, type: item.type, size: item.size,
         content_url: `/api/app/v1/notes/${id}/attachments/upload-${i}/content`,
       });
-      notes.set(id, note); idempotency.set(key, structuredClone(note));
+      if (files.length) note.attachment_receipts = note.attachments.map(({ name }, position) => ({ name, position }));
+      notes.set(id, note);
+      const replay = structuredClone(note);
+      replay.attachments.reverse();
+      idempotency.set(key, replay);
       if (state.unknownCreate) { state.unknownCreate = false; error('WRITE_OUTCOME_UNKNOWN', 502); return; }
       json(note, 201); return;
     }
@@ -727,8 +731,9 @@ test('long timeline notes fold by height and collapse beneath the mobile sticky 
       Math.abs(hover.y + hover.height / 2 - range.y - range.height / 2) < 1,
       Math.abs(hover.x + hover.width / 2 - range.x - range.width / 2) < 1];
   }), [0, true, true, true, true]);
-  assert.equal(await preview.locator('.attachment-list a').count(), 4);
-  assert.equal(await preview.locator('.note-tags').count(), 1);
+  assert.equal(await card.locator(':scope > .attachment-list a').count(), 4);
+  assert.equal(await card.locator(':scope > .note-tags').count(), 1);
+  assert.equal(await preview.locator('.attachment-list, .note-tags').count(), 0);
   const colophon = card.locator(':scope > .note-colophon');
   assert.equal(await colophon.locator('time').innerText(), '10月29日');
   const more = colophon.getByRole('button', { name: '更多操作' });
@@ -1672,11 +1677,12 @@ test('timeline colophons align with full touch targets below both tagged and unt
       const content = rect('.note-content'), tags = rect('.note-tags'), body = rect('.note-fold-body');
       const date = rect('.note-colophon .dlink'), more = rect('.note-colophon .more');
       const dots = rect('.note-colophon .more svg');
+      const bodyBottom = tags.height ? tags.bottom : body.bottom;
       return {
         tags: tags.height ? tags.top - content.bottom : null,
         margin: getComputedStyle(node.querySelector('.note-content').lastElementChild).marginBottom,
-        dateTop: date.top - body.bottom, dateBottom: node.getBoundingClientRect().bottom - date.bottom,
-        hitTop: more.top - body.bottom, width: more.width, height: more.height,
+        dateTop: date.top - bodyBottom, dateBottom: node.getBoundingClientRect().bottom - date.bottom,
+        hitTop: more.top - bodyBottom, width: more.width, height: more.height,
         icon: (dots.top + dots.bottom - date.top - date.bottom) / 2,
       };
     });
@@ -1761,7 +1767,7 @@ test('timeline colophons align with full touch targets below both tagged and unt
     await (await checkFold(folded, '展开')).toggle.click();
     const { toggle: collapse } = await checkFold(folded, '收起');
     const tagGap = await folded.evaluate(node =>
-      node.querySelector('.note-tags').getBoundingClientRect().top - node.querySelector('.note-content').getBoundingClientRect().bottom);
+      node.querySelector('.note-tags').getBoundingClientRect().top - node.querySelector('.note-fold-toggle').getBoundingClientRect().bottom);
     assert.equal(tagGap, 6);
     await collapse.click();
   }
@@ -2314,6 +2320,120 @@ test('a unique exact tag match ignores case and leaves Enter available for a new
   await suggestions.waitFor({ state: 'hidden' });
   await field.press('Enter');
   assert.equal(await editorValue(field), '正文 #work\n');
+});
+
+test('timeline keeps full images outside the fold and preserves their layout during save', async t => {
+  const { page, state, url } = await fixture(t);
+  const portrait = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 310; canvas.height = 620;
+    canvas.getContext('2d').fillRect(0, 0, 310, 620);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }), 'base64');
+  const note = state.notes.get('n02');
+  note.attachments[0].filename = '大图.png';
+  state.attachmentFixtures.set('/notes/n02/attachments/pic/content', { filename: 'portrait.png', bytes: portrait });
+  const imageMarkdown = '![大图](/file/attachments/pic/image.png)';
+  const steps = `3. 先拍一张\n4. ${imageMarkdown}\n5. 再看一遍`;
+  const text = Array.from({ length: 24 }, (_, index) => `第 ${index + 1} 段正文`).join('\n\n');
+  note.content = `${steps}\n\n${imageMarkdown}`;
+  await page.goto(url); await login(page);
+  const card = page.locator('#notes article[data-name="memos/n02"]');
+  const expand = card.getByRole('button', { name: '展开', exact: true });
+  const inline = card.locator('.note-content img');
+  const list = card.locator('.note-content ol');
+  const size = node => [node.offsetWidth, node.offsetHeight];
+  const readSize = image => image.evaluate(async node => {
+    await node.decode();
+    return [node.offsetWidth, node.offsetHeight];
+  });
+  await readSize(inline.first());
+  assert.equal(await inline.count(), 2);
+  assert.equal(await list.getAttribute('start'), '3');
+  assert.equal(await list.locator('li').count(), 3);
+  assert.equal(await list.locator('li').nth(1).locator('img').count(), 1);
+  assert.equal(await expand.isVisible(), false);
+  assert.equal(await card.locator('.attachment-list img').count(), 0);
+  note.content = `${steps}\n\n${text}\n\n${imageMarkdown}`;
+  await page.reload();
+  await expand.waitFor();
+  const foldedImage = card.locator('.attachment-list img');
+  const longSize = await readSize(foldedImage);
+  assert.equal(longSize[1], 340);
+  assert.ok((await foldedImage.boundingBox()).y > (await expand.boundingBox()).y);
+  assert.ok(await card.locator('.note-fold-body').evaluate(node =>
+    node.getBoundingClientRect().bottom <= node.querySelector('img').getBoundingClientRect().top + 1));
+  await expand.click();
+  assert.equal(await foldedImage.count(), 0);
+  assert.equal(await inline.count(), 2);
+  assert.equal(await list.locator('li').count(), 3);
+  assert.deepEqual(await readSize(inline.first()), longSize);
+
+  for (const count of [1, 2]) {
+    const files = [{ name: '竖图.png', mimeType: 'image/png', buffer: portrait }];
+    if (count === 2) files.push({ name: files[0].name, mimeType: 'image/png', buffer: png });
+    const upload = Promise.withResolvers(), contents = Promise.withResolvers();
+    t.after(upload.resolve);
+    t.after(contents.resolve);
+    await page.route('**/api/app/v1/attachments', async route => {
+      await upload.promise; await route.continue();
+    }, { times: 1 });
+    await page.route(`**/notes/created-${count}/attachments/*/content`, async route => {
+      const buffer = files[Number(route.request().url().match(/upload-(\d+)/)[1])].buffer;
+      await contents.promise;
+      await route.fulfill({ contentType: 'image/png', body: buffer });
+    });
+    await page.locator('#attachment-input').setInputFiles(files);
+    await page.locator('#content').fill(count === 1 ? '照片\n\n#旅行\n\n#街景' : text);
+    if (count === 2) {
+      state.unknownCreate = true;
+      upload.resolve();
+    }
+    await page.locator('#save').click();
+    const replay = Promise.withResolvers();
+    t.after(replay.resolve);
+    if (count === 2) {
+      const retry = page.getByRole('button', { name: '重试原提交' });
+      await retry.waitFor();
+      await page.route('**/api/app/v1/notes', async route => {
+        if (route.request().method() === 'POST') await replay.promise;
+        await route.continue();
+      });
+      await retry.click();
+    }
+    const pending = page.locator('#notes article[data-saving]');
+    const pendingImages = pending.locator('.attachment-list img');
+    const sizes = [];
+    for (let i = 0; i < count; i++) sizes.push(await readSize(pendingImages.nth(i)));
+    if (count === 1) assert.deepEqual(sizes[0], longSize);
+    assert.equal(await pending.locator('.attachment-grid').count(), count - 1);
+    const pendingExpand = pending.getByRole('button', { name: '展开', exact: true });
+    if (count === 2) await pendingExpand.waitFor();
+    else {
+      assert.equal(await pendingExpand.isVisible(), false);
+      assert.deepEqual(await pending.locator('.note-tags .tag').allTextContents(), ['#旅行', '#街景']);
+    }
+    const pendingHeight = await pending.evaluate(node => node.offsetHeight);
+    const imageTop = image => image.evaluate(node => node.offsetTop);
+    const pendingImageTop = await imageTop(pendingImages.first());
+    upload.resolve();
+    replay.resolve();
+    const saved = page.locator(`#notes article[data-name="memos/created-${count}"]`);
+    await saved.waitFor();
+    const savedExpand = saved.getByRole('button', { name: '展开', exact: true });
+    if (count === 2) await savedExpand.waitFor();
+    else assert.equal(await savedExpand.isVisible(), false);
+    const savedImages = saved.locator('.attachment-list img');
+    for (let i = 0; i < count; i++) {
+      assert.match(await savedImages.nth(i).getAttribute('src'), new RegExp(`/upload-${i}/content$`));
+      assert.deepEqual(await savedImages.nth(i).evaluate(size), sizes[i]);
+    }
+    assert.equal(await imageTop(savedImages.first()), pendingImageTop);
+    if (count === 1) assert.deepEqual(await saved.locator('.note-tags .tag').allTextContents(), ['#旅行', '#街景']);
+    contents.resolve();
+    for (let i = 0; i < count; i++) assert.deepEqual(await readSize(savedImages.nth(i)), sizes[i]);
+    assert.equal(await saved.evaluate(node => node.offsetHeight), pendingHeight);
+  }
 });
 
 test('composer and editor share a mixed attachment gallery through removal, retry and save', async t => {

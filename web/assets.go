@@ -91,7 +91,11 @@ func Handler(directory string, next http.Handler) http.Handler {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		if name == "index.html" || name == "sw.js" {
-			w.Header().Set("Cache-Control", "no-cache")
+			cache := "no-cache"
+			if name == "sw.js" {
+				cache = "private, no-store, no-cache, must-revalidate"
+			}
+			w.Header().Set("Cache-Control", cache)
 			w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(body)))
 			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(body))
 			return

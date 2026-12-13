@@ -74,6 +74,7 @@ type desktopHost struct {
 	update               desktopUpdateState
 	release              *desktop.UpdateRelease
 	updateCancel         context.CancelFunc
+	updateNotice         *time.Timer
 	updateDone           chan struct{}
 	stagedUpdate         string
 	pendingUpdate        *pendingDesktopUpdate
@@ -202,7 +203,7 @@ func runDesktop(instance *singleInstance, update **pendingDesktopUpdate) error {
 		},
 	})
 	host.window = host.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name: "main", Title: "Moerise", HTML: startupPaper,
+		Name: "main", Title: "Moerise", URL: startingPage,
 		Width: desktop.DefaultWidth, Height: desktop.DefaultHeight, MinWidth: desktop.MinWidth, MinHeight: desktop.MinHeight,
 		Hidden:           true,
 		Frameless:        true,
@@ -334,6 +335,7 @@ func (host *desktopHost) webViewReady() {
 	case desktop.LocalMode:
 		prepared := host.initialSource
 		host.busy = true
+		host.awaitFirstFrame()
 		go func() {
 			result := <-prepared
 			application.InvokeAsync(func() {
@@ -691,6 +693,7 @@ func (host *desktopHost) drainCore() {
 
 func (host *desktopHost) shutdown() {
 	host.closing.Store(true)
+	host.stopUpdateNotice()
 	if host.firstFrameTimer != nil {
 		host.firstFrameTimer.Stop()
 	}
@@ -703,7 +706,7 @@ func (host *desktopHost) shutdown() {
 }
 
 func (host *desktopHost) quitFromTray() {
-	if host.initialSource != nil {
+	if host.guard.onStartingPage() {
 		host.app.Quit()
 		return
 	}
@@ -738,7 +741,8 @@ func (host *desktopHost) updateCloseMenu() {
 func (host *desktopHost) saveCloseAction(action string) {
 	defer host.publishDesktopState()
 	defer host.updateCloseMenu()
-	if !host.ready.Load() || host.busy || host.closing.Load() || action == host.settings.CloseAction {
+	if !host.ready.Load() || host.closing.Load() || action == host.settings.CloseAction ||
+		(host.busy && (host.initialSource == nil || !host.guard.onStartingPage())) {
 		return
 	}
 	next := host.settings
@@ -751,7 +755,8 @@ func (host *desktopHost) saveCloseAction(action string) {
 }
 
 func (host *desktopHost) requestClose(painted bool) {
-	if !host.ready.Load() || host.busy || host.closing.Load() || host.guard.current() == nil {
+	if !host.ready.Load() || host.closing.Load() || host.guard.current() == nil ||
+		(host.busy && !host.guard.onStartingPage()) {
 		return
 	}
 	switch host.settings.CloseAction {
@@ -874,9 +879,10 @@ func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *
 		}
 		defer guard.acknowledgeWindowAction(source, message)
 		parsed, origin := desktop.WebURL(source)
+		starting := origin == desktop.ControlOrigin && window == host.window && parsed.Path == startingPage
 		control := origin == desktop.ControlOrigin && window == host.window && parsed.Path == host.page
 		workspace := origin == guard.origin && origin != desktop.ControlOrigin
-		if !control && !workspace {
+		if !control && !workspace && !starting {
 			return
 		}
 		if message.Action == "first-frame" && window == host.window {
@@ -897,7 +903,7 @@ func (host *desktopHost) queueMessage(window *application.WebviewWindow, guard *
 		}
 		if message.Action == "leave" && workspace && window == host.window && message.Dirty != nil {
 			host.leave.Receive(message.RequestID, origin, *message.Dirty)
-		} else if window != host.window || !host.busy {
+		} else if window != host.window || !host.busy || starting {
 			host.windowAction(window, message, workspace)
 		}
 		if window == host.window && workspace && host.page == "" &&
