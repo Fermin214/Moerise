@@ -1715,6 +1715,10 @@ test('Windows phone sync preserves live codes and collapses after each pairing',
   const addDevice = page.getByRole('button', { name: '配对其他设备' });
   const hint = page.getByText(/并允许 Windows 防火墙/);
   const code = () => qr.locator('path').last().getAttribute('d');
+  const waitForNewCode = previous => page.waitForFunction(oldCode => {
+    const nextCode = document.querySelector('.settings-lan-qr path:last-child')?.getAttribute('d');
+    return nextCode && nextCode !== oldCode;
+  }, previous);
   assert.equal(await page.locator('.settings-lan-details').evaluate(details => {
     const groups = details.querySelectorAll('.settings-lan-actions');
     const visible = [...groups[0].querySelectorAll('button:not([hidden])')];
@@ -1737,11 +1741,12 @@ test('Windows phone sync preserves live codes and collapses after each pairing',
   assert.ok(minutes * 60 + seconds <= 294);
   assert.equal(state.pairingCount, 1);
   await refresh.click();
-  await page.waitForFunction(previous => document.querySelector('.settings-lan-qr path:last-child')?.getAttribute('d') !== previous, original);
+  await waitForNewCode(original);
   assert.equal(state.pairingCount, 2);
+  const refreshed = await code();
   await selectPaperOption(page.locator('#settings-lan-address'), '192.168.1.11');
-  await page.waitForFunction(() => document.querySelector('#settings-lan-address')?.value === '192.168.1.11');
-  await qr.waitFor();
+  await waitForNewCode(refreshed);
+  assert.equal(await page.locator('#settings-lan-address').evaluate(picker => picker.value), '192.168.1.11');
   assert.equal(state.pairingCount, 3);
   const paired = async () => {
     state.lan.paired = true;
