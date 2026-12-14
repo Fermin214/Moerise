@@ -1376,11 +1376,14 @@ test('the desktop host adds one server return to the 0.6.0 login and removes it 
   assert.deepEqual(await page.evaluate(() => {
     const shadow = window.desktopShadow, dialog = shadow.querySelector('dialog');
     const actions = [...dialog.querySelector('.actions').children];
+    const [left, right] = actions.map(button => button.getBoundingClientRect());
     return [getComputedStyle(shadow.querySelector('.controls')).backgroundColor, getComputedStyle(dialog).borderRadius,
       getComputedStyle(dialog).padding, dialog.querySelector('label').textContent,
       actions.map(button => button.textContent), shadow.activeElement.value,
-      actions[0].getBoundingClientRect().top === actions[1].getBoundingClientRect().top];
-  }), ['rgba(0, 0, 0, 0)', '14px', '24px', '记住我的选择', ['直接退出', '最小化到托盘'], 'tray', true]);
+      Math.abs(left.top - right.top) <= 0.5,
+      Math.abs(left.height - right.height) <= 0.5,
+      Math.abs(left.width - right.width) <= 0.5];
+  }), ['rgba(0, 0, 0, 0)', '14px', '24px', '记住我的选择', ['直接退出', '最小化到托盘'], 'tray', true, true, true]);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.desktopMessages.at(-1).action === 'close-choice');
   const { windowActionId, ...choice } = await page.evaluate(() => window.desktopMessages.at(-1));

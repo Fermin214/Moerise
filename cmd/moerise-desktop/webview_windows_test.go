@@ -175,3 +175,75 @@ func TestGuardUnsubscribesBeforeClosing(t *testing.T) {
 		t.Fatalf("close count = %d, tokens removed = %v, removed before close = %d", closeCount, removed, removedAtClose)
 	}
 }
+
+func TestGuardDisablesBuiltInErrorPageAndReportsWebErrorStatus(t *testing.T) {
+	var builtInErrorPageCalls []uintptr
+	var settingsReleased int
+	settings := &webViewSettings{Vtbl: &webViewSettingsVtbl{
+		IUnknownVtbl: w32.IUnknownVtbl{
+			Release: w32.NewComProc(func(_ uintptr) uintptr {
+				settingsReleased++
+				return 0
+			}),
+		},
+		PutIsBuiltInErrorPageEnabled: w32.NewComProc(func(_ uintptr, enabled uintptr) uintptr {
+			builtInErrorPageCalls = append(builtInErrorPageCalls, enabled)
+			return 0
+		}),
+	}}
+	var registered uint64
+	add := w32.NewComProc(func(_, _ uintptr, token *uint64) uintptr {
+		registered++
+		*token = registered
+		return 0
+	})
+	remove := w32.NewComProc(func(_, _ uintptr) uintptr { return 0 })
+	view := &coreWebView{Vtbl: &coreWebViewVtbl{
+		GetSettings: w32.NewComProc(func(_ uintptr, out **webViewSettings) uintptr {
+			*out = settings
+			return 0
+		}),
+		AddNavigationStarting: add, RemoveNavigationStarting: remove,
+		AddContentLoading: add, RemoveContentLoading: remove,
+		AddNavigationCompleted: add, RemoveNavigationCompleted: remove,
+		AddNewWindowRequested: add, RemoveNewWindowRequested: remove,
+		AddScriptDialogOpening: add, RemoveScriptDialogOpening: remove,
+		AddWebMessageReceived: add, RemoveWebMessageReceived: remove,
+	}}
+	controller := &testChromiumController{}
+	binding := webViewBinding{controller: controller, view: view}
+	offlineCount := 0
+	guard := guardedWebView{
+		lookup:    func() webViewBinding { return binding },
+		onOffline: func() { offlineCount++ },
+	}
+	if attached, err := guard.attach(); !attached || err != nil {
+		t.Fatalf("attach = %t, %v", attached, err)
+	}
+	if !reflect.DeepEqual(builtInErrorPageCalls, []uintptr{0}) || settingsReleased != 1 {
+		t.Fatalf("builtInErrorPageCalls = %v, settingsReleased = %d", builtInErrorPageCalls, settingsReleased)
+	}
+
+	guard.firstRemote = desktop.NewFirstRemoteNavigation(true)
+	guard.firstRemote.Begin(42)
+	var statusReads int
+	args := &navigationCompletedArgs{Vtbl: &navigationCompletedVtbl{
+		GetIsSuccess: w32.NewComProc(func(_ uintptr, out *int32) uintptr {
+			*out = 0
+			return 0
+		}),
+		GetWebErrorStatus: w32.NewComProc(func(_ uintptr, out *int32) uintptr {
+			statusReads++
+			*out = 14
+			return 0
+		}),
+		GetNavigationID: w32.NewComProc(func(_ uintptr, out *uint64) uintptr {
+			*out = 42
+			return 0
+		}),
+	}}
+	guard.completed(view, args)
+	if statusReads != 1 || offlineCount != 1 {
+		t.Fatalf("statusReads = %d, offlineCount = %d", statusReads, offlineCount)
+	}
+}

@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strings"
 	"syscall"
@@ -208,6 +209,11 @@ func (guard *guardedWebView) attach() (bool, error) {
 		return false, err
 	}
 	guard.bindDownloads(binding.view)
+	if table.GetSettings != 0 {
+		if err := setBuiltInErrorPages(binding.view, false); err != nil {
+			slog.Warn("关闭 WebView2 默认错误页", "error", err)
+		}
+	}
 	return true, nil
 }
 
@@ -322,6 +328,18 @@ func setBrowserDialogs(view *coreWebView, enabled bool) error {
 	return webViewFlag(unsafe.Pointer(settings), settings.Vtbl.PutAreDefaultScriptDialogsEnabled, enabled)
 }
 
+func setBuiltInErrorPages(view *coreWebView, enabled bool) error {
+	settings, err := view.settings()
+	if err != nil {
+		return err
+	}
+	defer settings.Vtbl.CallRelease(unsafe.Pointer(settings))
+	if settings.Vtbl.PutIsBuiltInErrorPageEnabled == 0 {
+		return nil
+	}
+	return webViewFlag(unsafe.Pointer(settings), settings.Vtbl.PutIsBuiltInErrorPageEnabled, enabled)
+}
+
 func (guard *guardedWebView) navigate(target, origin string, remote, quiet bool) error {
 	view := guard.current()
 	if view == nil {
@@ -434,9 +452,22 @@ func (guard *guardedWebView) completed(view *coreWebView, args *navigationComple
 			*guard.binding.recoveryURL = source
 		}
 	}
-	if idErr == nil && guard.firstRemote.Failed(id, success) && guard.onOffline != nil {
-		guard.onOffline()
-	} else if success && guard.onLoaded != nil {
+	if idErr == nil {
+		if failed, elapsed := guard.firstRemote.FailedWithDuration(id, success); failed {
+			var status int32 = -1
+			if args.Vtbl.GetWebErrorStatus != 0 {
+				if value, err := webViewProperty[int32](unsafe.Pointer(args), args.Vtbl.GetWebErrorStatus); err == nil {
+					status = value
+				}
+			}
+			slog.Warn("首个远程导航失败", "navigation_id", id, "elapsed_ms", elapsed.Milliseconds(), "web_error_status", status)
+			if guard.onOffline != nil {
+				guard.onOffline()
+			}
+			return 0
+		}
+	}
+	if success && guard.onLoaded != nil {
 		guard.onLoaded()
 	}
 	return 0

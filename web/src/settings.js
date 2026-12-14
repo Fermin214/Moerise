@@ -898,7 +898,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     };
   }
 
-  function mountDesktopSettings() {
+  function mountDesktopSettings(anchor) {
     let group, mode, closeAction, shortcut, state, updateVersion;
     const refreshDesktop = () => {
       const desktop = window.__moeriseDesktop;
@@ -927,7 +927,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         row(group, l("关闭窗口时"), closeAction);
         row(group, l("全局快捷键 Ctrl+Alt+M"), shortcut);
         entryRow(group, l("打开数据目录"), () => desktop.openDataDir());
-        account.after(group);
+        anchor.after(group);
         if (state.mode === 'local' && getIdentity()?.desktop_local === true) {
           const owner = lifecycle;
           group.after(createLANSettings({ row, toggle: switchInput('settings-lan-switch', false),
@@ -973,22 +973,25 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     form.append(pageError, reload);
 
     const general = section('general', l("通用"));
+    const interfaceGroup = el('section', 'settings-data-group settings-interface');
+    interfaceGroup.append(el('h3', '', l("界面")));
     const language = createPaperPicker([['auto', l("跟随浏览器")], ['zh-CN', '简体中文'], ['en', 'English']]);
     language.id = 'settings-language'; language.dataset.language = ''; language.dataset.languageAuto = ''; language.value = languagePreference();
     language.addEventListener('change', () => setLanguage(language.value, { persist: true }));
     const theme = createPaperPicker([['auto', l("跟随系统")], ['light', l("浅色")], ['dark', l("深色")]]);
     theme.id = 'settings-theme'; theme.value = themePreference();
     theme.addEventListener('change', () => setTheme(theme.value, { persist: true }));
-    row(general, l("外观"), theme);
-    row(general, l("语言"), language);
+    row(interfaceGroup, l("外观"), theme);
+    row(interfaceGroup, l("语言"), language);
     const stargazing = switchInput('settings-stargazing-enabled', snapshot.settings.stargazing.enabled);
     stargazing.name = 'stargazing.enabled';
     stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
-    row(general, l("显示折枝"), stargazing);
-    general.append(account);
-    mountDesktopSettings();
+    row(interfaceGroup, l("显示折枝"), stargazing);
+    general.append(interfaceGroup);
+    mountDesktopSettings(interfaceGroup);
 
-    const data = el('div', 'settings-data-group');
+    const data = el('section', 'settings-data-group settings-data');
+    data.append(el('h3', '', l("数据")));
     summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
     summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
     general.append(data);
@@ -1014,6 +1017,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     const synced = statusAction(advancedSettings, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
     summaries.set(synced, () => lastSync() ? new Date(lastSync()).toLocaleString() : l("尚未同步"));
     window.addEventListener('moerisesync', () => { if (synced.isConnected) setText(synced, summaries.get(synced)()); }, { signal: lifecycle.signal });
+    general.append(account);
     const review = section('review', l("回顾与推送"));
     summary(review, l("每日回顾"), () => l("{0} 条", { 0: snapshot.settings.review.count }), editReview);
     const enabled = switchInput('settings-notifications-enabled', snapshot.settings.notifications.enabled);
@@ -1214,9 +1218,10 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       validating = verified;
       root = el('div', 'settings-page'); root.id = 'settings-page';
       account = accountSection;
+      account.classList.add('settings-account');
       const signOut = account.querySelector('#logout');
-      account.replaceChildren();
-      entryRow(account, l("账号"), () => openData(openAccountDialog)).id = 'settings-account-names';
+      account.replaceChildren(el('h3', '', l("账号")));
+      entryRow(account, l("显示名称"), () => openData(openAccountDialog)).id = 'settings-account-names';
       entryRow(account, passwordAction(), () => openData(openPasswordDialog)).id = 'settings-password';
       if (getIdentity().desktop_local === true) {
         entryRow(account, l("手机连接指引"), () => openData(options =>

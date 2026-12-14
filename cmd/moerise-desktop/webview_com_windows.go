@@ -118,6 +118,9 @@ type webViewSettingsVtbl struct {
 	_                                 [4]w32.ComProc
 	GetAreDefaultScriptDialogsEnabled w32.ComProc
 	PutAreDefaultScriptDialogsEnabled w32.ComProc
+	_                                 [10]w32.ComProc
+	GetIsBuiltInErrorPageEnabled      w32.ComProc
+	PutIsBuiltInErrorPageEnabled      w32.ComProc
 }
 
 type navigationStartingArgs struct {
@@ -144,9 +147,9 @@ type contentLoadingArgs struct {
 
 type navigationCompletedVtbl struct {
 	w32.IUnknownVtbl
-	GetIsSuccess    w32.ComProc
-	_               w32.ComProc
-	GetNavigationID w32.ComProc
+	GetIsSuccess      w32.ComProc
+	GetWebErrorStatus w32.ComProc
+	GetNavigationID   w32.ComProc
 }
 
 type newWindowRequestedArgs struct {

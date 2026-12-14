@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/net/idna"
@@ -117,9 +118,10 @@ func AttachmentPreviewURL(value, origin string) bool {
 }
 
 type FirstRemoteNavigation struct {
-	waiting bool
-	started bool
-	id      uint64
+	waiting   bool
+	started   bool
+	id        uint64
+	startedAt time.Time
 }
 
 func NewFirstRemoteNavigation(waiting bool) FirstRemoteNavigation {
@@ -130,13 +132,23 @@ func (first *FirstRemoteNavigation) Begin(id uint64) {
 	if first.waiting && !first.started {
 		first.started = true
 		first.id = id
+		first.startedAt = time.Now()
 	}
 }
 
 func (first *FirstRemoteNavigation) Failed(id uint64, success bool) bool {
+	failed, _ := first.FailedWithDuration(id, success)
+	return failed
+}
+
+func (first *FirstRemoteNavigation) FailedWithDuration(id uint64, success bool) (bool, time.Duration) {
 	if !first.waiting || !first.started || id != first.id {
-		return false
+		return false, 0
+	}
+	var elapsed time.Duration
+	if !first.startedAt.IsZero() {
+		elapsed = time.Since(first.startedAt)
 	}
 	*first = FirstRemoteNavigation{}
-	return !success
+	return !success, elapsed
 }

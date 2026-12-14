@@ -15,7 +15,7 @@ import { createLeaveGuard } from './leave-guard.js';
 import { createModal } from './modal.js';
 import { passwordVisibility } from './forms.js';
 import { createRouter } from './router.js';
-import { carryImageSize, clearMedia } from './media.js';
+import { carryImageSize, clearMedia, exportImageSizes, hydrateImageSizes, onImageSize, withEagerImages } from './media.js';
 import { markdownTags } from './markdown.js';
 import { initShell } from './shell.js';
 import { connectPrivacy, disconnectPrivacy, diagnose, resultOf, usage } from './privacy.js';
@@ -488,8 +488,12 @@ function watchSessionExpiry() {
 function saveNoteSnapshot() {
   if (!sessionOnline() || !identity || !store) return;
   const current = store;
-  noteCache.schedule(identity, () => current.snapshot());
+  noteCache.schedule(identity, () => {
+    const snapshot = current.snapshot();
+    return snapshot ? { ...snapshot, imageSizes: exportImageSizes() } : null;
+  });
 }
+onImageSize(saveNoteSnapshot);
 function refreshIdentity(value) {
   const timezoneChanged = identity.timezone !== value.timezone;
   identity = value; updateAccountName(); updateStargazing();
@@ -533,6 +537,7 @@ async function loadSessionDraft(session) {
 }
 function openWorkspace(session, snapshot) {
   identity = session;
+  hydrateImageSizes(snapshot?.imageSizes);
   store = createNoteStore({ request: sessionRequest, onChange: replicaChanged, onConfirmed: saveNoteSnapshot, snapshot });
   updateStargazing();
   $('auth').hidden = true;
@@ -901,14 +906,16 @@ function renderList(items, entering) {
   const existing = new Map([...list.children].map(node => [node.dataset.name, node]));
   for (const [name, node] of existing) if (!names.has(name)) node.remove();
   let cursor = list.firstElementChild;
-  for (const note of items) {
-    const previous = existing.get(note.name);
-    const node = previous?.dataset.sourceHash === note.source_hash && previous.dataset.state === note.state
-      ? previous : renderNote(note, notePath.test(location.pathname));
-    if (node !== cursor) list.insertBefore(node, cursor);
-    if (previous && previous !== node) previous.remove();
-    cursor = node.nextElementSibling;
-  }
+  withEagerImages(2, () => {
+    for (const note of items) {
+      const previous = existing.get(note.name);
+      const node = previous?.dataset.sourceHash === note.source_hash && previous.dataset.state === note.state
+        ? previous : renderNote(note, notePath.test(location.pathname));
+      if (node !== cursor) list.insertBefore(node, cursor);
+      if (previous && previous !== node) previous.remove();
+      cursor = node.nextElementSibling;
+    }
+  });
   if (isTimeline()) {
     const width = Math.round(list.getBoundingClientRect().width);
     [...list.children].forEach((card, index) => {
@@ -1953,5 +1960,8 @@ $('auth-language').replaceWith(authLanguage);
 initI18n();
 restore();
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(error => {
+    console.warn('Moerise service worker registration failed', error);
+    diagnose(error);
+  });
 }
