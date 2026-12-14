@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { english } from '../src/en.js';
 import { detectLanguage, setLanguage, t, l, resolveText, monthLabel } from '../src/i18n.js';
 import { errorText } from '../src/errors.js';
+
+const webSrcDir = fileURLToPath(new URL('../src', import.meta.url));
 
 test('locale negotiation, source fallback and deferred messages preserve parameter content', () => {
   assert.equal(detectLanguage(['fr-FR', 'zh-TW', 'en-US']), 'zh-CN');
@@ -19,4 +25,31 @@ test('locale negotiation, source fallback and deferred messages preserve paramet
   setLanguage('zh-CN');
   assert.equal(resolveText(late), '笔记 <img>{1} #中文');
   assert.equal(resolveText(monthLabel(2026, 11, true)), '2026年11月');
+});
+
+test('every Chinese UI message in web/src has an English translation', () => {
+  const skipped = new Set(['en.js', 'cm-vendor.js', 'qr-vendor.js']);
+  const files = fs.readdirSync(webSrcDir).filter(name => /\.(js|html)$/.test(name) && !skipped.has(name));
+  const patterns = [
+    /(?<![.\w$])[tl]\(\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g,
+    /(?<![.\w$])[tl]\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g,
+    /data-i18n(?:-[a-z-]+)?="([^"]+)"/g,
+  ];
+  const unescape = raw => raw.replace(/\\n/g, '\n').replace(/\\([\\"'])/g, '$1');
+  const missing = [];
+  for (const name of files) {
+    const source = fs.readFileSync(path.join(webSrcDir, name), 'utf8');
+    const checks = name === 'errors.js'
+      ? [...patterns, /:\s*'([^'\\]*(?:\\.[^'\\]*)*)'/g, /:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g]
+      : patterns;
+    for (const re of checks) {
+      for (const match of source.matchAll(re)) {
+        const key = unescape(match[1]);
+        if (/[\u4e00-\u9fff]/.test(key) && !Object.hasOwn(english, key)) {
+          missing.push(`${name}: ${key}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
 });

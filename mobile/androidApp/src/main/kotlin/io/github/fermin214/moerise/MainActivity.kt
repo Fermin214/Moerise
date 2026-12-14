@@ -34,7 +34,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
-        val deadline = SystemClock.elapsedRealtime() + 300L
+        val activityCreateElapsed = SystemClock.elapsedRealtime()
+        val deadline = activityCreateElapsed + 300L
         val splash = installSplashScreen()
         Trace.beginAsyncSection("note_editor_ready", hashCode())
         val dark = runCatching { AndroidUiThemeStore(this).read() }.getOrDefault(UiTheme.SYSTEM)
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
         window.applyMoeriseTheme(dark)
         splash.setKeepOnScreenCondition { !screenLaidOut && SystemClock.elapsedRealtime() < deadline }
         model = ViewModelProvider(this)[AppModel::class.java]
+        val startedAuthenticated = model.session.state.value.connected
         setContent {
             MoeriseApp(model.mobile, onFirstScreenReady = {
                 if (!screenLaidOut) {
@@ -63,8 +65,14 @@ class MainActivity : ComponentActivity() {
             }) {
                 if (!homeReady) {
                     homeReady = true
-                    val started = if (firstActivity) System.currentTimeMillis() -
-                        (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()) else null
+                    val started = resolveStartupTimestamp(
+                        firstActivity = firstActivity,
+                        startedAuthenticated = startedAuthenticated,
+                        processStartElapsed = Process.getStartElapsedRealtime(),
+                        activityCreateElapsed = activityCreateElapsed,
+                        nowElapsed = SystemClock.elapsedRealtime(),
+                        nowWall = System.currentTimeMillis(),
+                    )
                     firstActivity = false
                     model.mobile.privacy.editorDisplayed(started)
                     Trace.endAsyncSection("note_editor_ready", hashCode())
@@ -110,4 +118,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object { var firstActivity = true }
+}
+
+internal fun resolveStartupTimestamp(
+    firstActivity: Boolean,
+    startedAuthenticated: Boolean,
+    processStartElapsed: Long,
+    activityCreateElapsed: Long,
+    nowElapsed: Long,
+    nowWall: Long,
+): Long? {
+    if (!firstActivity || !startedAuthenticated) return null
+    val baseline = if (activityCreateElapsed - processStartElapsed in 0L..2_000L) {
+        processStartElapsed
+    } else {
+        activityCreateElapsed
+    }
+    return nowWall - (nowElapsed - baseline).coerceAtLeast(0L)
 }

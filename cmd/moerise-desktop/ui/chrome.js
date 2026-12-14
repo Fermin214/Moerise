@@ -51,9 +51,14 @@
     h1 { font-size: 1rem; font-weight: var(--window-heading, 600); margin: 0 0 12px; }
     label { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--window-muted, #68645e); cursor: pointer; }
     input { accent-color: var(--window-accent, #2f5d62); margin: 0; }
-    .actions { display: flex; justify-content: flex-end; gap: 8px; margin-block-start: 16px; }
-    .actions button { min-height: 44px; padding: 0 12px; border-radius: 8px; }
+    .actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; margin-block-start: 16px; }
+    .actions button {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 44px; padding: 0 16px; border-radius: 10px; font-weight: 500; white-space: nowrap;
+    }
+    .actions [value="quit"] { border: 1px solid var(--window-line, #e4e1d8); }
     .actions [value="quit"]:hover {
+      border-color: color-mix(in srgb, var(--window-danger, #b42318) 28%, transparent);
       color: var(--window-danger, #b42318); background: color-mix(in srgb, currentColor 8%, transparent);
     }
     .actions [value="tray"] { background: var(--window-accent, #2f5d62); color: var(--window-on-accent, white); }
@@ -302,7 +307,9 @@
     form.append(label, actions);
     dialog.append(title, form);
     dialog.addEventListener('close', () => {
-      const payload = { requestId, choice: dialog.returnValue, remember: remember.checked };
+      const choice = dialog.returnValue;
+      dialog.returnValue = '';
+      const payload = { requestId, choice, remember: remember.checked };
       placeControls();
       dialog.remove();
       if (payload.choice === 'tray') postAfterPaint('close-choice', payload);

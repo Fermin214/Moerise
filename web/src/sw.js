@@ -1,17 +1,43 @@
 const version = __SHELL_VERSION__;
 const core = __SHELL_CORE__;
-const lazy = __SHELL_LAZY__;
 const prefix = 'moerise.shell.';
 const cacheName = prefix + version;
 const index = '/index.html';
+const precacheConcurrency = 6;
 const staticAsset = /^\/[a-z0-9-]+\.([a-f0-9]{20})\.(?:js|css|svg)$/;
 const appPage = /^\/(?:index\.html|archived|review|walk|map|settings|notes\/[A-Za-z0-9_-]+)?$/;
+
+async function fetchCoreAsset(url) {
+  const init = { cache: url === index ? 'no-cache' : 'default', redirect: 'error' };
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(new Request(url, init));
+      if (response.ok && !response.redirected) return response;
+      lastError = new Error(`Failed to cache ${url}: ${response.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+async function precacheCore(cache, urls) {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(precacheConcurrency, urls.length) }, async () => {
+    while (next < urls.length) {
+      const url = urls[next++];
+      const response = await fetchCoreAsset(url);
+      await cache.put(url, response);
+    }
+  });
+  await Promise.all(workers);
+}
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName);
-    await cache.addAll([index, ...core].map(url => new Request(url, { cache: url === index ? 'no-cache' : 'default', redirect: 'error' })));
-    await Promise.allSettled(lazy.map(url => cache.add(new Request(url, { redirect: 'error' }))));
+    await precacheCore(cache, [index, ...core]);
     await self.skipWaiting();
   })());
 });

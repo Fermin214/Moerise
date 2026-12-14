@@ -281,6 +281,7 @@ try {
       await imported.locator('.note-colophon .dlink').click();
       await page.locator('#notes article.note').filter({ hasText: '保留独立标签' }).waitFor();
       await page.locator('#back').click();
+      await page.locator('#back').waitFor({ state: 'hidden' });
       await imported.waitFor();
       assert.deepEqual(reads, []);
       page.off('request', trackReads);

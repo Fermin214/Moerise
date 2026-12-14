@@ -85,12 +85,10 @@ html = html.replace('</head>', [...preload].map(name =>
   `  <link rel="modulepreload" href="/${versioned(name)}">`).join('\n') + '\n</head>');
 contents.set('index.html', html);
 const core = new Set(['styles.css', ...scripts, ...preload]);
-const lazy = [...contents.keys()].filter(name => !stableFiles.has(name) && !core.has(name));
 const assetPaths = names => JSON.stringify([...names].map(name => `/${versioned(name)}`));
 contents.set('sw.js', contents.get('sw.js').toString()
   .replace('__SHELL_VERSION__', JSON.stringify(version))
-  .replace('__SHELL_CORE__', assetPaths(core))
-  .replace('__SHELL_LAZY__', assetPaths(lazy)));
+  .replace('__SHELL_CORE__', assetPaths(core)));
 const compressBrotli = promisify(brotliCompress), compressGzip = promisify(gzip);
 await Promise.all([...contents].map(async ([name, content]) => {
   if (name.endsWith('.js')) {

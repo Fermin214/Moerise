@@ -133,7 +133,7 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   const timezone = timezoneRow(page);
   assert.equal(await disclosure(page).getAttribute('open'), null);
   assert.equal(await timezone.isVisible(), false);
-  for (const label of ['外观', '语言', '显示折枝', '账号', '修改密码', '回收站', '导入与导出']) {
+  for (const label of ['界面', '外观', '语言', '显示折枝', '数据', '回收站', '导入与导出', '账号', '显示名称', '修改密码']) {
     await page.locator('#settings-panel-general').getByText(label, { exact: true }).waitFor();
   }
   await expand(page);
@@ -154,7 +154,7 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   }
   assert.equal(await page.locator('#settings-panel-general').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
   const logout = page.locator('#settings-account #logout');
-  assert.equal(await logout.evaluate(node => node.parentElement.querySelector('#settings-account-names > span').textContent === '账号' &&
+  assert.equal(await logout.evaluate(node => node.parentElement.querySelector('#settings-account-names > span').textContent === '显示名称' &&
     node.getBoundingClientRect().right - parseFloat(getComputedStyle(node).paddingRight) === node.parentElement.getBoundingClientRect().right), true);
   const model = page.locator('#settings-embedding-status');
   assert.deepEqual(await tabs(page).getByRole('tab').allTextContents(), ['通用', '回顾与推送', '隐私']);
@@ -1557,6 +1557,17 @@ test('the desktop bridge renders four controls and sends changes through the act
   const update = state => page.evaluate(value => window.__moeriseDesktopState(value), state);
   const remote = { mode: 'remote', remoteOrigin: 'https://notes.example.org', closeAction: '', shortcutEnabled: true };
   await update(remote);
+  assert.deepEqual(
+    await page.locator('#settings-panel-general > .settings-data-group > h3').allTextContents(),
+    ['界面', '桌面应用', '数据', '账号'],
+  );
+  assert.deepEqual(
+    await page.locator('#settings-panel-general').evaluate(panel =>
+      [...panel.children].filter(node => node.matches('.settings-data-group, details.settings-advanced'))
+        .map(node => node.querySelector(':scope > h3, :scope > summary')?.textContent?.trim()),
+    ),
+    ['界面', '桌面应用', '数据', '高级设置', '账号'],
+  );
   const mode = group.getByRole('combobox', { name: '使用方式' });
   const action = group.getByRole('combobox', { name: '关闭窗口时' });
   const shortcut = group.getByRole('switch', { name: '全局快捷键 Ctrl+Alt+M' });

@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -99,5 +101,57 @@ func TestCheckEmbeddingCommand(t *testing.T) {
 	}
 	if _, err := invoke("check-embedding"); err == nil || !strings.Contains(err.Error(), "EMBEDDING_DISABLED") || requests.Load() != 2 {
 		t.Fatalf("disabled embedding made a model request: %v", err)
+	}
+}
+
+func TestPublicDocLinksExist(t *testing.T) {
+	files := []string{"AGENTS.md", "CONTRIBUTING.md", "README.md", "README.en.md", filepath.Join("scripts", "README.md")}
+	for _, root := range []string{"docs", filepath.Join(".agents", "skills"), "skills"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && strings.HasSuffix(d.Name(), ".md") {
+				files = append(files, path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+	linkPattern := regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)\)`)
+	inlineCode := regexp.MustCompile("`[^`]*`")
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		inFence := false
+		for lineNo, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "```") {
+				inFence = !inFence
+				continue
+			}
+			if inFence {
+				continue
+			}
+			cleaned := inlineCode.ReplaceAllString(line, "")
+			for _, match := range linkPattern.FindAllStringSubmatch(cleaned, -1) {
+				target := match[1]
+				if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") ||
+					strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "#") {
+					continue
+				}
+				rel, _, _ := strings.Cut(target, "#")
+				if rel == "" {
+					continue
+				}
+				resolved := filepath.Clean(filepath.Join(filepath.Dir(file), rel))
+				if _, err := os.Stat(resolved); err != nil {
+					t.Errorf("%s:%d broken relative link %q (%s)", file, lineNo+1, target, resolved)
+				}
+			}
+		}
 	}
 }

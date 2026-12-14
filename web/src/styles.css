@@ -188,7 +188,9 @@ button.inline-tag:hover { text-decoration:underline; }
   --image-limit:340px;
   width:min(calc(var(--image-width) + 2px), calc((var(--image-limit) - 2px) * var(--image-ratio) + 2px));
   max-height:var(--image-limit);
+  aspect-ratio:var(--image-ratio);
 }
+.attachment-list img[data-image-loading],.note-content img[data-image-loading] { background:var(--surface-muted); }
 .composer-image-strip { display:flex; gap:8px; overflow-x:auto; padding:14px 2px 4px; }
 .composer-image-tile { position:relative; flex:0 0 64px; height:64px; }
 .composer-image-preview { display:block; width:64px; height:64px; border:0; padding:0; border-radius:8px; background:var(--surface-muted); }
@@ -306,6 +308,8 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-card.card { --card-radius:0; --card-surface:transparent; --card-padding:0; }
 .settings-card h2 { margin:0 0 4px; font-size:var(--t2); line-height:1.4375; }
 .settings-card h3,.settings-channels > summary { margin:20px 0 4px; color:var(--muted); font-size:var(--t4); font-weight:400; line-height:1.5; }
+.settings-data-group > h3 { margin:0 0 4px; }
+.settings-card > .settings-data-group:first-child { margin-block-start:0; }
 .settings-row { gap:16px; padding:9px 0; border-bottom-color:var(--line); }
 .settings-row:has(.settings-switch),.settings-status-action,.settings-row.settings-entry { flex-direction:row; align-items:center; }
 .settings-inline-actions .sub { font-variant-numeric:tabular-nums; }
@@ -387,6 +391,7 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-edit-form > p { margin:0; }
 .settings-edit-form > button { justify-self:start; }
 .settings-edit-actions { justify-content:flex-end; }
+:is(.settings-edit-actions,.privacy-dialog .dialog-actions,.leave-dialog .editor-actions,.cfm) > :is(.ghost,.save,.secondary,.danger) { display:inline-flex; align-items:center; justify-content:center; height:40px; padding-inline:16px; border-radius:10px; }
 .settings-list-dialog[open] { display:flex; flex-direction:column; }
 .settings-list-dialog > .settings-edit-form { min-block-size:0; display:flex; flex-direction:column; }
 .settings-list-dialog .settings-edit-form > .settings-list-scroll { min-block-size:2rem; overflow:auto; overscroll-behavior:contain; }
