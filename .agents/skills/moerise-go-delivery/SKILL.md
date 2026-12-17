@@ -1,6 +1,6 @@
 ---
 name: moerise-go-delivery
-description: 开发、重构或排查 Moerise 跨端接口、认证会话、双库迁移回滚，或编写高并发 Go 与验收测试时使用。
+description: 开发、重构或排查 Moerise 跨端接口、认证会话、双库迁移回滚，或编写高并发 Go 与验收测试时使用。纯界面样式或文档改动勿加载。
 ---
 
 # Moerise 后端交付边界

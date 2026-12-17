@@ -1,6 +1,6 @@
 ---
 name: moerise-client-ui
-description: 修改 Moerise Web、Windows 或 Android 界面时使用，定义「素纸行卷」色板、项目专属组件规范与出厂前视觉门禁。
+description: 修改 Moerise Web、Windows 或 Android 界面时使用，定义「素纸行卷」色板、项目专属组件规范与出厂前视觉门禁。纯后端、CI、数据或脚本改动勿加载。
 ---
 
 # Moerise 界面规格与视觉门禁
