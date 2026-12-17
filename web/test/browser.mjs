@@ -2032,7 +2032,8 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   assert.equal(await search.inputValue(), '笔记 4');
   await screenshot(page, 'search-en-mobile.png');
   await toggle.tap();
-  await drawer.getByRole('button', { name: 'Close navigation', exact: true }).tap();
+  await page.getByRole('dialog', { name: 'Main navigation' })
+    .getByRole('button', { name: 'Close navigation', exact: true }).tap();
   for (const size of [{ width: 320, height: 568 }, { width: 430, height: 932 }, { width: 932, height: 430 }]) {
     await page.setViewportSize(size);
     await page.getByRole('button', { name: 'Open navigation', exact: true }).waitFor();
