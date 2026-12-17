@@ -216,7 +216,7 @@ internal fun deviceDiagnostics(): String {
     val mobile = (InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MoeriseApplication)
         .runtime.mobile
     val session = mobile.session.state.value
-    val action = mobile.noteActions.state.value
+    val uncertainDeletions = mobile.uncertainDeletions.value?.second.orEmpty().map { it.name }
     val home = mobile.homeNote.state.value
     val search = mobile.search.state.value
     val composer = mobile.editor.state.value
@@ -230,8 +230,7 @@ internal fun deviceDiagnostics(): String {
         "composerBusy=${composer.busy}；composerImporting=${composer.importing}；composerError=${composer.error}；" +
         "composerRevision=${composer.draft?.revision}；composerSavedRevision=${composer.savedRevision}；" +
         "composerPending=${composer.pending?.status}；noteEditors=[$editors]；" +
-        "actionName=${action.name}；actionBusy=${action.busy}；actionPending=${action.pendingAction}；" +
-        "actionUnknown=${action.deleteUnknown}；actionError=${action.error}；" +
+        "stateActions=${mobile.stateActions.state.value.keys}；uncertainDeletions=$uncertainDeletions；" +
         "homeBusy=${home.busy}；homeLoading=${home.loading}；homePending=${home.pendingAction}；homeError=${home.error}；" +
         "searchLoading=${search.loading}；searchError=${search.error}；searchMode=${search.query.mode}；" +
         "searchResponseMode=${search.responseMode}；searchSemantic=${search.semantic}；searchNames=${search.notes.map { it.name }}"

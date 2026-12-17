@@ -32,7 +32,7 @@ function settings() {
   };
 }
 
-export async function settingsFixture(t, { language = 'zh-CN', mobile = false, returning = true, viewport } = {}) {
+export async function settingsFixture(t, { language = 'zh-CN', mobile = false, returning = true, viewport, showScrollbars = false } = {}) {
   const state = { value: settings(), sessions: new Map(), sessionRequests: [], sessionReadUnavailable: false,
     account: { user: { name: 'users/1', display_name: '设置测试' } },
     gets: 0, patches: [], checks: [], telemetry: false, batches: [],
@@ -220,7 +220,8 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
     await browser?.close();
     await Promise.all([web, core].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })));
   });
-  browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined });
+  browser = await browserType.launch({ headless: true, channel: process.env.MOERISE_PLAYWRIGHT_CHANNEL || undefined,
+    ignoreDefaultArgs: showScrollbars ? ['--hide-scrollbars'] : undefined });
   const context = await browser.newContext({ locale: language, serviceWorkers: 'block', viewport: viewport || (mobile ? { width: 390, height: 844 } : { width: 1360, height: 960 }) });
   const page = await context.newPage(), errors = [];
   if (returning) await returningBrowser(page);

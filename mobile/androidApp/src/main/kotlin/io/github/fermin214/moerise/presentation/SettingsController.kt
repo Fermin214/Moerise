@@ -305,23 +305,29 @@ class SettingsController(
         ++editRevision
     }
 
-    fun saveAtomic(path: String, value: String) {
-        if (path !in setOf("timezone", "channel.kind", "notifications.enabled", "stargazing.enabled") || !editable() || state.value.conflict) return
+    fun saveAtomic(path: String, value: String) = saveAtomic(path to value)
+
+    fun saveAtomic(vararg changes: Pair<String, String>) {
+        if (changes.any { (path, _) -> path !in setOf("timezone", "channel.kind", "notifications.enabled", "stargazing.enabled") } ||
+            !editable() || state.value.conflict) return
         val stamp = ++atomicRevision
-        atomicRevisions[path] = stamp
-        mutable.update { it.copy(atomicValues = it.atomicValues + (path to value)) }
+        changes.forEach { (path, _) -> atomicRevisions[path] = stamp }
+        mutable.update { it.copy(atomicValues = it.atomicValues + changes) }
         val patch = buildJsonObject {
             put("settings", buildJsonObject {
-                if (path == "timezone") put(path, SettingsForm.value(path, value))
-                else put(path.substringBefore('.'), buildJsonObject { put(path.substringAfter('.'), SettingsForm.value(path, value)) })
+                for ((group, fields) in changes.groupBy { it.first.substringBefore('.') }) {
+                    if (group == "timezone") put(group, SettingsForm.value(group, fields.last().second))
+                    else put(group, buildJsonObject {
+                        for ((path, value) in fields) put(path.substringAfter('.'), SettingsForm.value(path, value))
+                    })
+                }
             })
             put("secrets", buildJsonObject {})
         }
         submit(patch, target = null, editing = false) {
-            if (atomicRevisions[path] == stamp) {
-                atomicRevisions.remove(path)
-                mutable.update { it.copy(atomicValues = it.atomicValues - path) }
-            }
+            val finished = changes.map { it.first }.filter { atomicRevisions[it] == stamp }
+            finished.forEach { atomicRevisions.remove(it) }
+            mutable.update { it.copy(atomicValues = it.atomicValues - finished) }
         }
     }
 
@@ -491,16 +497,16 @@ class SettingsController(
     private fun poll(stamp: Long, active: CoreClient, key: String) {
         polling?.cancel()
         polling = null
-        if (settingsTab !in 1..2) return
+        if (settingsTab !in 0..1) return
         val tab = settingsTab
-        if (tab == 1) {
+        if (tab == 0) {
             val snapshot = state.value.snapshot ?: return
             if ((SettingsForm.original(snapshot, "embedding.enabled") as? JsonPrimitive)?.booleanOrNull != true) return
             state.value.models?.let { if (!retryIndexStatus(it)) return }
         }
         polling = scope.launch(start = CoroutineStart.LAZY) {
             while (owns(stamp, active, key) && !state.value.conflict) {
-                if (tab == 2) {
+                if (tab == 1) {
                     try {
                         val version = state.value.snapshot?.let { SettingsForm.version(it, positive = false) } ?: return@launch
                         val response = read(active.api(HttpMethod.Get, "/settings"))

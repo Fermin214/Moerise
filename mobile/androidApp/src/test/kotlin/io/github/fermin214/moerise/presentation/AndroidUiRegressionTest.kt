@@ -113,6 +113,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -2193,12 +2194,14 @@ class AndroidUiRegressionTest {
             val reload = compose.onNodeWithTag("settings_reload")
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("settings_reload").fetchSemanticsNodes().size == 1 }
             reload.performScrollTo().assertIsDisplayed()
+            val advanced = compose.onNodeWithTag("settings_advanced").performScrollTo()
+            compose.onNodeWithTag("settings_sync").assertDoesNotExist()
+            advanced.performClick()
             compose.onNodeWithTag("settings_sync").performScrollTo().assertIsDisplayed()
             val logout = compose.onNodeWithTag("account_logout").performScrollTo().assertIsDisplayed()
-            val logoutLabel = compose.onNodeWithText("Sign out", useUnmergedTree = true).getUnclippedBoundsInRoot()
             val logoutBounds = logout.getUnclippedBoundsInRoot()
-            assertTrue(kotlin.math.abs((logoutLabel.left + logoutLabel.right - logoutBounds.left - logoutBounds.right).value) <= 1f)
-            assertTrue(logoutBounds.width > 300.dp)
+            assertTrue(logoutBounds.height >= 44.dp)
+            assertTrue(logoutBounds.width < 150.dp)
             compose.runOnIdle { mobile.walk.configurationChanged(false) }
             settingsAvailable.set(true)
             reload.performScrollTo().performClick()
@@ -2206,28 +2209,28 @@ class AndroidUiRegressionTest {
                 mobile.settings.state.value.snapshot != null && mobile.walk.state.value.embeddingEnabled == true
             }
             compose.onNodeWithTag("settings_scroll").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -10_000f) }
-            val searchTab = compose.onNodeWithTag("settings_tab_1").assertIsDisplayed()
-            searchTab.performTouchInput { click(center) }
-            searchTab.assertIsSelected()
-            val tabBounds = searchTab.getUnclippedBoundsInRoot()
+            val generalTab = compose.onNodeWithTag("settings_tab_0").assertIsDisplayed()
+            generalTab.assertIsSelected()
+            val tabBounds = generalTab.getUnclippedBoundsInRoot()
             val rule = compose.onNodeWithTag("settings_tab_rule")
             assertEquals(tabBounds.bottom, rule.getUnclippedBoundsInRoot().top)
             assertTrue(rule.getUnclippedBoundsInRoot().width > 300.dp)
-            withNodeBitmap(searchTab) { pixels ->
+            withNodeBitmap(generalTab) { pixels ->
                 assertEquals(LightMoerisePalette.Accent, Color(pixels.getPixel(pixels.width / 2, pixels.height - 1)))
                 assertEquals(LightMoerisePalette.ScrollPaper, Color(pixels.getPixel(pixels.width / 2, 2)))
             }
-            val model = compose.onNodeWithText("qwen3.7-text-embedding", useUnmergedTree = true)
+            compose.onNodeWithText("Show Bough").assertIsDisplayed()
+            val model = compose.onNodeWithText("qwen3.7-text-embedding", useUnmergedTree = true).performScrollTo()
             val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             model.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val layout = layouts.single()
             assertEquals(1, layout.lineCount)
             assertFalse(layout.isLineEllipsized(0))
             assertTrue(layout.size.width - layout.getLineRight(0) <= 1f)
-            val chevron = compose.onNodeWithTag("settings_book_chevron", useUnmergedTree = true)
+            val chevron = compose.onNode(hasTestTag("settings_book_chevron") and hasAnyAncestor(hasTestTag("settings_embedding")),
+                useUnmergedTree = true)
             assertEquals(8.dp, chevron.getUnclippedBoundsInRoot().left - model.getUnclippedBoundsInRoot().right)
             assertEquals(rule.getUnclippedBoundsInRoot().right, chevron.getUnclippedBoundsInRoot().right)
-            compose.onNodeWithText("Show Bough").assertIsDisplayed()
             assertEquals(rule.getUnclippedBoundsInRoot().right, logoutBounds.right)
         } finally {
             releaseAbandonedTurn.countDown()
@@ -2250,7 +2253,7 @@ class AndroidUiRegressionTest {
             host.get().setContent {
                 MoeriseTheme {
                     Column {
-                        SettingsModels(settings.value, strings) {}
+                        SettingsIndexStatus(settings.value, strings)
                         Text("Stargazing")
                     }
                 }
@@ -2310,12 +2313,19 @@ class AndroidUiRegressionTest {
         val scope = CoroutineScope(job + Dispatchers.Main.immediate)
         val session = SessionController(MemorySecrets(), true, scope)
         val checkFails = java.util.concurrent.atomic.AtomicBoolean()
+        val settings = AtomicReference(settingsPayload("UTC"))
+        val savedSettings = AtomicReference<String>()
+        val submittedSettings = AtomicReference<JsonObject>()
         val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
                     "/api/app/v1/capabilities" -> MockResponse().setBody("""{"login_methods":["password"],"notes":"ready"}""")
                     "/api/app/v1/session" -> MockResponse().setBody("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
-                    "/api/app/v1/settings" -> MockResponse().setBody(settingsPayload("UTC"))
+                    "/api/app/v1/settings" -> if (request.method == "PATCH") {
+                        val patch = CoreJson.parseToJsonElement(request.body.readUtf8()).jsonObject
+                        submittedSettings.set(patch.getValue("settings").jsonObject)
+                        MockResponse().setBody(savedSettings.get().also(settings::set))
+                    } else MockResponse().setBody(settings.get())
                     "/api/app/v1/models" -> MockResponse().setBody("""{"version":1,"embedding":{},"index_status":"ready"}""")
                     "/api/app/v1/admin/notifications" -> MockResponse().setBody("""{"notifications":[]}""")
                     "/api/app/v1/models/embedding/check" -> if (checkFails.get())
@@ -2332,12 +2342,16 @@ class AndroidUiRegressionTest {
             waitForMainCondition("the account is connected") { session.state.value.connected }
             compose.runOnUiThread { host.get().setContent { MoeriseTheme { SettingsScreen(mobile, strings, {}, {}) } } }
             waitForMainCondition("settings load") { mobile.settings.state.value.snapshot != null }
-            compose.onNodeWithTag("settings_tab_1").performClick()
-            compose.onNodeWithText("Embedding model").performClick()
+            compose.onNodeWithTag("settings_embedding").assertDoesNotExist()
+            compose.onNodeWithTag("settings_advanced").performScrollTo().performClick()
+            compose.onNodeWithTag("settings_embedding").performScrollTo().performClick()
             val check = compose.onNodeWithTag("settings_embedding_check")
             val checkText = compose.onNodeWithText("Check Embedding connection", useUnmergedTree = true)
             val advanced = compose.onNodeWithTag("settings_embedding_advanced")
-            val advancedText = compose.onNodeWithText("Advanced settings", useUnmergedTree = true)
+            val advancedText = compose.onNode(
+                hasText("Advanced settings") and hasAnyAncestor(hasTestTag("settings_embedding_advanced")),
+                useUnmergedTree = true,
+            )
             val secret = compose.onNodeWithTag("settings_secret_embedding_api_key_value", useUnmergedTree = true)
             val clear = compose.onNodeWithTag("settings_secret_embedding_api_key_clear")
             val result = compose.onNodeWithTag("settings_embedding_check_result")
@@ -2374,7 +2388,16 @@ class AndroidUiRegressionTest {
             secret.assertIsEnabled()
             assertEquals(SecretEdit(), mobile.settings.state.value.secrets["embedding_api_key"])
             compose.onNodeWithText("Close").performClick()
-            compose.onNodeWithTag("settings_tab_2").performClick()
+            compose.onNodeWithTag("settings_tab_1").performScrollTo().performClick()
+            val channels = compose.onNodeWithTag("settings_channels")
+            channels.assert(stateDescriptionIs("Closed"))
+            compose.onNodeWithTag("settings_channel_kind").assertDoesNotExist()
+            compose.onNodeWithText("Recent deliveries").assertDoesNotExist()
+            val delivery = compose.onNodeWithTag("settings_notifications_enabled").assertIsOff()
+            assertTrue(delivery.getUnclippedBoundsInRoot().height >= 44.dp)
+            delivery.performClick().assertIsOff()
+            compose.onNodeWithText("Configure a messaging channel first").assertExists()
+            channels.assert(stateDescriptionIs("Expanded"))
             fun assertChannels(names: List<String>) {
                 for (name in names) compose.onNodeWithText(name, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
                 for (key in listOf("qq", "telegram", "feishu-app", "feishu-webhook")) compose.onNodeWithText(key, useUnmergedTree = true).assertDoesNotExist()
@@ -2441,6 +2464,34 @@ class AndroidUiRegressionTest {
             compose.onNodeWithText("Discard changes").performClick()
             panel.assertDoesNotExist()
             assertEquals("5", mobile.settings.state.value.values["review.count"])
+
+            fun deliverySettings(version: Int, kind: String, enabled: Boolean, telegramConfigured: Boolean) =
+                settingsPayload("UTC")
+                    .replace("\"version\":1", "\"version\":$version")
+                    .replace("\"kind\":\"none\"", "\"kind\":\"$kind\"")
+                    .replace("\"enabled\":false,\"times\"", "\"enabled\":$enabled,\"times\"")
+                    .replace("\"secrets\":{", "\"secrets\":{\"bot_token\":{\"configured\":$telegramConfigured},\"webhook_url\":{\"configured\":true},")
+            val expected = CoreJson.parseToJsonElement("""{"channel":{"kind":"feishu-webhook"},"notifications":{"enabled":true}}""")
+            for ((version, previousKind) in listOf(2 to "none", 4 to "telegram")) {
+                val telegramConfigured = previousKind == "none"
+                settings.set(deliverySettings(version, previousKind, false, telegramConfigured))
+                savedSettings.set(deliverySettings(version + 1, "feishu-webhook", true, telegramConfigured))
+                compose.runOnIdle { mobile.settings.reload() }
+                waitForMainCondition("the delivery settings are ready") { mobile.settings.state.value.ready }
+                delivery.performScrollTo().assertIsOff().performClick()
+                if (telegramConfigured) {
+                    delivery.assertIsOff()
+                    compose.onNodeWithText("Choose a delivery channel first").assertExists()
+                    compose.onNodeWithTag("settings_channel_kind").performScrollTo().performClick()
+                    compose.onNode(hasText("Feishu group webhook") and
+                        SemanticsMatcher.expectValue(SemanticsProperties.Selected, false)).performClick()
+                }
+                waitForMainCondition("delivery and its channel are saved") {
+                    mobile.settings.state.value.values["notifications.enabled"] == "true"
+                }
+                delivery.performScrollTo().assertIsOn()
+                assertEquals(expected, submittedSettings.get())
+            }
         } finally {
             try {
                 try { compose.runOnUiThread { job.cancel(); session.close() } }
@@ -2756,6 +2807,8 @@ class AndroidUiRegressionTest {
             compose.onNodeWithTag("sidebar_sync").assertDoesNotExist()
             compose.onNodeWithTag("account_menu").assertDoesNotExist()
             compose.onNodeWithTag("diagnostic_summary").assertIsEnabled()
+            compose.onNodeWithText("Report an issue").assertIsEnabled()
+            compose.onNodeWithText("Copy diagnostic summary").assertDoesNotExist()
         } finally { session.close(); scope.cancel() }
     }
 
@@ -2918,7 +2971,9 @@ class AndroidUiRegressionTest {
             compose.onNodeWithText("Welcome to Moerise").assertIsDisplayed()
             compose.onNodeWithTag("privacy_share").assertIsOff()
             val track = compose.onNodeWithTag("privacy_switch_track", useUnmergedTree = true).getUnclippedBoundsInRoot()
-            assertTrue(track.width > track.height * 1.4f)
+            assertEquals(40.dp, track.width)
+            assertEquals(24.dp, track.height)
+            assertTrue(compose.onNodeWithTag("privacy_share").getUnclippedBoundsInRoot().height >= 48.dp)
             compose.onNodeWithTag("welcome_enter").performClick()
             compose.onNodeWithText("Welcome to Moerise").assertDoesNotExist()
             assertFalse(privacy.state.value.enabled)

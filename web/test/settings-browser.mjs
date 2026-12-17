@@ -1412,6 +1412,61 @@ test('settings and list dialogs display their previous data while validating aga
   await timezoneRow(page).getByText('UTC', { exact: true }).waitFor();
 });
 
+test('settings list dialogs keep end actions visible and confirmations compact at both widths', async t => {
+  const { page, state, url } = await fixture(t, { showScrollbars: true });
+  state.tokens = Array.from({ length: 24 }, (_, index) =>
+    ({ id: `reading-client-${index}`, name: `阅读客户端 ${index + 1}`, scopes: ['notes:read'] }));
+  state.trash = Array.from({ length: 24 }, (_, index) =>
+    ({ name: `memos/archived-${index}`, content: '很长的归档笔记标题'.repeat(12) }));
+  state.revisions = [{ id: 1, name: 'memos/edited', title: '很长的修改记录标题'.repeat(12), operation: 'edit',
+    actor_name: '客户端', created_at: '2026-11-24T01:02:03Z' }];
+  await login(page, url);
+  for (const width of [1200, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const [name, row, action, title] of [
+      ['访问令牌', '.settings-token-row', '删除', '删除这个令牌？'],
+      ['回收站', '.settings-trash-row', '永久删除', '永久删除这条笔记？'],
+      ['AI 修改记录', '.settings-ai-row'],
+    ]) {
+      await edit(page, name);
+      const list = page.getByRole('dialog', { name, exact: true });
+      await list.locator(row).first().waitFor();
+      const scroller = list.locator('.settings-list-scroll');
+      const close = list.getByRole('button', { name: '关闭', exact: true });
+      assert.ok(await scroller.evaluate(node => node.scrollWidth <= node.clientWidth));
+      if (action) {
+        assert.ok(await scroller.evaluate(node => node.scrollHeight > node.clientHeight));
+        const trigger = list.locator(row).first().getByRole('button', { name: action, exact: true });
+        await trigger.hover();
+        const { left, right, textRight, visible } = await trigger.evaluate(node => {
+          const bounds = node.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const text = range.getBoundingClientRect();
+          return {
+            left: text.left - bounds.left, right: bounds.right - text.right,
+            textRight: text.right,
+            visible: document.elementFromPoint(bounds.right - 1, bounds.y + bounds.height / 2) === node,
+          };
+        });
+        assert.ok(left >= 6 && right >= 6 && Math.abs(left - right) <= 1.5 && visible);
+        const footerRight = await list.locator('.settings-edit-actions > button:visible').last()
+          .evaluate(node => node.getBoundingClientRect().right);
+        assert.ok(Math.abs(textRight - footerRight) <= 1.5);
+        await trigger.click();
+        const prompt = page.getByRole('dialog', { name: title, exact: true });
+        const bounds = await prompt.boundingBox();
+        const parent = await list.boundingBox();
+        assert.ok(bounds.width <= 420 && bounds.width < parent.width && bounds.x >= 0 &&
+          bounds.x + bounds.width <= width);
+        await page.keyboard.press('Escape');
+        await prompt.waitFor({ state: 'detached' });
+      }
+      await close.click();
+    }
+  }
+});
+
 test('trash restore and both kinds of AI rollback sync even when refreshing the dialog fails', async t => {
   const { page, state, url, errors } = await fixture(t);
   const base = { state: 'NORMAL', revision: 3, create_time: '2026-11-24T01:02:03Z', tags: [], attachments: [] };

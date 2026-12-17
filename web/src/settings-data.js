@@ -1,6 +1,6 @@
 import { el, button, icon } from './dom.js';
 import { l, setAttr, setText } from './i18n.js';
-import { createModal } from './modal.js';
+import { createConfirmModal, createModal } from './modal.js';
 import { errorMessage } from './errors.js';
 import { passwordVisibility } from './forms.js';
 
@@ -260,15 +260,6 @@ export function openTrashDialog(options) {
   let changing = false;
   actions.append(close);
   body.append(items, actions);
-  function confirm(title, action) {
-    const prompt = createModal({ parent: modal.dialog, className: 'card settings-edit', label: title });
-    const buttons = el('div', 'settings-inline-actions settings-edit-actions');
-    buttons.append(button(l("取消"), ghost, () => prompt.close()), button(l("永久删除"), 'ghost settings-danger', async () => {
-      prompt.close();
-      await action();
-    }));
-    prompt.dialog.append(el('h2', '', title), buttons); prompt.show();
-  }
   function render(result) {
     items.replaceChildren();
     clear.hidden = !result.notes.length;
@@ -290,11 +281,17 @@ export function openTrashDialog(options) {
       const line = el('div', 'settings-trash-row');
       const controls = el('div', 'settings-inline-actions');
       controls.append(button(l("恢复"), ghost, () => change(path + '/restore', 'POST')),
-        button(l("永久删除"), 'ghost settings-danger', () => confirm(l("永久删除这条笔记？"), () => change(path, 'DELETE'))));
+        button(l("永久删除"), 'ghost settings-danger', () => createConfirmModal({
+          parent: modal.dialog, title: l("永久删除这条笔记？"), cancelLabel: l("取消"), confirmLabel: l("永久删除"),
+          onConfirm: () => change(path, 'DELETE'),
+        }).show()));
       line.append(el('span', '', note.content.trim().split('\n')[0].slice(0, 100) || l("附件笔记")), controls);
       items.append(line);
     }
-    clear.onclick = () => confirm(l("清空回收站？"), () => change('/trash', 'DELETE'));
+    clear.onclick = () => createConfirmModal({
+      parent: modal.dialog, title: l("清空回收站？"), cancelLabel: l("取消"), confirmLabel: l("永久删除"),
+      onConfirm: () => change('/trash', 'DELETE'),
+    }).show();
   }
   const clear = el('button', 'ghost settings-danger', l("清空回收站")); clear.type = 'button'; clear.hidden = true;
   actions.prepend(clear);
