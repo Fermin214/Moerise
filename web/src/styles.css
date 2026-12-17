@@ -398,6 +398,7 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-edit-form > button { justify-self:start; }
 .settings-edit-actions { justify-content:flex-end; }
 :is(.settings-edit-actions,.privacy-dialog .dialog-actions,.cfm) > :is(.ghost,.save,.secondary,.danger) { display:inline-flex; align-items:center; justify-content:center; height:40px; padding-inline:16px; border-radius:10px; }
+.settings-list-dialog { max-width:calc(100% - 24px); }
 .settings-list-dialog[open] { display:flex; flex-direction:column; }
 .settings-list-dialog > .settings-edit-form { min-block-size:0; display:flex; flex-direction:column; }
 .settings-list-dialog > .settings-edit-form > :is(.settings-list-scroll,.settings-edit-actions) { scrollbar-gutter:stable; }

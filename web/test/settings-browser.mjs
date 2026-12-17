@@ -1458,7 +1458,7 @@ test('settings list dialogs keep end actions visible and confirmations compact a
         const bounds = await prompt.boundingBox();
         const parent = await list.boundingBox();
         assert.ok(bounds.width <= 420 && bounds.width < parent.width && bounds.x >= 0 &&
-          bounds.x + bounds.width <= width);
+          bounds.x + bounds.width <= width, `${width}px ${name} / ${title}: ${JSON.stringify({ bounds, parent })}`);
         await page.keyboard.press('Escape');
         await prompt.waitFor({ state: 'detached' });
       }
