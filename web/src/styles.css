@@ -307,8 +307,8 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-tabs [aria-selected="true"]::after { content:""; position:absolute; inset:auto 0 0; border-bottom:2px solid var(--accent); }
 .settings-card.card { --card-radius:0; --card-surface:transparent; --card-padding:0; }
 .settings-card h2 { margin:0 0 4px; font-size:var(--t2); line-height:1.4375; }
-.settings-card h3,.settings-channels > summary { margin:20px 0 4px; color:var(--muted); font-size:var(--t4); font-weight:400; line-height:1.5; }
-.settings-data-group > h3 { margin:0 0 4px; }
+.settings-card h3,.settings-card > .settings-advanced > summary { color:var(--ink); font-size:var(--t3); font-weight:var(--weight-heading); line-height:1.5; }
+.settings-card h3,.settings-data-group > h3 { margin:0 0 4px; }
 .settings-card > .settings-data-group:first-child { margin-block-start:0; }
 .settings-row { gap:16px; padding:9px 0; border-bottom-color:var(--line); }
 .settings-row:has(.settings-switch),.settings-status-action,.settings-row.settings-entry { flex-direction:row; align-items:center; }
@@ -365,6 +365,8 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-value > .sub { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .settings-value::after { content:""; flex:none; width:6px; height:6px; border:solid var(--muted); border-width:1px 1px 0 0; transform:rotate(45deg); margin-inline-end:3px; pointer-events:none; }
 .settings-text-action.ghost { color:var(--ink); }
+:is(.settings-status-action,.desktop-update-actions) .settings-text-action { color:var(--muted); font-size:var(--t4); }
+:is(.settings-status-action,.desktop-update-actions) .settings-text-action:is(:hover,:focus) { color:var(--ink); }
 .settings-sign-out.ghost { color:var(--danger); flex:none; }
 .settings-sign-out { display:block; margin-inline-start:auto; }
 :is(.settings-sign-out.ghost,.settings-status-action .settings-text-action,.settings-token-row button,.settings-trash-row button:last-child,.settings-mobile-guide dd .ghost,.paper-field > .paper-field-action) { padding-inline:10px; margin-inline-end:-10px; }
@@ -427,8 +429,7 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-lan-details > .settings-lan-actions + .sub { margin-top:4px; }
 .settings-lan-copy { inline-size:100%; min-block-size:96px; overflow-wrap:anywhere; }
 .settings-desktop > .error { overflow-wrap:anywhere; }
-.settings-data-group,.settings-card > .settings-advanced { margin-block-start:24px; }
-.settings-card > .settings-channels { margin-block-start:16px; }
+.settings-data-group,.settings-card > :is(.settings-advanced,.settings-deliveries) { margin-block-start:32px; }
 #settings-index-status { margin-block-start:16px; }
 .settings-danger.ghost { color:var(--danger); }
 .settings-advanced summary { display:flex; align-items:center; justify-content:space-between; min-block-size:44px; cursor:pointer; }
@@ -456,8 +457,16 @@ input.settings-switch:checked { background:var(--accent); }
 }
 @keyframes moerise-search-enter { from { transform:translateY(-8px); opacity:0; } to { transform:none; opacity:1; } }
 @media (min-width:961px) {
-  html[data-desktop-frameless="1"] .main[data-page="settings"] { margin-block-start:32px; height:calc(100dvh - 32px); overflow:auto; }
-  html[data-desktop-frameless="1"] .main[data-page="settings"] > .feed { min-height:100%; padding-block-start:8px; }
+  html[data-desktop-frameless="1"] .main[data-page="settings"] {
+    --page-top-offset:32px;
+    margin-block-start:var(--page-top-offset);
+    height:calc(100dvh - var(--page-top-offset));
+    overflow:auto;
+  }
+  html[data-desktop-frameless="1"] .main:not([data-page="map"]) > .feed {
+    padding-block-start:calc(max(40px,var(--page-gutter)) - var(--page-top-offset,0px));
+  }
+  html[data-desktop-frameless="1"] .main[data-page="settings"] > .feed { min-height:100%; }
   .sidebar-heading { min-height:50px; }
   .main:not([data-page="map"]) :is(.note-content,.note-fold-body,.note-fold-content) { font-size:1rem; line-height:1.68; }
   .main:not([data-page="map"]) :is(.note-tags .tag,.note-colophon .dlink,.note-fold-toggle.ghost,.reading-colophon,.meta) { font-size:.875rem; }

@@ -1189,6 +1189,53 @@ test('empty timelines stay quiet and search hides unavailable modes', async t =>
   assert.equal(await page.locator('#empty').isHidden(), true);
 });
 
+test('dismissing search clears text while retaining timeline filters', async t => {
+  const { page, url } = await fixture(t);
+  const scope = { tag: '灵感', date: '2026-10-29' };
+  await page.goto(`${url}/?${new URLSearchParams({ query: '笔记 4', ...scope })}`);
+  await login(page);
+  const field = page.locator('#q'), toggle = page.locator('#search-toggle');
+  const otherNote = page.locator('[data-name="memos/n38"]');
+  await page.locator('[data-name="memos/n40"]').waitFor();
+  assert.equal(await otherNote.count(), 0);
+  await page.locator('nav a[href="/map"]').click();
+  await field.waitFor({ state: 'hidden' });
+  await page.goBack();
+  await field.waitFor();
+  assert.equal(await field.inputValue(), '笔记 4');
+  await toggle.click();
+  await field.waitFor({ state: 'hidden' });
+  await otherNote.waitFor();
+  assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), scope);
+  assert.equal(await field.inputValue(), '');
+
+  await toggle.click();
+  await field.fill('笔记 4');
+  await field.press('Enter');
+  await otherNote.waitFor({ state: 'detached' });
+  await field.evaluate(node => {
+    node.value = '尚未提交的搜索词';
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  await field.waitFor({ state: 'hidden' });
+  await otherNote.waitFor();
+  assert.equal(await field.inputValue(), '');
+  assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), scope);
+});
+
+test('archive uses the timeline inset and retains a screen-reader heading', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url); await login(page);
+  const inset = () => page.locator('#main > .feed').evaluate(node => getComputedStyle(node).paddingBlockStart);
+  const homeInset = await inset();
+  await page.locator('nav a[href="/archived"]').click();
+  await page.locator('[data-name="memos/old"]').waitFor();
+  const heading = page.getByRole('heading', { name: '归档', exact: true });
+  assert.equal(await heading.getAttribute('class'), 'vt sr');
+  assert.equal(await inset(), homeInset);
+});
+
 test('disabled embeddings clear semantic modes from initial and historical searches', async t => {
   const { page, state, url } = await fixture(t);
   const params = { query: '笔记 4', tag: '灵感', date: '2026-10-29' };
@@ -1202,7 +1249,8 @@ test('disabled embeddings clear semantic modes from initial and historical searc
 
   state.searchConfigured = true;
   await page.locator('#search-toggle').click();
-  await openSearch(page);
+  const query = await openSearch(page);
+  await query.fill(params.query);
   await searchMode(page, 'semantic').click();
   await page.waitForURL(value => value.searchParams.get('mode') === 'semantic');
   await page.locator('#notes[aria-busy="false"]').waitFor();
@@ -1214,8 +1262,8 @@ test('disabled embeddings clear semantic modes from initial and historical searc
   const requests = state.requests.filter(request => request.path === '/search').length;
   await page.goBack();
   await page.waitForURL(`${url}/?${keyword}`);
-  await page.locator('#q').fill('笔记 42');
-  await page.locator('#q').press('Enter');
+  await query.fill('笔记 42');
+  await query.press('Enter');
   await page.locator('#notes [data-name="memos/n42"]').waitFor();
   assert.deepEqual([...new URL(page.url()).searchParams], [['query', '笔记 42'], ['tag', '灵感'], ['date', '2026-10-29']]);
   assert.equal(state.requests.filter(request => request.path === '/search').length, requests);
@@ -1933,14 +1981,28 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   await searchMode(page, 'hybrid').click();
   await page.locator('[data-name="memos/n46"]').waitFor();
   await screenshot(page, 'search-touch.png');
-  await page.getByRole('button', { name: '收起搜索', exact: true }).tap();
-  assert.equal(await search.isVisible(), false);
+  await toggle.tap();
+  await drawer.waitFor({ state: 'visible' });
+  await drawer.getByRole('button', { name: '关闭导航' }).tap();
   await page.locator('#search-toggle').tap();
   assert.equal(await search.inputValue(), '笔记 4');
-  assert.equal(await selectedMode(page), 'hybrid');
-  await page.keyboard.press('Escape');
-  assert.equal(await search.isVisible(), true);
   await page.getByRole('button', { name: '收起搜索', exact: true }).tap();
+  assert.equal(await search.isVisible(), false);
+  await page.waitForURL(value => !value.searchParams.has('query'));
+  await page.locator('#search-toggle').tap();
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await selectedMode(page), 'hybrid');
+  await search.fill('笔记 4'); await search.press('Enter');
+  await page.waitForURL(value => value.searchParams.get('query') === '笔记 4');
+  await search.evaluate(node => {
+    node.value = '';
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('navigation-toggle').click();
+  });
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).searchParams.get('query'), '笔记 4');
+  assert.equal(await drawer.isVisible(), true);
+  await drawer.getByRole('button', { name: '关闭导航' }).tap();
 
   const client = await context.newCDPSession(page);
   const swipe = async (from, to) => {
@@ -1969,7 +2031,9 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   await page.getByRole('button', { name: 'Close search', exact: true }).waitFor();
   assert.equal(await search.inputValue(), '笔记 4');
   await screenshot(page, 'search-en-mobile.png');
-  await page.getByRole('button', { name: 'Close search', exact: true }).tap();
+  await toggle.tap();
+  await page.getByRole('dialog', { name: 'Main navigation' })
+    .getByRole('button', { name: 'Close navigation', exact: true }).tap();
   for (const size of [{ width: 320, height: 568 }, { width: 430, height: 932 }, { width: 932, height: 430 }]) {
     await page.setViewportSize(size);
     await page.getByRole('button', { name: 'Open navigation', exact: true }).waitFor();

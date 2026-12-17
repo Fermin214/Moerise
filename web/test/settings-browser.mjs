@@ -976,14 +976,54 @@ test('local language and privacy stay local and diagnostics can still be edited 
   assert.deepEqual(await page.getByRole('link', { name: 'Give feedback' }).evaluate(linkStyle), ['none', '15px', true]);
   await page.getByRole('button', { name: 'View diagnostic summary' }).click();
   const preview = page.getByRole('dialog', { name: 'Diagnostic summary' });
-  assert.doesNotMatch(await preview.locator('textarea').inputValue(), /users\/1|https?:\/\//);
-  await preview.getByRole('textbox').fill('{"platform":"web"}');
+  const summary = await preview.getByRole('textbox').inputValue();
+  assert.match(summary, /^Moerise 0\.7\.2\nEnvironment: web\nCore 1\.2\.3\nBrowser \/ engine version: \w+ \d+\nNo recent errors$/);
+  assert.doesNotMatch(summary, /users\/1|https?:\/\//);
+  await preview.getByText('Copy the basic environment details below when reporting an issue.').waitFor();
+  await preview.getByRole('textbox').fill('Environment: web');
   await preview.getByRole('button', { name: 'Copy diagnostic summary' }).click();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '{"platform":"web"}');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Environment: web');
   await preview.getByRole('button', { name: 'Close' }).click();
   assert.equal(await page.getByRole('button', { name: 'Copy diagnostic summary' }).count(), 0);
   assert.equal(state.patches.length, 0);
   assert.equal(state.batches.length, 0);
+});
+
+test('diagnostics identify the desktop shell and show recent request errors while telemetry remains web', async t => {
+  const { page, state, url } = await fixture(t, { language: 'en' });
+  state.telemetry = true;
+  await login(page, url);
+  await tab(page, 'privacy');
+  const preview = page.getByRole('dialog', { name: 'Diagnostic summary' });
+  async function diagnosticText() {
+    await page.getByRole('button', { name: 'View diagnostic summary' }).click();
+    const text = await preview.getByRole('textbox').inputValue();
+    await preview.getByRole('button', { name: 'Close' }).click();
+    return text;
+  }
+  await page.evaluate(() => {
+    document.documentElement.dataset.desktopFrameless = '1';
+  });
+  assert.match(await diagnosticText(), /Environment: windows-desktop \(local\)/);
+  await page.evaluate(() => {
+    window.__moeriseDesktop = { getState: () => ({ mode: 'remote', version: '0.7.1' }) };
+  });
+  assert.match(await diagnosticText(), /^Moerise 0\.7\.1\nEnvironment: windows-desktop \(remote\)\n/);
+
+  await page.getByRole('switch', { name: 'Share usage and error statistics' }).check();
+  await tab(page, 'general');
+  const requestId = 'abcdef0123456789';
+  await page.route('**/api/app/v1/settings', route => route.request().method() === 'PATCH'
+    ? route.fulfill({ status: 503, json: { error: { code: 'CORE_UNAVAILABLE', request_id: requestId } } })
+    : route.fallback());
+  const telemetry = page.waitForResponse(response => response.url().endsWith('/telemetry') && response.status() === 204);
+  await page.locator('#settings-stargazing-enabled').uncheck();
+  await page.locator('#settings-page [role="alert"]:visible').waitFor();
+  await tab(page, 'privacy');
+  const summary = await diagnosticText();
+  assert.match(summary, new RegExp(`\\nTime: [^\\n]+\\nOperation: Server request\\nResult: Failed\\nError code: CORE_UNAVAILABLE\\nRequest ID: ${requestId}$`));
+  await telemetry;
+  assert.equal(state.batches[0].platform, 'web');
 });
 
 test('settings management uses primary fills, password visibility and compact rows', async t => {

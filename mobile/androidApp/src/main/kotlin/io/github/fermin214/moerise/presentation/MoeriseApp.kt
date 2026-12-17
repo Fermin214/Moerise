@@ -280,6 +280,14 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         if (switched) mobile.page(target)
         if (drawer.visible) drawer.close()
     }
+    fun closeSearch() {
+        leaveWriting()
+        searchOpen = false
+        if (query.text.isNotEmpty()) showFilter(query.copy(text = ""))
+    }
+    fun toggleSearch() {
+        if (searchOpen) closeSearch() else searchOpen = true
+    }
     val tagFromReading: (String) -> Unit = { tag -> showFilter(SearchQuery(tags = setOf(tag)), "home") }
     fun startWalk(note: Note) { mobile.walk.start(note); navigate("walk") }
     LaunchedEffect(homeNote.name) {
@@ -341,7 +349,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             LocalWebSearchOpen provides searchOpen, LocalWebSearchPanel provides {
             if (searchOpen) Box(Modifier.motionEnter("search", distance = -8f)) {
                 WebSearchPanel(query, strings, onChange = mobile.search::change,
-                    onClose = { leaveWriting(); searchOpen = false }, onSubmit = { showFilter(query) })
+                    onClose = ::closeSearch, onSubmit = { showFilter(query) })
             }
         }) {
             NavigationDrawer(
@@ -381,14 +389,14 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                         !canDraw -> Unit
                         account == null || connection.needsLogin || page == "connect" -> ConnectionScreen(session, strings) { page = "home" }
                         page == "settings" -> SettingsScreen(mobile, strings, onMenu = ::openDrawer,
-                            onSearch = { searchOpen = !searchOpen }, onPairAgain = { navigate("connect") })
+                            onSearch = ::toggleSearch, onPairAgain = { navigate("connect") })
                         page in setOf("review", "walk") -> key(page) { DiscoveryScreen(page, mobile, strings, onMenu = ::openDrawer,
-                            onSearch = { searchOpen = !searchOpen }, onWalk = ::startWalk,
+                            onSearch = ::toggleSearch, onWalk = ::startWalk,
                             onSettings = { navigate("settings") }, onCompose = openComposer, onTag = tagFromReading, composerEcho = echoVisible) }
                         page == "map" -> StarMapScreen(mobile, strings,
                             onMenu = ::openDrawer, onTag = tagFromReading, onWalk = ::startWalk)
                         else -> Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().testTag("home")) {
-                            WebToolbar(strings, onMenu = ::openDrawer, onSearch = { searchOpen = !searchOpen },
+                            WebToolbar(strings, onMenu = ::openDrawer, onSearch = ::toggleSearch,
                                 syncStatus = sync.status, onSync = { if (sync.status == SyncStatus.SIGN_IN) navigate("connect") else mobile.synchronize() },
                                 onCompose = openComposer, composerEcho = echoVisible)
                             PullToRefreshBox(isRefreshing = if (filtered) searchRefreshing else timeline.refreshing || manualSync,
@@ -539,11 +547,13 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             }
             PlatformBackHandler(modalBack && !writing) {
                 if (clearing) return@PlatformBackHandler
-                mobile.flush()
                 when {
-                    drawerVisible -> drawer.close()
-                    conflictKey != null -> conflictKey = null
-                    searchOpen -> { leaveWriting(); searchOpen = false }
+                    drawerVisible -> { mobile.flush(); drawer.close() }
+                    conflictKey != null -> { mobile.flush(); conflictKey = null }
+                    searchOpen -> {
+                        if (query.text.isEmpty()) mobile.flush()
+                        closeSearch()
+                    }
                 }
             }
             logout?.takeIf { it.account == account }?.let {

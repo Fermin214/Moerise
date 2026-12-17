@@ -1,11 +1,14 @@
 ---
 name: moerise
-description: Use a self-hosted Moerise MCP server to find, connect, summarize, create, organize, or edit personal notes. Use when the user asks to work with their Moerise notes or daily reviews.
+description: >-
+  Use a self-hosted Moerise MCP server to search, capture, connect, summarize, tag, archive, or edit personal notes and daily reviews. Use when working with a user's Moerise note library; do not use for developing or modifying Moerise source code.
+license: MIT
+compatibility: Requires an MCP client supporting Streamable HTTP transport and Bearer token authentication.
 ---
 
 # Moerise
 
-Connect a Streamable HTTP MCP client to `<Moerise origin>/mcp` using a Bearer token. The owner creates a token under Settings → General → Data and AI → Access tokens. Give each client only the scopes it needs. Keep the token in the client's credential store, not in prompts, notes, or logs.
+Connect a Streamable HTTP MCP client to `<Moerise origin>/mcp` using a Bearer token. The owner creates a token under Settings → General → Advanced settings → Access tokens (Web/Windows) or Settings → General → Data and AI → Access tokens (Android). Give each client only the scopes it needs. Keep the token in the client's credential store, not in prompts, notes, or logs.
 
 ## Read
 
@@ -21,4 +24,4 @@ Connect a Streamable HTTP MCP client to `<Moerise origin>/mcp` using a Bearer to
 - For `organize_note` and `edit_note`, read the latest `source_hash`. On `SOURCE_CHANGED`, reread and reconcile the changes before trying again. Organize accepts `add_tags`, `remove_tags`, and `NORMAL` or `ARCHIVED`; edit replaces `content` without changing attachments or state.
 - Give related writes the same `batch_id` and add a short `reason` when it helps the owner identify the change. The owner can roll back a change or a batch in AI changes. Rollback skips missing and modified notes by default. When a rollback succeeds, Moerise marks the selected revision and newer AI changes to the same note as rolled back. The owner manages tokens, rollback and trash in the app.
 
-See [API v1](../../docs/API-V1.md) for parameters and scope details.
+See [API v1](https://github.com/Fermin214/Moerise/blob/main/docs/API-V1.md) for parameters and scope details.
