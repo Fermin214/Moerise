@@ -1,5 +1,5 @@
 import { el, button } from './dom.js';
-import { l, setAttr } from './i18n.js';
+import { l, locale, setAttr, t } from './i18n.js';
 import { createModal } from './modal.js';
 import { snackbar } from './snackbar.js';
 
@@ -40,14 +40,15 @@ function duration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return 'unknown';
   return ms < 300 ? 'lt300ms' : ms < 1000 ? 'lt1s' : ms < 3000 ? 'lt3s' : ms < 10000 ? 'lt10s' : 'ge10s';
 }
-function major() {
-  const match = ['Edg', 'Firefox', 'Chrome', 'Version'].map(brand =>
-    navigator.userAgent.match(new RegExp(`${brand}/(\\d{1,3})(?:\\.| )`))).find(Boolean);
-  return match?.[1] || 'unknown';
+function browserVersion() {
+  for (const [brand, name] of [['Edg', 'Edge'], ['Firefox', 'Firefox'], ['Chrome', 'Chrome'], ['Version', 'Safari']]) {
+    const match = navigator.userAgent.match(new RegExp(`${brand}/(\\d{1,3})(?:\\.| )`));
+    if (match) return { name, major: match[1] };
+  }
 }
-function metadata() {
+function metadata(browser = browserVersion()) {
   return { schema: 1, platform: 'web', client_version: version(document.querySelector('meta[name="moerise-version"]')?.content),
-    core_version: coreVersion, system_major: major() };
+    core_version: coreVersion, system_major: browser?.major || 'unknown' };
 }
 export function resultOf(error) {
   if (error?.name === 'AbortError') return 'canceled';
@@ -58,7 +59,7 @@ export function resultOf(error) {
 }
 export function diagnose(error) {
   if (!account || error?.name === 'AbortError') return;
-  diagnostic = { time: new Date().toISOString(), ...metadata(), operation: 'request_error', result: resultOf(error),
+  diagnostic = { time: new Date().toISOString(), result: resultOf(error),
     code: codes.has(error?.code) ? error.code : 'unknown' };
   if (/^(?:[a-f0-9]{16,32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(error?.requestId || '')) {
     diagnostic.request_id = error.requestId;
@@ -166,8 +167,27 @@ function information(parent) {
 function preview() {
   const modal = createModal({ parent: document.body, className: 'card privacy-dialog', label: l("诊断摘要") });
   const area = el('textarea'); area.rows = 9; setAttr(area, 'aria-label', l("诊断摘要"));
-  const recent = diagnostic && Date.now() - Date.parse(diagnostic.time) < day;
-  area.value = JSON.stringify(recent ? diagnostic : metadata(), null, 2);
+  const browser = browserVersion();
+  const { client_version, core_version } = metadata(browser);
+  const { desktopFrameless, desktopRemote } = document.documentElement.dataset;
+  const desktop = window.__moeriseDesktop?.getState?.();
+  const mode = desktop?.mode ??
+    (desktopRemote === '1' ? 'remote' : desktopFrameless === '1' ? 'local' : null);
+  const platform = mode ? `windows-desktop (${mode})` : 'web';
+  const lines = [
+    `Moerise ${desktop?.version ?? client_version}`,
+    t("运行环境：{0}", { 0: platform }),
+    `Core ${core_version}`,
+    t("浏览器／内核版本：{0}", { 0: browser ? `${browser.name} ${browser.major}` : t("未知") }),
+  ];
+  if (diagnostic && Date.now() - Date.parse(diagnostic.time) < day) {
+    const { time, result, code, request_id } = diagnostic;
+    const outcomes = { failure: l("失败"), conflict: l("冲突"), timeout: l("超时"), unknown: l("未确认") };
+    lines.push('', t("时间：{0}", { 0: new Date(time).toLocaleString(locale(), { timeZoneName: 'short' }) }),
+      t("操作：请求服务端"), t("结果：{0}", { 0: outcomes[result] }), t("错误码：{0}", { 0: code }));
+    if (request_id) lines.push(t("请求 ID：{0}", { 0: request_id }));
+  } else lines.push(t("近期无异常"));
+  area.value = lines.join('\n');
   const copy = button(l("复制诊断摘要"), 'save', async () => {
     try { await navigator.clipboard.writeText(area.value); snackbar(l("已复制")); }
     catch { area.focus(); area.select(); }
@@ -175,7 +195,7 @@ function preview() {
   const actions = el('div', 'dialog-actions'), links = el('div', 'privacy-links');
   links.append(issues());
   actions.append(links, button(l("关闭"), 'ghost', () => modal.close()), copy);
-  modal.dialog.append(el('h2', '', l("诊断摘要")), el('p', '', l("复制前可删减敏感信息。")),
+  modal.dialog.append(el('h2', '', l("诊断摘要")), el('p', '', l("反馈问题时可复制以下基础环境信息。")),
     area, actions);
   modal.show();
 }

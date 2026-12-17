@@ -1,4 +1,4 @@
-export function initShell(onOpenNavigation, onOpenSearch) {
+export function initShell(onOpenNavigation, onOpenSearch, onDismissSearch) {
   const app = document.getElementById('app'), main = document.getElementById('main');
   const sidebar = document.getElementById('sidebar'), dialog = document.getElementById('navigation-dialog');
   const header = document.getElementById('mobile-header'), menu = document.getElementById('navigation-toggle');
@@ -67,11 +67,14 @@ export function initShell(onOpenNavigation, onOpenSearch) {
     searchToggle.setAttribute('aria-expanded', String(open));
     if (open && changed) onOpenSearch();
   }
-  function closeSearch({ focus = false } = {}) {
-    const focused = search.contains(document.activeElement);
-    if (focus) searchToggle.focus({ preventScroll: true });
-    else if (focused) document.activeElement.blur();
+  function closeSearch() {
+    if (search.contains(document.activeElement)) document.activeElement.blur();
     setSearch(false);
+  }
+  function dismissSearch() {
+    searchToggle.focus({ preventScroll: true });
+    closeSearch();
+    onDismissSearch();
   }
   function openSearch({ focus = true } = {}) {
     if (app.hidden || searchToggle.hidden) return;
@@ -113,15 +116,15 @@ export function initShell(onOpenNavigation, onOpenSearch) {
     document.documentElement.classList.toggle('navigation-open', dialog.open);
   });
   searchToggle.addEventListener('click', () => {
-    if (searchOpen) closeSearch({ focus: true });
+    if (searchOpen) dismissSearch();
     else openSearch();
   });
-  document.getElementById('search-close').addEventListener('click', () => closeSearch({ focus: true }));
+  document.getElementById('search-close').addEventListener('click', dismissSearch);
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open]')) return;
     if (event.key === 'Escape' && searchOpen && (search.contains(event.target) || event.target === searchToggle)) {
       event.preventDefault();
-      if (!query.value.trim()) closeSearch({ focus: true });
+      dismissSearch();
     } else if (!app.hidden && !searchToggle.hidden && !event.altKey && !event.shiftKey &&
       (((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') ||
         (event.key === '/' && !event.ctrlKey && !event.metaKey &&

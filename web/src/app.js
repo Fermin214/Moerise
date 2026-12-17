@@ -40,7 +40,11 @@ function setLogoutCSRF(token) {
     else sessionStorage.removeItem(logoutKey);
   } catch {}
 }
-const shell = initShell(loadSidebar, updateSearchModes);
+const shell = initShell(() => {
+  searchInput.cancel();
+  $('q').value = sourceTimeline().values.query;
+  loadSidebar();
+}, updateSearchModes, dismissSearch);
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
 const composerAttachments = createComposerAttachments($('draft-attachments'), draft, updateComposer, $('workspace'));
 let composerDraftKey = null, storedComposerDraft = null;
@@ -416,6 +420,12 @@ function sourceTimeline() {
 function sidebarFilter(change) {
   const source = sourceTimeline();
   navigate(timelineURL(source.path, { ...source.values, query: $('q').value, ...change }));
+}
+function dismissSearch() {
+  searchInput.cancel();
+  if (!$('q').value && !sourceTimeline().values.query) return;
+  $('q').value = '';
+  sidebarFilter({ query: '' });
 }
 function sidebarTagContext() {
   if (isTimeline()) return { path: location.pathname, values: filters(location.search) };
@@ -1410,8 +1420,9 @@ async function mountRoute({ focus = false } = {}) {
   if (!store.hydrated && (isTimeline() || detail)) syncReplica();
   const title = detail ? l("笔记") : pages.get(location.pathname) || l("页面不存在");
   setAttr($('main'), 'aria-label', title);
-  $('view-title').classList.toggle('sr', location.pathname === '/' || !!detail);
-  if (location.pathname === '/' || detail) { setText($('view-title'), title); $('view-title').hidden = false; }
+  const quietTitle = isTimeline() || !!detail;
+  $('view-title').classList.toggle('sr', quietTitle);
+  if (quietTitle) { setText($('view-title'), title); $('view-title').hidden = false; }
   if (focus) $('main').focus({ preventScroll: true });
   useAvailableSearchMode();
   if ($('q').value !== sourceTimeline().values.query) $('q').value = sourceTimeline().values.query;
@@ -1425,7 +1436,6 @@ async function mountRoute({ focus = false } = {}) {
   });
   loadSidebar();
   if (isTimeline()) {
-    if (location.pathname === '/archived') { $('view-title').hidden = false; setText($('view-title'), l("归档")); }
     renderFilters();
     await reopenTimeline();
   } else if (detail) {

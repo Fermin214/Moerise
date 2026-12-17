@@ -137,6 +137,8 @@ if (process.argv.includes('--lan')) {
     state: 'NORMAL', source_hash: `review-${index}`, revision: 1, create_time: new Date(Date.parse('2026-12-07T09:00:00Z') - index * 600_000).toISOString(),
     tags: index === 0 ? ['阅读', '散步'] : point.tags.map(tag => tag.replace(/^#/, '')), attachments: [],
   }));
+  state.notes.push({ ...state.notes.at(-1), name: 'memos/archived-review', state: 'ARCHIVED', pinned: false,
+    content: '上个月读过的那本书，还夹着一张便签。', source_hash: 'archived-review' });
   const galleryFiles = await Promise.all(['home-light.png', 'review-dark.png'].map(async name => ({
     name, mimeType: 'image/png', buffer: await readFile(new URL(`../docs/assets/${name}`, import.meta.url)),
   })));
@@ -278,6 +280,18 @@ if (process.argv.includes('--lan')) {
   await page.emulateMedia({ colorScheme: 'light' });
   await page.locator('#back').click();
 
+  const archivedNote = page.locator('#notes [data-name="memos/archived-review"]');
+  await page.locator('nav a[href="/archived"]').click();
+  await archivedNote.waitFor();
+  await shot('07f-archive-desktop-light');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setUILanguage(page, 'en');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await shot('07g-archive-narrow-dark-en');
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await setUILanguage(page, 'zh-CN');
+  await page.emulateMedia({ colorScheme: 'light' });
+
   const settingsLink = page.locator('#account-settings');
   const settings = page.locator('#settings-panel-general');
   await settingsLink.click();
@@ -371,12 +385,28 @@ if (process.argv.includes('--lan')) {
   }
   await page.getByText('最近发送记录', { exact: true }).waitFor();
   await shot('16d-review-enabled-after-reopening');
+  const channelSummary = page.locator('.settings-channels > summary');
+  if (await channelSummary.evaluate(node => node.parentElement.open)) await channelSummary.scrollIntoViewIfNeeded();
+  else await channelSummary.click();
+  await shot('16e-review-channels-light');
   await selectTab('privacy');
   await shot('17-privacy-light');
+  await page.getByRole('button', { name: '查看诊断摘要' }).click();
+  await shot('17a-diagnostics-desktop-light');
+  await page.getByRole('dialog', { name: '诊断摘要' }).getByRole('button', { name: '关闭', exact: true }).click();
   await selectTab('general');
   await selectPaperOption(theme, 'dark');
   await selectTab('privacy');
   await shot('18-privacy-dark');
+  await setUILanguage(page, 'en');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'View diagnostic summary' }).click();
+  await shot('18a-diagnostics-narrow-dark-en');
+  await page.getByRole('dialog', { name: 'Diagnostic summary' }).getByRole('button', { name: 'Close' }).click();
+  await selectTab('review');
+  await shot('18b-review-narrow-dark-en');
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await setUILanguage(page, 'zh-CN');
   await page.evaluate(() => window.__moeriseChooseClose('ui-review'));
   await page.waitForFunction(() => window.desktopShadow.querySelector('dialog:modal'));
   await shot('19-close-dialog-dark');
