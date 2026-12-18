@@ -47,23 +47,18 @@ class QuickNoteTest {
 
     private fun deleteCard(name: String) {
         compose.cardAction(name, "delete_note")
-        compose.homeNode("delete_confirm_$name").performClick()
         val mobile = compose.model().mobile
+        val previousSync = mobile.sync.state.value.lastSyncAt
+        compose.homeNode("delete_confirm_$name").performClick()
         try {
-            compose.waitUntil(CORE_REQUEST_TIMEOUT_MILLIS + 5_000) {
-                !mobile.noteActions.state.value.busy
-            }
-            val confirmed = mobile.noteActions.state.value
-            check(confirmed.error == null && !confirmed.pendingAction && confirmed.note == null)
-            // 删除确认后才发起列表读取，两次请求各自使用完整的等待预算。
-            compose.waitUntil(CORE_REQUEST_TIMEOUT_MILLIS + 5_000) {
-                mobile.timeline.state.value.notes.none { it.name == name }
+            compose.waitUntil(2 * CORE_REQUEST_TIMEOUT_MILLIS + 5_000) {
+                val sync = mobile.sync.state.value
+                sync.status == SyncStatus.CONNECTED && sync.lastSyncAt != previousSync &&
+                    mobile.timeline.state.value.notes.none { it.name == name }
             }
         } catch (failure: Throwable) {
-            val action = mobile.noteActions.state.value
             val timeline = mobile.timeline.state.value
-            throw AssertionError("删除未完成：name=$name；busy=${action.busy}；error=${action.error}；" +
-                "unknown=${action.deleteUnknown}；pending=${action.pendingAction}；" +
+            throw AssertionError("删除未完成：name=$name；${deviceDiagnostics()}；" +
                 "timelineLoading=${timeline.loading}；timelineError=${timeline.error}；" +
                 "stillListed=${timeline.notes.any { it.name == name }}", failure)
         }
@@ -190,6 +185,7 @@ class QuickNoteTest {
         }
         compose.onNodeWithTag("note_card_$target").assertIsDisplayed()
         compose.navigate("settings")
+        if (!compose.hasTag("settings_sync")) compose.clickTag("settings_advanced")
         compose.clickTag("settings_sync")
         waitTimeline("手动同步开始", CORE_REQUEST_TIMEOUT_MILLIS + 5_000) { mobile.sync.state.value.status == SyncStatus.SYNCING }
         waitTimeline("同步完成与两页笔记", 2 * CORE_REQUEST_TIMEOUT_MILLIS + 5_000) { state ->
@@ -284,7 +280,7 @@ class QuickNoteTest {
             compose.onNodeWithTag("open_search").assertDoesNotExist()
         }
         compose.navigate("settings")
-        for (index in 0..3) compose.clickTag("settings_tab_$index")
+        for (index in 0..2) compose.clickTag("settings_tab_$index")
         compose.onNodeWithTag("privacy_share").performScrollTo().assertIsOff()
         compose.waitUntil(20_000) { compose.model().mobile.privacy.state.value.allowed == false }
         compose.onNodeWithTag("privacy_share").assertIsNotEnabled()

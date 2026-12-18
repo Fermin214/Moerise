@@ -343,6 +343,37 @@ if (process.argv.includes('--lan')) {
   await popupShot(edit.getByRole('combobox'), '14-settings-editor-picker');
   await edit.getByRole('button', { name: '关闭' }).click();
 
+  for (const [suffix, labels] of [
+    ['desktop-light-zh', ['访问令牌', '删除', '删除这个令牌？', '回收站', '永久删除', '清空回收站', '清空回收站？', '取消', '关闭']],
+    ['narrow-dark-en', ['Access tokens', 'Delete', 'Delete this token?', 'Trash', 'Delete permanently', 'Empty trash', 'Empty trash?', 'Cancel', 'Close']],
+  ]) {
+    if (suffix === 'narrow-dark-en') {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await setUILanguage(page, 'en');
+    }
+    const [tokens, remove, removeTitle, trash, purge, empty, emptyTitle, cancel, close] = labels;
+    await shot(`14a-general-${suffix}`);
+    await settings.getByRole('button', { name: tokens, exact: true }).click();
+    const tokenList = page.getByRole('dialog', { name: tokens, exact: true });
+    const removeToken = tokenList.getByRole('button', { name: remove, exact: true });
+    await hoverShot(removeToken, `14b-tokens-${suffix}`);
+    await removeToken.click();
+    await shot(`14c-token-confirm-${suffix}`);
+    await page.getByRole('dialog', { name: removeTitle }).getByRole('button', { name: cancel }).click();
+    await tokenList.getByRole('button', { name: close, exact: true }).click();
+    await settings.getByRole('button', { name: trash, exact: true }).click();
+    const trashList = page.getByRole('dialog', { name: trash, exact: true });
+    await hoverShot(trashList.getByRole('button', { name: purge, exact: true }), `14d-trash-${suffix}`);
+    await trashList.getByRole('button', { name: empty, exact: true }).click();
+    await shot(`14e-trash-confirm-${suffix}`);
+    await page.getByRole('dialog', { name: emptyTitle }).getByRole('button', { name: cancel }).click();
+    await trashList.getByRole('button', { name: close, exact: true }).click();
+  }
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await setUILanguage(page, 'zh-CN');
+
   await selectTab('review');
   await page.getByRole('switch', { name: '开启回顾推送' }).click();
   await page.getByText('请先配置任一消息渠道').waitFor();

@@ -18,14 +18,16 @@ import androidx.compose.ui.unit.dp
 @Composable
 private fun ShareChoice(checked: Boolean, allowed: Boolean, strings: Strings, enabled: Boolean = true, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled && allowed, role = Role.Switch, onValueChange = change)
-        .testTag("privacy_share"), verticalAlignment = Alignment.CenterVertically) {
-        Text(strings.text("分享使用与故障统计", "Share usage and error statistics"), Modifier.weight(1f))
-        Switch(checked, onCheckedChange = null, enabled = enabled && allowed, modifier = Modifier.testTag("privacy_switch_track"))
+        .heightIn(min = 48.dp).testTag("privacy_share"), verticalAlignment = Alignment.CenterVertically) {
+        val label = strings.text("分享使用与故障统计", "Share usage and error statistics")
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
+        PaperSwitch(checked, label, Modifier.testTag("privacy_switch_track"), enabled = enabled && allowed)
     }
     Text(if (allowed) strings.text(
-        "开启后，发送功能使用次数、等待时间和错误类型等汇总，帮助改进 Moerise。不含笔记、搜索词、提问和回答正文。",
-        "Share feature counts, waiting-time ranges and error categories to improve Moerise. Notes, searches, questions and answers are excluded.")
-        else strings.text("此实例禁止发送统计。", "This instance disables statistics sharing."))
+        "仅发送按日汇总的使用与故障计数（保留 30 天），不含笔记与搜索内容。",
+        "Sends only daily usage and failure totals (kept for 30 days), never your notes or searches.")
+        else strings.text("此实例禁止发送统计。", "This instance disables statistics sharing."),
+        style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
 }
 
 @Composable
@@ -79,29 +81,28 @@ fun PrivacySettings(controller: PrivacyController, strings: Strings) {
     var preview by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
+    val uri = LocalUriHandler.current
     val haptic = rememberMoeriseHaptic()
     val notice = LocalMobileNotice.current
     fun copy(summary: String) { clipboard.setText(AnnotatedString(summary)); haptic(); notice("COPIED") }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column {
         ShareChoice(state.enabled && state.allowed != false, state.allowed != false, strings,
             enabled = !state.choiceSaveFailed, change = { haptic(); controller.choose(it) })
         if (state.choiceSaveFailed) PrivacyChoiceRetry(controller, strings)
-        PrivacyDetails(strings)
-        Feedback(strings)
-        TextButton({ text = controller.diagnosticSummary(strings); preview = true }, modifier = Modifier.testTag("diagnostic_summary")) {
-            Text(strings.text("预览诊断摘要", "Preview diagnostic summary"))
-        }
-        TextButton({ copy(controller.diagnosticSummary(strings)) }) {
-            Text(strings.text("复制诊断摘要", "Copy diagnostic summary"))
-        }
+        Spacer(Modifier.height(16.dp))
+        SettingsBookRow(strings.text("查看诊断摘要", "View diagnostic summary"), "",
+            { text = controller.diagnosticSummary(strings); preview = true }, Modifier.testTag("diagnostic_summary"))
+        HorizontalDivider(color = MoeriseColors.Line)
+        SettingsBookRow(strings.text("反馈问题", "Report an issue"), "",
+            { uri.openUri("https://github.com/Fermin214/Moerise/issues") })
     }
     if (preview) PaperPrompt(strings.text("诊断摘要", "Diagnostic summary"), { preview = false }, body = {
-            Text(strings.text("公开 GitHub Issue 的内容会被其他人看到。请检查并删减后再复制。", "Other people can see public GitHub Issues. Review and edit this text before copying it."))
+            Text(strings.text("反馈问题时可复制以下基础环境信息。", "Copy these basic environment details when reporting an issue."))
             PaperTextField(text, { text = it }, strings.text("诊断摘要", "Diagnostic summary"), "diagnostic_summary_content",
                 enabled = true, minLines = 3, showLabel = false)
         }) {
-        PaperPromptAction(strings.text("取消", "Cancel"), { preview = false })
-        PaperPromptAction(strings.text("复制", "Copy"), { copy(text); preview = false }, primary = true)
+        PaperPromptAction(strings.text("关闭", "Close"), { preview = false })
+        PaperPromptAction(strings.text("复制诊断摘要", "Copy diagnostic summary"), { copy(text); preview = false }, primary = true)
     }
 }
 

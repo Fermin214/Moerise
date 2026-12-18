@@ -11,7 +11,7 @@ const results = new Set('success failure canceled conflict unknown timeout over_
 const sources = new Set(['user', 'prefetch', 'background']);
 const codes = new Set('SOURCE_CHANGED WRITE_CONFLICT IDEMPOTENCY_CONFLICT CHAT_MATERIAL_CHANGED WRITE_OUTCOME_UNKNOWN NETWORK_ERROR REQUEST_TIMEOUT SESSION_UNAUTHORIZED CORE_UNAVAILABLE UPSTREAM_UNAVAILABLE RATE_LIMITED SEARCH_RESOURCE_LIMIT'.split(' '));
 const consentLabel = l("分享使用与故障统计");
-const explanation = l("开启后，发送功能使用次数、等待时间和错误类型等汇总，帮助改进 Moerise。不含笔记、搜索词、提问和回答正文。");
+const explanation = l("开启后，发送功能使用次数、等待时间和错误类型等汇总，帮助改进 Moerise。不含笔记或搜索内容。");
 let account = '', api, allowed = false, coreVersion = 'unknown', revision = 0, welcome, diagnostic, sending;
 let memoryChoice = '', timer;
 function get(key) { try { return localStorage.getItem(key); } catch { return null; } }

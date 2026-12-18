@@ -1,6 +1,6 @@
 import { button, el } from './dom.js';
 import { l, locale, setAttr, setText } from './i18n.js';
-import { createModal } from './modal.js';
+import { createConfirmModal, createModal } from './modal.js';
 import { createDataModal } from './settings-data.js';
 
 const ghost = 'ghost settings-text-action';
@@ -15,18 +15,6 @@ const scopes = {
 };
 const operations = { create: l("创建"), organize: l("整理"), edit: l("编辑") };
 const when = value => new Date(value).toLocaleString(locale());
-
-function confirm(parent, title, action, run, message) {
-  const prompt = createModal({ parent, className: 'settings-edit', label: title });
-  const cancel = button(l("取消"), ghost, () => prompt.close());
-  cancel.autofocus = true;
-  const actions = el('div', 'settings-inline-actions settings-edit-actions');
-  actions.append(cancel, button(action, danger, () => { prompt.close(); run(); }));
-  prompt.dialog.append(el('h2', '', title));
-  if (message) prompt.dialog.append(el('p', 'sub', message));
-  prompt.dialog.append(actions);
-  prompt.show();
-}
 
 function book(title, metadata, ...controls) {
   const line = el('div', 'settings-ai-row');
@@ -55,13 +43,18 @@ export function openTokensDialog(options) {
         () => token.scopes.filter(scope => scopes[scope]).map(scope => scopes[scope]()).join(' · '),
         token.last_used_at ? l("最近使用：{0}", { 0: () => when(token.last_used_at) }) : l("尚未使用"),
       ];
-      const remove = button(l("删除"), danger, () => confirm(modal.dialog, l("删除这个令牌？"), l("删除"), async () => {
-        if (pending) return;
-        pending = true; remove.disabled = true; error.hidden = true;
-        try { await request(`/ai/tokens/${token.id}`, { method: 'DELETE' }); await load(); }
-        catch (err) { fail(err); }
-        finally { pending = false; remove.disabled = false; }
-      }, l("删除后，使用此令牌的客户端将立即失去访问权限。")));
+      const remove = button(l("删除"), danger, () => createConfirmModal({
+        parent: modal.dialog, title: l("删除这个令牌？"),
+        message: l("删除后，使用此令牌的客户端将立即失去访问权限。"),
+        cancelLabel: l("取消"), confirmLabel: l("删除"),
+        onConfirm: async () => {
+          if (pending) return;
+          pending = true; remove.disabled = true; error.hidden = true;
+          try { await request(`/ai/tokens/${token.id}`, { method: 'DELETE' }); await load(); }
+          catch (err) { fail(err); }
+          finally { pending = false; remove.disabled = false; }
+        },
+      }).show());
       const row = book(token.name, metadata, remove);
       row.classList.add('settings-token-row');
       items.append(row);
@@ -207,9 +200,12 @@ export function openRevisionsDialog(options) {
         for (const item of entries) list.append(el('li', '', names.get(item.id) || item.name || `#${item.id}`));
         detail.append(el('p', 'sub', title), list);
       }
-      if (modified.length) detail.append(button(l("覆盖冲突"), 'danger settings-conflict-action', () => confirm(modal.dialog,
-        l("覆盖笔记之后的修改？"), l("覆盖冲突"), () => rollback({ ...input, force_conflicts: true,
-          confirmed_conflicts: modified.map(({ id, source_hash }) => ({ id, source_hash })) }))));
+      if (modified.length) detail.append(button(l("覆盖冲突"), 'danger settings-conflict-action', () => createConfirmModal({
+        parent: modal.dialog, title: l("覆盖笔记之后的修改？"),
+        cancelLabel: l("取消"), confirmLabel: l("覆盖冲突"),
+        onConfirm: () => rollback({ ...input, force_conflicts: true,
+          confirmed_conflicts: modified.map(({ id, source_hash }) => ({ id, source_hash })) }),
+      }).show()));
       await load();
     } catch (err) { fail(err); }
     finally { pending = false; }

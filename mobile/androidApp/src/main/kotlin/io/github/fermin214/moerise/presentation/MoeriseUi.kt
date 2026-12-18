@@ -1,5 +1,8 @@
 package io.github.fermin214.moerise.presentation
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -43,6 +48,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -303,6 +309,35 @@ fun WebAction(
                 disabledContainerColor = MoeriseColors.Accent.copy(alpha = .65f),
                 disabledContentColor = MoeriseColors.OnAccent,
             )) { Text(text, style = MaterialTheme.typography.labelLarge) }
+    }
+}
+
+@Composable
+internal fun PaperSwitch(
+    checked: Boolean,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onCheckedChange: ((Boolean) -> Unit)? = null,
+) {
+    val position by animateDpAsState(
+        targetValue = if (checked) 19.dp else 3.dp,
+        animationSpec = if (LocalReducedMotion.current) snap() else tween(130),
+        label = "PaperSwitch thumb",
+    )
+    val track = Modifier.size(40.dp, 24.dp).alpha(if (enabled) 1f else .55f)
+        .background(if (checked) MoeriseColors.Accent else MoeriseColors.FieldBorder, CircleShape)
+    Box(
+        if (onCheckedChange == null) modifier.then(track)
+        else modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(if (onCheckedChange == null) Modifier.fillMaxSize() else track) {
+            Box(Modifier.align(Alignment.CenterStart).offset(x = position).size(18.dp)
+                .background(MoeriseColors.Surface, CircleShape))
+        }
     }
 }
 

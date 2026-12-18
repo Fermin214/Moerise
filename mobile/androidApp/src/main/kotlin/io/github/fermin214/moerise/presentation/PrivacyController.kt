@@ -3,6 +3,9 @@ package io.github.fermin214.moerise.presentation
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.*
 import io.ktor.http.HttpMethod
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.SerialName
@@ -33,12 +36,14 @@ interface InstallPreferences {
 )
 @Serializable internal data class UsageWindow(val start: Long, val batch: UsageBatch)
 data class PrivacyState(val welcome: Boolean = false, val enabled: Boolean = false, val allowed: Boolean? = null,
-    val coreVersion: String = "unknown", val diagnostic: String = "", val choiceSaveFailed: Boolean = false)
+    val coreVersion: String = "unknown", val choiceSaveFailed: Boolean = false)
 
 class PrivacyController(
     private val preferences: InstallPreferences?, private val session: SessionController, private val scope: CoroutineScope,
     private val clock: () -> Long = ::epochMillis,
 ) {
+    private data class Diagnostic(val time: Long, val operation: String, val result: String, val code: String, val requestId: String?)
+
     private val expiryRevision = MutableStateFlow(0L)
     private val outbox = preferences?.let { UsageOutbox(it, ::rescheduleExpiry) }
     private val savedChoice = preferences?.read("choice-v1")
@@ -53,7 +58,7 @@ class PrivacyController(
     private var sender: Job? = null
     private var foreground = false
     private var recentlyConnected = false
-    private var diagnosticAt = 0L
+    private var diagnostic: Diagnostic? = null
     private var version = 0L
     private var grantedAt = 0L
     private var editorReady = false
@@ -97,7 +102,8 @@ class PrivacyController(
                     owner = key; active = client
                     recentlyConnected = false
                     grantedAt = 0
-                    mutable.update { it.copy(allowed = null, coreVersion = "unknown", diagnostic = "") }
+                    diagnostic = null
+                    mutable.update { it.copy(allowed = null, coreVersion = "unknown") }
                 }
                 if (key != null && editorReady && connection.connected && !connection.needsLogin && (!recentlyConnected || state.value.allowed == null) &&
                     policy?.isActive != true) refreshPolicy()
@@ -112,7 +118,7 @@ class PrivacyController(
             cleanExpired()
             rescheduleExpiry()
             if (editorReady) refreshPolicy()
-            if (clock() - diagnosticAt >= day) mutable.update { it.copy(diagnostic = "") }
+            diagnostic = diagnostic?.takeIf { clock() - it.time < day }
         } else sender?.cancel()
     }
 
@@ -193,11 +199,36 @@ class PrivacyController(
             connection.profile != null -> strings.text("离线", "Offline")
             else -> strings.text("未连接", "Not connected")
         }
-        val diagnostic = state.value.diagnostic.takeIf { clock() - diagnosticAt in 0 until day }.orEmpty()
         val sdk = preferences?.systemMajor ?: "unknown"
         val android = preferences?.systemVersion?.let { "Android $it (SDK $sdk)" } ?: "Android SDK $sdk"
-        return listOf("Moerise ${safeVersion(preferences?.clientVersion.orEmpty())}", "Core ${state.value.coreVersion}", android, status,
-            diagnostic.ifEmpty { strings.text("近期无错误", "No recent errors") }).joinToString("\n")
+        return buildList {
+            add("Moerise ${safeVersion(preferences?.clientVersion.orEmpty())}")
+            add(strings.text("运行环境：android", "Environment: android"))
+            add("Core ${state.value.coreVersion}")
+            add(strings.text("系统版本：$android", "System version: $android"))
+            add(strings.text("连接状态：$status", "Connection status: $status"))
+            val issue = diagnostic?.takeIf { clock() - it.time in 0 until day }
+            if (issue == null) {
+                add(strings.text("近期无异常", "No recent issues"))
+            } else {
+                val time = Instant.ofEpochMilli(issue.time).atZone(ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss z"))
+                val operation = issue.operation.replace('_', ' ')
+                val result = when (issue.result) {
+                    "failure" -> strings.text("失败", "Failed")
+                    "conflict" -> strings.text("冲突", "Conflict")
+                    "timeout" -> strings.text("超时", "Timed out")
+                    "over_limit" -> strings.text("超出限制", "Limit exceeded")
+                    else -> strings.text("未确认", "Unconfirmed")
+                }
+                add("")
+                add(strings.text("时间：$time", "Time: $time"))
+                add(strings.text("操作：$operation", "Operation: $operation"))
+                add(strings.text("结果：$result", "Result: $result"))
+                add(strings.text("错误码：${issue.code}", "Error code: ${issue.code}"))
+                issue.requestId?.let { add(strings.text("请求 ID：$it", "Request ID: $it")) }
+            }
+        }.joinToString("\n")
     }
 
     private fun safeVersion(value: String) = value.takeIf { it.matches(Regex("(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){2}")) } ?: "unknown"
@@ -219,10 +250,7 @@ class PrivacyController(
             val detail = (error as? CoreException)?.detail
             val known = (detail?.code ?: code)?.takeIf { it in codes } ?: "unknown"
             val request = detail?.requestId?.takeIf { it.matches(Regex("[a-fA-F0-9-]{16,64}")) }
-            diagnosticAt = now
-            mutable.update { it.copy(diagnostic = listOfNotNull("time=$now", "operation=$operation", "result=$result", "code=$known",
-                "duration=$elapsed", "android=${safeVersion(preferences?.clientVersion.orEmpty())}", "core=${it.coreVersion}",
-                request?.let { id -> "request_id=$id" }).joinToString("\n")) }
+            diagnostic = Diagnostic(now, operation, result, known, request)
         }
         val queue = outbox ?: return
         if (!permitted() || started != null && started < grantedAt) return

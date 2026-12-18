@@ -1,6 +1,5 @@
 import { l } from './i18n.js';
-import { el, button } from './dom.js';
-import { createModal } from './modal.js';
+import { createConfirmModal } from './modal.js';
 
 export function createLeaveGuard(isDirty) {
   let listening = false, pending = null;
@@ -25,18 +24,14 @@ export function createLeaveGuard(isDirty) {
     confirm(dirty = isDirty()) {
       if (!dirty) return Promise.resolve(true);
       if (pending) return pending.promise;
-      let resolve, discard = false;
+      let resolve;
       const promise = new Promise(done => { resolve = done; });
-      const modal = createModal({
-        parent: document.body, className: 'card leave-dialog', label: l("放弃未保存的修改？"),
-        onClose: () => { pending = null; resolve(discard); },
+      const modal = createConfirmModal({
+        parent: document.body, className: 'leave-dialog', title: l("放弃未保存的修改？"),
+        cancelLabel: l("继续编辑"), confirmLabel: l("放弃修改"), confirmClass: 'danger',
+        onCancel: () => { pending = null; resolve(false); },
+        onConfirm: () => { pending = null; resolve(true); },
       });
-      const title = el('h2', '', l("放弃未保存的修改？"));
-      const actions = el('div', 'editor-actions');
-      const keep = button(l("继续编辑"), 'pbtn', () => modal.close());
-      keep.autofocus = true;
-      actions.append(keep, button(l("放弃修改"), 'danger', () => { discard = true; modal.close(); }));
-      modal.dialog.append(title, actions);
       pending = { promise, close: () => modal.close() };
       modal.show();
       return promise;

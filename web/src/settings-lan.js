@@ -1,6 +1,6 @@
 import { button, el } from './dom.js';
 import { l, setText, resolveText } from './i18n.js';
-import { createModal } from './modal.js';
+import { createConfirmModal, createModal } from './modal.js';
 import { snackbar } from './snackbar.js';
 import { createPaperPicker } from './picker.js';
 
@@ -114,19 +114,6 @@ export function createLANSettings({ row, toggle, request, signal }) {
     }
   }
 
-  function confirm(title, message, actionLabel, action) {
-    if (dialog) return;
-    dialog = createModal({ parent: section, className: 'card settings-edit', label: title,
-      onClose: () => { dialog = null; } });
-    const body = el('div', 'settings-card');
-    const buttons = el('div', 'settings-inline-actions settings-edit-actions');
-    buttons.append(button(l("取消"), 'ghost settings-text-action', () => dialog.close()),
-      button(actionLabel, 'ghost settings-danger', () => { dialog.close(); void run(action); }));
-    body.append(el('h2', '', title), el('p', 'sub', message), buttons);
-    dialog.dialog.append(body);
-    dialog.show();
-  }
-
   const refresh = button(l("刷新二维码"), 'ghost settings-text-action', () =>
     run(() => showPairing({ renew: true, extra: additional })));
   const copy = button(l("复制配对链接"), 'ghost settings-text-action', async () => {
@@ -155,14 +142,24 @@ export function createLANSettings({ row, toggle, request, signal }) {
     clearLANPairing();
     paint();
   });
-  const revoke = button(l("断开连接"), 'ghost settings-text-action', () => confirm(
-    l("断开手机连接？"), l("已配对的手机下次同步前需要重新配对。"), l("断开连接"), async () => {
-      clearLANPairing();
-      await request(pairingPath, { method: 'DELETE' });
-      applyStatus(await request(statusPath));
-      if (!state.paired) await showPairing();
-    },
-  ));
+  const revoke = button(l("断开连接"), 'ghost settings-text-action', () => {
+    if (dialog) return;
+    dialog = createConfirmModal({
+      parent: section, title: l("断开手机连接？"), message: l("已配对的手机下次同步前需要重新配对。"),
+      cancelLabel: l("取消"), confirmLabel: l("断开连接"),
+      onCancel: () => { dialog = null; },
+      onConfirm: () => {
+        dialog = null;
+        void run(async () => {
+          clearLANPairing();
+          await request(pairingPath, { method: 'DELETE' });
+          applyStatus(await request(statusPath));
+          if (!state.paired) await showPairing();
+        });
+      },
+    });
+    dialog.show();
+  });
   toggle.addEventListener('change', () => {
     const enabled = toggle.checked;
     pendingEnabled = enabled;

@@ -179,6 +179,44 @@ class SettingsControllerTest {
     }
 
     @Test
+    fun enablingDeliveryWithAChannelSendsBothChangesInOnePatch() = runBlocking<Unit> {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val submitted = CompletableDeferred<JsonObject>()
+        val initial = settingsPayload().replace("\"notifications\":{\"enabled\":true", "\"notifications\":{\"enabled\":false")
+            .replace("\"secrets\":{}", "\"secrets\":{\"bot_token\":{\"configured\":true}}")
+        val saved = initial.replace("\"version\":2", "\"version\":3")
+            .replace("\"kind\":\"none\"", "\"kind\":\"telegram\"")
+            .replace("\"notifications\":{\"enabled\":false", "\"notifications\":{\"enabled\":true")
+        val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/session") -> respond(identity)
+                request.method == HttpMethod.Patch -> {
+                    submitted.complete(CoreJson.parseToJsonElement(
+                        (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()).jsonObject)
+                    respond(saved)
+                }
+                else -> respond(initial)
+            }
+        })
+        try {
+            val controller = SettingsController({ core }, { key }, scope)
+            controller.load()
+            withTimeout(5_000) { controller.state.first { it.ready } }
+            controller.saveAtomic("channel.kind" to "telegram", "notifications.enabled" to "true")
+            assertEquals(CoreJson.parseToJsonElement(
+                """{"version":2,"settings":{"channel":{"kind":"telegram"},"notifications":{"enabled":true}},"secrets":{}}"""),
+                withTimeout(5_000) { submitted.await() })
+            val committed = withTimeout(5_000) {
+                controller.state.first { it.values["notifications.enabled"] == "true" && it.atomicValues.isEmpty() }
+            }
+            assertEquals("telegram", committed.values["channel.kind"])
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+        }
+    }
+
+    @Test
     fun settingsReentryAndColdStartPresentAccountSnapshotDuringRefresh() = runBlocking<Unit> {
         val folder = Files.createTempDirectory("moerise-settings-cache").toFile()
         val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
@@ -265,7 +303,7 @@ class SettingsControllerTest {
     }
 
     @Test
-    fun fourTabPollingTargetsRelevantEndpoints() = runBlocking<Unit> {
+    fun threeTabPollingTargetsRelevantEndpoints() = runBlocking<Unit> {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val modelsCalls = AtomicInteger()
@@ -288,19 +326,19 @@ class SettingsControllerTest {
         val core = CoreClient("https://notes.example", SessionCookies("https://notes.example", MemorySecrets()), engine)
         try {
             val controller = SettingsController({ core }, { key }, scope)
-            withContext(dispatcher) { controller.selectTab(1); controller.load() }
+            withContext(dispatcher) { controller.load() }
             withTimeout(10_000) { controller.state.first { it.ready } }
             assertNull(controller.state.value.models)
             assertEquals(0, modelsCalls.get())
             assertEquals(0, historyCalls.get())
 
-            withContext(dispatcher) { controller.selectTab(2) }
+            withContext(dispatcher) { controller.selectTab(1) }
             withTimeout(10_000) { controller.state.first { it.deliveries != null } }
             assertEquals(1, historyCalls.get())
 
             val modelsBeforePrivacy = modelsCalls.get()
             val historyBeforePrivacy = historyCalls.get()
-            withContext(dispatcher) { controller.selectTab(3) }
+            withContext(dispatcher) { controller.selectTab(2) }
             delay(50)
             assertEquals(modelsBeforePrivacy, modelsCalls.get())
             assertEquals(historyBeforePrivacy, historyCalls.get())
@@ -360,7 +398,6 @@ class SettingsControllerTest {
             }
         }
         try {
-            controller.selectTab(1)
             controller.load()
             scheduler.runCurrent()
             assertTrue(controller.state.value.ready)
@@ -371,8 +408,8 @@ class SettingsControllerTest {
             controller.reload()
             scheduler.runCurrent()
             assertEquals("ready", currentStatus())
+            controller.selectTab(2)
             controller.selectTab(0)
-            controller.selectTab(1)
             tick(10_000)
             assertEquals(1, modelReads)
 
@@ -415,8 +452,8 @@ class SettingsControllerTest {
             indexStatus = "disabled"
             controller.load()
             awaitStatus("disabled")
+            controller.selectTab(2)
             controller.selectTab(0)
-            controller.selectTab(1)
             tick(10_000)
             assertEquals(8, modelReads)
         } finally {

@@ -26,7 +26,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +54,7 @@ fun SettingsScreen(
     val client = mobile.session.core
     val lists = mobile.settingsLists()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     var editor by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
     var dataDialog by remember { mutableStateOf<String?>(null) }
@@ -67,12 +67,20 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(controller, client) { controller.load() }
-    LaunchedEffect(controller, tab) { controller.selectTab(tab) }
+    LaunchedEffect(controller, tab) {
+        controller.selectTab(tab)
+        scroll.scrollTo(0)
+    }
     LaunchedEffect(lists, tab, connection.connected) {
         if (tab == 0 && connection.connected) lists?.prewarm()
     }
     LaunchedEffect(state.status) {
         if (state.status in setOf("SETTINGS_SAVED", "SETTINGS_UNCHANGED")) editor = null
+    }
+    val indexStatus = state.models.settingsText("index_status")
+    val indexError = state.checkErrors["models"]
+    LaunchedEffect(indexStatus, indexError, state.conflict) {
+        if (indexStatus in setOf("building", "unavailable") || indexError != null || state.conflict) advanced = true
     }
     DisposableEffect(controller) { onDispose { controller.leave() } }
 
@@ -82,115 +90,127 @@ fun SettingsScreen(
             Column(
                 Modifier.align(Alignment.TopCenter).widthIn(max = 992.dp).fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 WebTabs(
                     listOf(
                         strings.text("通用", "General"),
-                        strings.text("检索与折枝", "Search & Bough"),
                         strings.text("回顾与推送", "Review & delivery"),
                         strings.text("隐私", "Privacy"),
                     ),
                     tab, { if (!state.busy) tab = it }, tagPrefix = "settings_tab", enabled = !state.busy,
                 )
-                if (tab == 0) SettingsSection(strings.text("界面", "Interface")) {
-                        SettingsSelect(
-                            language.name,
-                            listOf(
-                                UiLanguage.SYSTEM.name to strings.text("跟随系统", "Follow system"),
-                                UiLanguage.CHINESE.name to "简体中文",
-                                UiLanguage.ENGLISH.name to "English",
-                            ),
-                            strings.text("语言", "Language"), enabled = !state.busy, tag = "settings_language", bookRow = true,
-                        ) { mobile.session.language(UiLanguage.valueOf(it)) }
-                    HorizontalDivider(color = MoeriseColors.Line)
-                        SettingsSelect(
-                            theme.name,
-                            listOf(
-                                UiTheme.SYSTEM.name to strings.text("跟随系统", "Follow system"),
-                                UiTheme.LIGHT.name to strings.text("浅色", "Light"),
-                                UiTheme.DARK.name to strings.text("深色", "Dark"),
-                            ),
-                            strings.text("外观", "Appearance"), enabled = true, tag = "settings_theme", bookRow = true,
-                        ) { mobile.session.theme(UiTheme.valueOf(it)) }
-                    if (state.snapshot != null) {
-                        HorizontalDivider(color = MoeriseColors.Line)
-                        SettingsTimezone(controller, state, strings)
-                    }
-                    if (preferencesError != null) SettingsMessage(strings.text(
-                        "语言设置未能保存，请重新选择。", "Could not save the language setting. Select it again."), error = true)
-                    if (themeError != null) SettingsMessage(strings.text(
-                        "外观设置未能保存，请重新选择。", "Could not save the appearance setting. Select it again."), error = true)
-                }
-                if (tab == 0) SettingsSection(strings.text("同步与数据", "Sync and data")) {
-                    val lastSync = sync.lastSyncAt?.let { displayServiceTime(java.time.Instant.ofEpochMilli(it).toString(),
-                        connection.profile?.timezone ?: "UTC") }
-                    val action = LocalWebSyncAction.current ?: mobile::synchronize
-                    SettingsStatusAction(strings.text("上次同步", "Last sync"), lastSync ?: strings.text("尚未同步", "No sync yet")) {
-                        SettingsGhost(strings.text("立即同步", "Sync now"), action, Modifier.testTag("settings_sync"))
-                    }
-                    if (connection.profile?.lanFingerprint != null) {
-                        HorizontalDivider(color = MoeriseColors.Line)
-                        SettingsBookRow(strings.text("重新配对电脑", "Pair with a computer again"), connection.profile?.origin.orEmpty(),
-                            onPairAgain, Modifier.testTag("settings_pair_again"))
-                        if (connection.error == "LAN_CONNECTION_FAILED")
-                            SettingsMessage(connectionError("LAN_CONNECTION_FAILED", strings), error = true)
-                    }
-                    HorizontalDivider(color = MoeriseColors.Line)
-                    SettingsBookRow(strings.text("导入与导出", "Import and export"), "", { dataDialog = "transfer" },
-                        Modifier.testTag("settings_transfer"))
-                    HorizontalDivider(color = MoeriseColors.Line)
-                    SettingsBookRow(strings.text("回收站", "Trash"), "", { dataDialog = "trash" },
-                        Modifier.testTag("settings_trash"))
-                }
-                if (tab == 0) SettingsSection(strings.text("数据与 AI", "Data and AI")) {
-                    SettingsBookRow(strings.text("访问令牌", "Access tokens"), "", { dataDialog = "ai-tokens" },
-                        Modifier.testTag("settings_ai_tokens"))
-                    HorizontalDivider(color = MoeriseColors.Line)
-                    SettingsBookRow(strings.text("AI 修改记录", "AI changes"), "", { dataDialog = "ai-revisions" },
-                        Modifier.testTag("settings_ai_revisions"))
-                }
-                when {
-                    tab == 3 -> PrivacySettings(mobile.privacy, strings)
-                    state.loading -> SettingsHint(strings.text("正在加载设置…", "Loading settings…"))
-                    state.snapshot == null -> {
-                        state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
-                        SettingsGhost(
-                            strings.text("重新加载设置", "Reload settings"),
-                            controller::load,
-                            enabled = !state.busy,
-                            modifier = Modifier.testTag("settings_reload"),
-                        )
-                    }
-                    else -> {
-                        when (tab) {
-                            1 -> {
-                                SettingsModels(state, strings) { edit("embedding") }
+                Spacer(Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(28.dp)) {
+                    if (tab == 0) {
+                        val profile = connection.profile
+                        val canPair = profile?.lanFingerprint != null
+                        val pairingError = canPair && connection.error == "LAN_CONNECTION_FAILED"
+                        SettingsSection(strings.text("界面", "Interface")) {
+                            SettingsSelect(
+                                theme.name,
+                                listOf(
+                                    UiTheme.SYSTEM.name to strings.text("跟随系统", "Follow system"),
+                                    UiTheme.LIGHT.name to strings.text("浅色", "Light"),
+                                    UiTheme.DARK.name to strings.text("深色", "Dark"),
+                                ),
+                                strings.text("外观", "Appearance"), enabled = true, tag = "settings_theme", bookRow = true,
+                            ) { mobile.session.theme(UiTheme.valueOf(it)) }
+                            if (themeError != null) SettingsMessage(strings.text(
+                                "外观设置未能保存，请重新选择。", "Could not save the appearance setting. Select it again."), error = true)
+                            HorizontalDivider(color = MoeriseColors.Line)
+                            SettingsSelect(
+                                language.name,
+                                listOf(
+                                    UiLanguage.SYSTEM.name to strings.text("跟随系统", "Follow system"),
+                                    UiLanguage.CHINESE.name to "简体中文",
+                                    UiLanguage.ENGLISH.name to "English",
+                                ),
+                                strings.text("语言", "Language"), enabled = !state.busy, tag = "settings_language", bookRow = true,
+                            ) { mobile.session.language(UiLanguage.valueOf(it)) }
+                            if (preferencesError != null) SettingsMessage(strings.text(
+                                "语言设置未能保存，请重新选择。", "Could not save the language setting. Select it again."), error = true)
+                            if (state.snapshot != null) {
+                                HorizontalDivider(color = MoeriseColors.Line)
                                 SettingsCheckbox(controller, state, "stargazing.enabled",
                                     strings.text("显示折枝", "Show Bough"), atomic = true)
                             }
-                            2 -> {
-                                SettingsReview(controller, state, strings, ::edit)
-                                SettingsChannels(state, strings, ::edit)
-                                SettingsHistory(controller, state, strings)
+                        }
+                        SettingsSection(strings.text("数据", "Data")) {
+                            SettingsBookRow(strings.text("回收站", "Trash"), "", { dataDialog = "trash" },
+                                Modifier.testTag("settings_trash"))
+                            HorizontalDivider(color = MoeriseColors.Line)
+                            SettingsBookRow(strings.text("导入与导出", "Import and export"), "", { dataDialog = "transfer" },
+                                Modifier.testTag("settings_transfer"))
+                            if (pairingError) {
+                                HorizontalDivider(color = MoeriseColors.Line)
+                                SettingsBookRow(strings.text("重新配对电脑", "Pair with a computer again"), profile?.origin.orEmpty(),
+                                    onPairAgain, Modifier.testTag("settings_pair_again"))
+                                SettingsMessage(connectionError("LAN_CONNECTION_FAILED", strings), error = true)
                             }
                         }
-                        if (editor == null) state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
-                        if (editor == null && (state.conflict || !state.ready && state.error != null)) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
-                            controller::reload, enabled = !state.loading, modifier = Modifier.testTag("settings_reload"))
+                        SettingsIndexStatus(state, strings)
+                        SettingsDisclosure(strings.text("高级设置", "Advanced settings"), advanced, { advanced = !advanced },
+                            strings, "settings_advanced") {
+                            SettingsBookRow(strings.text("向量模型", "Embedding model"),
+                                if (state.values["embedding.enabled"] == "true") state.values["embedding.model"].orEmpty()
+                                else strings.text("已关闭", "Disabled"), { edit("embedding") },
+                                Modifier.testTag("settings_embedding"), enabled = state.ready && !state.conflict)
+                            HorizontalDivider(color = MoeriseColors.Line)
+                            SettingsBookRow(strings.text("访问令牌", "Access tokens"), "", { dataDialog = "ai-tokens" },
+                                Modifier.testTag("settings_ai_tokens"))
+                            HorizontalDivider(color = MoeriseColors.Line)
+                            SettingsBookRow(strings.text("AI 修改记录", "AI changes"), "", { dataDialog = "ai-revisions" },
+                                Modifier.testTag("settings_ai_revisions"))
+                            if (state.snapshot != null) {
+                                HorizontalDivider(color = MoeriseColors.Line)
+                                SettingsTimezone(controller, state, strings)
+                            }
+                            HorizontalDivider(color = MoeriseColors.Line)
+                            val lastSync = sync.lastSyncAt?.let { displayServiceTime(java.time.Instant.ofEpochMilli(it).toString(),
+                                profile?.timezone ?: "UTC") }
+                            val syncAction = LocalWebSyncAction.current ?: mobile::synchronize
+                            SettingsStatusAction(strings.text("上次同步", "Last sync"), lastSync ?: strings.text("尚未同步", "No sync yet")) {
+                                TextButton(syncAction, Modifier.heightIn(min = 44.dp).testTag("settings_sync"),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Muted)) {
+                                    Text(strings.text("立即同步", "Sync now"), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            if (canPair && !pairingError) {
+                                HorizontalDivider(color = MoeriseColors.Line)
+                                SettingsBookRow(strings.text("重新配对电脑", "Pair with a computer again"), profile?.origin.orEmpty(),
+                                    onPairAgain, Modifier.testTag("settings_pair_again"))
+                            }
+                        }
                     }
-                }
-                if (tab == 0) connection.profile?.let { profile ->
-                    SettingsSection(strings.text("账号", "Account")) {
-                        Text(profile.displayName.trim().ifBlank { profile.userName.removePrefix("users/") },
-                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
-                        SettingsHint(profile.origin, Modifier.padding(bottom = 12.dp))
-                        SettingsBookRow(strings.text("修改密码", "Change password"), "", { dataDialog = "password" },
-                            Modifier.testTag("settings_password"))
-                        HorizontalDivider(color = MoeriseColors.Line)
-                        TextButton(mobile::askLogout, Modifier.fillMaxWidth().testTag("account_logout"),
-                            colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger), contentPadding = PaddingValues(0.dp)) {
-                            Text(strings.text("退出登录", "Sign out"))
+                    if (tab == 1 && state.snapshot != null) SettingsReview(controller, state, strings, ::edit)
+                    if (tab == 2) PrivacySettings(mobile.privacy, strings)
+                    if (tab != 2 && editor == null) {
+                        val reload = !state.loading && (state.snapshot == null || state.conflict || !state.ready && state.error != null)
+                        if (state.loading || state.error != null || reload) Column {
+                            if (state.loading) SettingsHint(strings.text("正在加载设置…", "Loading settings…"))
+                            state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
+                            if (reload) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
+                                if (state.snapshot == null) controller::load else controller::reload,
+                                enabled = !state.busy, modifier = Modifier.testTag("settings_reload"))
+                        }
+                    }
+                    if (tab == 0) connection.profile?.let { profile ->
+                        SettingsSection(strings.text("账号", "Account")) {
+                            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp),
+                                verticalArrangement = Arrangement.Center) {
+                                Text(profile.displayName.trim().ifBlank { profile.userName.removePrefix("users/") },
+                                    style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
+                                SettingsHint(profile.origin)
+                            }
+                            HorizontalDivider(color = MoeriseColors.Line)
+                            SettingsBookRow(strings.text("修改密码", "Change password"), "", { dataDialog = "password" },
+                                Modifier.testTag("settings_password"))
+                            HorizontalDivider(color = MoeriseColors.Line)
+                            TextButton(mobile::askLogout, Modifier.align(Alignment.End).heightIn(min = 44.dp).testTag("account_logout"),
+                                colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger), contentPadding = PaddingValues(0.dp)) {
+                                Text(strings.text("退出登录", "Sign out"), style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
@@ -251,12 +271,6 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSummary(label: String, detail: String, enabled: Boolean, edit: () -> Unit) {
-    SettingsBookRow(label, detail, edit, enabled = enabled)
-    HorizontalDivider(color = MoeriseColors.Line)
-}
-
-@Composable
 private fun SettingsTimezone(controller: SettingsController, state: SettingsUiState, strings: Strings) {
     val zones = remember { (ZoneId.getAvailableZoneIds() + ZoneId.systemDefault().id + "UTC").sorted() }
     val value = state.atomicValues["timezone"] ?: state.values["timezone"].orEmpty()
@@ -275,30 +289,91 @@ private fun SettingsTimezone(controller: SettingsController, state: SettingsUiSt
     }) { PaperPromptAction(strings.text("关闭", "Close"), { choosing = false }) }
 }
 
+private enum class DeliveryGuidance { ConfigureChannel, ChooseChannel }
+
 @Composable
 private fun SettingsReview(controller: SettingsController, state: SettingsUiState, strings: Strings, edit: (String) -> Unit) {
-    SettingsSection(strings.text("每日回顾", "Daily review")) {
-        SettingsSummary(strings.text("回顾规则", "Review rules"), strings.text("${state.values["review.count"]} 条",
-            "${state.values["review.count"]} notes"), state.ready) { edit("review") }
-        val kind = (state.atomicValues["channel.kind"] ?: state.values["channel.kind"]).orEmpty()
-        SettingsCheckbox(controller, state, "notifications.enabled", strings.text("开启回顾推送", "Enable review delivery"),
-            enabled = kind != "none", atomic = true,
-            hint = if (kind == "none") strings.text("请先选择定时推送渠道。", "Choose a scheduled delivery channel first.") else "")
-        val haptic = rememberMoeriseHaptic()
-        SettingsSelect(kind, channelChoices(strings), strings.text("定时回顾发往", "Send scheduled reviews to"),
-            enabled = state.ready && !state.conflict, tag = "settings_channel_kind", bookRow = true) {
-            haptic(); controller.saveAtomic("channel.kind", it)
-        }
-        HorizontalDivider(color = MoeriseColors.Line)
-        val target = when (kind) {
-            "telegram" -> state.values["channel.destination"]
-            "feishu-app" -> state.values["channel.user_open_id"]
-            else -> null
-        }?.takeIf { it.isNotBlank() } ?: state.snapshot.settingsObject("channel_status").settingsObject(kind).settingsText("peer")
-        if (!target.isNullOrBlank()) SettingsHint(strings.text("接收会话：$target", "Receiving chat: $target"))
-        else if (kind !in setOf("none", "feishu-webhook")) SettingsHint(strings.text("等待建立私聊", "Waiting for a private chat"))
-        SettingsSummary(strings.text("推送时段", "Delivery times"), state.times.joinToString(strings.text("、", ", ")), state.ready) { edit("times") }
+    val configured = SettingsForm.channelSecrets.filterValues { secret ->
+        state.snapshot.settingsObject("secrets").settingsObject(secret).settingsBoolean("configured")
+    }.keys
+    val channels = state.snapshot.settingsObject("channel_status")
+    val channelActivity = configured.isNotEmpty() || SettingsForm.channelSecrets.keys.any { kind ->
+        val status = channels.settingsObject(kind)
+        !status.settingsText("detail").isNullOrBlank() || status.settingsText("state")?.let { it != "disabled" } == true
     }
+    var channelsOpen by rememberSaveable { mutableStateOf(channelActivity) }
+    var guidance by remember { mutableStateOf<DeliveryGuidance?>(null) }
+    val kind = (state.atomicValues["channel.kind"] ?: state.values["channel.kind"]).orEmpty()
+    val pushEnabled = (state.atomicValues["notifications.enabled"] ?: state.values["notifications.enabled"]) == "true"
+    val editable = state.ready && !state.conflict
+    val haptic = rememberMoeriseHaptic()
+    LaunchedEffect(channelActivity) { if (channelActivity) channelsOpen = true }
+    LaunchedEffect(configured) {
+        if (configured.isNotEmpty() && guidance == DeliveryGuidance.ConfigureChannel) guidance = null
+    }
+
+    SettingsSection(strings.text("每日回顾", "Daily review")) {
+        val count = state.values["review.count"].orEmpty()
+        SettingsBookRow(strings.text("回顾规则", "Review rules"), strings.text("$count 条", "$count notes"),
+            { edit("review") }, enabled = editable)
+        HorizontalDivider(color = MoeriseColors.Line)
+        val pushLabel = strings.text("开启回顾推送", "Enable review delivery")
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(pushLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
+            PaperSwitch(pushEnabled, pushLabel, Modifier.testTag("settings_notifications_enabled"), enabled = editable) { checked ->
+                haptic()
+                val destination = kind.takeIf { it in configured } ?: configured.singleOrNull()
+                guidance = null
+                when {
+                    !checked -> controller.saveAtomic("notifications.enabled", "false")
+                    destination == kind -> controller.saveAtomic("notifications.enabled", "true")
+                    destination != null -> controller.saveAtomic("channel.kind" to destination, "notifications.enabled" to "true")
+                    configured.isEmpty() -> {
+                        guidance = DeliveryGuidance.ConfigureChannel
+                        channelsOpen = true
+                    }
+                    else -> guidance = DeliveryGuidance.ChooseChannel
+                }
+            }
+        }
+        when (guidance) {
+            DeliveryGuidance.ConfigureChannel -> SettingsHint(strings.text("请先配置任一消息渠道", "Configure a messaging channel first"))
+            DeliveryGuidance.ChooseChannel -> SettingsHint(strings.text("请先选择发往渠道", "Choose a delivery channel first"))
+            null -> Unit
+        }
+        if (configured.isNotEmpty() || pushEnabled) {
+            HorizontalDivider(color = MoeriseColors.Line)
+            SettingsSelect(kind, channelChoices(strings).filter { (value, _) -> value == "none" || value == kind || value in configured },
+                strings.text("定时回顾发往", "Send scheduled reviews to"),
+                enabled = editable, tag = "settings_channel_kind", bookRow = true) {
+                haptic()
+                val enable = guidance == DeliveryGuidance.ChooseChannel && it in configured
+                guidance = null
+                if (enable) controller.saveAtomic("channel.kind" to it, "notifications.enabled" to "true")
+                else controller.saveAtomic("channel.kind", it)
+            }
+            val target = when (kind) {
+                "telegram" -> state.values["channel.destination"]
+                "feishu-app" -> state.values["channel.user_open_id"]
+                else -> null
+            }?.takeIf { it.isNotBlank() } ?: channels.settingsObject(kind).settingsText("peer")
+            if (kind != "none") {
+                if (!target.isNullOrBlank()) SettingsHint(strings.text("接收会话：$target", "Receiving chat: $target"))
+                else if (kind != "feishu-webhook") SettingsHint(strings.text("等待建立私聊", "Waiting for a private chat"))
+            }
+            HorizontalDivider(color = MoeriseColors.Line)
+            SettingsBookRow(strings.text("推送时段", "Delivery times"), state.times.joinToString(strings.text("、", ", ")),
+                { edit("times") }, enabled = editable)
+        }
+    }
+    Column {
+        SettingsDisclosure(strings.text("消息渠道", "Messaging channels"), channelsOpen, { channelsOpen = !channelsOpen },
+            strings, "settings_channels") {
+            SettingsChannels(state, strings, edit)
+        }
+        if ("channels" in state.checkErrors) SettingsMessage(strings.text("连接状态不可用", "Connection status unavailable"), error = true)
+    }
+    if (!state.deliveries.isNullOrEmpty() || pushEnabled || "history" in state.checkErrors) SettingsHistory(controller, state, strings)
 }
 
 @Composable
@@ -315,8 +390,7 @@ private fun SettingsReviewFields(controller: SettingsController, state: Settings
             controller, state, "review.recent_days", strings.text("重复排除期（天）", "Avoid repeats for (days)"),
             keyboard = KeyboardType.Number,
         )
-        SettingsCheckbox(controller, state, "review.include_archived", strings.text("包含归档笔记", "Include archived notes"),
-            separator = false)
+        SettingsCheckbox(controller, state, "review.include_archived", strings.text("包含归档笔记", "Include archived notes"))
 }
 
 @Composable
@@ -359,11 +433,7 @@ private fun SettingsTimes(controller: SettingsController, state: SettingsUiState
 }
 
 @Composable
-internal fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () -> Unit) {
-    SettingsSection(strings.text("检索", "Search")) {
-        SettingsSummary(strings.text("向量模型", "Embedding model"),
-            if (state.values["embedding.enabled"] == "true") state.values["embedding.model"].orEmpty()
-            else strings.text("已关闭", "Disabled"), state.ready, edit)
+internal fun SettingsIndexStatus(state: SettingsUiState, strings: Strings) {
         val models = state.models
         val building = models.settingsObject("vector_index").settingsObject("building")
         val indexState = models.settingsText("index_status")
@@ -374,7 +444,7 @@ internal fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () -
         val label = when {
             state.conflict -> strings.text("索引状态已失效，请重新加载设置。", "Index status is out of date. Reload Settings.")
             pollError != null -> settingsMessage(pollError, strings)
-            models == null || indexState == "ready" || indexState == "disabled" -> null
+            indexState == null || indexState == "ready" || indexState == "disabled" -> null
             indexState == "waiting" -> strings.text("语义索引等待同步或构建", "Semantic index waiting for sync or build")
             indexState == "building" -> strings.text("语义索引构建中", "Building semantic index")
             indexState == "unavailable" -> strings.text("语义索引构建失败，等待重试", "Semantic index build failed; waiting to retry")
@@ -384,14 +454,15 @@ internal fun SettingsModels(state: SettingsUiState, strings: Strings, edit: () -
             "，$completed/$total 个片段",
             "，$completed/$total ${if (total == 1L) "chunk" else "chunks"}",
         ) + building.settingsText("last_error")?.takeIf { it.isNotBlank() }?.let { "，$it" }.orEmpty() else ""
-        if (label != null) SettingsMessage(label + progressText, error = pollError != null && !state.conflict)
-        if (showProgress) LinearProgressIndicator(
-            progress = { (completed.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth().semantics {
-                contentDescription = strings.text("语义索引进度", "Semantic index progress")
-            },
-        )
-    }
+        if (label != null) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SettingsMessage(label + progressText, error = pollError != null && !state.conflict)
+            if (showProgress) LinearProgressIndicator(
+                progress = { (completed.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = strings.text("语义索引进度", "Semantic index progress")
+                },
+            )
+        }
 }
 
 @Composable
@@ -403,8 +474,7 @@ private fun SettingsModel(
     var advanced by remember { mutableStateOf(false) }
     DisposableEffect(controller) { onDispose { controller.cancelCheck("embedding") } }
     LaunchedEffect(state.error) { if (state.error != null && !state.conflict && state.error != "SETTINGS_SECRET_INVALID") advanced = true }
-    SettingsCheckbox(controller, state, "embedding.enabled", strings.text("启用 Embedding", "Enable embeddings"),
-        separator = false)
+    SettingsCheckbox(controller, state, "embedding.enabled", strings.text("启用 Embedding", "Enable embeddings"))
     SettingsChoiceField(
         controller, state, "embedding.protocol", strings.text("接口协议", "API protocol"),
         listOf("dashscope" to "DashScope",
@@ -458,7 +528,6 @@ private fun SettingsModel(
     )
     if (generic) SettingsCheckbox(
         controller, state, "embedding.send_dimensions", strings.text("发送维度参数", "Send dimensions parameter"),
-        separator = false,
         hint = strings.text(
             "让模型按你填写的维度生成向量。模型只支持固定维度时可以关闭。",
             "Ask the model to generate vectors at your chosen size. Leave this off for a fixed-size model.",
@@ -513,21 +582,20 @@ private fun channelLabel(value: String?, strings: Strings): String = channelChoi
 private fun SettingsChannels(state: SettingsUiState, strings: Strings, edit: (String) -> Unit) {
     val channels = state.snapshot.settingsObject("channel_status")
     val uri = LocalUriHandler.current
-    SettingsSection(strings.text("消息渠道", "Messaging channel")) {
-        if ("channels" in state.checkErrors) SettingsMessage(strings.text("连接状态不可用", "Connection status unavailable"), error = true)
-        for ((kind, secret) in SettingsForm.channelSecrets) {
-            val status = channels.settingsObject(kind)
-            val configured = state.snapshot.settingsObject("secrets").settingsObject(secret).settingsBoolean("configured")
-            val detail = listOf(channelLabel(status.settingsText("state") ?: if (configured) "configured" else "disabled", strings),
-                channelLabel(status.settingsText("detail"), strings), status.settingsText("peer").orEmpty())
-                .filter { it.isNotBlank() }.joinToString(strings.text("、", ", "))
-            SettingsSummary(channelLabel(kind, strings), detail, state.ready) { edit(kind) }
-        }
-        val telegram = channels.settingsObject("telegram")
-        val link = telegram.settingsText("link").orEmpty()
-        if (state.ready && Regex("https://t\\.me/[A-Za-z0-9_]+(?:\\?start=[A-Za-z0-9_-]{1,64})?").matches(link)) {
-            SettingsGhost(strings.text("打开机器人", "Open bot"), { runCatching { uri.openUri(link) } },
-                modifier = Modifier.testTag("settings_open_telegram"))
+    SettingsForm.channelSecrets.entries.forEachIndexed { index, (kind, secret) ->
+        if (index > 0) HorizontalDivider(color = MoeriseColors.Line)
+        val status = channels.settingsObject(kind)
+        val configured = state.snapshot.settingsObject("secrets").settingsObject(secret).settingsBoolean("configured")
+        val detail = listOf(channelLabel(status.settingsText("state") ?: if (configured) "configured" else "disabled", strings),
+            channelLabel(status.settingsText("detail"), strings), status.settingsText("peer").orEmpty())
+            .filter { it.isNotBlank() }.joinToString(strings.text("、", ", "))
+        SettingsBookRow(channelLabel(kind, strings), detail, { edit(kind) }, enabled = state.ready && !state.conflict)
+        if (kind == "telegram") {
+            val link = status.settingsText("link").orEmpty()
+            if (state.ready && Regex("https://t\\.me/[A-Za-z0-9_]+(?:\\?start=[A-Za-z0-9_-]{1,64})?").matches(link)) {
+                SettingsGhost(strings.text("打开机器人", "Open bot"), { runCatching { uri.openUri(link) } },
+                    modifier = Modifier.testTag("settings_open_telegram"))
+            }
         }
     }
 }
@@ -560,8 +628,7 @@ private fun SettingsChannelFields(target: String, controller: SettingsController
         "feishu-webhook" -> {
         SettingsSecret(controller, state, strings, "webhook_url", "Webhook URL")
         SettingsSecret(controller, state, strings, "webhook_secret", "Webhook Secret")
-        SettingsCheckbox(controller, state, "channel.webhook_images", strings.text("推送图片", "Include images"),
-            separator = false)
+        SettingsCheckbox(controller, state, "channel.webhook_images", strings.text("推送图片", "Include images"))
         val images = state.values["channel.webhook_images"] == "true"
         if (images) SettingsField(controller, state, "channel.webhook_app_id", "Webhook App ID")
         if (images || state.snapshot.settingsObject("secrets").settingsObject("webhook_app_secret").settingsBoolean("configured")) {
@@ -573,12 +640,13 @@ private fun SettingsChannelFields(target: String, controller: SettingsController
 
 @Composable
 private fun SettingsHistory(controller: SettingsController, state: SettingsUiState, strings: Strings) {
-    SettingsSection(strings.text("发送记录", "Delivery history")) {
+    SettingsSection(strings.text("最近发送记录", "Recent deliveries")) {
         val items = state.deliveries
         if ("history" in state.checkErrors) SettingsMessage(strings.text("读取发送记录失败。", "Could not load delivery history."), error = true)
         else if (items == null) SettingsHint(strings.text("加载中…", "Loading…"))
         else if (items.isEmpty()) SettingsHint(strings.text("暂无发送记录", "No deliveries yet"))
-        items.orEmpty().forEach { item ->
+        items.orEmpty().forEachIndexed { index, item ->
+            if (index > 0) HorizontalDivider(color = MoeriseColors.Line)
             val kind = channelChoices(strings).firstOrNull { it.first == item.settingsText("channel_kind") }?.second
             val status = item.settingsText("status")
             val id = item.settingsText("id").orEmpty()
@@ -589,31 +657,51 @@ private fun SettingsHistory(controller: SettingsController, state: SettingsUiSta
                     Text(strings.text("重试", "Retry"))
                 }
             }
-            HorizontalDivider(color = MoeriseColors.Line)
         }
     }
 }
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            Text(
-                title, style = MaterialTheme.typography.labelMedium, color = MoeriseColors.InkColophon,
-                modifier = Modifier.padding(bottom = 4.dp).semantics { heading() },
-            )
-            content()
-        }
+    Column(Modifier.fillMaxWidth()) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = MoeriseColors.Ink,
+            modifier = Modifier.padding(bottom = 4.dp).semantics { heading() })
+        content()
+    }
 }
 
 @Composable
-private fun SettingsBookRow(label: String, value: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+private fun SettingsDisclosure(
+    title: String, expanded: Boolean, toggle: () -> Unit, strings: Strings, tag: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClick = toggle)
+            .testTag(tag).semantics {
+                heading()
+                stateDescription = if (expanded) strings.text("已展开", "Expanded") else strings.text("已收起", "Closed")
+            }, verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MoeriseColors.Ink)
+            WebIcon(WebIcon.ChevronRight, modifier = Modifier.size(16.dp).rotate(if (expanded) -90f else 90f),
+                tint = MoeriseColors.Muted)
+        }
+        if (expanded) {
+            Spacer(Modifier.height(4.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun SettingsBookRow(label: String, value: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = 48.dp)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
         contentAlignment = Alignment.CenterStart) {
         val labelLimit = maxWidth * .5f
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(label, Modifier.widthIn(max = labelLimit), style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
-            Text(value, Modifier.weight(1f).testTag("settings_book_value"), style = MaterialTheme.typography.bodyMedium,
+            Text(label, if (value.isEmpty()) Modifier.weight(1f) else Modifier.widthIn(max = labelLimit),
+                style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
+            if (value.isNotEmpty()) Text(value, Modifier.weight(1f).testTag("settings_book_value"), style = MaterialTheme.typography.bodySmall,
                 color = MoeriseColors.Muted, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
             WebIcon(WebIcon.ChevronRight, modifier = Modifier.size(14.dp).testTag("settings_book_chevron"), tint = MoeriseColors.Muted)
         }
@@ -622,9 +710,9 @@ private fun SettingsBookRow(label: String, value: String, onClick: () -> Unit, m
 
 @Composable
 private fun SettingsStatusAction(label: String, status: String, action: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
             SettingsHint(status)
         }
         action()
@@ -671,23 +759,21 @@ private fun SettingsCheckbox(
     path: String,
     label: String,
     hint: String = "",
-    enabled: Boolean = true,
     atomic: Boolean = false,
-    separator: Boolean = true,
 ) {
     val haptic = rememberMoeriseHaptic()
-    Row(Modifier.fillMaxWidth().padding(vertical = if (separator) 6.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
             if (hint.isNotBlank()) SettingsHint(hint)
         }
-        Switch(checked = (if (atomic) state.atomicValues[path] ?: state.values[path] else state.values[path]) == "true", onCheckedChange = {
+        PaperSwitch(checked = (if (atomic) state.atomicValues[path] ?: state.values[path] else state.values[path]) == "true", label = label,
+            modifier = Modifier.testTag("settings_${path.replace('.', '_')}"),
+            enabled = state.ready && (if (atomic) !state.conflict else !state.busy)) {
             haptic()
             if (atomic) controller.saveAtomic(path, it.toString()) else controller.change(path, it.toString())
-        }, enabled = enabled && state.ready && (if (atomic) !state.conflict else !state.busy),
-            modifier = Modifier.testTag("settings_${path.replace('.', '_')}").semantics { contentDescription = label })
+        }
     }
-    if (separator) HorizontalDivider(color = MoeriseColors.Line)
 }
 
 @Composable

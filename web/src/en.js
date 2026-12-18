@@ -132,7 +132,7 @@ export const english = {
   "撤销": "Undo",
   "欢迎使用 Moerise": "Welcome to Moerise",
   "分享使用与故障统计": "Share usage and error statistics",
-  "开启后，发送功能使用次数、等待时间和错误类型等汇总，帮助改进 Moerise。不含笔记、搜索词、提问和回答正文。": "Share counts, wait times, and error categories to help improve Moerise. Notes, search terms, questions, and answers are excluded.",
+  "开启后，发送功能使用次数、等待时间和错误类型等汇总，帮助改进 Moerise。不含笔记或搜索内容。": "Share counts, wait times, and error categories to help improve Moerise. Notes and searches are excluded.",
   "此实例无法发送统计。": "Statistics are unavailable on this instance.",
   "进入 Moerise": "Enter Moerise",
   "反馈问题": "Give feedback",

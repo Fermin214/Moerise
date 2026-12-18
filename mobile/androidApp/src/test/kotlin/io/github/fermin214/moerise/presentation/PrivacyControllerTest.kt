@@ -255,15 +255,19 @@ class PrivacyControllerTest {
             val strings = Strings(UiLanguage.ENGLISH)
             val summary = controller.diagnosticSummary(strings)
             assertTrue(summary.contains("Moerise 0.3.0"))
+            assertTrue(summary.contains("Environment: android"))
             assertTrue(summary.contains("Core unknown"))
             assertTrue(summary.contains("Android SDK 29"))
             assertTrue(summary.contains("Not connected"))
-            assertTrue(summary.contains("No recent errors"))
-            controller.record("sync", "failure", error = CoreException(500, ApiError("CONNECTION_FAILED", "private note")))
+            assertTrue(summary.contains("No recent issues"))
+            controller.record("sync", "failure", error = CoreException(500,
+                ApiError("CONNECTION_FAILED", "private note", requestId = "0123456789abcdef")))
             val diagnostic = controller.diagnosticSummary(strings)
-            assertTrue(diagnostic.contains("code=CONNECTION_FAILED"))
+            assertTrue(diagnostic.contains("\nTime: "))
+            assertTrue(diagnostic.contains("\nOperation: sync\nResult: Failed\nError code: CONNECTION_FAILED"))
+            assertTrue(diagnostic.contains("\nRequest ID: 0123456789abcdef"))
             assertFalse(diagnostic.contains("private note"))
-            assertFalse(diagnostic.contains("No recent errors"))
+            assertFalse(diagnostic.contains("No recent issues"))
         } finally { session.close(); scope.coroutineContext[Job]!!.cancelAndJoin() }
     }
 }

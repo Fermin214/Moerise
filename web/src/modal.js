@@ -1,4 +1,4 @@
-import { el } from './dom.js';
+import { button, el } from './dom.js';
 import { setAttr } from './i18n.js';
 
 export function createModal({ parent, className = '', label, canClose = () => true, onClose = () => {} }) {
@@ -29,4 +29,27 @@ export function createModal({ parent, className = '', label, canClose = () => tr
       finish();
     },
   };
+}
+
+export function createConfirmModal({
+  parent, title, message, cancelLabel, confirmLabel, confirmClass = 'ghost settings-danger',
+  className = '', onConfirm, onCancel,
+}) {
+  let confirmed = false;
+  const modal = createModal({
+    parent, className: `card confirm-dialog ${className}`.trim(), label: title,
+    onClose: () => { if (!confirmed) onCancel?.(); },
+  });
+  const cancel = button(cancelLabel, 'ghost settings-text-action', () => modal.close());
+  cancel.autofocus = true;
+  const actions = el('div', 'settings-inline-actions settings-edit-actions');
+  actions.append(cancel, button(confirmLabel, confirmClass, () => {
+    confirmed = true;
+    modal.close();
+    onConfirm();
+  }));
+  modal.dialog.append(el('h2', '', title));
+  if (message) modal.dialog.append(el('p', 'sub', message));
+  modal.dialog.append(actions);
+  return modal;
 }
