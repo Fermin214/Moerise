@@ -44,7 +44,7 @@ const shell = initShell(() => {
   searchInput.cancel();
   $('q').value = sourceTimeline().values.query;
   loadSidebar();
-}, updateSearchModes, dismissSearch, () => loadSidebar(null, { calendarOnly: true }));
+}, updateSearchModes, dismissSearch);
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
 const composerAttachments = createComposerAttachments($('draft-attachments'), draft, updateComposer, $('workspace'));
 let composerDraftKey = null, storedComposerDraft = null;
@@ -857,7 +857,6 @@ function renderTags(items, selectedTags) {
 function renderCalendar(days, selected) {
   const [year, number] = month.split('-').map(Number);
   setText($('calendar-title'), monthLabel(year, number, true));
-  $('calendar-toggle')?.classList.toggle('active', Boolean(selected));
   const calendar = $('calendar');
   calendar.replaceChildren(...weekdays.map(label => el('span', '', label)));
   const counts = new Map(days.map(day => [day.date, day.count]));
@@ -869,12 +868,9 @@ function renderCalendar(days, selected) {
   for (let day = 1; day <= size; day++) {
     const date = `${month}-${String(day).padStart(2, '0')}`, count = counts.get(date) || 0;
     const cell = button(String(day), [selected === date ? 'sel' : count > 1 ? 'h2' : count ? 'h1' : '', date === today ? 'today' : ''].join(' '),
-      () => {
-        navigate(timelineURL('/', location.pathname === '/'
-          ? { ...filters(location.search), query: $('q').value, date: sidebarDate() === date ? '' : date }
-          : { date }));
-        if (shell.isCompact()) shell.closeSearch();
-      });
+      () => navigate(timelineURL('/', location.pathname === '/'
+        ? { ...filters(location.search), query: $('q').value, date: sidebarDate() === date ? '' : date }
+        : { date })));
     cell.dataset.date = date;
     setAttr(cell, 'aria-label', l("{0}，{1} 条笔记", { 0: date, 1: count }));
     cell.setAttribute('aria-pressed', String(selected === date));
