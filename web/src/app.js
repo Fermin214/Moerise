@@ -44,7 +44,7 @@ const shell = initShell(() => {
   searchInput.cancel();
   $('q').value = sourceTimeline().values.query;
   loadSidebar();
-}, updateSearchModes, dismissSearch);
+}, updateSearchModes, dismissSearch, () => loadSidebar(null, { calendarOnly: true }));
 const draft = new Draft(), viewports = new Map(), createQueue = new Map();
 const composerAttachments = createComposerAttachments($('draft-attachments'), draft, updateComposer, $('workspace'));
 let composerDraftKey = null, storedComposerDraft = null;
@@ -857,6 +857,7 @@ function renderTags(items, selectedTags) {
 function renderCalendar(days, selected) {
   const [year, number] = month.split('-').map(Number);
   setText($('calendar-title'), monthLabel(year, number, true));
+  $('calendar-toggle')?.classList.toggle('active', Boolean(selected));
   const calendar = $('calendar');
   calendar.replaceChildren(...weekdays.map(label => el('span', '', label)));
   const counts = new Map(days.map(day => [day.date, day.count]));
@@ -868,9 +869,12 @@ function renderCalendar(days, selected) {
   for (let day = 1; day <= size; day++) {
     const date = `${month}-${String(day).padStart(2, '0')}`, count = counts.get(date) || 0;
     const cell = button(String(day), [selected === date ? 'sel' : count > 1 ? 'h2' : count ? 'h1' : '', date === today ? 'today' : ''].join(' '),
-      () => navigate(timelineURL('/', location.pathname === '/'
-        ? { ...filters(location.search), query: $('q').value, date: sidebarDate() === date ? '' : date }
-        : { date })));
+      () => {
+        navigate(timelineURL('/', location.pathname === '/'
+          ? { ...filters(location.search), query: $('q').value, date: sidebarDate() === date ? '' : date }
+          : { date }));
+        if (shell.isCompact()) shell.closeSearch();
+      });
     cell.dataset.date = date;
     setAttr(cell, 'aria-label', l("{0}，{1} 条笔记", { 0: date, 1: count }));
     cell.setAttribute('aria-pressed', String(selected === date));
@@ -1038,7 +1042,7 @@ function confirmDelete(card, note) {
   const confirm = el('div', 'cfm'); confirm.setAttribute('role', 'alert');
   confirm.append(el('span', '', l("删除这条笔记？删除后无法恢复。")));
   const controls = el('span', 'editor-actions');
-  const cancel = button(l("取消"), 'ghost', () => { confirm.remove(); card.querySelector('.more, .note-actions button')?.focus(); });
+  const cancel = button(l("取消"), 'secondary', () => { confirm.remove(); card.querySelector('.more, .note-actions button')?.focus(); });
   const remove = button(l("删除"), 'danger', () => {
     if (!allowWrite()) return;
     pendingWrites.set(note.name, { method: 'DELETE', note, body: Object.freeze({ source_hash: note.source_hash }), busy: false });
@@ -1171,7 +1175,7 @@ function startEdit(note) {
   const add = button('+', 'btn', () => { if (allowWrite(message)) input.click(); }); setAttr(add, 'aria-label', l("添加附件"));
   const tag = button('', 'btn', () => editor?.insertTag()); setAttr(tag, 'aria-label', l("插入标签"));
   tag.append($('insert-tag').firstElementChild.cloneNode(true));
-  const cancel = button(l("取消"), 'ghost', requestClose);
+  const cancel = button(l("取消"), 'secondary', requestClose);
   const save = el('button', 'save'); save.type = 'submit';
   const message = el('p', 'error'); message.hidden = true; message.setAttribute('role', 'alert');
   const comparison = el('details', 'edit-comparison'), serverContent = el('pre');
@@ -1809,7 +1813,7 @@ function recoverCreate(task) {
     enqueueCreate(replacement);
     removeCreate(task);
   });
-  actions.append(button(l("取消"), 'ghost', close), save);
+  actions.append(button(l("取消"), 'secondary', close), save);
   bar.append(el('span'), actions);
   form.append(host, files, message, bar);
   modal.dialog.append(el('h2', '', title), form);

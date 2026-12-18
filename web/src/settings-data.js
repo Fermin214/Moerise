@@ -47,7 +47,7 @@ export function createDataModal(title, options, onDismiss = () => {}) {
     options.firstPages.set(path, data);
     render(data);
   }
-  const close = button(l("关闭"), ghost, () => modal.close());
+  const close = button(l("关闭"), 'secondary', () => modal.close());
   return { modal, body, status, error, fail, request, close, controller, firstPage, reloadPage };
 }
 
@@ -179,7 +179,7 @@ export function openMobileGuide(options, setPassword) {
   docs.href = 'https://github.com/Fermin214/Moerise/blob/main/docs/WINDOWS.md#让-android-连接本机模式';
   docs.target = '_blank'; docs.rel = 'noopener noreferrer';
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
-  const close = button(l("关闭"), ghost, () => modal.close());
+  const close = button(l("关闭"), 'secondary', () => modal.close());
   close.autofocus = true;
   actions.append(docs, close);
   modal.dialog.append(el('h2', '', title), credentials, status, steps, actions);
@@ -194,7 +194,7 @@ export function openDataDialog(options) {
       method: 'POST', body: { preview_id: previewID },
     }).catch(() => {});
   });
-  const exportLink = el('a', 'ghost settings-text-action', l("导出 ZIP"));
+  const exportLink = el('a', 'secondary', l("导出 ZIP"));
   exportLink.href = '/api/app/v1/export'; exportLink.download = 'moerise-notes.zip';
   const form = el('form', 'paper-form-stack');
   const field = el('div', 'paper-field');
@@ -293,7 +293,7 @@ export function openTrashDialog(options) {
       onConfirm: () => change('/trash', 'DELETE'),
     }).show();
   }
-  const clear = el('button', 'ghost settings-danger', l("清空回收站")); clear.type = 'button'; clear.hidden = true;
+  const clear = el('button', 'danger', l("清空回收站")); clear.type = 'button'; clear.hidden = true;
   actions.prepend(clear);
   modal.show(); firstPage('/trash', render).catch(fail);
   return modal;

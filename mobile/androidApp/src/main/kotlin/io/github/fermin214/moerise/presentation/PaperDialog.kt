@@ -6,11 +6,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,13 +49,10 @@ internal fun PaperPromptAction(
     label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     primary: Boolean = false, danger: Boolean = false,
 ) {
-    val ink = when {
-        danger -> MoeriseColors.Danger
-        primary -> MoeriseColors.Accent
-        else -> MoeriseColors.Ink
-    }
-    TextButton(onClick, modifier, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = ink)) {
-        Text(label)
+    when {
+        danger -> PaperDangerButton(label, onClick, modifier, enabled = enabled)
+        primary -> WebAction(label, onClick, modifier, enabled = enabled)
+        else -> PaperSecondaryButton(label, onClick, modifier, enabled = enabled)
     }
 }
 
@@ -76,7 +71,12 @@ internal fun PaperPrompt(
                     .then(if (scrollBody) Modifier.verticalScroll(rememberScrollState()) else Modifier),
                 verticalArrangement = Arrangement.spacedBy(10.dp), content = body,
             )
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = actions)
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                content = actions,
+            )
         }
     }
 }

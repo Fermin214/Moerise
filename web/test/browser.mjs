@@ -20,6 +20,13 @@ async function openSearch(page) {
   if (await field.isHidden()) await page.locator('#search-toggle').click();
   return field;
 }
+async function openCalendar(page) {
+  await openSearch(page);
+  const calendar = page.locator('#sidebar-calendar');
+  if (await calendar.isHidden()) await page.locator('#calendar-toggle').click();
+  await calendar.waitFor({ state: 'visible' });
+  return calendar;
+}
 const storedComposer = () => {
   const entry = Object.entries(localStorage).find(([key]) => key.startsWith('moerise.draft:'));
   if (!entry) return null;
@@ -858,6 +865,7 @@ test('service midnight keeps sidebar focus and an active date filter', async t =
   await page.clock.install({ time: new Date('2026-10-29T15:58:00Z') });
   await page.clock.setSystemTime(new Date('2026-10-29T15:58:00Z'));
   await page.goto(url); await login(page);
+  await openCalendar(page);
   const day = value => page.locator(`#calendar [data-date="${value}"]`);
   const aggregates = () => state.requests.filter(({ path }) => path === '/calendar' || path === '/tags').length;
   await page.locator('#tags .tag-row').first().waitFor();
@@ -873,6 +881,7 @@ test('service midnight keeps sidebar focus and an active date filter', async t =
 
   await page.clock.setSystemTime(new Date('2026-10-31T15:58:00Z'));
   await page.goto(`${url}/?date=2026-10-31`);
+  await openCalendar(page);
   const selected = day('2026-10-31');
   await page.locator('#calendar .today.sel').waitFor();
   await page.locator('#tags .tag-row').first().waitFor();
@@ -888,6 +897,7 @@ test('service midnight keeps sidebar focus and an active date filter', async t =
 
   await page.clock.setSystemTime(new Date('2026-10-31T15:58:00Z'));
   await page.goto(url);
+  await openCalendar(page);
   await page.locator('#calendar .today').waitFor();
   const tag = page.locator('#tags .tag-row').first();
   await tag.focus();
@@ -903,6 +913,7 @@ test('one visibility event after service midnight refreshes the sidebar without 
   await page.clock.install({ time: new Date('2026-10-29T15:58:00Z') });
   await page.clock.setSystemTime(new Date('2026-10-29T15:58:00Z'));
   await page.goto(url); await login(page);
+  await openCalendar(page);
   const tag = page.locator('#tags [title="想法"]');
   const day = page.locator('#calendar [data-date="2026-10-29"]');
   await tag.waitFor();
@@ -930,6 +941,7 @@ test('a delayed edit receipt updates tags after the service month rollover', { t
   await page.clock.install({ time: new Date('2026-10-31T15:59:20Z') });
   await page.clock.setSystemTime(new Date('2026-10-31T15:59:20Z'));
   await page.goto(url); await login(page);
+  await openCalendar(page);
   await page.locator('#tags .tag-row').first().waitFor();
   await page.locator('#calendar .today:enabled').waitFor();
   const card = page.locator('#notes [data-name="memos/n00"]');
@@ -1091,6 +1103,8 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   assert.equal(state.requests.some(request => request.path === '/search'), false);
   await page.locator('#q').fill('园艺联想');
   await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#calendar-toggle').evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Tab');
   assert.equal(await page.locator('#search-mode-keyword').evaluate(node => node === document.activeElement), true);
   assert.equal(await searchMode(page, 'keyword').evaluate(node => getComputedStyle(node).outlineWidth), '2px');
   await page.keyboard.press('ArrowRight');
@@ -1113,6 +1127,7 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   assert.equal(new URL(page.url()).searchParams.get('mode'), 'semantic');
   assert.equal(await selectedMode(page), 'semantic');
   await page.locator('#tags button', { hasText: '灵感' }).click();
+  await openCalendar(page);
   await page.locator('#calendar button[aria-label^="2026-10-29"]').click();
   await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29');
   await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29' &&
@@ -1662,6 +1677,7 @@ test('archive tags stay scoped to archive while calendar dates always filter hom
   const archived = state.notes.get('old');
   archived.tags = ['归档标签'];
   await page.goto(url); await login(page);
+  await openCalendar(page);
   const day = page.locator('#calendar [data-date="2026-10-29"]');
   const archiveTag = page.locator('#tags button[title="归档标签"]');
   const normalTag = page.locator('#tags button[title="想法"]');
@@ -1942,7 +1958,8 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   await toggle.tap();
   await drawer.waitFor({ state: 'visible' });
   assert.equal(await page.locator('#navigation-close').evaluate(node => node === document.activeElement), true);
-  await page.locator('#calendar').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#sidebar-calendar').isVisible(), false);
+  await page.locator('.sidebar-nav a[href="/"]').waitFor({ state: 'visible' });
   await drawer.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
   await screenshot(page, 'navigation-mobile.png');
   await page.locator('#account-settings').focus();
@@ -1967,9 +1984,10 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   await page.locator('#tags button', { hasText: '灵感' }).tap();
   await drawer.waitFor({ state: 'hidden' });
   await page.waitForURL('**/?tag=*');
-  await toggle.tap();
+  await page.locator('#search-toggle').tap();
+  await page.locator('#calendar-toggle').tap();
   await page.locator('#calendar button[aria-label^="2026-10-29"]').tap();
-  await drawer.waitFor({ state: 'hidden' });
+  await page.locator('#search-panel').waitFor({ state: 'hidden' });
   await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29');
   assert.equal(await editorValue(page.locator('#content')), '旋转与筛选保留这份草稿');
   await page.locator('#filters').getByRole('button', { name: '清除全部' }).tap();
@@ -2992,6 +3010,7 @@ test('browser timeline management, attachment retries, history, conflicts and pr
     [...document.querySelectorAll('#tags button')].find(button => button.textContent.includes('灵感')).click();
   });
   await page.waitForFunction(() => new URL(location.href).searchParams.getAll('tag').length === 2);
+  await openCalendar(page);
   await page.locator('#calendar button[aria-label^="2026-10-29"]').click();
   await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29');
   await page.locator('[data-name="memos/n00"]').waitFor();
@@ -3105,7 +3124,8 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   await page.evaluate(() => scrollTo(0, 0));
   await screenshot(page, 'mobile.png');
   await page.locator('#navigation-toggle').click();
-  await page.locator('#calendar').waitFor({ state: 'visible' });
+  await page.locator('.sidebar-nav a[href="/"]').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#sidebar-calendar').isVisible(), false);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.locator('#navigation-close').click();
   await page.locator('#content').fill('退出应清理的草稿');
@@ -3417,6 +3437,7 @@ test('a hydrated replica serves pages, tags, months, archives and detail offline
   await page.locator('article.note[data-name="memos/n35"]').waitFor();
   await page.locator('#back').click();
   await page.locator('[data-name="memos/n35"]').waitFor();
+  await openCalendar(page);
   await page.locator('#month-next').click();
   await page.locator('#calendar [data-date="2026-11-01"]:enabled').waitFor();
   await page.locator('#month-prev').click();
@@ -3447,6 +3468,8 @@ test('sidebar hover and selection use distinct cool tones and retain the current
   assert.deepEqual(await page.locator('nav .ent.on').evaluate(activeStyle), [accent, muted, '600']);
   await page.locator('#tags .tag-row').first().click();
   assert.deepEqual(await page.locator('#tags .tag-row.on').evaluate(activeStyle), [accent, muted, '600']);
+  assert.equal(await page.locator('#sidebar-calendar').isVisible(), false);
+  await openCalendar(page);
   const current = page.locator('#calendar .today');
   const marker = node => {
     const { boxShadow, paddingBlockEnd } = getComputedStyle(node);
@@ -3512,6 +3535,7 @@ test('primary actions retain white text and note lists sit close to top-level pa
 test('a failed foreground delta preserves cards, tags and calendar until a retry succeeds', async t => {
   const { page, state, errors, url } = await fixture(t);
   await page.goto(url); await login(page);
+  await openCalendar(page);
   await page.locator('#calendar .h2').waitFor();
   await page.locator('#tags button', { hasText: '想法' }).click();
   await page.locator('#tags button.on').waitFor();
@@ -3991,6 +4015,7 @@ test('English fallback, live language switching and stored preference preserve o
   await login(page);
   const note = page.locator('[data-name="memos/n00"]'); await note.waitFor();
   const renderedParagraphs = await note.locator('.note-content p').allTextContents();
+  await openCalendar(page);
   await page.getByRole('button', { name: 'Previous month' }).waitFor();
   await page.locator('#calendar-title').filter({ hasText: /^October 2026$/ }).waitFor();
   assert.equal(await note.locator('time').first().textContent(), 'Oct 29');
@@ -4464,4 +4489,58 @@ test('optimistic note actions stay in memory while held and roll back on failure
   assert.ok((await page.evaluate(readNoteCache))[0].notes.some(item => item.name === 'memos/n01'));
   deletion.reply.resolve();
   await removed.getByText('笔记内容存在冲突。').waitFor();
+});
+
+test('sidebar hides the calendar until toggled from search and buttons follow the three-tier slim paper hierarchy', async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url);
+  await login(page);
+  await page.locator('[data-name="memos/n00"]').waitFor();
+  assert.equal(await page.locator('#search-panel').isVisible(), false);
+  assert.equal(await page.locator('#sidebar-calendar').isVisible(), false);
+  const heading = await page.locator('.sidebar-heading').boundingBox();
+  const firstNav = await page.locator('.sidebar-nav a[href="/"]').boundingBox();
+  assert.ok(firstNav.y - (heading.y + heading.height) <= 32, 'notes nav sits directly below the brand heading');
+
+  await page.locator('#search-toggle').click();
+  await page.locator('#search-panel').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#sidebar-calendar').isVisible(), false);
+  await page.locator('#calendar-toggle').click();
+  await page.locator('#sidebar-calendar').waitFor({ state: 'visible' });
+  await page.locator('#search-toggle').click();
+  await page.locator('#search-panel').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#sidebar-calendar').isVisible(), false);
+
+  await menu(page, 'n00', '编辑');
+  const editor = page.locator('form.editor');
+  await replaceEditorText(editor.locator(editField), '验证按钮层级');
+  const cancel = editor.getByRole('button', { name: '取消', exact: true });
+  const save = editor.locator('button.save');
+  const metrics = node => {
+    const style = getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    return {
+      height: Math.round(rect.height),
+      radius: style.borderRadius,
+      bg: style.backgroundColor,
+      clip: style.backgroundClip,
+      borderWidth: style.borderTopWidth,
+    };
+  };
+  assert.deepEqual(await cancel.evaluate(metrics), {
+    height: 34, radius: '8px', bg: 'rgb(252, 251, 248)', clip: 'border-box', borderWidth: '1px',
+  });
+  assert.deepEqual(await save.evaluate(metrics), {
+    height: 34, radius: '8px', bg: 'rgb(47, 93, 98)', clip: 'padding-box', borderWidth: '1px',
+  });
+  await cancel.click();
+  const confirm = page.locator('dialog.leave-dialog');
+  await confirm.waitFor({ state: 'visible' });
+  assert.deepEqual(await confirm.getByRole('button', { name: '继续编辑', exact: true }).evaluate(metrics), {
+    height: 34, radius: '8px', bg: 'rgb(252, 251, 248)', clip: 'border-box', borderWidth: '1px',
+  });
+  assert.deepEqual(await confirm.getByRole('button', { name: '放弃修改', exact: true }).evaluate(metrics), {
+    height: 34, radius: '8px', bg: 'rgb(253, 243, 242)', clip: 'border-box', borderWidth: '1px',
+  });
+  await confirm.getByRole('button', { name: '放弃修改', exact: true }).click();
 });

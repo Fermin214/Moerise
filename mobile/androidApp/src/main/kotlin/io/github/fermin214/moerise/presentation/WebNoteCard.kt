@@ -144,12 +144,11 @@ fun TimelineNoteCard(
                     .background(MoeriseColors.DangerSurface, RoundedCornerShape(10.dp)).padding(12.dp)) {
                     Text(strings.text("删除这条笔记？删除后无法恢复。", "Delete this note? This cannot be undone."),
                         style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Ink)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { confirmDelete = false }, enabled = !busy,
-                            colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Muted), modifier = Modifier.testTag("delete_cancel_$id")) { Text(strings.text("取消", "Cancel")) }
-                        TextButton(onClick = { confirmDelete = false; onDelete?.invoke(note) }, enabled = canDelete,
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.testTag("delete_confirm_$id")) { Text(strings.text("删除", "Delete")) }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                        PaperSecondaryButton(strings.text("取消", "Cancel"), onClick = { confirmDelete = false },
+                            modifier = Modifier.testTag("delete_cancel_$id"), enabled = !busy)
+                        PaperDangerButton(strings.text("删除", "Delete"), onClick = { confirmDelete = false; onDelete?.invoke(note) },
+                            modifier = Modifier.testTag("delete_confirm_$id"), enabled = canDelete)
                     }
                 }
             }

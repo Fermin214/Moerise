@@ -1,9 +1,10 @@
-export function initShell(onOpenNavigation, onOpenSearch, onDismissSearch) {
+export function initShell(onOpenNavigation, onOpenSearch, onDismissSearch, onOpenCalendar = () => {}) {
   const app = document.getElementById('app'), main = document.getElementById('main');
   const sidebar = document.getElementById('sidebar'), dialog = document.getElementById('navigation-dialog');
   const header = document.getElementById('mobile-header'), menu = document.getElementById('navigation-toggle');
   const close = document.getElementById('navigation-close'), search = document.getElementById('search-panel');
   const searchToggle = document.getElementById('search-toggle'), query = document.getElementById('q');
+  const calendarToggle = document.getElementById('calendar-toggle'), calendar = document.getElementById('sidebar-calendar');
   const toolbar = header.querySelector('.mobile-toolbar'), sidebarHeading = sidebar.querySelector('.sidebar-heading');
   const sidebarBody = sidebar.querySelector('.sidebar-body'), account = document.getElementById('account');
   const root = document.documentElement;
@@ -24,7 +25,7 @@ export function initShell(onOpenNavigation, onOpenSearch, onDismissSearch) {
   const searchHome = document.createComment('search');
   search.before(searchHome);
   const compact = matchMedia('(max-width:960px)');
-  let searchOpen = false, gesture = null, sidebarScrollTop = 0;
+  let searchOpen = false, calendarOpen = false, gesture = null, sidebarScrollTop = 0;
   const measurements = new Map();
   let measurementFrame = null;
   function measuredStyle(node, name, value) {
@@ -60,11 +61,20 @@ export function initShell(onOpenNavigation, onOpenSearch, onDismissSearch) {
     menu.setAttribute('aria-expanded', 'false');
     document.documentElement.classList.remove('navigation-open');
   }
+  function setCalendar(open) {
+    const next = Boolean(open && searchOpen);
+    const changed = calendarOpen !== next;
+    calendarOpen = next;
+    if (calendar) calendar.hidden = !next;
+    calendarToggle?.setAttribute('aria-expanded', String(next));
+    if (next && changed) onOpenCalendar();
+  }
   function setSearch(open) {
     const changed = searchOpen !== open;
     searchOpen = open;
     search.hidden = !open;
     searchToggle.setAttribute('aria-expanded', String(open));
+    if (!open) setCalendar(false);
     if (open && changed) onOpenSearch();
   }
   function closeSearch() {
@@ -119,6 +129,7 @@ export function initShell(onOpenNavigation, onOpenSearch, onDismissSearch) {
     if (searchOpen) dismissSearch();
     else openSearch();
   });
+  calendarToggle?.addEventListener('click', () => setCalendar(!calendarOpen));
   document.getElementById('search-close').addEventListener('click', dismissSearch);
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open]')) return;
@@ -168,6 +179,8 @@ export function initShell(onOpenNavigation, onOpenSearch, onDismissSearch) {
   layout();
   return {
     closeNavigation, closeSearch, openSearch,
+    setCalendar,
+    isCalendarOpen: () => calendarOpen,
     isCompact: () => compact.matches,
     reset() { closeNavigation(); closeSearch(); revealAccount(); },
   };

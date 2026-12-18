@@ -123,12 +123,12 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   state.value.settings.embedding.enabled = true;
   state.index = 'ready';
   await login(page, url);
-  async function assertTextAction(control) {
+  async function assertSecondaryAction(control) {
     await control.waitFor();
     assert.deepEqual(await control.evaluate(node => {
       const { backgroundColor, color, borderTopWidth } = getComputedStyle(node);
       return [backgroundColor, color, borderTopWidth];
-    }), ['rgba(0, 0, 0, 0)', 'rgb(31, 30, 28)', '0px']);
+    }), ['rgb(252, 251, 248)', 'rgb(31, 30, 28)', '1px']);
   }
   const timezone = timezoneRow(page);
   assert.equal(await disclosure(page).getAttribute('open'), null);
@@ -162,7 +162,7 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   assert.equal(await model.evaluate(node => node.scrollWidth === node.clientWidth &&
     getComputedStyle(node).whiteSpace === 'nowrap'), true);
   await edit(page, '向量模型');
-  await assertTextAction(dialog(page).getByRole('button', { name: '关闭' }));
+  await assertSecondaryAction(dialog(page).getByRole('button', { name: '关闭' }));
   const input = dialog(page).getByLabel('模型名称');
   await input.focus();
   assert.deepEqual(await input.evaluate(node => {
@@ -977,7 +977,7 @@ test('local language and privacy stay local and diagnostics can still be edited 
   await page.getByRole('button', { name: 'View diagnostic summary' }).click();
   const preview = page.getByRole('dialog', { name: 'Diagnostic summary' });
   const summary = await preview.getByRole('textbox').inputValue();
-  assert.match(summary, /^Moerise 0\.7\.2\nEnvironment: web\nCore 1\.2\.3\nBrowser \/ engine version: \w+ \d+\nNo recent errors$/);
+  assert.match(summary, /^Moerise 0\.7\.3\nEnvironment: web\nCore 1\.2\.3\nBrowser \/ engine version: \w+ \d+\nNo recent errors$/);
   assert.doesNotMatch(summary, /users\/1|https?:\/\//);
   await preview.getByText('Copy the basic environment details below when reporting an issue.').waitFor();
   await preview.getByRole('textbox').fill('Environment: web');
@@ -1040,7 +1040,8 @@ test('settings management uses primary fills, password visibility and compact ro
   await login(page, url);
   const assertPrimary = async trigger => assert.equal(await trigger.evaluate(node => {
     const style = getComputedStyle(node);
-    return ['rgb(47, 93, 98)', 'rgb(37, 75, 79)'].includes(style.backgroundColor) && style.borderTopWidth === '0px';
+    return ['rgb(47, 93, 98)', 'rgb(37, 75, 79)'].includes(style.backgroundColor) &&
+      style.borderTopColor === 'rgba(0, 0, 0, 0)' && style.backgroundClip === 'padding-box';
   }), true);
   await edit(page, '修改密码');
   let sheet = page.getByRole('dialog', { name: '修改密码' });

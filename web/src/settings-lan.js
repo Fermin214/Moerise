@@ -131,7 +131,9 @@ export function createLANSettings({ row, toggle, request, signal }) {
       field.value = pairing.qr_payload;
       field.readOnly = true;
       field.setAttribute('aria-label', resolveText(title));
-      body.append(el('h3', '', title), field, button(l("关闭"), 'ghost settings-text-action', () => dialog.close()));
+      const actions = el('div', 'settings-inline-actions settings-edit-actions');
+      actions.append(button(l("关闭"), 'secondary', () => dialog.close()));
+      body.append(el('h3', '', title), field, actions);
       dialog.dialog.append(body);
       dialog.show();
       field.focus(); field.select();

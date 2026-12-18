@@ -512,6 +512,7 @@ export const english = {
   "密码": "Password",
   "主导航": "Main navigation",
   "搜索笔记": "Search notes",
+  "按日期筛选": "Filter by date",
   "搜索方式": "Search mode",
   "关键词": "Keyword",
   "语义": "Semantic",

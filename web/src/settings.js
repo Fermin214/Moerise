@@ -411,7 +411,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     container.method = 'post';
     const error = el('p', 'error sub');
     error.setAttribute('role', 'alert'); error.hidden = true;
-    const reloadButton = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
+    const reloadButton = button(l("重新加载设置"), 'secondary', reloadSettings);
     reloadButton.hidden = !conflict;
     const inputs = new Map(), secrets = new Map(), onRebase = [];
     let revision = 0, busy = false, closing = false, locked = [];
@@ -480,7 +480,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     }
     const extra = populate({ container, field, secret, onRebase, dialogRequests }) || {};
     const save = el('button', 'save', target ? l("测试并保存") : l("保存"));
-    const cancel = button(l("关闭"), 'ghost settings-text-action', requestClose);
+    const cancel = button(l("关闭"), 'secondary', requestClose);
     const address = inputs.get('embedding.base_url');
     const needsConfirmation = () => {
       if (!address || secrets.get('embedding_api_key').operation()?.action !== 'replace') return false;
@@ -969,7 +969,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       return card;
     }
     pageError = el('p', 'error sub'); pageError.hidden = true; pageError.setAttribute('role', 'alert');
-    reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings); reload.hidden = true;
+    reload = button(l("重新加载设置"), 'secondary', reloadSettings); reload.hidden = true;
     form.append(pageError, reload);
 
     const general = section('general', l("通用"));
@@ -1189,7 +1189,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         form = null;
         pageError = el('p', 'error sub');
         pageError.setAttribute('role', 'alert');
-        reload = button(l("重新加载设置"), 'ghost settings-text-action', reloadSettings);
+        reload = button(l("重新加载设置"), 'secondary', reloadSettings);
         root.replaceChildren(pageError, reload, account);
       }
       reload.hidden = false;
