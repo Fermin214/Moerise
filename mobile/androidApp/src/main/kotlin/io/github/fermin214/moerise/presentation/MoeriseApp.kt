@@ -144,7 +144,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val serviceDay = rememberServiceDay(timezone)
     var page by rememberSaveable(account) { mutableStateOf("home") }
     var searchOpen by rememberSaveable(account) { mutableStateOf(false) }
-    var calendarOpen by rememberSaveable(account) { mutableStateOf(false) }
     var sourceTimeline by rememberSaveable(account) { mutableStateOf("home") }
     val sidebarTagState = if (page == "archive") "ARCHIVED" else "NORMAL"
     var conflictKey by remember(account) { mutableStateOf<String?>(null) }
@@ -265,7 +264,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     fun beginDrawer() {
         leaveWriting()
         searchOpen = false
-        calendarOpen = false
     }
     fun openDrawer() {
         beginDrawer()
@@ -285,14 +283,10 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     fun closeSearch() {
         leaveWriting()
         searchOpen = false
-        calendarOpen = false
         if (query.text.isNotEmpty()) showFilter(query.copy(text = ""))
     }
     fun toggleSearch() {
-        if (searchOpen) closeSearch() else {
-            searchOpen = true
-            calendarOpen = false
-        }
+        if (searchOpen) closeSearch() else searchOpen = true
     }
     val tagFromReading: (String) -> Unit = { tag -> showFilter(SearchQuery(tags = setOf(tag)), "home") }
     fun startWalk(note: Note) { mobile.walk.start(note); navigate("walk") }
@@ -302,7 +296,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             page = "home"
             sourceTimeline = "home"
             searchOpen = false
-            calendarOpen = false
             mobile.page("home")
         }
     }
@@ -331,8 +324,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         if (drawerVisible) mobile.prefetchWalk()
         mobile.prefetchBough(drawerVisible)
     }
-    LaunchedEffect(drawerVisible, searchOpen, calendarOpen, month, account, connection.connected, connection.needsLogin, sidebarTagState, timezone, filterRevision) {
-        if ((drawerVisible || (searchOpen && calendarOpen)) && account != null && !connection.needsLogin) {
+    LaunchedEffect(drawerVisible, month, account, connection.connected, connection.needsLogin, sidebarTagState, timezone, filterRevision) {
+        if (drawerVisible && account != null && !connection.needsLogin) {
             sidebar.change(SearchQuery(state = sidebarTagState))
             sidebar.filters(month)
         } else sidebar.leave()
@@ -355,32 +348,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             LocalWebSyncAction provides { if (sync.status == SyncStatus.SIGN_IN) navigate("connect") else mobile.synchronize() },
             LocalWebSearchOpen provides searchOpen, LocalWebSearchPanel provides {
             if (searchOpen) Box(Modifier.motionEnter("search", distance = -8f)) {
-                WebSearchPanel(
-                    query = query,
-                    strings = strings,
-                    onChange = mobile.search::change,
-                    onClose = ::closeSearch,
-                    onSubmit = { showFilter(query) },
-                    calendarOpen = calendarOpen,
-                    onToggleCalendar = { calendarOpen = !calendarOpen },
-                    calendarContent = {
-                        SearchCalendar(
-                            month = month,
-                            calendar = sidebarFilters.calendar,
-                            strings = strings,
-                            onMonth = { month = it },
-                            onDate = { date ->
-                                val next = if (page == "home") query.copy(date = if (query.date == date) "" else date)
-                                    else SearchQuery(date = date)
-                                calendarOpen = false
-                                searchOpen = false
-                                showFilter(next, "home")
-                            },
-                            selectedDate = if (page == "home") query.date else "",
-                            today = serviceDay,
-                        )
-                    },
-                )
+                WebSearchPanel(query, strings, onChange = mobile.search::change,
+                    onClose = ::closeSearch, onSubmit = { showFilter(query) })
             }
         }) {
             NavigationDrawer(

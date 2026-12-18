@@ -52,7 +52,6 @@ enum class WebIcon {
     SignIn,
     Eye,
     EyeOff,
-    Calendar,
 }
 
 /**
@@ -92,9 +91,6 @@ fun WebIcon(
                 WebIcon.User -> drawCircle(
                     tint, radius = 3.5f, center = Offset(12f, 8f), style = stroke,
                 )
-                WebIcon.Calendar -> drawRoundRect(
-                    tint, topLeft = Offset(4f, 5.5f), size = Size(16f, 14.5f), cornerRadius = CornerRadius(2f, 2f), style = stroke,
-                )
                 else -> Unit
             }
             drawPath(path, tint, style = stroke)
@@ -128,7 +124,6 @@ private fun WebIcon.svgPath(): String = when (this) {
     WebIcon.SignIn -> "M14 4h6v16h-6M3 12h12M10 7l5 5-5 5"
     WebIcon.Eye -> "M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
     WebIcon.EyeOff -> "M3 3l18 18M10.6 6.1c6.9-.8 11.4 5.9 11.4 5.9a17 17 0 0 1-3 3.3M14 17.8C6.4 19.3 2 12 2 12a18 18 0 0 1 4.1-4.1"
-    WebIcon.Calendar -> "M8 3.5v4M16 3.5v4M4 10h16"
 }
 
 @Composable

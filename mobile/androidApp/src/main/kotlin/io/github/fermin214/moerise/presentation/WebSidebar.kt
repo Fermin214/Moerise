@@ -47,6 +47,7 @@ fun WebSidebar(
         }
             Column(Modifier.weight(1f).fillMaxWidth().testTag("sidebar_scroll").verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                SidebarCalendar(month, filters.calendar, strings, onMonth, onDate, selectedDate, today)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     listOf(
                         Triple("home", strings.text("随笔", "Notes"), WebIcon.Home),
@@ -183,22 +184,22 @@ private fun SidebarEntry(
 }
 
 @Composable
-internal fun SearchCalendar(
+private fun SidebarCalendar(
     month: String, calendar: CalendarPage?, strings: Strings, onMonth: (String) -> Unit, onDate: (String) -> Unit,
     selectedDate: String, today: String,
 ) {
     val grid = monthGrid(month)
     val counts = calendar?.days.orEmpty().associate { it.date to it.count }
     val heading = strings.text("${grid.year}年${grid.month}月", "${grid.year}-${grid.month.toString().padStart(2, '0')}")
-    Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(heading, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Medium, color = MoeriseColors.BrandInk,
-                modifier = Modifier.weight(1f).padding(start = 6.dp))
+                modifier = Modifier.weight(1f))
             LightIconButton(WebIcon.ChevronLeft, strings.text("上个月", "Previous month"), { onMonth(shiftMonth(month, -1)) }, glyphSize = 16.dp)
             LightIconButton(WebIcon.ChevronRight, strings.text("下个月", "Next month"), { onMonth(shiftMonth(month, 1)) }, glyphSize = 16.dp)
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             strings.text("一,二,三,四,五,六,日", "M,T,W,T,F,S,S").split(',').forEach {
                 Box(Modifier.weight(1f).height(18.dp), contentAlignment = Alignment.Center) {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = MoeriseColors.InkColophon)
@@ -206,8 +207,8 @@ internal fun SearchCalendar(
             }
         }
         val cells = ((grid.offset + grid.days + 6) / 7) * 7
-        Column(Modifier.motionEnter(month, distance = -5f, animateInitial = false), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        for (row in 0 until cells / 7) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.motionEnter(month, distance = -5f, animateInitial = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (row in 0 until cells / 7) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (column in 0..6) {
                 val day = row * 7 + column - grid.offset + 1
                 val valid = day in 1..grid.days

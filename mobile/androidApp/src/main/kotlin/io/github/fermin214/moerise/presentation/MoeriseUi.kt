@@ -78,16 +78,7 @@ val LocalWebSyncAction = staticCompositionLocalOf<(() -> Unit)?> { null }
 internal val LocalLeaveWriting = staticCompositionLocalOf<() -> Unit> { {} }
 
 @Composable
-fun WebSearchPanel(
-    query: SearchQuery,
-    strings: Strings,
-    onChange: (SearchQuery) -> Unit,
-    onClose: () -> Unit,
-    onSubmit: () -> Unit,
-    calendarOpen: Boolean = false,
-    onToggleCalendar: (() -> Unit)? = null,
-    calendarContent: (@Composable () -> Unit)? = null,
-) {
+fun WebSearchPanel(query: SearchQuery, strings: Strings, onChange: (SearchQuery) -> Unit, onClose: () -> Unit, onSubmit: () -> Unit) {
     val focus = remember { FocusRequester() }
     var modeMenu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -116,21 +107,6 @@ fun WebSearchPanel(
                         } })
                 }
             }
-            if (onToggleCalendar != null) {
-                val activeCalendar = calendarOpen || query.date.isNotEmpty()
-                Box(
-                    Modifier.size(44.dp).testTag("search_calendar_toggle")
-                        .clickable(role = Role.Button, onClick = onToggleCalendar)
-                        .semantics {
-                            contentDescription = strings.text("按日期筛选", "Filter by date")
-                            stateDescription = if (calendarOpen) strings.text("已展开", "Expanded") else strings.text("已收起", "Closed")
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (activeCalendar) Box(Modifier.size(32.dp).background(MoeriseColors.AccentSurface, RoundedCornerShape(8.dp)))
-                    WebIcon(WebIcon.Calendar, modifier = Modifier.size(18.dp), tint = if (activeCalendar) MoeriseColors.Accent else MoeriseColors.Muted)
-                }
-            }
             LightIconButton(WebIcon.Close, strings.text("收起搜索", "Close search"), onClose, Modifier.testTag("search_close"))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -147,16 +123,6 @@ fun WebSearchPanel(
                         DropdownMenuItem(text = { Text(label) }, onClick = { modeMenu = false; onChange(query.copy(mode = value)) })
                     }
                 }
-            }
-        }
-        if (calendarOpen && calendarContent != null) {
-            Surface(
-                Modifier.fillMaxWidth().testTag("search_calendar"),
-                color = MoeriseColors.Surface,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MoeriseColors.Line),
-            ) {
-                Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { calendarContent() }
             }
         }
     }

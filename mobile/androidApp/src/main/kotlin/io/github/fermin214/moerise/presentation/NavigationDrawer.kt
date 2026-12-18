@@ -136,7 +136,7 @@ internal fun NavigationDrawer(
     val dragStart by rememberUpdatedState(onDragStart)
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds().onGloballyPositioned { coordinates = it }) {
-        val width = minOf(maxWidth * .78f, 296.dp)
+        val width = minOf(maxWidth * .74f, 276.dp)
         Box(Modifier.fillMaxSize().pointerInput(enabled, drawer, width) {
             if (!enabled || width <= 0.dp) return@pointerInput
             awaitEachGesture {

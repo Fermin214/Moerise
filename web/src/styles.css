@@ -115,12 +115,9 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 .mobile-toolbar b { flex:1; }
 .mobile-toolbar .btn { width:44px; height:44px; flex:none; }
 .mobile-toolbar .i { width:20px; height:20px; }
-.search-panel { display:flex; flex-direction:column; gap:8px; margin-top:2px; }
-.search-row { display:flex; align-items:center; gap:4px; }
+.search-panel { display:flex; flex-direction:column; gap:8px; margin-top:6px; }
+.search-row { display:flex; align-items:center; gap:8px; }
 .search-row .sq { flex:1; min-width:0; }
-.search-calendar-toggle { width:34px; height:34px; flex:none; border-radius:8px; }
-.search-calendar-toggle[aria-expanded="true"],.search-calendar-toggle.active { background:var(--accent-surface); color:var(--accent); }
-.search-calendar { padding:8px 6px; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
 .search-row #search-close { display:none; width:36px; height:44px; flex:none; }
 .search-row #search-close .i { width:16px; height:16px; }
 .calendar-month { width:28px; height:28px; }
@@ -490,7 +487,6 @@ input.settings-switch:checked { background:var(--accent); }
   .mobile-only { display:flex; width:44px; height:44px; flex:none; }
   .sidebar-heading { padding:0; }
   .mobile-header .search-panel { margin:0; padding:0 16px 12px; }
-  .mobile-header .search-calendar-toggle { width:44px; height:44px; }
   .mobile-header .sq input { height:44px; font-size:var(--t3); }
   .mobile-header .sq .i { top:14px; }
   .card.note { --card-padding:18px; }
