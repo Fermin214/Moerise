@@ -32,7 +32,7 @@
       </div>
       <h1 id="auth-title" class="sr" data-i18n="登录">登录</h1>
       <p id="auth-error" class="error" role="alert" hidden></p>
-      <button id="retry-session" class="ghost" type="button" data-i18n="重试" hidden>重试</button>
+      <button id="retry-session" class="secondary" type="button" data-i18n="重试" hidden>重试</button>
       <form id="login-form" class="paper-form-stack" method="post" aria-labelledby="auth-title" hidden>
         <div class="paper-field"><label for="username" data-i18n="用户名">用户名</label><input id="username" name="username" autocomplete="username" enterkeyhint="next" required autocapitalize="off" autocorrect="off" spellcheck="false"></div>
         <div class="paper-field"><label for="password" data-i18n="密码">密码</label><input id="password" name="password" type="password" autocomplete="current-password" enterkeyhint="go" required></div>
@@ -44,7 +44,7 @@
         <div class="paper-field"><label for="setup-password" data-i18n="密码">密码</label><input id="setup-password" name="password" type="password" autocomplete="new-password" required></div>
         <button type="submit" data-i18n="认领实例">认领实例</button>
       </form>
-      <button id="retry-logout" class="ghost" type="button" data-i18n="重试退出登录" hidden>重试退出登录</button>
+      <button id="retry-logout" class="secondary" type="button" data-i18n="重试退出登录" hidden>重试退出登录</button>
     </div>
   </section>
   <div id="app" class="app" hidden>
@@ -63,26 +63,13 @@
       </div>
       <div class="sidebar-content">
       <div class="sidebar-body">
-      <section id="sidebar-calendar" aria-label="日历" data-i18n-aria-label="日历">
-        <div class="lab"><b id="calendar-title"></b><span class="calendar-controls">
-          <button id="month-prev" class="btn calendar-month" type="button" aria-label="上个月" data-i18n-aria-label="上个月"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l-6 6 6 6"></path></svg></button>
-          <button id="month-next" class="btn calendar-month" type="button" aria-label="下个月" data-i18n-aria-label="下个月"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6l6 6-6 6"></path></svg></button>
-        </span></div>
-        <div id="calendar" class="hm"><span data-i18n="一">一</span><span data-i18n="二">二</span><span data-i18n="三">三</span><span data-i18n="四">四</span><span data-i18n="五">五</span><span data-i18n="六">六</span><span data-i18n="日">日</span></div>
-      </section>
-      <nav class="sidebar-nav" aria-label="主导航" data-i18n-aria-label="主导航">
-        <a class="ent on" href="/" data-route aria-current="page" data-i18n="随笔"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h8.5"></path></svg>随笔</a>
-        <a class="ent" href="/review" data-route data-i18n="回顾"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6.5C7 5.5 10 5.8 12 7.2C14 5.8 17 5.5 19.5 6.5V18C17 17 14 17.3 12 18.7C10 17.3 7 17 4.5 18Z"></path><path d="M12 7.2V18.5"></path></svg>回顾</a>
-        <a class="ent" href="/walk" data-route data-i18n="漫步"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19.5C5 15.6 17.5 16.4 17.5 12.2C17.5 8.0 6.5 9.0 6.5 5.2C6.5 4.3 7.5 3.8 9.2 3.8H16.5"></path></svg>漫步</a>
-        <a class="ent" href="/map" hidden data-route data-i18n="折枝"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="1.35" d="M6 21c4-3 3-6 7-9s3-6 6-8M10 16c-2-2-2-5-5-7m8 3c3 0 5-1 7-3m-4-1c-1-2-1-4-2-5M6 10c-2 0-3-1-3-2m16 2c1 0 2 1 2 2"></path></svg>折枝</a>
-        <a class="ent" href="/archived" data-route data-i18n="归档"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4.5" width="16" height="4" rx="1.5"></rect><path d="M5.5 8.5v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9"></path><path d="M10 13h4"></path></svg>归档</a>
-      </nav>
       <section id="search-panel" class="search-panel" aria-label="搜索笔记" data-i18n-aria-label="搜索笔记" hidden>
         <div class="search-row">
           <div class="sq">
             <label class="sr" for="q" data-i18n="搜索笔记">搜索笔记</label><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2"></circle><path d="m15.6 15.6 4 4"></path></svg>
             <input id="q" type="search" placeholder="搜索笔记" data-i18n-placeholder="搜索笔记">
           </div>
+          <button id="calendar-toggle" class="btn search-calendar-toggle" type="button" aria-label="按日期筛选" aria-controls="sidebar-calendar" aria-expanded="false" data-i18n-aria-label="按日期筛选"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5" rx="2"></rect><path d="M8 3.5v4M16 3.5v4M4 10h16"></path></svg></button>
           <button id="search-close" class="btn" type="button" aria-label="收起搜索" data-i18n-aria-label="收起搜索"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"></path></svg></button>
         </div>
         <fieldset id="search-mode" class="search-mode" hidden>
@@ -94,7 +81,21 @@
           <input class="sr" id="search-mode-hybrid" type="radio" name="search-mode" value="hybrid">
           <label for="search-mode-hybrid" data-i18n="混合">混合</label>
         </fieldset>
+        <section id="sidebar-calendar" class="search-calendar" aria-label="日历" data-i18n-aria-label="日历" hidden>
+          <div class="lab"><b id="calendar-title"></b><span class="calendar-controls">
+            <button id="month-prev" class="btn calendar-month" type="button" aria-label="上个月" data-i18n-aria-label="上个月"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l-6 6 6 6"></path></svg></button>
+            <button id="month-next" class="btn calendar-month" type="button" aria-label="下个月" data-i18n-aria-label="下个月"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6l6 6-6 6"></path></svg></button>
+          </span></div>
+          <div id="calendar" class="hm"><span data-i18n="一">一</span><span data-i18n="二">二</span><span data-i18n="三">三</span><span data-i18n="四">四</span><span data-i18n="五">五</span><span data-i18n="六">六</span><span data-i18n="日">日</span></div>
+        </section>
       </section>
+      <nav class="sidebar-nav" aria-label="主导航" data-i18n-aria-label="主导航">
+        <a class="ent on" href="/" data-route aria-current="page" data-i18n="随笔"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h8.5"></path></svg>随笔</a>
+        <a class="ent" href="/review" data-route data-i18n="回顾"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6.5C7 5.5 10 5.8 12 7.2C14 5.8 17 5.5 19.5 6.5V18C17 17 14 17.3 12 18.7C10 17.3 7 17 4.5 18Z"></path><path d="M12 7.2V18.5"></path></svg>回顾</a>
+        <a class="ent" href="/walk" data-route data-i18n="漫步"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19.5C5 15.6 17.5 16.4 17.5 12.2C17.5 8.0 6.5 9.0 6.5 5.2C6.5 4.3 7.5 3.8 9.2 3.8H16.5"></path></svg>漫步</a>
+        <a class="ent" href="/map" hidden data-route data-i18n="折枝"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="1.35" d="M6 21c4-3 3-6 7-9s3-6 6-8M10 16c-2-2-2-5-5-7m8 3c3 0 5-1 7-3m-4-1c-1-2-1-4-2-5M6 10c-2 0-3-1-3-2m16 2c1 0 2 1 2 2"></path></svg>折枝</a>
+        <a class="ent" href="/archived" data-route data-i18n="归档"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4.5" width="16" height="4" rx="1.5"></rect><path d="M5.5 8.5v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9"></path><path d="M10 13h4"></path></svg>归档</a>
+      </nav>
       <section id="sidebar-tags" aria-label="标签" class="tg" data-i18n-aria-label="标签">
         <div class="lab"><span data-i18n="标签">标签</span></div>
         <div id="tags"></div>
@@ -118,7 +119,7 @@
           <span id="sync-status" role="img" hidden></span>
           <div id="offline-session" class="offline-session" hidden>
             <span role="status" data-i18n="离线只读">离线只读</span>
-            <button id="offline-reconnect" class="ghost" type="button" data-i18n="重连">重连</button>
+            <button id="offline-reconnect" class="secondary" type="button" data-i18n="重连">重连</button>
             <button id="offline-logout" class="ghost" type="button" data-i18n="退出登录">退出登录</button>
           </div>
           <button id="back" class="ghost back" type="button" hidden data-i18n="‹ 返回主页">‹ 返回主页</button>
@@ -141,8 +142,8 @@
           </div>
           <div id="notes"></div>
           <p id="list-error" class="error" role="alert" hidden></p>
-          <button id="list-retry" class="ghost" type="button" hidden data-i18n="重试">重试</button>
-          <button id="load-more" class="ghost" type="button" hidden data-i18n="加载更多">加载更多</button>
+          <button id="list-retry" class="secondary" type="button" hidden data-i18n="重试">重试</button>
+          <button id="load-more" class="secondary" type="button" hidden data-i18n="加载更多">加载更多</button>
           <div id="page-end" aria-hidden="true"></div>
         </section>
       </div>

@@ -144,6 +144,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val serviceDay = rememberServiceDay(timezone)
     var page by rememberSaveable(account) { mutableStateOf("home") }
     var searchOpen by rememberSaveable(account) { mutableStateOf(false) }
+    var calendarOpen by rememberSaveable(account) { mutableStateOf(false) }
     var sourceTimeline by rememberSaveable(account) { mutableStateOf("home") }
     val sidebarTagState = if (page == "archive") "ARCHIVED" else "NORMAL"
     var conflictKey by remember(account) { mutableStateOf<String?>(null) }
@@ -264,6 +265,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     fun beginDrawer() {
         leaveWriting()
         searchOpen = false
+        calendarOpen = false
     }
     fun openDrawer() {
         beginDrawer()
@@ -283,10 +285,14 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     fun closeSearch() {
         leaveWriting()
         searchOpen = false
+        calendarOpen = false
         if (query.text.isNotEmpty()) showFilter(query.copy(text = ""))
     }
     fun toggleSearch() {
-        if (searchOpen) closeSearch() else searchOpen = true
+        if (searchOpen) closeSearch() else {
+            searchOpen = true
+            calendarOpen = false
+        }
     }
     val tagFromReading: (String) -> Unit = { tag -> showFilter(SearchQuery(tags = setOf(tag)), "home") }
     fun startWalk(note: Note) { mobile.walk.start(note); navigate("walk") }
@@ -296,6 +302,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             page = "home"
             sourceTimeline = "home"
             searchOpen = false
+            calendarOpen = false
             mobile.page("home")
         }
     }
@@ -324,8 +331,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         if (drawerVisible) mobile.prefetchWalk()
         mobile.prefetchBough(drawerVisible)
     }
-    LaunchedEffect(drawerVisible, month, account, connection.connected, connection.needsLogin, sidebarTagState, timezone, filterRevision) {
-        if (drawerVisible && account != null && !connection.needsLogin) {
+    LaunchedEffect(drawerVisible, searchOpen, calendarOpen, month, account, connection.connected, connection.needsLogin, sidebarTagState, timezone, filterRevision) {
+        if ((drawerVisible || (searchOpen && calendarOpen)) && account != null && !connection.needsLogin) {
             sidebar.change(SearchQuery(state = sidebarTagState))
             sidebar.filters(month)
         } else sidebar.leave()
@@ -348,8 +355,32 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             LocalWebSyncAction provides { if (sync.status == SyncStatus.SIGN_IN) navigate("connect") else mobile.synchronize() },
             LocalWebSearchOpen provides searchOpen, LocalWebSearchPanel provides {
             if (searchOpen) Box(Modifier.motionEnter("search", distance = -8f)) {
-                WebSearchPanel(query, strings, onChange = mobile.search::change,
-                    onClose = ::closeSearch, onSubmit = { showFilter(query) })
+                WebSearchPanel(
+                    query = query,
+                    strings = strings,
+                    onChange = mobile.search::change,
+                    onClose = ::closeSearch,
+                    onSubmit = { showFilter(query) },
+                    calendarOpen = calendarOpen,
+                    onToggleCalendar = { calendarOpen = !calendarOpen },
+                    calendarContent = {
+                        SearchCalendar(
+                            month = month,
+                            calendar = sidebarFilters.calendar,
+                            strings = strings,
+                            onMonth = { month = it },
+                            onDate = { date ->
+                                val next = if (page == "home") query.copy(date = if (query.date == date) "" else date)
+                                    else SearchQuery(date = date)
+                                calendarOpen = false
+                                searchOpen = false
+                                showFilter(next, "home")
+                            },
+                            selectedDate = if (page == "home") query.date else "",
+                            today = serviceDay,
+                        )
+                    },
+                )
             }
         }) {
             NavigationDrawer(
@@ -427,11 +458,11 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                         if (homeNote.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                                         (localError ?: homeNote.error)?.let { code ->
                                             Text(editorError(code, strings), color = MaterialTheme.colorScheme.error)
-                                            TextButton(onClick = {
+                                            PaperSecondaryButton(strings.text("重试", "Retry"), onClick = {
                                                 val name = homeNote.name
                                                 if (localError != null || name == null) mobile.retryDraft()
                                                 else mobile.openNote(name, homeNote.note)
-                                            }) { Text(strings.text("重试", "Retry")) }
+                                            })
                                         }
                                     }
                                     itemsIndexed(if (connection.needsLogin || clearing) emptyList() else entries, key = { _, entry -> entry.key }) { index, entry ->
@@ -496,10 +527,10 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                         val error = if (filtered) search.error else timeline.error
                                         if (error != null) {
                                             Text(searchError(error, strings), color = MaterialTheme.colorScheme.error)
-                                            TextButton(onClick = {
+                                            PaperSecondaryButton(strings.text("重试", "Retry"), onClick = {
                                                 if (filtered) mobile.search.search(search.next.isNotEmpty())
                                                 else if (timeline.nextPageToken.isNotBlank()) timelineController.more() else timelineController.refresh()
-                                            }) { Text(strings.text("重试", "Retry")) }
+                                            })
                                         }
                                         val loading = if (filtered) search.loading else timeline.loading
                                         val next = if (filtered) search.next else timeline.nextPageToken
@@ -511,10 +542,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                                     if (filtered) mobile.search.search(true) else timelineController.more()
                                                 }
                                             }
-                                            TextButton(onClick = { if (filtered) mobile.search.search(true) else timelineController.more() },
-                                                enabled = canLoadMore) {
-                                            Text(strings.text("加载更多", "Load more"))
-                                            }
+                                            PaperSecondaryButton(strings.text("加载更多", "Load more"),
+                                                onClick = { if (filtered) mobile.search.search(true) else timelineController.more() },
+                                                enabled = canLoadMore)
                                         } else if (entries.isEmpty() && (if (filtered) search.responseMode != null else timeline.fresh)) {
                                             Text(strings.text("没有匹配的笔记", "No matching notes"), color = MoeriseColors.Muted)
                                         }
@@ -950,8 +980,8 @@ private fun SheetEditor(
                     WebIcon(WebIcon.Hash, strings.text("添加标签", "Add tag"), tint = MoeriseColors.Muted)
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onCancel, enabled = !state.busy && !state.importing, modifier = Modifier.testTag(cancelTag),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Muted)) { Text(strings.text("取消", "Cancel")) }
+                PaperSecondaryButton(strings.text("取消", "Cancel"), onClick = onCancel,
+                    modifier = Modifier.testTag(cancelTag), enabled = !state.busy && !state.importing)
                 Spacer(Modifier.width(8.dp))
                 if (draft.conflictJson != null) {
                     WebAction(strings.text("处理冲突", "Resolve conflict"), onClick = { leaveWriting(); onConflict() })

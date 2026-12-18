@@ -64,11 +64,13 @@ internal fun LocalDataListSheet(title: String, close: () -> Unit, footer: @Compo
 @Composable
 internal fun LocalDataListAction(label: String, onClick: () -> Unit, visible: Boolean, enabled: Boolean,
     danger: Boolean = false) {
-    TextButton(onClick, enabled = visible && enabled,
+    PaperSecondaryButton(
+        text = label,
+        onClick = onClick,
         modifier = if (visible) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
-        colors = if (danger) ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger) else ButtonDefaults.textButtonColors()) {
-        Text(label)
-    }
+        enabled = visible && enabled,
+        danger = danger,
+    )
 }
 
 @Composable
@@ -90,8 +92,8 @@ private fun PasswordDialog(client: CoreClient, strings: Strings, close: () -> Un
         PaperPasswordField(current, { current = it }, strings.text("当前密码", "Current password"), "account_current_password", !busy, strings)
         PaperPasswordField(next, { next = it }, strings.text("新密码", "New password"), "account_new_password", !busy, strings)
         error?.let { Text(connectionError(it, strings), color = MoeriseColors.Danger) }
-        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+            PaperSecondaryButton(strings.text("关闭", "Close"), close, enabled = !busy)
             WebAction(title, onClick = {
                 busy = true
                 error = null
@@ -172,11 +174,10 @@ private fun TransferDialog(client: CoreClient, strings: Strings, onChange: () ->
         error?.let { Text(dataError(it, strings), color = MoeriseColors.Danger) }
         val preview = report
         if (preview == null) {
-            TextButton({ exporter.launch("moerise-notes.zip") }, enabled = !busy) {
-                Text(strings.text("导出 ZIP", "Export ZIP"))
-            }
-            TextButton({ picker.launch(arrayOf("application/zip", "application/octet-stream", "text/html")) }, enabled = !busy) {
-                Text(strings.text("选择文件并预览", "Choose file and preview"))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PaperSecondaryButton(strings.text("导出 ZIP", "Export ZIP"), { exporter.launch("moerise-notes.zip") }, enabled = !busy)
+                PaperSecondaryButton(strings.text("选择文件并预览", "Choose file and preview"),
+                    { picker.launch(arrayOf("application/zip", "application/octet-stream", "text/html")) }, enabled = !busy)
             }
         } else {
             Text(strings.text("${preview.notes} 条笔记，${preview.attachments} 个附件", "${preview.notes} notes, ${preview.attachments} attachments"))
@@ -206,7 +207,9 @@ private fun TransferDialog(client: CoreClient, strings: Strings, onChange: () ->
                 }
             }, enabled = !busy)
         }
-        TextButton(::dismiss, enabled = !busy) { Text(strings.text("关闭", "Close")) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            PaperSecondaryButton(strings.text("关闭", "Close"), ::dismiss, enabled = !busy)
+        }
     }
 }
 
@@ -242,10 +245,10 @@ private fun TrashDialog(lists: SettingsLists, strings: Strings, onChange: () -> 
         }
     }
     LocalDataListSheet(strings.text("回收站", "Trash"), { if (!busy) close() }, footer = {
-        Row {
-            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             LocalDataListAction(strings.text("清空回收站", "Empty trash"), { confirm = "" },
                 visible = !notes.isNullOrEmpty(), enabled = !busy, danger = true)
+            PaperSecondaryButton(strings.text("关闭", "Close"), close, enabled = !busy)
         }
     }) {
         error?.let { Text(dataError(it, strings), color = MoeriseColors.Danger) }
@@ -270,14 +273,12 @@ private fun TrashDialog(lists: SettingsLists, strings: Strings, onChange: () -> 
     confirm?.let { name ->
         val title = if (name.isEmpty()) strings.text("清空回收站？", "Empty trash?")
             else strings.text("永久删除这条笔记？", "Permanently delete this note?")
-        LocalDataSheet(title, { confirm = null }) {
-            Row {
-                TextButton({ confirm = null }) { Text(strings.text("取消", "Cancel")) }
-                TextButton({
-                    confirm = null
-                    change(name) { client.purgeTrash(name.ifEmpty { null }) }
-                }) { Text(strings.text("永久删除", "Delete permanently"), color = MoeriseColors.Danger) }
-            }
+        PaperPrompt(title, { confirm = null }) {
+            PaperPromptAction(strings.text("取消", "Cancel"), { confirm = null })
+            PaperPromptAction(strings.text("永久删除", "Delete permanently"), {
+                confirm = null
+                change(name) { client.purgeTrash(name.ifEmpty { null }) }
+            }, danger = true)
         }
     }
 }

@@ -194,7 +194,7 @@ function preview() {
   });
   const actions = el('div', 'dialog-actions'), links = el('div', 'privacy-links');
   links.append(issues());
-  actions.append(links, button(l("关闭"), 'ghost', () => modal.close()), copy);
+  actions.append(links, button(l("关闭"), 'secondary', () => modal.close()), copy);
   modal.dialog.append(el('h2', '', l("诊断摘要")), el('p', '', l("反馈问题时可复制以下基础环境信息。")),
     area, actions);
   modal.show();
@@ -207,7 +207,7 @@ function showWelcome() {
     const info = createModal({ parent: document.body, className: 'card privacy-dialog', label: l("统计说明") });
     info.dialog.append(el('h2', '', l("统计说明"))); information(info.dialog);
     const actions = el('div', 'dialog-actions');
-    actions.append(button(l("关闭"), 'ghost', () => info.close()));
+    actions.append(button(l("关闭"), 'secondary', () => info.close()));
     info.dialog.append(actions); info.show();
   });
   const enter = button(l("进入 Moerise"), 'save', () => { choose(control.checked); prepareBatch(); modal.close(); });

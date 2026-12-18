@@ -190,9 +190,9 @@ fun SettingsScreen(
                         if (state.loading || state.error != null || reload) Column {
                             if (state.loading) SettingsHint(strings.text("正在加载设置…", "Loading settings…"))
                             state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
-                            if (reload) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
+                            if (reload) PaperSecondaryButton(strings.text("重新加载设置", "Reload settings"),
                                 if (state.snapshot == null) controller::load else controller::reload,
-                                enabled = !state.busy, modifier = Modifier.testTag("settings_reload"))
+                                modifier = Modifier.testTag("settings_reload"), enabled = !state.busy)
                         }
                     }
                     if (tab == 0) connection.profile?.let { profile ->
@@ -251,11 +251,12 @@ fun SettingsScreen(
                             }
                             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                             state.error?.let { SettingsMessage(settingsMessage(it, strings), error = true) }
-                            if (state.conflict || !state.ready && state.error != null) SettingsGhost(strings.text("重新加载设置", "Reload settings"),
-                                controller::reload, enabled = !state.loading, modifier = Modifier.testTag("settings_reload"))
+                            if (state.conflict || !state.ready && state.error != null) PaperSecondaryButton(strings.text("重新加载设置", "Reload settings"),
+                                controller::reload, modifier = Modifier.testTag("settings_reload"), enabled = !state.loading)
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                            SettingsGhost(strings.text("关闭", "Close"), ::close, enabled = !state.busy)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            PaperSecondaryButton(strings.text("关闭", "Close"), ::close, enabled = !state.busy)
                             WebAction(if (check) strings.text("测试并保存", "Test and save") else strings.text("保存", "Save"),
                                 { haptic(); controller.save(target.takeIf { it == "embedding" || it in SettingsForm.channelSecrets }) },
                                 enabled = state.ready && !state.busy && !state.conflict, modifier = Modifier.testTag("settings_save"))

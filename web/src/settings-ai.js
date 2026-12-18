@@ -80,7 +80,7 @@ export function openTokensDialog(options) {
     }
     const buttons = el('div', 'settings-inline-actions settings-edit-actions');
     const save = el('button', 'save', title); save.type = 'submit'; save.disabled = true;
-    const cancel = button(l("取消"), ghost, () => prompt.close());
+    const cancel = button(l("取消"), 'secondary', () => prompt.close());
     const message = el('p', 'error'); message.setAttribute('role', 'alert'); message.hidden = true;
     const update = () => { save.disabled = submitting || !name.value.trim() || !form.querySelector('input:checked'); };
     form.addEventListener('input', update);
@@ -113,7 +113,7 @@ function showToken(prompt, token) {
   const label = el('label', '', l("令牌仅显示一次")); label.htmlFor = 'ai-token-value';
   const value = el('input'); value.id = label.htmlFor; value.readOnly = true; value.value = token;
   const status = el('p', 'sub'); status.setAttribute('role', 'status');
-  const copy = button(l("复制令牌"), ghost, () => {});
+  const copy = button(l("复制令牌"), 'save', () => {});
   copy.setAttribute('command', '--copy'); copy.setAttribute('commandfor', value.id);
   async function copyToken() {
     try {
@@ -124,7 +124,7 @@ function showToken(prompt, token) {
   if ('commandForElement' in HTMLButtonElement.prototype) value.addEventListener('command', copyToken);
   else copy.addEventListener('click', copyToken);
   const buttons = el('div', 'settings-inline-actions settings-edit-actions');
-  buttons.append(button(l("关闭"), ghost, () => prompt.close()), copy);
+  buttons.append(button(l("关闭"), 'secondary', () => prompt.close()), copy);
   field.append(label, value);
   setAttr(prompt.dialog, 'aria-label', l("已创建令牌"));
   prompt.dialog.replaceChildren(el('h2', '', l("已创建令牌")), field, status, buttons);
@@ -139,7 +139,7 @@ export function openRevisionsDialog(options) {
   const items = el('div', 'settings-ai-list');
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   let revisions = [], next = 0, pending = false, rollbackStatus = '';
-  const more = button(l("加载更多"), ghost, () => load(next).catch(fail)); more.hidden = true;
+  const more = button(l("加载更多"), 'secondary', () => load(next).catch(fail)); more.hidden = true;
   scroll.append(detail, items);
   actions.append(more, close); body.append(scroll, actions);
   function showPage(page, before = 0) {

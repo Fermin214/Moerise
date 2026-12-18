@@ -78,7 +78,16 @@ val LocalWebSyncAction = staticCompositionLocalOf<(() -> Unit)?> { null }
 internal val LocalLeaveWriting = staticCompositionLocalOf<() -> Unit> { {} }
 
 @Composable
-fun WebSearchPanel(query: SearchQuery, strings: Strings, onChange: (SearchQuery) -> Unit, onClose: () -> Unit, onSubmit: () -> Unit) {
+fun WebSearchPanel(
+    query: SearchQuery,
+    strings: Strings,
+    onChange: (SearchQuery) -> Unit,
+    onClose: () -> Unit,
+    onSubmit: () -> Unit,
+    calendarOpen: Boolean = false,
+    onToggleCalendar: (() -> Unit)? = null,
+    calendarContent: (@Composable () -> Unit)? = null,
+) {
     val focus = remember { FocusRequester() }
     var modeMenu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -107,6 +116,21 @@ fun WebSearchPanel(query: SearchQuery, strings: Strings, onChange: (SearchQuery)
                         } })
                 }
             }
+            if (onToggleCalendar != null) {
+                val activeCalendar = calendarOpen || query.date.isNotEmpty()
+                Box(
+                    Modifier.size(44.dp).testTag("search_calendar_toggle")
+                        .clickable(role = Role.Button, onClick = onToggleCalendar)
+                        .semantics {
+                            contentDescription = strings.text("按日期筛选", "Filter by date")
+                            stateDescription = if (calendarOpen) strings.text("已展开", "Expanded") else strings.text("已收起", "Closed")
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (activeCalendar) Box(Modifier.size(32.dp).background(MoeriseColors.AccentSurface, RoundedCornerShape(8.dp)))
+                    WebIcon(WebIcon.Calendar, modifier = Modifier.size(18.dp), tint = if (activeCalendar) MoeriseColors.Accent else MoeriseColors.Muted)
+                }
+            }
             LightIconButton(WebIcon.Close, strings.text("收起搜索", "Close search"), onClose, Modifier.testTag("search_close"))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -123,6 +147,16 @@ fun WebSearchPanel(query: SearchQuery, strings: Strings, onChange: (SearchQuery)
                         DropdownMenuItem(text = { Text(label) }, onClick = { modeMenu = false; onChange(query.copy(mode = value)) })
                     }
                 }
+            }
+        }
+        if (calendarOpen && calendarContent != null) {
+            Surface(
+                Modifier.fillMaxWidth().testTag("search_calendar"),
+                color = MoeriseColors.Surface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MoeriseColors.Line),
+            ) {
+                Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) { calendarContent() }
             }
         }
     }
@@ -292,25 +326,85 @@ fun SyncGlyph(status: SyncStatus, modifier: Modifier = Modifier) {
     WebIcon(icon, modifier = modifier.size(20.dp), tint = tint)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WebAction(
     text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 13.dp),
 ) {
     val interaction = remember { MutableInteractionSource() }
     val active = actionHighlighted(interaction)
-    CompositionLocalProvider(LocalRippleConfiguration provides null) {
-        Button(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 44.dp),
-            shape = RoundedCornerShape(10.dp), contentPadding = contentPadding, interactionSource = interaction,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (active) MoeriseColors.AccentHover else MoeriseColors.Accent,
-                contentColor = MoeriseColors.OnAccent,
-                disabledContainerColor = MoeriseColors.Accent.copy(alpha = .65f),
-                disabledContentColor = MoeriseColors.OnAccent,
-            )) { Text(text, style = MaterialTheme.typography.labelLarge) }
+    val bg = when {
+        !enabled -> MoeriseColors.Accent.copy(alpha = .55f)
+        active -> MoeriseColors.AccentHover
+        else -> MoeriseColors.Accent
+    }
+    Box(
+        modifier.heightIn(min = 44.dp)
+            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            Modifier.height(34.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = bg,
+            contentColor = MoeriseColors.OnAccent,
+        ) {
+            Box(Modifier.padding(contentPadding), contentAlignment = Alignment.Center) {
+                Text(text, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, lineHeight = 18.sp), maxLines = 1)
+            }
+        }
     }
 }
+
+@Composable
+internal fun PaperSecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val active = actionHighlighted(interaction)
+    val bg = when {
+        danger && active -> MoeriseColors.ButtonDangerHover
+        danger -> MoeriseColors.ButtonDangerBg
+        active -> MoeriseColors.ButtonSecondaryHover
+        else -> MoeriseColors.ButtonSecondaryBg
+    }
+    val border = if (danger) MoeriseColors.ButtonDangerBorder else MoeriseColors.ButtonSecondaryBorder
+    val fg = when {
+        danger -> MoeriseColors.Danger
+        active -> MoeriseColors.Accent
+        else -> MoeriseColors.Ink
+    }
+    Box(
+        modifier.heightIn(min = 44.dp)
+            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            Modifier.height(36.dp).alpha(if (enabled) 1f else .5f),
+            shape = RoundedCornerShape(8.dp),
+            color = bg,
+            border = BorderStroke(1.dp, border),
+            shadowElevation = if (MoeriseColors.dark) 0.dp else .5.dp,
+            contentColor = fg,
+        ) {
+            Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                Text(text, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, lineHeight = 18.sp), maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PaperDangerButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) = PaperSecondaryButton(text, onClick, modifier, enabled = enabled, danger = true)
 
 @Composable
 internal fun PaperSwitch(

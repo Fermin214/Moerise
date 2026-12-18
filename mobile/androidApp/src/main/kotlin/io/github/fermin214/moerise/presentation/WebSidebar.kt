@@ -47,7 +47,6 @@ fun WebSidebar(
         }
             Column(Modifier.weight(1f).fillMaxWidth().testTag("sidebar_scroll").verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                SidebarCalendar(month, filters.calendar, strings, onMonth, onDate, selectedDate, today)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     listOf(
                         Triple("home", strings.text("随笔", "Notes"), WebIcon.Home),
@@ -184,7 +183,7 @@ private fun SidebarEntry(
 }
 
 @Composable
-private fun SidebarCalendar(
+internal fun SearchCalendar(
     month: String, calendar: CalendarPage?, strings: Strings, onMonth: (String) -> Unit, onDate: (String) -> Unit,
     selectedDate: String, today: String,
 ) {

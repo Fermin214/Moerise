@@ -32,7 +32,7 @@ export function createModal({ parent, className = '', label, canClose = () => tr
 }
 
 export function createConfirmModal({
-  parent, title, message, cancelLabel, confirmLabel, confirmClass = 'ghost settings-danger',
+  parent, title, message, cancelLabel, confirmLabel, confirmClass = 'danger',
   className = '', onConfirm, onCancel,
 }) {
   let confirmed = false;
@@ -40,7 +40,7 @@ export function createConfirmModal({
     parent, className: `card confirm-dialog ${className}`.trim(), label: title,
     onClose: () => { if (!confirmed) onCancel?.(); },
   });
-  const cancel = button(cancelLabel, 'ghost settings-text-action', () => modal.close());
+  const cancel = button(cancelLabel, 'secondary', () => modal.close());
   cancel.autofocus = true;
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   actions.append(cancel, button(confirmLabel, confirmClass, () => {

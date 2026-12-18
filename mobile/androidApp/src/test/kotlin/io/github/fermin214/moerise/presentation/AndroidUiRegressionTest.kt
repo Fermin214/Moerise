@@ -185,7 +185,7 @@ class AndroidUiRegressionTest {
     }
 
     @Test
-    fun openingTheSidebarPlacesCalendarDaysAtTheirSettledPositionOnTheFirstFrame() {
+    fun openingSearchCalendarPlacesCalendarDaysAtTheirSettledPositionOnTheFirstFrame() {
         createHost()
         val open = mutableStateOf(false)
         compose.runOnUiThread {
@@ -193,8 +193,7 @@ class AndroidUiRegressionTest {
                 MoeriseTheme {
                     Box(Modifier.fillMaxSize()) {
                         if (open.value) {
-                            WebSidebar("home", strings, "Owner", SearchState(), "2026-11",
-                                {}, {}, {}, {}, {})
+                            SearchCalendar("2026-11", null, strings, {}, {}, "", "")
                         }
                     }
                 }
@@ -218,6 +217,26 @@ class AndroidUiRegressionTest {
             }
         } finally {
             compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun threeTierButtonsKeepFullTouchTargets() {
+        createHost()
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PaperSecondaryButton("Cancel", {}, Modifier.testTag("btn_secondary"))
+                        WebAction("Save", {}, Modifier.testTag("btn_primary"))
+                        PaperDangerButton("Delete", {}, Modifier.testTag("btn_danger"))
+                    }
+                }
+            }
+        }
+        for (tag in listOf("btn_secondary", "btn_primary", "btn_danger")) {
+            val bounds = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+            assertTrue(bounds.height >= 44.dp, "$tag touch target height should be >= 44dp, got ${bounds.height}")
         }
     }
 
@@ -2823,10 +2842,14 @@ class AndroidUiRegressionTest {
         compose.runOnUiThread {
             host.get().setContent {
                 MoeriseTheme {
-                    Box(Modifier.width(300.dp).background(LightMoerisePalette.Paper)) {
-                        WebSidebar(page.value, strings, "Owner", filters, "2026-11", {}, { page.value = it },
-                            {}, { selectedDay.value = it }, {}, selectedTags = setOf("selected"),
-                            selectedDate = selectedDay.value, today = "2026-11-16")
+                    Column(Modifier.width(300.dp).background(LightMoerisePalette.Paper)) {
+                        Box(Modifier.weight(1f)) {
+                            WebSidebar(page.value, strings, "Owner", filters, "2026-11", {}, { page.value = it },
+                                {}, { selectedDay.value = it }, {}, selectedTags = setOf("selected"),
+                                selectedDate = selectedDay.value, today = "2026-11-16")
+                        }
+                        SearchCalendar("2026-11", filters.calendar, strings, {}, { selectedDay.value = it },
+                            selectedDay.value, "2026-11-16")
                     }
                 }
             }
@@ -3780,6 +3803,13 @@ class AndroidUiRegressionTest {
             }
             checkQuickComposerPosition("archive", "memos/archive-10")
             fun openDrawer() = compose.onNodeWithTag("open_menu").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            fun openSearchCalendar() {
+                compose.onNodeWithTag("open_search").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+                waitForTag("search_calendar_toggle")
+                compose.onNodeWithTag("search_calendar").assertDoesNotExist()
+                compose.onNodeWithTag("search_calendar_toggle").performClick()
+                waitForTag("search_calendar")
+            }
             val calendarDate = compose.onNodeWithContentDescription("2026-11-26, 1 notes")
             val archiveTag = compose.onNode(hasText("archive-only") and hasAnyAncestor(hasTestTag("sidebar_scroll")))
             for (destination in listOf("settings", "review")) {
@@ -3794,7 +3824,7 @@ class AndroidUiRegressionTest {
                         it.tags.any { tag -> tag.tag == "archive-only" } && it.calendar?.days?.contains(DayCount("2026-11-26", 1)) == true
                     }
                 }
-                calendarDate.assertExists()
+                calendarDate.assertDoesNotExist()
                 archiveTag.performScrollTo().performClick()
                 assertEquals(setOf("archive-only"), mobile.search.state.value.query.tags)
                 openDrawer()
@@ -3814,10 +3844,17 @@ class AndroidUiRegressionTest {
                 }
                 compose.onNode(hasText("writing") and hasAnyAncestor(hasTestTag("sidebar_scroll"))).assertExists()
                 archiveTag.assertDoesNotExist()
-                calendarDate.performScrollTo().performClick()
+                calendarDate.assertDoesNotExist()
+                compose.onNodeWithContentDescription("Close navigation").performClick()
+                openSearchCalendar()
+                waitForMainCondition("normal calendar is ready in search") {
+                    mobile.sidebar.state.value.calendar?.days?.contains(DayCount("2026-11-26", 1)) == true
+                }
+                calendarDate.performClick()
                 assertEquals(SearchQuery(date = "2026-11-26"), mobile.search.state.value.query)
-                openDrawer()
-                calendarDate.performScrollTo().performClick()
+                compose.onNodeWithTag("search_calendar").assertDoesNotExist()
+                openSearchCalendar()
+                calendarDate.performClick()
                 assertEquals(SearchQuery(), mobile.search.state.value.query)
             }
             waitForTag("home_timeline")

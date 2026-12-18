@@ -297,11 +297,12 @@ test('dark Bough, English navigation and fixed document title across routes', as
   }
 });
 
-test('the desktop calendar and timeline link stay fixed when Bough hides search', async t => {
+test('the desktop sidebar navigation stays fixed when Bough hides search', async t => {
   const { page } = await fixture(t);
   await ready(page);
-  await page.locator('#calendar-title').waitFor();
-  const coordinates = () => page.evaluate(() => ['#calendar-title', 'nav.sidebar-nav a[href="/"]'].map(selector =>
+  await page.locator('nav.sidebar-nav a[href="/"]').waitFor();
+  assert.equal(await page.locator('#sidebar-calendar').isVisible(), false);
+  const coordinates = () => page.evaluate(() => ['.sidebar-heading', 'nav.sidebar-nav a[href="/"]'].map(selector =>
     document.querySelector(selector).getBoundingClientRect().y));
   const nav = page.locator('nav.sidebar-nav');
   const map = await coordinates();

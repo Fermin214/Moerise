@@ -33,18 +33,13 @@ private fun AISecondary(text: String) = Text(text, style = MaterialTheme.typogra
 
 @Composable
 private fun AIActions(content: @Composable RowScope.() -> Unit) =
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = content)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = content)
 
 @Composable
 private fun AIConfirm(title: String, action: String, strings: Strings, close: () -> Unit, message: String? = null, apply: () -> Unit) {
-    LocalDataSheet(title, close) {
-        message?.let { AISecondary(it) }
-        AIActions {
-            TextButton(close) { Text(strings.text("取消", "Cancel")) }
-            TextButton({ close(); apply() }, colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger)) {
-                Text(action)
-            }
-        }
+    PaperPrompt(title, close, body = message?.let { text -> { AISecondary(text) } }) {
+        PaperPromptAction(strings.text("取消", "Cancel"), close)
+        PaperPromptAction(action, { close(); apply() }, danger = true)
     }
 }
 
@@ -80,7 +75,7 @@ internal fun AITokensDialog(lists: SettingsLists, strings: Strings, close: () ->
     }
     LocalDataListSheet(strings.text("访问令牌", "Access tokens"), { if (!busy) close() }, footer = {
         AIActions {
-            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
+            PaperSecondaryButton(strings.text("关闭", "Close"), close, enabled = !busy)
             WebAction(strings.text("创建令牌", "Create token"), onClick = { error = null; editing = true }, enabled = !busy)
         }
     }) {
@@ -153,7 +148,7 @@ private fun CreateAITokenSheet(strings: Strings, labels: Map<String, String>, bu
         }
         error?.let { Text(settingsMessage(it, strings), color = MoeriseColors.Danger) }
         AIActions {
-            TextButton(close, enabled = !busy) { Text(strings.text("取消", "Cancel")) }
+            PaperSecondaryButton(strings.text("取消", "Cancel"), close, enabled = !busy)
             WebAction(title, onClick = { create(name, selected.toList()) }, enabled = !busy && name.isNotBlank() && selected.isNotEmpty())
         }
     }
@@ -172,14 +167,14 @@ private fun AITokenSecret(token: String, strings: Strings, close: () -> Unit) {
                 strings.text("复制失败，请手动复制。", "Could not copy. Select and copy the token manually."))
         }
         AIActions {
-            TextButton(close) { Text(strings.text("关闭", "Close")) }
-            TextButton({
+            PaperSecondaryButton(strings.text("关闭", "Close"), close)
+            WebAction(strings.text("复制令牌", "Copy token"), onClick = {
                 copied = runCatching {
                     val clip = ClipData.newPlainText("Moerise", token)
                     clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
                     requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
                 }.isSuccess
-            }) { Text(strings.text("复制令牌", "Copy token")) }
+            })
         }
     }
 }
@@ -244,7 +239,7 @@ internal fun AIRevisionsDialog(lists: SettingsLists, strings: Strings, onChange:
     LocalDataListSheet(strings.text("AI 修改记录", "AI changes"), { if (!busy) close() }, footer = {
         AIActions {
             LocalDataListAction(strings.text("加载更多", "Load more"), { run { loadMore() } }, visible = next > 0, enabled = !busy)
-            TextButton(close, enabled = !busy) { Text(strings.text("关闭", "Close")) }
+            PaperSecondaryButton(strings.text("关闭", "Close"), close, enabled = !busy)
         }
     }) {
         if (firstPage == null && error == null) LocalDataLoading(strings)
@@ -259,11 +254,12 @@ internal fun AIRevisionsDialog(lists: SettingsLists, strings: Strings, onChange:
                         resultTitles[it.id] ?: it.name.ifBlank { "#${it.id}" }
                     })
                 }
-                if (retry != null) Button({ confirm = true }, enabled = !busy,
+                if (retry != null) PaperDangerButton(
+                    strings.text("覆盖冲突", "Overwrite conflicts"),
+                    onClick = { confirm = true },
                     modifier = Modifier.align(Alignment.End).testTag("ai_overwrite_conflicts"),
-                    colors = ButtonDefaults.buttonColors(containerColor = MoeriseColors.Danger, contentColor = MoeriseColors.OnDanger)) {
-                    Text(strings.text("覆盖冲突", "Overwrite conflicts"))
-                }
+                    enabled = !busy,
+                )
             }
         }
         val latest = revisions.filter { it.rolledBackAt == null }.distinctBy { it.name }.associate { it.name to it.id }

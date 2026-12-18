@@ -208,10 +208,16 @@ if (process.argv.includes('--lan')) {
   const search = page.locator('#q');
   await search.waitFor();
   await shot('06b-search-focus');
+  await page.locator('#calendar-toggle').click();
+  await page.locator('#sidebar-calendar').waitFor({ state: 'visible' });
+  await shot('06b1-search-calendar-light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await shot('06b2-search-calendar-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
   await page.emulateMedia({ forcedColors: 'active' });
   await shot('06c-search-forced-colors');
   await page.emulateMedia({ forcedColors: 'none' });
-  await page.keyboard.press('Escape');
+  await page.locator('#search-toggle').click();
   const note = page.locator('#notes article').first();
   const lightbox = page.locator('.image-gallery[open]');
   await note.getByAltText('窗边随笔.png', { exact: true }).click();

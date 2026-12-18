@@ -174,7 +174,7 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
         } else null,
         controls = {
             Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isReview) {
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                         repeat(count) { index ->
@@ -398,7 +398,7 @@ private object ReadingPlacement : Arrangement.Vertical {
 
 @Composable
 private fun ReadingAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    TextButton(onClick, modifier, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Muted)) { Text(text) }
+    PaperSecondaryButton(text, onClick, modifier, enabled = enabled)
 }
 
 @Composable
