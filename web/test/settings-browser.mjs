@@ -2,6 +2,7 @@ import { injectDesktopChrome } from './desktop-browser-helpers.mjs';
 import { boughFixture } from './bough-fixture.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import webPackage from '../package.json' with { type: 'json' };
 import { returningBrowser, selectPaperOption, assertPaperPopup } from './browser-helpers.mjs';
 import { settingsFixture as fixture, loginSettings as login } from './settings-fixture.mjs';
 
@@ -977,7 +978,9 @@ test('local language and privacy stay local and diagnostics can still be edited 
   await page.getByRole('button', { name: 'View diagnostic summary' }).click();
   const preview = page.getByRole('dialog', { name: 'Diagnostic summary' });
   const summary = await preview.getByRole('textbox').inputValue();
-  assert.match(summary, /^Moerise 0\.7\.4\nEnvironment: web\nCore 1\.2\.3\nBrowser \/ engine version: \w+ \d+\nNo recent errors$/);
+  const [heading, ...details] = summary.split('\n');
+  assert.equal(heading, `Moerise ${webPackage.version}`);
+  assert.match(details.join('\n'), /^Environment: web\nCore 1\.2\.3\nBrowser \/ engine version: \w+ \d+\nNo recent errors$/);
   assert.doesNotMatch(summary, /users\/1|https?:\/\//);
   await preview.getByText('Copy the basic environment details below when reporting an issue.').waitFor();
   await preview.getByRole('textbox').fill('Environment: web');

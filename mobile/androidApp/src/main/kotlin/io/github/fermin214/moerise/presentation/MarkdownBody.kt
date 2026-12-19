@@ -464,14 +464,14 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                     if (note != null && core != null) {
                         for (image in images) {
                             if (image.start > offset) SelectableMarkdownText(AnnotatedString(tail.substring(offset, image.start)), body,
-                                bodyCoordinates, selectionHeight, Modifier.fillMaxWidth())
+                                bodyCoordinates, selectionHeight, Modifier.fillMaxWidth(), plainText = true)
                             ProtectedAttachmentImage(note, image.item, core, strings,
                                 Modifier.align(Alignment.Start).widthIn(max = inlineMaxWidth))
                             offset = image.end
                         }
                     }
                     if (offset < tail.length) SelectableMarkdownText(AnnotatedString(tail.substring(offset)), body,
-                        bodyCoordinates, selectionHeight, Modifier.fillMaxWidth())
+                        bodyCoordinates, selectionHeight, Modifier.fillMaxWidth(), plainText = true)
                 }
                 else {
                     SideEffect {
@@ -511,9 +511,13 @@ private fun FoldedMarkdownBlock(selectionHeight: Int?, body: LayoutCoordinates?,
 
 @Composable
 private fun SelectableMarkdownText(text: AnnotatedString, style: TextStyle, body: LayoutCoordinates?,
-    selectionHeight: Int?, modifier: Modifier = Modifier) {
+    selectionHeight: Int?, modifier: Modifier = Modifier, plainText: Boolean = false) {
+    val renderText: @Composable (AnnotatedString, Modifier, (TextLayoutResult) -> Unit) -> Unit = { value, position, onLayout ->
+        if (plainText) Text(value, position, style = style, onTextLayout = onLayout)
+        else MarkdownText(value, position, style, onTextLayout = { result, _ -> onLayout(result) })
+    }
     if (selectionHeight == null) {
-        MarkdownText(text, modifier, style)
+        renderText(text, modifier) {}
         return
     }
     var top by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
@@ -532,18 +536,18 @@ private fun SelectableMarkdownText(text: AnnotatedString, style: TextStyle, body
     val positioned = modifier.onGloballyPositioned { coordinates ->
         if (body?.isAttached == true) top = body.localPositionOf(coordinates, Offset.Zero).y
     }
-    val onTextLayout: (TextLayoutResult, Color?) -> Unit = { result, _ -> layout = result }
+    val onTextLayout: (TextLayoutResult) -> Unit = { layout = it }
     when (end) {
-        0 -> DisableSelection { MarkdownText(text, positioned, style, onTextLayout) }
-        text.length -> MarkdownText(text, positioned, style, onTextLayout)
+        0 -> DisableSelection { renderText(text, positioned, onTextLayout) }
+        text.length -> renderText(text, positioned, onTextLayout)
         else -> Box(positioned) {
             val split = requireNotNull(measured).getLineBottom(lines - 1)
             DisableSelection {
-                MarkdownText(text, Modifier.clearAndSetSemantics {}.drawWithContent {
+                renderText(text, Modifier.clearAndSetSemantics {}.drawWithContent {
                     clipRect(top = split) { this@drawWithContent.drawContent() }
-                }, style, onTextLayout)
+                }, onTextLayout)
             }
-            MarkdownText(text.subSequence(0, end), style = style)
+            renderText(text.subSequence(0, end), Modifier) {}
         }
     }
 }
