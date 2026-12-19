@@ -5,13 +5,13 @@ import { l, resolveText, setAttr } from './i18n.js';
 
 const lineClasses = {
   h1: 'cm-md-h1', h2: 'cm-md-h2', h3: 'cm-md-h3', h4: 'cm-md-h4', h5: 'cm-md-h5', h6: 'cm-md-h6',
-  blockquote: 'cm-md-quote', ul: 'cm-md-ul', ol: 'cm-md-ol', pre: 'cm-md-fence',
+  blockquote: 'cm-md-quote', ul: 'cm-md-ul', ol: 'cm-md-ol', pre: 'cm-md-fence', hr: 'cm-md-divider',
 };
 const lineStyles = Object.fromEntries(Object.entries(lineClasses).map(([kind, className]) =>
   [kind, Decoration.line({ class: className })]));
 const fenceMarker = Decoration.line({ class: 'cm-md-fence cm-md-fence-marker' });
 const inlineClasses = {
-  strong: 'cm-md-strong', em: 'cm-md-em', del: 'cm-md-del', code: 'cm-md-code', a: 'cm-md-link', tag: 'cm-md-tag',
+  strong: 'cm-md-strong', em: 'cm-md-em', del: 'cm-md-del', code: 'cm-md-code', a: 'cm-md-link', tag: 'cm-md-tag', mark: 'cm-md-mark',
 };
 const inlineStyles = Object.fromEntries(Object.entries(inlineClasses).map(([kind, className]) =>
   [kind, Decoration.mark({ class: className })]));
@@ -47,15 +47,18 @@ export function bindAttachmentDrop(form, onFiles) {
   return reset;
 }
 class Bullet extends WidgetType {
+  constructor(checked) { super(); this.checked = checked; }
   toDOM(view) {
     const node = view.dom.ownerDocument.createElement('span');
-    node.className = 'cm-md-bullet';
-    node.textContent = '•';
+    node.className = this.checked === undefined ? 'cm-md-bullet' : 'task-box';
+    node.textContent = this.checked === undefined ? '•' : this.checked ? '✓' : '';
+    node.setAttribute('aria-hidden', 'true');
     return node;
   }
   ignoreEvent() { return false; }
 }
 const bullet = Decoration.replace({ widget: new Bullet() });
+const tasks = [false, true].map(checked => Decoration.replace({ widget: new Bullet(checked) }));
 
 function liveDecorations(view, tokens, composing) {
   const { doc, selection } = view.state;
@@ -73,7 +76,8 @@ function liveDecorations(view, tokens, composing) {
           decorations.push((token.fenceMarker ? fenceMarker : lineStyles[kind]).range(from));
         }
         if (from >= visible.from && prefix <= visible.to) {
-          const style = kind === 'ol' ? ordinal : activeLine(from, to) ? marker : kind === 'ul' ? bullet : hidden;
+          const style = kind === 'ol' ? ordinal : activeLine(from, to) ? marker :
+            token.checked !== undefined ? tasks[Number(token.checked)] : kind === 'ul' ? bullet : hidden;
           add(style, from, prefix);
         }
       } else {

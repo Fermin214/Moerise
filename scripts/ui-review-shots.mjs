@@ -663,6 +663,22 @@ if (process.argv.includes('--lan')) {
       await page.unroute('**/api/app/v1/notes', noteRoute);
     }
   }
+  state.notes.unshift({ name: 'memos/writing-polish', source_hash: 'writing-polish', revision: 1, state: 'NORMAL',
+    create_time: '2026-12-07T09:15:00Z', tags: ['摘录'], attachments: [],
+    content: '  > 把走过的路读成一段风景。\n  >\n  > 再留一行给明天。\n\n- [ ] 重读 ==河岸一节==\n- [x] 记下书名\n\n---\n\n参见 https://example.org/notes。\n窗边随手摘录#摘录',
+  });
+  await page.goto(`${url}/?${new URLSearchParams({ tag: '摘录' })}`);
+  await page.locator('#filters .fc').getByText('#摘录').waitFor();
+  await page.locator('#notes [data-name="memos/writing-polish"] mark').waitFor();
+  await page.mouse.move(0, 0);
+  const desktopViewport = page.viewportSize();
+  for (const [size, viewport] of [['wide', desktopViewport], ['narrow', { width: 390, height: 844 }]]) {
+    await page.setViewportSize(viewport);
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await shot(`33-writing-polish-${size}-${scheme}`);
+    }
+  }
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(fileURLToPath(output));
 } finally {

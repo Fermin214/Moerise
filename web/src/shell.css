@@ -52,7 +52,7 @@ button.tag{cursor:pointer;font-family:inherit}button.tag:hover{background:var(--
 .danger:not(:disabled):is(:hover,:active){background:var(--btn-danger-hover)}
 .bar{display:flex;align-items:center;justify-content:space-between;margin-top:2px}
 .fbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:var(--t4);color:var(--muted);padding:0 4px}
-.fc{display:inline-flex;align-items:center;gap:2px;height:28px;padding:0 4px 0 10px;border-radius:999px;background:var(--surface-muted);color:var(--ink)}
+.fc{display:inline-flex;align-items:center;gap:2px;height:28px;padding:0 4px 0 10px;border-radius:999px;background:var(--btn-sec-bg);border:1px solid var(--btn-sec-border);box-shadow:var(--btn-sec-shadow);color:var(--ink)}
 .fc button{width:22px;height:22px;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer;font-size:var(--t3);line-height:1}
 .fc button:hover{background:var(--hover)}
 .vt{margin:0;font-size:var(--t1);font-weight:600;line-height:1.4}.sub{margin:0;font-size:var(--t4);color:var(--muted)}

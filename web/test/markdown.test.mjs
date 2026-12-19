@@ -12,7 +12,10 @@ test('writing tags share Markdown boundaries and exclude the active token from d
   assert.deepEqual(matchWritingTags(['子项目', '项目', '项尾', '专项'], active), ['项尾', '子项目', '专项']);
   assert.deepEqual(writingTagContext('#项', 2)?.used, new Set());
   assert.equal(writingTagContext('#', 1)?.prefix, '');
-  for (const text of ['正文#项', '\\#项', 'https://example.org/#项', '[#项](https://example.org)',
+  for (const text of ['正文#项', '𠀀#项']) {
+    assert.equal(writingTagContext(text, text.length)?.prefix, '项', text);
+  }
+  for (const text of ['abc#项', 'C#项', '123#项', '#a#项', '\\#项', 'https://example.org/#项', '[#项](https://example.org)',
     '`#项`', '前 `跨行\n#项 内联代码`', '```txt\n#项\n```', '> ```txt\n> #项\n> ```', '    #项', '# 标题 #项']) {
     assert.equal(writingTagContext(text, text.indexOf('#项') + '#项'.length), null, text);
   }
@@ -21,10 +24,29 @@ test('writing tags share Markdown boundaries and exclude the active token from d
 class Node {
   constructor(tag, text = '') { this.tag = tag; this.children = []; this.text = text; }
   addEventListener() {}
+  setAttribute(name, value) { this[name] = value; }
   append(...nodes) { this.children.push(...nodes); }
   set textContent(text) { this.children = []; this.text = text; }
   get textContent() { return this.text + this.children.map(node => node.textContent).join(''); }
 }
+
+test('reading and preview share quotes, tasks, dividers, links and highlights', () => {
+  const text = '  > 第一段\n  >\n   > 第二段\n\n- [ ] ==重读==\n  3. 第一条\n  7. 第二条\n\t\t- 第三层\n- [X] 摘录\n---\nhttps://example.org/(note)). www.example.org。\n文末#阅读\n`==字面==` \\==转义== == 空白==';
+  const result = renderMarkdown(text, { tags: ['阅读'] });
+  assert.deepEqual(elements(elements(result, 'blockquote')[0], 'p').map(node => node.textContent), ['第一段', '第二段']);
+  assert.deepEqual(elements(result, 'li').filter(node => node.className === 'task-item').map(node => node['data-checked']), ['false', 'true']);
+  const ordered = elements(result, 'ol')[0];
+  assert.equal(ordered.start, 3);
+  assert.equal(ordered.children[1].value, 7);
+  assert.equal(elements(ordered.children[1], 'ul').length, 1);
+  assert.deepEqual(elements(result, 'a').map(node => node.href), ['https://example.org/(note)', 'https://www.example.org/']);
+  assert.deepEqual(elements(result, 'mark').map(node => node.textContent), ['重读']);
+  assert.equal(elements(result, 'hr').length, 1);
+  assert.equal(elements(result, 'span').at(-1).textContent, '#阅读');
+  const tokens = [...createMarkdownPreview(text)()];
+  assert.deepEqual(tokens.filter(token => token.checked !== undefined).map(token => token.checked), [false, true]);
+  for (const kind of ['blockquote', 'hr', 'mark', 'a', 'tag']) assert.ok(tokens.some(token => token.kind === kind), kind);
+});
 
 const previousDocument = globalThis.document;
 before(() => {
@@ -49,6 +71,24 @@ test('ordered lists keep their source numbers across paragraphs and explicit jum
   const lists = elements(result, 'ol');
   assert.deepEqual(lists.map(list => list.start), [1, 2, 3]);
   assert.deepEqual(lists[2].children.map(item => item.value), [undefined, 7, undefined]);
+});
+
+test('nested list siblings keep their source indentation and stop at three levels', () => {
+  const root = renderMarkdown('- 父\n    - 子一\n    - 子二\n      3. 孙一\n        4. 孙二\n        7. 孙三\n    - 子三').children[0];
+  const children = elements(root.children[0], 'ul')[0].children;
+  assert.deepEqual(children.map(node => node.children[0].textContent), ['子一', '子二', '子三']);
+  const ordered = elements(children[1], 'ol');
+  assert.equal(ordered.length, 1);
+  assert.equal(ordered[0].start, 3);
+  assert.deepEqual(ordered[0].children.map(node => node.value), [undefined, undefined, 7]);
+});
+
+test('bare links stop at Chinese punctuation and leave Markdown targets alone', () => {
+  const input = '参见 https://example.org/notes。明天重读\n[label\ntext](https://example.test/a?q=https://other.test)\n参见 www.example.org/a;b?q=1,2。';
+  assert.deepEqual(elements(renderMarkdown(input), 'a').map(node => node.href),
+    ['https://example.org/notes', 'https://www.example.org/a;b?q=1,2']);
+  assert.deepEqual([...createMarkdownPreview(input)()].filter(token => token.kind === 'a')
+    .map(({ from, to }) => input.slice(from, to)), ['https://example.org/notes', 'www.example.org/a;b?q=1,2']);
 });
 
 test('reading matches the whole tag name before checking Core tags', () => {

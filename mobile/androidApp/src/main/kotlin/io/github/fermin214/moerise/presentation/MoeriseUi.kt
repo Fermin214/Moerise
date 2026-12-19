@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
@@ -181,7 +183,9 @@ fun MoeriseTheme(darkTheme: Boolean = false, content: @Composable () -> Unit) {
             extraLarge = RoundedCornerShape(18.dp),
         ),
     ) {
-        CompositionLocalProvider(LocalMoeriseColors provides palette, LocalMinimumInteractiveComponentSize provides 44.dp, content = content)
+        CompositionLocalProvider(LocalMoeriseColors provides palette, LocalMinimumInteractiveComponentSize provides 44.dp,
+            LocalTextSelectionColors provides TextSelectionColors(palette.Accent,
+                palette.Accent.copy(alpha = if (darkTheme) .30f else .20f)), content = content)
     }
 }
 

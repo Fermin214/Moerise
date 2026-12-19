@@ -10,6 +10,7 @@ import org.intellij.markdown.parser.MarkdownParser
 enum class MarkdownHighlightStyle {
     Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
     SyntaxMarker, ListPrefix, QuotePrefix, Bold, Italic, Strike, InlineCode, CodeFence, LinkLabel, LinkMeta, Tag,
+    QuoteBody, TaskPrefix, Divider, Highlight,
 }
 
 data class MarkdownHighlightSpan(val start: Int, val end: Int, val style: MarkdownHighlightStyle)
@@ -28,6 +29,8 @@ private val headings = mapOf(
 
 private val headingLine = Regex("""^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$""")
 private val trailingHeadingMarker = Regex("""[ \t]+(#+)[ \t]*$""")
+private val taskLine = Regex("""^[ \t]*[-+*][ \t]+\[[ xX]\](?:[ \t]+|$)""")
+private val divider = Regex(markdownDivider)
 
 fun markdownHighlightSpans(text: String): List<MarkdownHighlightSpan> = buildList {
     fun span(start: Int, end: Int, style: MarkdownHighlightStyle) {
@@ -81,10 +84,6 @@ fun markdownHighlightSpans(text: String): List<MarkdownHighlightSpan> = buildLis
                 Token.LIST_BULLET, Token.LIST_NUMBER -> {
                     if (text[node.endOffset - 1] in " \t") span(node, MarkdownHighlightStyle.ListPrefix)
                 }
-                Token.BLOCK_QUOTE -> {
-                    if (text[node.endOffset - 1] in " \t" || text.getOrNull(node.endOffset) in listOf(' ', '\t'))
-                        span(node, MarkdownHighlightStyle.QuotePrefix)
-                }
                 Element.STRONG -> delimited(node, MarkdownHighlightStyle.Bold, 2)
                 Element.EMPH -> delimited(node, MarkdownHighlightStyle.Italic, 1)
                 GFMElementTypes.STRIKETHROUGH -> delimited(node, MarkdownHighlightStyle.Strike, 2)
@@ -115,6 +114,34 @@ fun markdownHighlightSpans(text: String): List<MarkdownHighlightSpan> = buildLis
         }
         walk(tree)
         NoteTagScanner(text, tree)
+    }
+    val code = filter { it.style == MarkdownHighlightStyle.CodeFence }
+    var offset = 0
+    var codeIndex = 0
+    for (line in text.split('\n')) {
+        val end = offset + line.length
+        while (codeIndex < code.size && code[codeIndex].end <= offset) codeIndex++
+        val codeStart = code.getOrNull(codeIndex)?.start ?: Int.MAX_VALUE
+        val quote = quotePrefix.find(line)?.value
+        val body = line.drop(quote?.length ?: 0).trimEnd('\r')
+        val start = end - line.length + (quote?.length ?: 0)
+        if (quote != null && codeStart >= start) {
+            span(offset, end, MarkdownHighlightStyle.QuoteBody)
+            span(offset, start, MarkdownHighlightStyle.QuotePrefix)
+        }
+        if (codeStart >= end) {
+            if (divider.matches(body)) span(start, end, MarkdownHighlightStyle.Divider)
+            else taskLine.find(body)?.let { span(start, start + it.value.length, MarkdownHighlightStyle.TaskPrefix) }
+        }
+        offset = end + 1
+    }
+    codeIndex = 0
+    for (mark in markdownMarkSpans(text)) {
+        while (codeIndex < code.size && code[codeIndex].end <= mark.first) codeIndex++
+        if ((code.getOrNull(codeIndex)?.start ?: Int.MAX_VALUE) <= mark.last) continue
+        span(mark.first + 2, mark.last - 1, MarkdownHighlightStyle.Highlight)
+        span(mark.first, mark.first + 2, MarkdownHighlightStyle.SyntaxMarker)
+        span(mark.last - 1, mark.last + 1, MarkdownHighlightStyle.SyntaxMarker)
     }
     scanner.spans().forEach { span(it.start, it.end, MarkdownHighlightStyle.Tag) }
 }

@@ -44,10 +44,21 @@ class NoteTagScanner private constructor(private val content: String, lightweigh
 
     private fun validStart(offset: Int, confirmed: Boolean = false) =
         offset in content.indices && content[offset] == '#' && !protected[offset] &&
-            (offset == 0 || if (confirmed) confirmedTagBoundary(content[offset - 1], before = true)
-            else tagBoundary(content.codePointBefore(offset)))
+            (offset == 0 || if (confirmed) confirmedTagBoundary(content.codePointBefore(offset), before = true)
+            else tagLeftBoundary(content.codePointBefore(offset))) && !adjacentTag(offset)
 
     private fun wordChar(point: Int) = point == '/'.code || tagCharacter.matches(String(Character.toChars(point)))
+
+    private fun adjacentTag(offset: Int): Boolean {
+        if (offset == 0 || !isHan(content.codePointBefore(offset))) return false
+        var start = offset
+        while (start > 0) {
+            val point = content.codePointBefore(start)
+            if (!wordChar(point)) break
+            start -= Character.charCount(point)
+        }
+        return start > 0 && content[start - 1] == '#' && tagName.matches(content.substring(start, offset))
+    }
 
     fun prefixAt(cursor: Int): NoteTagSpan? {
         if (cursor !in 1..content.length) return null
@@ -103,7 +114,7 @@ class NoteTagScanner private constructor(private val content: String, lightweigh
     }
 
     private fun terminatingAt(end: Int, confirmed: Boolean = false) = end == content.length ||
-        if (confirmed) confirmedTagBoundary(content[end]) else tagBoundary(content.codePointAt(end))
+        if (confirmed) confirmedTagBoundary(content.codePointAt(end)) else tagBoundary(content.codePointAt(end))
 }
 
 fun noteTagSpans(content: String, tags: List<String>? = null): List<NoteTagSpan> =
@@ -270,8 +281,13 @@ private val tagName = Regex("$tagCharacterClass+(?:/$tagCharacterClass+)*")
 private val tagSeparator = Regex("""[\p{Z}\p{P}\u0009-\u000D\u0085]""")
 private const val confirmedTagPunctuation = ".,!?;:()[]{}<>\"'，。！？；：、（）【】《》「」『』“”‘’…*~`|"
 
-private fun confirmedTagBoundary(char: Char, before: Boolean = false): Boolean =
-    char.isWhitespace() || char in confirmedTagPunctuation || (before && char == '-')
+private fun confirmedTagBoundary(point: Int, before: Boolean = false): Boolean =
+    Character.isWhitespace(point) || confirmedTagPunctuation.indexOf(String(Character.toChars(point))) >= 0 ||
+        (before && (point == '-'.code || isHan(point)))
+
+private fun isHan(point: Int) = Character.UnicodeScript.of(point) == Character.UnicodeScript.HAN
+
+private fun tagLeftBoundary(point: Int) = tagBoundary(point) || isHan(point)
 
 private fun tagBoundary(point: Int): Boolean =
     point != '#'.code && point != '/'.code && point != '\\'.code && point != '_'.code &&

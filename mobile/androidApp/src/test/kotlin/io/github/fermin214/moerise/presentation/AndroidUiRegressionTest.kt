@@ -22,6 +22,8 @@ import android.widget.Magnifier
 import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.ComposeFoundationFlags
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -40,6 +42,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
@@ -50,7 +53,10 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -2872,6 +2878,111 @@ class AndroidUiRegressionTest {
         assertEquals(LightMoerisePalette.SelectedWash, withNodeBitmap(settings) { Color(it.getPixel(it.width / 2, it.height - 2)) })
         val tag = compose.onNodeWithText("selected").performScrollTo().assertIsSelected()
         assertEquals(LightMoerisePalette.SelectedWash, background(tag))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(shadows = [ReadingMagnifierShadow::class])
+    fun cardBodyLongPressSelectsTextAndInlineTagsAndActionsStayClickable() {
+        createHost()
+        val short = Note("instance", "memos/select-short", "Short extract 短文#摘录", "NORMAL", "short", tags = listOf("摘录"))
+        val long = short.copy(name = "memos/select-long", sourceHash = "long",
+            content = "Long extract 长文#摘录\n\n" + (1..20).joinToString("\n\n") { "Paragraph $it" })
+        val selected = mutableListOf<String>()
+        compose.runOnUiThread {
+            host.get().setContent {
+                val expanded = remember { mutableStateOf(false) }
+                MoeriseTheme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        TimelineNoteCard(TimelineEntry.Remote(short), "UTC", strings, null, { selected += it }, {})
+                        TimelineNoteCard(TimelineEntry.Remote(long), "UTC", strings, null, { selected += it }, {},
+                            expanded = expanded.value, onExpand = { expanded.value = it })
+                    }
+                }
+            }
+        }
+        for ((index, label) in listOf("Short extract 短文#摘录", "Long extract 长文#摘录").withIndex()) {
+            val text = compose.onNodeWithText(label)
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            val layout = layouts.single()
+            val link = layout.layoutInput.text.getLinkAnnotations(0, label.length).single()
+            text.performTouchInput { click(layout.getBoundingBox(link.start + 1).center) }
+            compose.runOnIdle { assertEquals(index + 1, selected.size) }
+            compose.runOnIdle { ReadingMagnifierShadow.shown = false }
+            text.performTouchInput { longClick(layout.getBoundingBox(2).center) }
+            compose.runOnIdle {
+                assertTrue(ReadingMagnifierShadow.shown)
+                assertEquals(index + 1, selected.size)
+            }
+        }
+        compose.runOnIdle { assertEquals(listOf("摘录", "摘录"), selected) }
+        compose.onNodeWithText("Expand").performClick()
+        compose.onNodeWithText("Collapse").performScrollTo().performClick()
+        compose.onNodeWithTag("note_more_memos/select-long").performScrollTo().performClick()
+        compose.onNodeWithTag("copy_note_memos/select-long").assertExists()
+    }
+
+    @Test
+    @OptIn(ExperimentalFoundationApi::class)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(shadows = [ReadingMagnifierShadow::class])
+    fun foldedParagraphAndListCopyOnlyVisibleText() {
+        val newContextMenu = ComposeFoundationFlags.isNewContextMenuEnabled
+        ComposeFoundationFlags.isNewContextMenuEnabled = false
+        try {
+            verifyFoldedSelectionCopy()
+        } finally {
+            ComposeFoundationFlags.isNewContextMenuEnabled = newContextMenu
+        }
+    }
+
+    private fun verifyFoldedSelectionCopy() {
+        createHost()
+        val paragraph = "Opening excerpt " + "visible words with a few details ".repeat(40) + "hidden ending"
+        val list = (1..24).joinToString("\n") { "- List item $it" }
+        val content = mutableStateOf(paragraph)
+        val clipboard = requireNotNull(host.get().getSystemService(ClipboardManager::class.java))
+        var copy: (() -> Unit)? = null
+        var selectAll: (() -> Unit)? = null
+        val toolbar = object : TextToolbar {
+            override val status get() = if (copy == null) TextToolbarStatus.Hidden else TextToolbarStatus.Shown
+            override fun showMenu(rect: Rect, onCopyRequested: (() -> Unit)?, onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?, onSelectAllRequested: (() -> Unit)?) {
+                copy = onCopyRequested
+                selectAll = onSelectAllRequested
+            }
+            override fun hide() { copy = null; selectAll = null }
+        }
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+                        key(content.value) {
+                            val note = Note("instance", "memos/fold-copy", content.value, "NORMAL", "fold-copy")
+                            TimelineNoteCard(TimelineEntry.Remote(note), "UTC", strings, null, {}, {}, expanded = false)
+                        }
+                    }
+                }
+            }
+        }
+        for ((body, first, hidden) in listOf(Triple(paragraph, "Opening excerpt", "hidden ending"), Triple(list, "List item 1", "List item 24"))) {
+            compose.runOnIdle { content.value = body }
+            compose.onNodeWithText("Expand").assertIsDisplayed()
+            val text = compose.onNodeWithText(first, substring = body == paragraph, useUnmergedTree = true)
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            val visible = layouts.single().layoutInput.text.text
+            if (body == paragraph) assertTrue(visible.length < paragraph.length)
+            text.performTouchInput { longClick(layouts.single().getBoundingBox(2).center) }
+            compose.runOnIdle { requireNotNull(selectAll) { first }.invoke() }
+            compose.runOnIdle { requireNotNull(copy).invoke() }
+            val copied = compose.runOnIdle { clipboard.primaryClip?.getItemAt(0)?.text.toString() }
+            assertTrue(copied.startsWith(first), copied)
+            assertTrue(copied.length > first.length, copied)
+            assertFalse(hidden in copied, copied)
+            if (body == paragraph) assertEquals(visible, copied)
+        }
     }
 
     @Test

@@ -32,6 +32,10 @@ func tagSeparator(char rune) bool {
 		(unicode.IsSpace(char) || unicode.IsPunct(char))
 }
 
+func tagLeftBoundary(char rune) bool {
+	return tagSeparator(char) || unicode.In(char, unicode.Han)
+}
+
 func noteTagSpans(content string) []noteTagSpan {
 	var result []noteTagSpan
 	source := []byte(content)
@@ -52,11 +56,14 @@ func noteTagSpans(content string) []noteTagSpan {
 			return ast.WalkContinue, nil
 		}
 		segment := literal.Segment
+		previousEnd := -1
 		for _, match := range nativeTagPattern.FindAllStringSubmatchIndex(content[segment.Start:segment.Stop], -1) {
 			start, end := segment.Start+match[0], segment.Start+match[1]
+			adjacent := start == previousEnd
+			previousEnd = end
 			left, _ := utf8.DecodeLastRuneInString(content[:start])
 			right, _ := utf8.DecodeRuneInString(content[end:])
-			if (start != 0 && !tagSeparator(left)) || (end != len(content) && !tagSeparator(right)) {
+			if adjacent || (start != 0 && !tagLeftBoundary(left)) || (end != len(content) && !tagSeparator(right)) {
 				continue
 			}
 			for urlIndex < len(urls) && urls[urlIndex][1] <= start {

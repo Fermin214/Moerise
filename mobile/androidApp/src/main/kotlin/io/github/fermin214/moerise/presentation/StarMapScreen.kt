@@ -1,5 +1,7 @@
 package io.github.fermin214.moerise.presentation
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -21,6 +23,7 @@ import io.github.fermin214.moerise.domain.Note
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -210,13 +213,17 @@ private fun BoughReader(state: StarMapState, core: CoreClient?, strings: Strings
                 }
             }
             key(selected) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)
+                val scroll = rememberScrollState()
+                val focus = LocalFocusManager.current
+                LaunchedEffect(scroll) { snapshotFlow { scroll.isScrollInProgress }.collect { if (it) focus.clearFocus() } }
+                Column(Modifier.verticalScroll(scroll).padding(horizontal = 18.dp)
                     .padding(bottom = 16.dp).testTag("map_reader"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val note = state.reader
                     if (note != null) {
                         val presentation = rememberNotePresentation(note.content, note.tags)
-                        if (presentation.body.isNotBlank()) MarkdownBody(presentation.body, note = note, core = core,
-                            tags = presentation.inlineTags, onTag = onTag)
+                        if (presentation.body.isNotBlank()) SelectionContainer {
+                            MarkdownBody(presentation.body, note = note, core = core, tags = presentation.inlineTags, onTag = onTag)
+                        }
                         NoteAttachments(note, core, strings)
                         NoteTags(presentation.tags, onTag = onTag)
                     }

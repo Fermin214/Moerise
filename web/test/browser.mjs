@@ -675,6 +675,40 @@ test('inline tags filter within the timeline and copy preserves the source even 
   await page.waitForURL(value => value.pathname === '/archived' && value.searchParams.get('tag') === '灵感');
 });
 
+test('reading syntax and filter paper match writing preview across themes', async t => {
+  const { page, state, url } = await fixture(t);
+  const raw = '  > 第一段\n  >\n  > 第二段\n\n- [ ] ==重读==\n  - 子项\n- [x] 摘录\n\n---\n\nhttps://example.org/notes。\n文末#想法';
+  state.notes.get('n00').content = raw;
+  await page.goto(url);
+  await login(page);
+  const card = page.locator('#notes article[data-name="memos/n00"]');
+  const inlineTag = card.getByRole('button', { name: '#想法', exact: true });
+  await inlineTag.waitFor();
+  assert.deepEqual(await card.locator('blockquote p').allTextContents(), ['第一段', '第二段']);
+  assert.deepEqual(await card.locator('.task-item [role="checkbox"]').evaluateAll(boxes =>
+    boxes.map(box => [box.getAttribute('aria-checked'), box.tabIndex])), [['false', -1], ['true', -1]]);
+  assert.equal(await card.locator('ul ul li').textContent(), '子项');
+  assert.equal(await card.locator('mark').textContent(), '重读');
+  assert.equal(await card.locator('hr').count(), 1);
+  assert.equal(await card.getByRole('link', { name: 'https://example.org/notes', exact: true }).getAttribute('href'), 'https://example.org/notes');
+  await inlineTag.click();
+  const pill = page.locator('#filters .fc');
+  await pill.waitFor();
+  for (const [scheme, color] of [['light', 'rgb(252, 251, 248)'], ['dark', 'rgb(42, 41, 37)']]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForFunction(expected => getComputedStyle(document.querySelector('#filters .fc')).backgroundColor === expected, color);
+    assert.equal(await pill.evaluate(node => getComputedStyle(node).borderTopWidth), '1px');
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await pill.isVisible());
+  const field = page.locator('#composer').getByRole('textbox');
+  await field.fill(raw);
+  await field.press('Control+End');
+  assert.deepEqual(await field.locator('.task-box').allTextContents(), ['', '✓']);
+  assert.equal(await field.locator('.cm-md-mark').textContent(), '重读');
+  assert.equal(await field.locator('.cm-md-link').textContent(), 'https://example.org/notes');
+});
+
 test('archive undo uses the returned hash and expires after three seconds', async t => {
   const { page, state, url } = await fixture(t);
   await page.goto(url); await login(page);

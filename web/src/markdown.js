@@ -61,11 +61,17 @@ function inlineIndex(text) {
 const emphasis = [['**', 'strong'], ['__', 'strong'], ['*', 'em'], ['~~', 'del']];
 
 const tagBoundary = /[\p{White_Space}\p{P}]/u;
+const han = /\p{Script=Han}/u;
+const bareLink = /\]\([^\n\[\])]*\)|(?<![\p{L}\p{N}_])(?:https?:\/\/|www\.)[^\s<>。、「」『』，；：！？（）【】]+/giu;
+const highlight = /(?<![=])==(?=[^\s=])([^\n]*?[^\s=\n])==(?!=)/g;
 const protectedText = /\\[^\n]|(?:(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/|www\.)[^\s<>]+|<[^<>\n]*>|!?\[[^\[\]\n]*\](?:\([^()\n]*\)|\[[^\[\]\n]*\])?/gu;
 const fenced = /^ {0,3}(`{3,}|~{3,})/;
 const protectedLine = /^(?: {4}|\t| {0,3}(?:#{1,6}(?:\s|$)|\[[^\]]+]:))/;
-const paragraphBoundary = /^(?:#{1,6}\s|>| {0,3}`{3}| {0,3}~{3}|\s*[-+*]\s|\s*\d+\.\s)/;
-const listItem = /^\s*(?:([-+*])|(\d{1,9})\.)\s+(.+)$/;
+const dividerLine = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const paragraphBoundary = /^(?:#{1,6}\s| {0,3}>| {0,3}`{3}| {0,3}~{3}|[ \t]*[-+*]\s|[ \t]*\d+\.\s)/;
+const listItem = /^([ \t]*)(?:([-+*])|(\d{1,9})\.)[ \t]+(.+)$/;
+const taskPrefix = /^\[([ xX])\][ \t]+/;
+const summaryListPrefix = /^([ \t]*(?:([-+*])|\d+[.)])[ \t]+)/;
 const headingLine = /^(#{1,6})\s+(.+)$/;
 const tagName = /[\p{L}\p{N}\p{M}\p{So}_+&\u200D-]+(?:\/[\p{L}\p{N}\p{M}\p{So}_+&\u200D-]+)*/uy;
 
@@ -81,6 +87,7 @@ function closesFence(line, fence) {
 }
 
 const quoteContainer = / {0,3}>[ \t]?/y;
+const quoteLine = /^ {0,3}>[ \t]?/;
 const listContainer = / {0,3}(?:[-+*]|\d{1,9}[.)])(?=[ \t])/y;
 
 function indentTo(line, start, width) {
@@ -154,14 +161,17 @@ function tagSpans(text, tags, preceding = '', allowBare = false) {
   const protectedOffsets = new Uint8Array(text.length);
   for (const match of text.matchAll(protectedText)) protectedOffsets.fill(1, match.index, match.index + match[0].length);
   const spans = [];
+  let previousEnd = -1;
   for (let start = text.indexOf('#'); start >= 0; start = text.indexOf('#', start + 1)) {
     const left = start ? String.fromCodePoint(text.codePointAt(start -
       (/[\uDC00-\uDFFF]/.test(text[start - 1]) && /[\uD800-\uDBFF]/.test(text[start - 2] || '') ? 2 : 1))) : preceding;
-    if (protectedOffsets[start] || left && !tagSeparator(left)) continue;
     tagName.lastIndex = start + 1;
     const tag = tagName.exec(text)?.[0] ?? '';
-    if ((!tag && !allowBare) || tags && !tags.has(tag)) continue;
     const end = start + 1 + tag.length;
+    const adjacent = start === previousEnd;
+    previousEnd = end;
+    if (adjacent || protectedOffsets[start] || left && !tagSeparator(left) && !han.test(left)) continue;
+    if ((!tag && !allowBare) || tags && !tags.has(tag)) continue;
     if ((end === text.length || tagSeparator(String.fromCodePoint(text.codePointAt(end)))) &&
         !protectedOffsets.subarray(start, end).includes(1)) spans.push({ start, end, tag });
   }
@@ -182,7 +192,7 @@ function removeTagLines(lines, tags, summaryCode) {
     }
     let stop = start + 1;
     if (lines[start].trim() && !paragraphBoundary.test(lines[start])) {
-      while (stop < lines.length && !summaryCode?.has(stop) && lines[stop].trim() && !paragraphBoundary.test(lines[stop])) stop++;
+      while (stop < lines.length && !summaryCode?.has(stop) && lines[stop].trim() && !paragraphBoundary.test(lines[stop]) && !dividerLine.test(lines[stop])) stop++;
     }
     const spans = inlineSpans(lines.slice(start, stop).join('\n'), tags);
     let offset = 0, index = 0;
@@ -249,8 +259,30 @@ function cleanSummaryProse(text) {
     while (code[codeIndex]?.end <= offset) codeIndex++;
     return code[codeIndex]?.opening <= offset;
   };
-  for (const prefix of text.matchAll(/^ {0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-+*][ \t]+|\d+[.)][ \t]+)/gm)) {
-    if (!insideCode(prefix.index)) removed.fill(1, prefix.index, prefix.index + prefix[0].length);
+  const listIndents = [];
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const start = offset;
+    offset += line.length + 1;
+    if (insideCode(start)) continue;
+    const item = summaryListPrefix.exec(line);
+    const indent = line.match(/^[ \t]*/)[0].replaceAll('\t', '  ').length;
+    while (listIndents.at(-1) > indent) listIndents.pop();
+    if (dividerLine.test(line)) {
+      removed.fill(1, start, start + line.length);
+      listIndents.length = 0;
+    } else if (item && indent - (listIndents.at(-1) ?? 0) <= 3) {
+      const task = item[2] && taskPrefix.exec(line.slice(item[0].length));
+      removed.fill(1, start, start + item[0].length + (task?.[0].length ?? 0));
+      listIndents.push(item[0].replaceAll('\t', '  ').length);
+    } else {
+      const prefix = /^ {0,3}(?:#{1,6}[ \t]+|>[ \t]?)/.exec(line);
+      if (prefix) removed.fill(1, start, start + prefix[0].length);
+    }
+  }
+  for (const { from, start, stop, end } of highlightMatches(text, code)) {
+    removed.fill(1, from, start);
+    removed.fill(1, stop, end);
   }
   codeIndex = 0;
   const openers = new Map([['*', []], ['**', []], ['__', []], ['~~', []]]);
@@ -342,6 +374,36 @@ function escapedAt(text, index) {
   return (index - slash) % 2 !== 0;
 }
 
+function* highlightMatches(text, code) {
+  let codeIndex = 0;
+  for (const match of text.matchAll(highlight)) {
+    const from = match.index, start = from + 2, end = from + match[0].length, stop = end - 2;
+    while (code[codeIndex]?.end <= from) codeIndex++;
+    if (escapedAt(text, from) || escapedAt(text, stop) || code[codeIndex]?.opening <= from) continue;
+    while (code[codeIndex]?.end <= stop) codeIndex++;
+    if (code[codeIndex]?.opening < end) continue;
+    yield { tag: 'mark', from, start, stop, end };
+  }
+}
+
+function* bareLinks(text, tags) {
+  for (const match of text.matchAll(bareLink)) {
+    const start = match.index;
+    let value = match[0];
+    if (value.startsWith('](')) continue;
+    let balance = 0;
+    for (const char of value) balance += char === '(' ? 1 : char === ')' ? -1 : 0;
+    while (/[。、「」『』，；：！？）】,.!?;:]$/u.test(value) || balance < 0 && value.endsWith(')')) {
+      if (value.endsWith(')')) balance++;
+      value = value.slice(0, -1);
+    }
+    const end = start + value.length;
+    if (tags.some(span => span.start < end && start < span.end)) continue;
+    const url = safeLink(/^www\./i.test(value) ? `https://${value}` : value);
+    if (url) yield { tag: 'a', start, stop: end, end, url };
+  }
+}
+
 function codeSpans(text) {
   const nextRun = new Map(), matches = [], runs = [...text.matchAll(/`+/g)];
   const blankLines = [...text.matchAll(/\n[ \t]*\n/g)];
@@ -387,12 +449,14 @@ function inlineSpans(text, tags, code, precedingAt, allowBare = false) {
   return spans;
 }
 
-function* inlineMatches(text, depth, code, startAt = 0) {
-  if (depth > 8 || startAt >= text.length || !/[`*_~\[]/.test(text)) return;
+function* inlineMatches(text, depth, code, startAt = 0, tags = []) {
+  if (depth > 8 || startAt >= text.length || !/[`*_~\[=:.]/.test(text)) return;
   const next = inlineIndex(text);
   const matches = code ?? new Map(codeSpans(text).map(span => [span.opening, span]));
+  const marks = new Map(Array.from(highlightMatches(text, [...matches.values()]), span => [span.from, span]));
+  const links = new Map(Array.from(bareLinks(text, tags), span => [span.start, span]));
   for (let offset = startAt; offset < text.length;) {
-    const match = matches.get(offset) ?? inlineMatch(text, offset, next);
+    const match = matches.get(offset) ?? marks.get(offset) ?? links.get(offset) ?? inlineMatch(text, offset, next);
     if (!match) { offset++; continue; }
     yield { ...match, from: offset };
     offset = match.end;
@@ -402,7 +466,7 @@ function* inlineMatches(text, depth, code, startAt = 0) {
 function inline(parent, text, attachments, spans, onTag, renderedTags, depth = 0) {
   const append = (start, end) => appendPlain(parent, text, start, end, spans, onTag, renderedTags);
   let last = 0;
-  for (const match of inlineMatches(text, depth)) {
+  for (const match of inlineMatches(text, depth, undefined, 0, spans)) {
     append(last, match.from);
     const content = text.slice(match.start, match.stop);
     if (match.tag === 'code') {
@@ -410,7 +474,7 @@ function inline(parent, text, attachments, spans, onTag, renderedTags, depth = 0
       code.textContent = content.replaceAll('\n', ' ');
       parent.append(code);
     } else if (match.tag === 'a') {
-      const target = linkTarget(text.slice(match.urlStart, match.urlStop), attachments);
+      const target = match.url ? { url: match.url } : linkTarget(text.slice(match.urlStart, match.urlStop), attachments);
       if (target && !match.image) {
         const link = document.createElement('a');
         link.href = target.url;
@@ -451,28 +515,42 @@ function* markdownBlocks(lines) {
       yield { type: 'pre', from, to: row, bodyEnd };
       continue;
     }
+    if (dividerLine.test(line)) {
+      yield { type: 'hr', from, to: row };
+      continue;
+    }
     const item = listItem.exec(line);
     if (item) {
-      const items = [item];
-      while (row < lines.length) {
-        const next = listItem.exec(lines[row]);
-        if (!next || !!next[1] !== !!item[1]) break;
-        items.push(next);
-        row++;
-      }
-      yield { type: item[1] ? 'ul' : 'ol', from, to: row, items };
+      const items = [];
+      let match = item;
+      do {
+        const [, indent, bullet, number, value] = match;
+        const task = bullet && taskPrefix.exec(value);
+        const columns = indent.replaceAll('\t', '  ').length;
+        items.push({ type: bullet ? 'ul' : 'ol', indent: columns, number: Number(number),
+          prefix: lines[row - 1].length - value.length + (task ? task[0].length : 0),
+          checked: task ? task[1] !== ' ' : undefined });
+        match = dividerLine.test(lines[row]) ? null : listItem.exec(lines[row]);
+        if (match) row++;
+      } while (match);
+      yield { type: 'list', from, to: row, items };
       continue;
     }
     const heading = headingLine.exec(line);
-    const quote = /^>\s?(.*)$/.exec(line);
+    const quote = quoteLine.exec(line);
     if (heading) {
       yield { type: `h${heading[1].length}`, from, to: row, prefixes: [line.length - heading[2].length] };
     } else if (quote) {
-      const prefixes = [line.length - quote[1].length];
-      while (row < lines.length && lines[row].startsWith('>')) prefixes.push(/^>[ \t]?/.exec(lines[row++])[0].length);
+      const prefixes = [quote[0].length];
+      while (row < lines.length) {
+        const prefix = quoteLine.exec(lines[row]);
+        if (!prefix) break;
+        prefixes.push(prefix[0].length);
+        row++;
+      }
       yield { type: 'blockquote', from, to: row, prefixes };
     } else {
-      while (row < lines.length && lines[row].trim() && !paragraphBoundary.test(lines[row])) row++;
+      while (row < lines.length && lines[row].trim() && !paragraphBoundary.test(lines[row]) && !dividerLine.test(lines[row])) row++;
       yield { type: 'p', from, to: row };
     }
   }
@@ -489,24 +567,60 @@ export function renderMarkdown(text, note, { onTag, renderedTags = new Set() } =
   const lines = removeTagLines(text.replace(/\r\n?/g, '\n').split('\n'), tags);
   for (const block of markdownBlocks(lines)) {
     const { type, from, bodyEnd, items } = block;
+    if (items) {
+      const lists = [];
+      for (const [index, item] of items.entries()) {
+        while (lists.length && lists.at(-1).indent > item.indent) lists.pop();
+        const depth = lists.at(-1)?.indent === item.indent ? lists.length - 1 : Math.min(lists.length, 2);
+        const indent = lists[depth]?.indent ?? item.indent;
+        if (lists[depth]?.type !== item.type) lists.length = depth;
+        if (!lists[depth]) {
+          const node = document.createElement(item.type);
+          if (item.type === 'ol') node.start = item.number;
+          (lists[depth - 1]?.last ?? fragment).append(node);
+          lists.push({ node, type: item.type, ordinal: item.number, indent });
+        }
+        const list = lists[depth];
+        const li = document.createElement('li');
+        if (item.type === 'ol') {
+          if (item.number !== list.ordinal) li.value = item.number;
+          list.ordinal = item.number + 1;
+        }
+        if (item.checked !== undefined) {
+          li.className = 'task-item';
+          li.setAttribute('data-checked', String(item.checked));
+          const box = document.createElement('span');
+          box.className = 'task-box';
+          box.setAttribute('role', 'checkbox');
+          box.setAttribute('aria-checked', String(item.checked));
+          box.textContent = item.checked ? '✓' : '';
+          li.append(box);
+        }
+        const value = lines[from + index].slice(item.prefix);
+        inline(li, value, attachments, inlineSpans(value, tags), onTag, renderedTags);
+        list.node.append(li);
+        list.last = li;
+      }
+      continue;
+    }
     const node = document.createElement(type);
     if (type === 'pre') {
       const code = document.createElement('code');
       code.textContent = lines.slice(from + 1, bodyEnd).join('\n');
       node.append(code);
-    } else if (items) {
-      let ordinal = Number(items[0][2]);
-      if (type === 'ol') node.start = ordinal;
-      for (const [, bullet, number, value] of items) {
-        const li = document.createElement('li');
-        if (!bullet) {
-          if (Number(number) !== ordinal) li.value = Number(number);
-          ordinal = Number(number) + 1;
-        }
-        inline(li, value, attachments, inlineSpans(value, tags), onTag, renderedTags);
-        node.append(li);
+    } else if (type === 'blockquote') {
+      const values = blockLines(lines, block);
+      for (let start = 0; start < values.length;) {
+        if (!values[start].trim()) { start++; continue; }
+        let stop = start + 1;
+        while (stop < values.length && values[stop].trim()) stop++;
+        const value = values.slice(start, stop).join('\n'), paragraph = document.createElement('p');
+        const spans = inlineSpans(value, tags, undefined, row => lines[from + start + row][block.prefixes[start + row] - 1]);
+        inline(paragraph, value, attachments, spans, onTag, renderedTags);
+        node.append(paragraph);
+        start = stop;
       }
-    } else {
+    } else if (type !== 'hr') {
       const value = blockLines(lines, block).join('\n');
       if (!value.trim()) continue;
       const preceding = block.prefixes && (row => lines[from + row][block.prefixes[row] - 1]);
@@ -520,12 +634,13 @@ export function renderMarkdown(text, note, { onTag, renderedTags = new Set() } =
 
 function* previewInline(text, tags, attachments, offset = 0, depth = 0, context) {
   let last = context?.skip ?? 0;
-  for (const match of inlineMatches(text, depth, context?.matches, last)) {
+  for (const match of inlineMatches(text, depth, context?.matches, last,
+    [...spansInRange(tags, offset, offset + text.length)].map(span => ({ start: span.start - offset, end: span.end - offset })))) {
     for (const span of spansInRange(tags, offset + last, offset + match.from)) {
       yield { kind: 'tag', from: span.start, to: span.end };
     }
     const { tag, from, start, stop, end } = match;
-    if (end <= text.length && (tag !== 'a' || !match.image && linkTarget(text.slice(match.urlStart, match.urlStop), attachments))) {
+    if (end <= text.length && (tag !== 'a' || match.url || !match.image && linkTarget(text.slice(match.urlStart, match.urlStop), attachments))) {
       yield { kind: tag, from: from + offset, to: end + offset, start: start + offset, end: stop + offset };
       if (tag !== 'a' && tag !== 'code') {
         yield* previewInline(text.slice(start, stop), tags, attachments, offset + start, depth + 1);
@@ -706,12 +821,14 @@ function previewDocument(text, lineTokens, writingTags) {
       const code = codeBlocks.get(start);
       for (let row = Math.max(start, first); row < Math.min(stop, last + 1); row++) {
         const lineStart = starts[row], lineEnd = lineStart + lines[row].length;
-        const prefix = items ? lines[row].length - items[row - start][3].length : prefixes?.[row - start] ?? 0;
+        const item = items?.[row - start];
+        const prefix = item?.prefix ?? prefixes?.[row - start] ?? 0;
         if (type !== 'p') {
-          yield { kind: type, from: lineStart, to: lineEnd, prefix: lineStart + prefix,
+          yield { kind: item?.type ?? type, from: lineStart, to: lineEnd, prefix: lineStart + prefix,
+            ...(item?.checked !== undefined ? { checked: item.checked } : {}),
             ...(type === 'pre' && (row === start || row === bodyEnd) ? { fenceMarker: true } : {}) };
         }
-        if (type === 'pre') continue;
+        if (type === 'pre' || type === 'hr') continue;
         const context = code?.get(row - start);
         for (const token of context?.tokens ?? []) {
           if (!emitted.has(token)) { emitted.add(token); yield token; }

@@ -31,6 +31,7 @@ enum class WebIcon {
     Search,
     Plus,
     Hash,
+    Format,
     Download,
     Close,
     Home,
@@ -103,6 +104,7 @@ private fun WebIcon.svgPath(): String = when (this) {
     WebIcon.Search -> "M15.6 15.6l4 4"
     WebIcon.Plus -> "M12 5v14M5 12h14"
     WebIcon.Hash -> "M6 9h14M4 15h14M11 4 7 20M17 4l-4 16"
+    WebIcon.Format -> "M5 6h14M12 6v12M8 18h8"
     WebIcon.Download -> "M12 3v12M7 10l5 5 5-5M4 16v4h16v-4"
     WebIcon.Close -> "m6 6 12 12M6 18 18 6"
     WebIcon.Home -> "M5 7h14M5 12h14M5 17h8.5"

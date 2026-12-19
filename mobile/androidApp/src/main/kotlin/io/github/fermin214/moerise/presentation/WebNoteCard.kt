@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -177,11 +178,15 @@ private fun NoteCardScaffold(
         if (!first) HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 1.dp, color = MoeriseColors.Line)
         Column(Modifier.padding(top = if (first) 10.dp else 14.dp)) {
             FoldableNoteBody(expanded, onExpand, strings,
-                body = {
+                body = { selectionHeight ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (presentation.body.isNotBlank()) MarkdownBody(presentation.body, note = note, core = core,
-                            tags = presentation.inlineTags, onTag = onTag, originalContent = content, strings = strings,
-                            modifier = Modifier.testTag("note_markdown"))
+                        if (presentation.body.isNotBlank()) key(expanded) {
+                            SelectionContainer {
+                                MarkdownBody(presentation.body, note = note, core = core,
+                                    tags = presentation.inlineTags, onTag = onTag, originalContent = content, strings = strings,
+                                    modifier = Modifier.testTag("note_markdown"), selectionHeight = selectionHeight)
+                            }
+                        }
                         NoteAttachments(note, core, strings, stagedAttachments)
                         NoteTags(presentation.tags, onTag = onTag, plain = true)
                     }
@@ -211,19 +216,20 @@ private fun NoteCardScaffold(
 
 @Composable
 private fun FoldableNoteBody(
-    expanded: Boolean?, onExpand: (Boolean) -> Unit, strings: Strings, body: @Composable () -> Unit,
+    expanded: Boolean?, onExpand: (Boolean) -> Unit, strings: Strings, body: @Composable (Int?) -> Unit,
     colophon: @Composable (hasToggle: Boolean) -> Unit,
 ) {
     val bodyModifier = Modifier.fillMaxWidth().testTag("note_card_body")
     if (expanded == null) {
-        Box(bodyModifier) { body() }
+        Box(bodyModifier) { body(null) }
         colophon(false)
         return
     }
     val lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
+    var selectionHeight by remember { mutableStateOf<Int?>(null) }
     SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
         val content = subcompose(FoldSlot.Body) {
-            Layout(content = { Box { body() } }, modifier = bodyModifier.clipToBounds()) { measurables, available ->
+            Layout(content = { Box { body(selectionHeight.takeUnless { expanded }) } }, modifier = bodyModifier.clipToBounds()) { measurables, available ->
                 val note = measurables.single().measure(available.copy(minHeight = 0, maxHeight = Constraints.Infinity))
                 val long = note.height > (lineHeight * 17).roundToPx()
                 val height = if (long && !expanded) (lineHeight * 11).roundToPx() else note.height
@@ -231,6 +237,7 @@ private fun FoldableNoteBody(
             }
         }.single().measure(constraints.copy(minHeight = 0))
         val long = content[LongBody] == 0
+        selectionHeight = if (long && !expanded) content.height - (lineHeight * 2).roundToPx() else null
         val shade = if (long && !expanded) subcompose(FoldSlot.Shade) {
             val paper = MoeriseColors.ScrollPaper
             Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) { (lineHeight * 2f).toDp() }).testTag("note_fold_shade")

@@ -1,5 +1,17 @@
 [
   {
+    "name": "highlight tasks and thematic breaks",
+    "content": "- [ ] ==摘录==\n- [X] 完成\n---\n***\n___\n`==字面==`\n\n```txt\n---\n- [ ] ==字面==\n```",
+    "tags": [],
+    "summary": "摘录 完成 ==字面== --- - [ ] ==字面=="
+  },
+  {
+    "name": "third level tasks and indented code",
+    "content": "- 父项\n  - 子项\n    - [x] ==待办==\n\n    - [ ] ==字面==",
+    "tags": [],
+    "summary": "父项 子项 待办 - [ ] ==字面=="
+  },
+  {
     "name": "literal underscores and valid decoration",
     "content": "# 标题\n> field__name__suffix snake_case **外层 *内层* `#日记`** __正文__ ~~删线~~\n#日记",
     "tags": ["日记"],

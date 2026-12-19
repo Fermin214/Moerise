@@ -171,7 +171,15 @@ button.inline-tag:hover { text-decoration:underline; }
 .note-content pre { overflow-x:auto; background:var(--surface-muted); padding:12px; border-radius:8px; white-space:pre; font-size:var(--t4); }
 .note-content code { background:var(--surface-muted); color:var(--accent); font-size:var(--t4); border-radius:4px; padding:0 3px; }
 .note-content pre code { padding:0; }
-.note-content blockquote { margin:8px 0; border-left:3px solid var(--line); padding-left:14px; color:var(--muted); white-space:break-spaces; }
+.note-content blockquote { margin:8px 0; border-inline-start:3px solid var(--quote-bar); padding-inline-start:12px; color:var(--muted); white-space:break-spaces; }
+.note-content blockquote p + p { margin-top:6px; }
+.note-content hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
+.note-content mark,.cm-md-mark { background:var(--highlight-bg); color:inherit; border-radius:3px; padding:0 2px; }
+.task-item { list-style:none; }
+.task-item[data-checked="true"] { color:var(--muted); }
+.task-box { display:inline-flex; width:13px; height:13px; margin-inline-end:6px; align-items:center; justify-content:center; border:1px solid var(--muted); border-radius:3px; vertical-align:baseline; font-size:10px; line-height:1; color:var(--accent); }
+.task-box[aria-checked="true"] { border-color:var(--accent); background:var(--accent-surface); }
+.task-item > .task-box { margin-inline-start:-19px; }
 .note-content ul,.note-content ol { margin:2px 0 6px; padding-left:24px; white-space:break-spaces; }
 .card .note-content > :last-child { margin-bottom:0; }
 .attachment-list { display:flow-root; }
@@ -222,7 +230,8 @@ button.inline-tag:hover { text-decoration:underline; }
 .menu a.mi { display:flex; align-items:center; text-decoration:none; }
 .tag-row { width:100%; border:0; background:transparent; text-align:left; cursor:pointer; }
 #tags .tag-row.ent.on { background:var(--selected-wash); color:var(--accent); font-weight:600; }
-#filters .ghost { height:28px; font-size:var(--t4); padding:0 8px; }
+#filters .ghost { height:28px; font-size:var(--t4); padding:0 6px; color:var(--muted); }
+#filters .ghost:is(:hover,:active) { color:var(--accent); }
 #load-more { align-self:center; }
 #back { align-self:flex-start; }
 #list-retry { align-self:flex-start; }

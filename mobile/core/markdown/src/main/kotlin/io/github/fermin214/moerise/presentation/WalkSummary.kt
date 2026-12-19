@@ -4,7 +4,11 @@ import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
 
-private val summaryPrefix = Regex("""^ {0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-+*][ \t]+|\d+[.)][ \t]+)""", RegexOption.MULTILINE)
+internal const val markdownDivider = """ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})"""
+private val summaryDivider = Regex(markdownDivider)
+private val summaryPrefix = Regex("""^ {0,3}(?:#{1,6}[ \t]+|>[ \t]?)""")
+private val summaryListPrefix = Regex("""^[ \t]*(?:([-+*])|\d+[.)])[ \t]+""")
+private val summaryTaskPrefix = Regex("""^\[[ xX]\][ \t]+""")
 private val summaryRuns = Regex("""\*+|_+|~+|\n""")
 
 internal data class WalkSummarySource(val body: String, val tree: ASTNode?)
@@ -86,8 +90,29 @@ private fun cleanSummaryProse(text: String): String {
         while (codeIndex < code.size && code[codeIndex].end <= offset) codeIndex++
         return codeIndex < code.size && code[codeIndex].opening <= offset
     }
-    for (prefix in summaryPrefix.findAll(text)) {
-        if (!insideCode(prefix.range.first)) removed.fill(true, prefix.range.first, prefix.range.last + 1)
+    val listIndents = mutableListOf<Int>()
+    var offset = 0
+    for (line in text.lineSequence()) {
+        val start = offset
+        offset += line.length + 1
+        if (insideCode(start)) continue
+        val indent = line.takeWhile { it == ' ' || it == '\t' }.replace("\t", "  ").length
+        while ((listIndents.lastOrNull() ?: 0) > indent) listIndents.removeAt(listIndents.lastIndex)
+        val item = summaryListPrefix.find(line)
+        if (summaryDivider.matches(line)) {
+            removed.fill(true, start, start + line.length)
+            listIndents.clear()
+        } else if (item != null && indent - (listIndents.lastOrNull() ?: 0) <= 3) {
+            val task = if (item.groups[1] == null) null else summaryTaskPrefix.find(line.substring(item.value.length))
+            removed.fill(true, start, start + item.value.length + (task?.value?.length ?: 0))
+            listIndents += item.value.replace("\t", "  ").length
+        } else {
+            summaryPrefix.find(line)?.let { removed.fill(true, start, start + it.value.length) }
+        }
+    }
+    for (mark in markdownMarkSpans(text, code)) {
+        removed.fill(true, mark.first, mark.first + 2)
+        removed.fill(true, mark.last - 1, mark.last + 1)
     }
     codeIndex = 0
     val openers = listOf("*", "**", "__", "~~").associateWith { mutableListOf<Int>() }
