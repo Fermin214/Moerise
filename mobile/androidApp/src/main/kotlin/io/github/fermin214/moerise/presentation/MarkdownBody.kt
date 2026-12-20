@@ -1,6 +1,8 @@
 package io.github.fermin214.moerise.presentation
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,18 +11,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,22 +40,38 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import com.mikepenz.markdown.annotator.DefaultAnnotatorSettings
+import com.mikepenz.markdown.annotator.annotatorSettings
 import com.mikepenz.markdown.annotator.buildMarkdownAnnotatedString
 import com.mikepenz.markdown.compose.LocalOrderedListHandler
+import com.mikepenz.markdown.compose.LocalMarkdownComponents
+import com.mikepenz.markdown.compose.MarkdownElement
 import com.mikepenz.markdown.compose.components.markdownComponents
-import com.mikepenz.markdown.compose.elements.MarkdownParagraph
+import com.mikepenz.markdown.compose.elements.MarkdownText
+import com.mikepenz.markdown.compose.components.CurrentComponentsBridge
+import com.mikepenz.markdown.compose.elements.MarkdownListItems
+import com.mikepenz.markdown.compose.elements.listDepth
+import com.mikepenz.markdown.compose.LocalBulletListHandler
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.model.markdownPadding
@@ -85,7 +113,7 @@ fun NoteTags(tags: List<String>, modifier: Modifier = Modifier, plain: Boolean =
             if (plain) {
                 val interactions = remember { MutableInteractionSource() }
                 val active = actionHighlighted(interactions)
-                Text("#${tag.removePrefix("#")}", style = MaterialTheme.typography.bodySmall,
+                Text("#${tag.removePrefix("#")}", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp,
                     color = if (active) MoeriseColors.Accent else MoeriseColors.InkTag,
                     modifier = if (onTag == null) Modifier else Modifier.clickable(interactions, indication = null, role = Role.Button) { onTag(tag) })
             } else if (onTag != null) WebTag(tag, { onTag(tag) })
@@ -150,12 +178,26 @@ internal fun extractReferenceDefinitions(content: String, parser: MarkdownParser
     return result
 }
 
+private val LocalTaskOffset = compositionLocalOf<(Int) -> Int?> { { null } }
+
 @Composable
 fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = null, core: CoreClient? = null,
     tags: List<String> = emptyList(), onTag: ((String) -> Unit)? = null, originalContent: String = content,
-    strings: Strings = Strings(UiLanguage.SYSTEM)) {
-    val blocks = remember(content) { splitMarkdownBlocks(content) }
+    strings: Strings = Strings(UiLanguage.SYSTEM), selectionHeight: Int? = null,
+    sourceLineStarts: List<Int>? = null, onToggleTask: ((Int) -> Unit)? = null) {
+    val blocksWithLines = remember(content) { splitMarkdownBlocksWithLines(content) }
+    val blocks = remember(blocksWithLines) { blocksWithLines.map { it.first } }
     if (blocks.isEmpty()) return
+    val originalLines = remember(originalContent, sourceLineStarts) {
+        sourceLineStarts ?: (listOf(0) + Regex("\\r\\n?|\\n").findAll(originalContent).map { it.range.last + 1 })
+    }
+    fun taskOffset(block: Int, offset: Int): Int? {
+        val (text, firstLine) = blocksWithLines[block]
+        val line = firstLine + (0 until offset).count { text[it] == '\n' }
+        val column = offset - text.lastIndexOf('\n', offset - 1) - 1
+        return originalLines.getOrNull(line)?.plus(column)
+    }
+    val taskAction by rememberUpdatedState(onToggleTask)
     val flavour = remember { GFMFlavourDescriptor() }
     val parser = remember(flavour) { MarkdownParser(flavour) }
     val defBlocks = remember(blocks) { blocks.filter { referenceDefRegex.containsMatchIn(it) }.joinToString("\n\n") }
@@ -200,7 +242,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     val latestTagAction by rememberUpdatedState(onTag)
     fun mapSpans(): Map<String, List<NoteTagSpan>> {
         if (tags.isEmpty()) return emptyMap()
-        val normalized = content.replace("\r\n", "\n")
+        val normalized = content.replace("\r\n", "\n").replace('\r', '\n')
         val spans = noteTagSpans(normalized, tags)
         val byBlock = mutableMapOf<String, List<NoteTagSpan>>()
         var offset = 0
@@ -227,32 +269,21 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
         }
     } else null
     val renderedSpans = asynchronousSpans?.value ?: immediateSpans
+    val marks = remember(blocks) { blocks.filter { "==" in it }.associateWith(::markdownMarkSpans) }
     val accent = MoeriseColors.Accent
     val dark = MoeriseColors.dark
-    val annotator = remember(note, renderedSpans, onTag != null, accent, dark, refHandler, safeUri) {
-        val tagStyle = SpanStyle(color = accent)
+    val highlight = MoeriseColors.HighlightBg
+    val inkTag = MoeriseColors.InkTag
+    val surfaceMuted = MoeriseColors.SurfaceMuted
+    val annotator = remember(note, renderedSpans, marks, onTag != null, accent, inkTag, surfaceMuted, dark, highlight, refHandler, safeUri) {
+        val tagStyle = SpanStyle(color = inkTag)
         lateinit var settings: DefaultAnnotatorSettings
         val renderer = markdownAnnotator(markdownAnnotatorConfig(eolAsNewLine = true)) { text, child ->
             when {
-                child.type == MarkdownTokenTypes.TEXT && renderedSpans[text]?.isNotEmpty() == true -> {
-                    val spans = renderedSpans.getValue(text)
-                    var index = spans.binarySearchBy(child.startOffset) { it.start }
-                    if (index < 0) index = -index - 1
-                    var offset = child.startOffset
-                    while (index < spans.size && spans[index].end <= child.endOffset) {
-                        val span = spans[index++]
-                        append(EntityConverter.replaceEntities(text.substring(offset, span.start),
-                            processEntities = false, processEscapes = true))
-                        val tag = text.substring(span.start, span.end)
-                        if (onTag == null) withStyle(tagStyle) { append(tag) }
-                        else withLink(LinkAnnotation.Clickable(span.tag, TextLinkStyles(style = tagStyle)) {
-                            latestTagAction?.invoke(span.tag)
-                        }) { append(tag) }
-                        offset = span.end
-                    }
-                    if (offset != child.startOffset) append(EntityConverter.replaceEntities(
-                        text.substring(offset, child.endOffset), processEntities = false, processEscapes = true))
-                    offset != child.startOffset
+                child.type == MarkdownTokenTypes.TEXT || child.type == MarkdownTokenTypes.WHITE_SPACE -> {
+                    appendNoteInline(text, child, renderedSpans[text].orEmpty(), marks[text].orEmpty(),
+                        tagStyle, SpanStyle(background = highlight),
+                        if (onTag == null) null else { tag: String -> latestTagAction?.invoke(tag) })
                 }
                 child.type == MarkdownTokenTypes.HTML_TAG -> { append(child.getUnescapedTextInNode(text)); true }
                 child.type == MarkdownElementTypes.STRONG && dark -> {
@@ -276,7 +307,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
         }
         settings = DefaultAnnotatorSettings(
             TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
-            SpanStyle(color = accent, fontFamily = FontFamily.Monospace, fontSize = 13.sp), renderer, refHandler,
+            SpanStyle(color = accent, background = surfaceMuted, fontFamily = FontFamily.Monospace, fontSize = 13.sp), renderer, refHandler,
             LinkInteractionListener { link ->
                 (link as? LinkAnnotation.Url)?.url?.let { safeUri.openUri(refHandler.find(it)?.takeIf(String::isNotEmpty) ?: it) }
             },
@@ -286,7 +317,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     val body = MaterialTheme.typography.bodyLarge.copy(letterSpacing = if (dark) 0.3.sp else 0.2.sp)
     val heading = body.copy(fontSize = 16.sp, lineHeight = 23.5.sp, fontWeight = MoeriseColors.HeadingWeight)
     val minorHeading = body.copy(fontWeight = MoeriseColors.HeadingWeight)
-    val colors = markdownColor(inlineCodeBackground = Color.Transparent, codeBackground = MoeriseColors.SurfaceMuted)
+    val colors = markdownColor(inlineCodeBackground = surfaceMuted, codeBackground = surfaceMuted)
     val padding = markdownPadding(block = 2.dp, list = 0.dp, listItemTop = 2.dp, listItemBottom = 2.dp)
     val typography = markdownTypography(
         h1 = heading.copy(fontSize = 18.sp, lineHeight = 26.sp),
@@ -300,8 +331,53 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
         table = body,
     )
     val animations = markdownAnimations(animateTextSize = { this })
-    val components = remember(safeUri) {
+    var bodyCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val components = remember(safeUri, selectionHeight) {
         markdownComponents(
+            blockQuote = { model ->
+                val palette = MoeriseColors
+                val components = LocalMarkdownComponents.current
+                Column(Modifier.fillMaxWidth().drawBehind {
+                    val stroke = 3.dp.toPx()
+                    drawLine(palette.QuoteBar, Offset(stroke / 2, stroke / 2),
+                        Offset(stroke / 2, size.height - stroke / 2), stroke, StrokeCap.Round)
+                }.padding(start = 15.dp)) {
+                    val typography = model.typography
+                    CompositionLocalProvider(com.mikepenz.markdown.compose.LocalMarkdownTypography provides
+                        markdownTypography(text = typography.quote, paragraph = typography.quote, quote = typography.quote,
+                            list = typography.quote, bullet = typography.quote, ordered = typography.quote)) {
+                        model.node.children.filter { it.type != MarkdownTokenTypes.BLOCK_QUOTE }.forEach { child ->
+                            MarkdownElement(child, components, model.content)
+                        }
+                    }
+                }
+            },
+            checkbox = { model ->
+                val marker = model.node.startOffset + model.node.getUnescapedTextInNode(model.content).indexOf('[') + 1
+                val checked = model.content.getOrNull(marker)?.equals('x', ignoreCase = true) == true
+                val offset = LocalTaskOffset.current(marker)
+                val action = taskAction
+                val haptic = rememberMoeriseHaptic()
+                val palette = MoeriseColors
+                val shape = RoundedCornerShape(3.dp)
+                DisableSelection {
+                    Box(Modifier.then(if (action == null || offset == null) Modifier.semantics { disabled() }
+                        else Modifier.clickable(role = Role.Checkbox) { haptic(); action(offset) })
+                        .semantics { toggleableState = ToggleableState(checked) }
+                        .padding(5.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(14.dp).background(if (checked) palette.AccentSurface else Color.Transparent, shape)
+                            .border(1.dp, if (checked) palette.Accent else palette.FieldBorder, shape)
+                            .drawBehind {
+                                if (checked) {
+                                    val joint = Offset(size.width * .43f, size.height * .68f)
+                                    drawLine(palette.Accent, Offset(size.width * .23f, size.height * .48f), joint, 1.25.dp.toPx(), StrokeCap.Round)
+                                    drawLine(palette.Accent, joint, Offset(size.width * .77f, size.height * .32f), 1.25.dp.toPx(), StrokeCap.Round)
+                                }
+                            })
+                    }
+                }
+            },
+            horizontalRule = { HorizontalDivider(thickness = 1.dp, color = MoeriseColors.Line) },
             paragraph = { model ->
                 val image = model.node.children.singleOrNull { it.type != MarkdownTokenTypes.WHITE_SPACE }
                     ?.takeIf { it.type == MarkdownElementTypes.IMAGE }
@@ -313,8 +389,37 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopStart) {
                         ProtectedAttachmentImage(parent, item, client, latestStrings)
                     }
-                } else MarkdownParagraph(model.content, model.node, style = model.typography.paragraph)
+                } else {
+                    val style = model.typography.paragraph
+                    val settings = annotatorSettings()
+                    val text = buildAnnotatedString {
+                        withStyle(style.toSpanStyle()) { buildMarkdownAnnotatedString(model.content, model.node, settings) }
+                    }
+                    SelectableMarkdownText(text, style, bodyCoordinates, selectionHeight)
+                }
             },
+            orderedList = { model ->
+                if (selectionHeight == null) CurrentComponentsBridge.orderedList(model) else {
+                    val handler = LocalOrderedListHandler.current
+                    MarkdownListItems(model.content, model.node, model.listDepth) { index, number, marker ->
+                        DisableSelection { MarkdownText(handler.transform(MarkdownTokenTypes.LIST_NUMBER,
+                            marker?.getUnescapedTextInNode(model.content), index, number, model.listDepth), style = model.typography.ordered) }
+                    }
+                }
+            },
+            unorderedList = { model ->
+                if (selectionHeight == null) CurrentComponentsBridge.unorderedList(model) else {
+                    val handler = LocalBulletListHandler.current
+                    val padding = com.mikepenz.markdown.compose.LocalMarkdownPadding.current.listItemBottom
+                    MarkdownListItems(model.content, model.node, model.listDepth) { index, number, marker ->
+                        DisableSelection { MarkdownText(handler.transform(MarkdownTokenTypes.LIST_BULLET,
+                            marker?.getUnescapedTextInNode(model.content), index, number, model.listDepth),
+                            Modifier.padding(bottom = padding), model.typography.bullet) }
+                    }
+                }
+            },
+            codeFence = { model -> FoldedMarkdownBlock(selectionHeight, bodyCoordinates) { CurrentComponentsBridge.codeFence(model) } },
+            codeBlock = { model -> FoldedMarkdownBlock(selectionHeight, bodyCoordinates) { CurrentComponentsBridge.codeBlock(model) } },
             image = { model ->
                 val link = model.node.findChildOfTypeRecursive(MarkdownElementTypes.LINK_DESTINATION)?.getUnescapedTextInNode(model.content)
                 val parent = latestNote
@@ -337,7 +442,8 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     val retainedBlocks = remember(originalContent, defBlocks) { mutableMapOf<String, MdState.Success>() }
     var retainedTail by remember(originalContent) { mutableStateOf<MdState.Success?>(null) }
     CompositionLocalProvider(LocalUriHandler provides safeUri, LocalOrderedListHandler provides noteListMarkers) {
-        Column(modifier.then(if (attachments.isEmpty()) Modifier else Modifier.onSizeChanged { markdownWidth = it.width }),
+        Column(modifier.then(if (selectionHeight == null) Modifier else Modifier.onGloballyPositioned { bodyCoordinates = it })
+            .then(if (attachments.isEmpty()) Modifier else Modifier.onSizeChanged { markdownWidth = it.width }),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (index in 0 until blocks.lastIndex) {
                 val block = blocks[index]
@@ -348,7 +454,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                     }
                     if (rendered != null) {
                         SideEffect { retainedBlocks[block] = rendered }
-                        Markdown(
+                        CompositionLocalProvider(LocalTaskOffset provides { taskOffset(index, it) }) { Markdown(
                             state = rendered,
                             modifier = Modifier.fillMaxWidth(),
                             inlineContent = inlineContent,
@@ -358,7 +464,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                             padding = padding,
                             components = components,
                             animations = animations,
-                        )
+                        ) }
                     }
                 }
             }
@@ -384,20 +490,22 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                     var offset = 0
                     if (note != null && core != null) {
                         for (image in images) {
-                            if (image.start > offset) Text(tail.substring(offset, image.start), Modifier.fillMaxWidth(), style = body)
+                            if (image.start > offset) SelectableMarkdownText(AnnotatedString(tail.substring(offset, image.start)), body,
+                                bodyCoordinates, selectionHeight, Modifier.fillMaxWidth(), plainText = true)
                             ProtectedAttachmentImage(note, image.item, core, strings,
                                 Modifier.align(Alignment.Start).widthIn(max = inlineMaxWidth))
                             offset = image.end
                         }
                     }
-                    if (offset < tail.length) Text(tail.substring(offset), Modifier.fillMaxWidth(), style = body)
+                    if (offset < tail.length) SelectableMarkdownText(AnnotatedString(tail.substring(offset)), body,
+                        bodyCoordinates, selectionHeight, Modifier.fillMaxWidth(), plainText = true)
                 }
                 else {
                     SideEffect {
                         retainedBlocks[tail] = rendered
                         if (retainedTail != rendered) retainedTail = rendered
                     }
-                    Markdown(
+                    CompositionLocalProvider(LocalTaskOffset provides { taskOffset(blocks.lastIndex, it) }) { Markdown(
                         state = rendered,
                         modifier = Modifier.fillMaxWidth(),
                         inlineContent = inlineContent,
@@ -407,11 +515,107 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                         padding = padding,
                         components = components,
                         animations = animations,
-                    )
+                    ) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun FoldedMarkdownBlock(selectionHeight: Int?, body: LayoutCoordinates?, content: @Composable () -> Unit) {
+    if (selectionHeight == null) {
+        content()
+        return
+    }
+    var bottom by remember { mutableIntStateOf(Int.MAX_VALUE) }
+    Box(Modifier.onGloballyPositioned { coordinates ->
+        if (body?.isAttached == true) bottom = (body.localPositionOf(coordinates, Offset.Zero).y + coordinates.size.height).toInt()
+    }) {
+        if (bottom <= selectionHeight) content() else DisableSelection(content)
+    }
+}
+
+@Composable
+private fun SelectableMarkdownText(text: AnnotatedString, style: TextStyle, body: LayoutCoordinates?,
+    selectionHeight: Int?, modifier: Modifier = Modifier, plainText: Boolean = false) {
+    val renderText: @Composable (AnnotatedString, Modifier, (TextLayoutResult) -> Unit) -> Unit = { value, position, onLayout ->
+        if (plainText) Text(value, position, style = style, onTextLayout = onLayout)
+        else MarkdownText(value, position, style, onTextLayout = { result, _ -> onLayout(result) })
+    }
+    if (selectionHeight == null) {
+        renderText(text, modifier) {}
+        return
+    }
+    var top by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+    var layout by remember(text, style) { mutableStateOf<TextLayoutResult?>(null) }
+    val measured = layout
+    val height = selectionHeight - top
+    val lines = if (measured == null || height <= 0) 0 else {
+        val line = measured.getLineForVerticalPosition(height)
+        if (measured.getLineBottom(line) <= height) line + 1 else line
+    }
+    val end = when {
+        lines == 0 -> 0
+        lines == measured?.lineCount -> text.length
+        else -> requireNotNull(measured).getLineEnd(lines - 1, visibleEnd = true)
+    }
+    val positioned = modifier.onGloballyPositioned { coordinates ->
+        if (body?.isAttached == true) top = body.localPositionOf(coordinates, Offset.Zero).y
+    }
+    val onTextLayout: (TextLayoutResult) -> Unit = { layout = it }
+    when (end) {
+        0 -> DisableSelection { renderText(text, positioned, onTextLayout) }
+        text.length -> renderText(text, positioned, onTextLayout)
+        else -> Box(positioned) {
+            val split = requireNotNull(measured).getLineBottom(lines - 1)
+            DisableSelection {
+                renderText(text, Modifier.clearAndSetSemantics {}.drawWithContent {
+                    clipRect(top = split) { this@drawWithContent.drawContent() }
+                }, onTextLayout)
+            }
+            renderText(text.subSequence(0, end), Modifier) {}
+        }
+    }
+}
+
+private fun AnnotatedString.Builder.appendNoteInline(
+    text: String, node: ASTNode, tags: List<NoteTagSpan>, marks: List<IntRange>,
+    tagStyle: SpanStyle, markStyle: SpanStyle, onTag: ((String) -> Unit)?,
+): Boolean {
+    fun appendText(start: Int, end: Int) {
+        if (start < end) append(EntityConverter.replaceEntities(text.substring(start, end),
+            processEntities = false, processEscapes = true))
+    }
+    val start = node.startOffset
+    val end = node.endOffset
+    var tagIndex = tags.binarySearchBy(start) { it.start }.let { if (it < 0) -it - 1 else it }
+    fun appendTags(from: Int, to: Int) {
+        var offset = from
+        while (tagIndex < tags.size && tags[tagIndex].start < to) {
+            val tag = tags[tagIndex]
+            if (tag.end > to) break
+            tagIndex++
+            if (tag.start < from) continue
+            appendText(offset, tag.start)
+            val label = text.substring(tag.start, tag.end)
+            if (onTag == null) withStyle(tagStyle) { append(label) }
+            else withLink(LinkAnnotation.Clickable(tag.tag, TextLinkStyles(style = tagStyle)) { onTag(tag.tag) }) { append(label) }
+            offset = tag.end
+        }
+        appendText(offset, to)
+    }
+    var offset = start
+    for (mark in marks) {
+        if (mark.last < start) continue
+        if (mark.first >= end) break
+        appendTags(offset, mark.first.coerceAtMost(end))
+        withStyle(markStyle) { appendTags(maxOf(start, mark.first + 2), minOf(end, mark.last - 1)) }
+        offset = maxOf(offset, (mark.last + 1).coerceAtMost(end))
+    }
+    if (offset == start && tags.getOrNull(tagIndex)?.let { it.end <= end } != true) return false
+    appendTags(offset, end)
+    return true
 }
 
 private data class RetainedImage(val start: Int, val end: Int, val item: JsonObject)

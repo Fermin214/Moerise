@@ -16,7 +16,7 @@ import { createModal } from './modal.js';
 import { passwordVisibility } from './forms.js';
 import { createRouter } from './router.js';
 import { carryImageSize, clearMedia, exportImageSizes, hydrateImageSizes, onImageSize, withEagerImages } from './media.js';
-import { markdownTags } from './markdown.js';
+import { flipTaskAtOffset, markdownTags } from './markdown.js';
 import { initShell } from './shell.js';
 import { connectPrivacy, disconnectPrivacy, diagnose, resultOf, usage } from './privacy.js';
 import { syncStatus } from './sync-status.js';
@@ -474,6 +474,8 @@ function replicaChanged(change) {
 function setSessionPhase(phase) {
   sessionPhase = phase;
   composerEditor.setReadOnly(phase !== 'online');
+  for (const card of $('notes').children) refreshTaskControls(card);
+  for (const control of $('composer').querySelectorAll('[data-format]')) control.disabled = !sessionOnline();
   $('offline-session').hidden = phase !== 'offline';
   $('offline-reconnect').disabled = !!sessionProbe;
   if (phase !== 'online') {
@@ -900,12 +902,14 @@ function renderNote(note, detail = false) {
   const card = renderNoteCard(note, {
     detail, formatTime, formatTimelineTime, href: detailURL(note.name, router.url), actions,
     expandedNotes: !detail && !sourceTimeline().values.query.trim() && !pendingWrites.has(note.name) ? expandedNotes : null,
+    onToggleTask: note.state !== 'ARCHIVED' ? offset => toggleNoteTask(note.name, offset) : undefined,
     onTag: tag => {
       const source = sourceTimeline();
       sidebarFilter({ tags: [...new Set([...source.values.tags, tag])] });
     },
   });
   card.dataset.state = note.state;
+  if (note.taskPending) card.dataset.taskPending = '';
   renderNoteWriteState(note, card);
   return card;
 }
@@ -919,8 +923,10 @@ function renderList(items, entering) {
   withEagerImages(2, () => {
     for (const note of items) {
       const previous = existing.get(note.name);
-      const node = previous?.dataset.sourceHash === note.source_hash && previous.dataset.state === note.state
+      const node = previous?.dataset.sourceHash === note.source_hash && previous.dataset.state === note.state &&
+        previous.hasAttribute('data-task-pending') === !!note.taskPending
         ? previous : renderNote(note, notePath.test(location.pathname));
+      if (node === previous) refreshTaskControls(node);
       if (node !== cursor) list.insertBefore(node, cursor);
       if (previous && previous !== node) previous.remove();
       cursor = node.nextElementSibling;
@@ -952,6 +958,31 @@ function renderList(items, entering) {
 function visibleNoteCard(name) {
   return [...$('notes').children].find(node => node.dataset.name === name);
 }
+function taskWritable(name) {
+  return sessionOnline() && !backgroundSync && !editors.has(name) && !pendingWrites.has(name) && !failures.has(name) &&
+    !readDraft(sessionOwner(identity), name);
+}
+function refreshTaskControls(card) {
+  const boxes = card?.querySelectorAll('.task-toggle');
+  if (!boxes?.length) return;
+  const disabled = card.dataset.state === 'ARCHIVED' || card.hasAttribute('data-saving') || !taskWritable(card.dataset.name);
+  for (const box of boxes) box.disabled = disabled;
+}
+window.addEventListener('storage', event => {
+  if (event.key === null || event.key.startsWith('moerise.draft:')) {
+    for (const card of $('notes').children) refreshTaskControls(card);
+  }
+});
+function toggleNoteTask(name, offset) {
+  if (!allowWrite() || !taskWritable(name)) return;
+  const note = store.getNote(name), card = visibleNoteCard(name);
+  if (!note || note.state === 'ARCHIVED' || card?.dataset.sourceHash !== note.source_hash) return;
+  const content = flipTaskAtOffset(note.content, offset);
+  if (content === null) return;
+  pendingWrites.set(name, { method: 'PATCH', key: crypto.randomUUID(),
+    body: Object.freeze({ content, source_hash: note.source_hash }), busy: false });
+  performWrite(note);
+}
 function replaceCard(note) {
   const card = visibleNoteCard(note.name);
   if (card) {
@@ -963,6 +994,7 @@ function replaceCard(note) {
 }
 function renderNoteWriteState(note, card = visibleNoteCard(note.name)) {
   if (!card) return;
+  refreshTaskControls(card);
   const operation = pendingWrites.get(note.name);
   for (const control of card.querySelectorAll('[data-note-mutation]')) control.disabled = !!operation;
   card.querySelector(':scope > .note-error')?.remove();
@@ -980,8 +1012,9 @@ function renderNoteWriteState(note, card = visibleNoteCard(note.name)) {
 function publishNoteWrite(note, updated) {
   const { name } = note;
   const editor = editors.get(name);
+  const editAttempt = pendingWrites.get(name)?.editAttempt;
   pendingWrites.delete(name); failures.delete(name);
-  editor?.discard();
+  if (editAttempt) editor?.discard();
   syncStatus.clear(name);
   leaveGuard.update();
   if (updated) {
@@ -1079,6 +1112,8 @@ async function performWrite(note) {
   const editor = currentEditor();
   if (operation.method === 'DELETE' || operation.body.state) {
     store.setOptimistic(note.name, operation.method === 'DELETE' ? null : { ...note, state: operation.body.state });
+  } else if (!operation.editAttempt && typeof operation.body.content === 'string') {
+    store.setOptimistic(note.name, { ...note, content: operation.body.content, taskPending: true });
   } else if (editor) editor.update();
   else renderNoteWriteState(note);
   leaveGuard.update();
@@ -1149,6 +1184,11 @@ async function performWrite(note) {
 function updateSaveCaption(button, caption) {
   if (button.textContent !== resolveText(caption) || !button.firstChild) setText(button, caption);
 }
+function bindWritingFormats(tools, editor, allowed) {
+  for (const control of tools.querySelectorAll('[data-format]')) {
+    control.addEventListener('click', () => { if (allowed()) editor()?.insertFormat(control.dataset.format); });
+  }
+}
 function startEdit(note) {
   if (!allowWrite()) return;
   const existing = editors.get(note.name);
@@ -1194,6 +1234,7 @@ function startEdit(note) {
     editor?.setReadOnly(model.locked || busy);
     add.disabled = input.disabled = model.locked || busy;
     tag.disabled = model.locked || busy;
+    for (const control of tools.querySelectorAll('[data-format]')) control.disabled = tag.disabled;
     cancel.disabled = busy;
     refresh.disabled = busy;
     save.disabled = busy || (!model.locked && !model.content.trim() && !model.attachments.length && !(note.attachments || []).some(item => !removed.has(item.name)));
@@ -1234,13 +1275,14 @@ function startEdit(note) {
         failures.delete(note.name); syncStatus.clear(note.name);
       }
       leaveGuard.update();
+      refreshTaskControls(visibleNoteCard(note.name));
     },
     show() {
       if (modal) { editor.focus(); return; }
       modal = createModal({ parent: document.body, className: 'note-edit-dialog', label: l("编辑笔记"),
         canClose: () => { if (!editor?.handleEscape()) requestClose(); return false; } });
       editor = createMarkdownEditor({
-        host: text, ariaLabel: l("编辑笔记内容"), placeholder: l("此刻……"), initialValue: model.content, note,
+        host: text, ariaLabel: l("编辑笔记内容"), placeholder: l("此刻……"), initialValue: model.content,
         onFiles: readEditFiles, writingTags, writingToolbar: bar,
         onChange: value => { model.content = value; changed(); },
         onSubmit: () => { if (!save.disabled && (!comparisonHash || model.locked)) form.requestSubmit(); },
@@ -1267,6 +1309,7 @@ function startEdit(note) {
     },
   };
   editors.set(note.name, context);
+  refreshTaskControls(visibleNoteCard(note.name));
   input.addEventListener('change', () => {
     const files = [...input.files]; input.value = '';
     readEditFiles(files);
@@ -1285,7 +1328,8 @@ function startEdit(note) {
     showError(message, null); performWrite(note);
   });
   const tools = el('div', 'composer-tools');
-  tools.append(add, tag, input);
+  tools.append(add, tag, $('writing-formats').content.cloneNode(true), input);
+  bindWritingFormats(tools, () => editor, () => allowWrite(message));
   bar.append(tools, actions); actions.append(cancel, save);
   form.append(text, files, message, refresh, comparison, bar);
   context.show();
@@ -1588,8 +1632,13 @@ function syncReplica({ silent = false, immediate = false } = {}) {
       $('notes').setAttribute('aria-busy', 'false');
     }
     return false;
-  }).finally(() => { if (backgroundSync === operation) backgroundSync = null; });
+  }).finally(() => {
+    if (backgroundSync !== operation) return;
+    backgroundSync = null;
+    for (const card of $('notes').children) refreshTaskControls(card);
+  });
   backgroundSync = operation;
+  for (const card of $('notes').children) refreshTaskControls(card);
   return operation.promise;
 }
 function publishReplicaNow(operation) {
@@ -1660,6 +1709,9 @@ async function synchronize() {
 
 $('add-attachment').addEventListener('click', () => { if (allowWrite($('save-error'))) $('attachment-input').click(); });
 $('insert-tag').addEventListener('click', () => { if (allowWrite($('save-error'))) composerEditor.insertTag(); });
+const composerTools = $('composer').querySelector('.composer-tools');
+composerTools.insertBefore($('writing-formats').content.cloneNode(true), $('attachment-input'));
+bindWritingFormats(composerTools, () => composerEditor, () => allowWrite($('save-error')));
 $('attachment-input').addEventListener('change', event => {
   const files = [...event.target.files]; event.target.value = '';
   readComposerFiles(files);

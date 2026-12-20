@@ -10,6 +10,8 @@
   --heatmap-light:#E3E7E3;
   --heatmap-medium:#CCD7D3;
   --line:#E4E1D8;
+  --quote-bar:#9CB6B7;
+  --highlight-bg:#E3EFED;
   --field-border:#918B80;
   --paper:#F7F6F2;
   --scroll-paper:var(--paper);
@@ -24,7 +26,7 @@
   --brand-end:#ECE9E0;
   --brand-border:rgb(31 30 28 / .08);
   --on-accent:#FFFFFF;
-  --ink-tag:#64605A;
+  --ink-tag:#3A666B;
   --ink-colophon:#757069;
   --surface-muted:#ECEAE4;
   --hover:#ECF1F0;
@@ -74,12 +76,14 @@
   --hover:rgb(115 172 174 / .09);
   --selected-wash:#202E2F;
   --line:#2A2925;
+  --quote-bar:#46696B;
+  --highlight-bg:#203233;
   --card-border:rgb(235 230 218 / .08);
   --field-border:#757168;
   --ink:#E3E0D8;
   --brand-ink:var(--ink);
   --muted:#A6A299;
-  --ink-tag:var(--muted);
+  --ink-tag:#6EA5A7;
   --ink-colophon:#928E85;
   --accent:#73ACAE;
   --accent-hover:#84B9BB;

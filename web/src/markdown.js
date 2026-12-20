@@ -1,7 +1,9 @@
+import { MarkdownIt } from './md-vendor.js';
 import { attachmentURL, rasterImage } from './routes.js';
 import { prepareImage } from './media.js';
 
-// Build DOM nodes rather than inserting HTML; note text is always untrusted.
+export { walkSummaryBody } from './walk-summary.js';
+
 export function safeLink(value) {
   if (!value || /[\u0000-\u0020\\]/.test(value) || value.startsWith('//')) return null;
   if (value.startsWith('/') || value.startsWith('#')) return value;
@@ -43,636 +45,6 @@ function linkTarget(value, attachments) {
   return { url };
 }
 
-// 每个位置只计算一次后继分隔符，未闭合标记不会反复扫描剩余正文。
-function inlineIndex(text) {
-  const delimiters = [']', '*', '_', '~', '\n'];
-  const next = {};
-  for (const key of [...delimiters, 'stop']) {
-    next[key] = new Uint32Array(text.length + 1);
-    next[key][text.length] = text.length;
-  }
-  for (let i = text.length - 1; i >= 0; i--) {
-    for (const key of delimiters) next[key][i] = text[i] === key ? i : next[key][i + 1];
-    next.stop[i] = /[)\s]/.test(text[i]) ? i : next.stop[i + 1];
-  }
-  return next;
-}
-
-const emphasis = [['**', 'strong'], ['__', 'strong'], ['*', 'em'], ['~~', 'del']];
-
-const tagBoundary = /[\p{White_Space}\p{P}]/u;
-const protectedText = /\\[^\n]|(?:(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/|www\.)[^\s<>]+|<[^<>\n]*>|!?\[[^\[\]\n]*\](?:\([^()\n]*\)|\[[^\[\]\n]*\])?/gu;
-const fenced = /^ {0,3}(`{3,}|~{3,})/;
-const protectedLine = /^(?: {4}|\t| {0,3}(?:#{1,6}(?:\s|$)|\[[^\]]+]:))/;
-const paragraphBoundary = /^(?:#{1,6}\s|>| {0,3}`{3}| {0,3}~{3}|\s*[-+*]\s|\s*\d+\.\s)/;
-const listItem = /^\s*(?:([-+*])|(\d{1,9})\.)\s+(.+)$/;
-const headingLine = /^(#{1,6})\s+(.+)$/;
-const tagName = /[\p{L}\p{N}\p{M}\p{So}_+&\u200D-]+(?:\/[\p{L}\p{N}\p{M}\p{So}_+&\u200D-]+)*/uy;
-
-function fenceMarker(line) {
-  const match = fenced.exec(line);
-  if (match && (!match[1].startsWith('`') || !line.slice(match[0].length).includes('`'))) return match[1];
-}
-
-function closesFence(line, fence) {
-  const match = fenced.exec(line);
-  return match && match[1][0] === fence[0] && match[1].length >= fence.length &&
-    /^\s*$/.test(line.slice(match[0].length));
-}
-
-const quoteContainer = / {0,3}>[ \t]?/y;
-const listContainer = / {0,3}(?:[-+*]|\d{1,9}[.)])(?=[ \t])/y;
-
-function indentTo(line, start, width) {
-  let offset = start, columns = 0;
-  while (columns < width && (line[offset] === ' ' || line[offset] === '\t')) {
-    columns += line[offset++] === '\t' ? 4 - (columns % 4) : 1;
-  }
-  return columns >= width ? offset : -1;
-}
-
-function summaryFenceLines(lines) {
-  const code = new Map(), containers = [];
-  let fence;
-  for (const [index, line] of lines.entries()) {
-    let offset = 0, depth = 0;
-    const blank = !line.trim();
-    for (const width of containers) {
-      if (width === 0) {
-        quoteContainer.lastIndex = offset;
-        if (!quoteContainer.test(line)) break;
-        offset = quoteContainer.lastIndex;
-      } else {
-        const indented = indentTo(line, offset, width);
-        if (indented < 0 && !blank) break;
-        offset = indented < 0 ? line.length : indented;
-      }
-      depth++;
-    }
-    if (depth < containers.length) {
-      containers.length = depth;
-      fence = undefined;
-    }
-    if (fence) {
-      const body = line.slice(offset), marker = fenced.exec(body);
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(body.slice(marker[0].length))) {
-        fence = undefined;
-        code.set(index, '');
-      } else code.set(index, body);
-      continue;
-    }
-    while (offset < line.length) {
-      quoteContainer.lastIndex = listContainer.lastIndex = offset;
-      if (quoteContainer.test(line)) {
-        containers.push(0);
-        offset = quoteContainer.lastIndex;
-      } else if (listContainer.test(line)) {
-        const markerWidth = listContainer.lastIndex - offset;
-        const padding = /^[ \t]+/.exec(line.slice(listContainer.lastIndex))[0];
-        let width = markerWidth;
-        for (const char of padding) width += char === '\t' ? 4 - width % 4 : 1;
-        if (width - markerWidth > 4) {
-          width = markerWidth + (padding[0] === '\t' ? 4 - markerWidth % 4 : 1);
-          offset = listContainer.lastIndex + 1;
-        } else offset = listContainer.lastIndex + padding.length;
-        containers.push(width);
-      } else break;
-    }
-    fence = fenceMarker(line.slice(offset));
-    if (fence) code.set(index, '');
-  }
-  return code;
-}
-
-function tagSeparator(char) {
-  return char !== '#' && char !== '/' && char !== '\\' && char !== '_' && tagBoundary.test(char);
-}
-
-function tagSpans(text, tags, preceding = '', allowBare = false) {
-  if (tags?.size === 0 || !text.includes('#') || protectedLine.test(text) &&
-      !(allowBare && /^ {0,3}#\s*$/.test(text))) return [];
-  const protectedOffsets = new Uint8Array(text.length);
-  for (const match of text.matchAll(protectedText)) protectedOffsets.fill(1, match.index, match.index + match[0].length);
-  const spans = [];
-  for (let start = text.indexOf('#'); start >= 0; start = text.indexOf('#', start + 1)) {
-    const left = start ? String.fromCodePoint(text.codePointAt(start -
-      (/[\uDC00-\uDFFF]/.test(text[start - 1]) && /[\uD800-\uDBFF]/.test(text[start - 2] || '') ? 2 : 1))) : preceding;
-    if (protectedOffsets[start] || left && !tagSeparator(left)) continue;
-    tagName.lastIndex = start + 1;
-    const tag = tagName.exec(text)?.[0] ?? '';
-    if ((!tag && !allowBare) || tags && !tags.has(tag)) continue;
-    const end = start + 1 + tag.length;
-    if ((end === text.length || tagSeparator(String.fromCodePoint(text.codePointAt(end)))) &&
-        !protectedOffsets.subarray(start, end).includes(1)) spans.push({ start, end, tag });
-  }
-  return spans;
-}
-
-function removeTagLines(lines, tags, summaryCode) {
-  if (!tags.size) return lines;
-  const kept = lines.slice();
-  for (let start = 0; start < lines.length;) {
-    if (summaryCode?.has(start)) { start++; continue; }
-    const marker = summaryCode ? undefined : fenceMarker(lines[start]);
-    if (marker) {
-      start++;
-      while (start < lines.length && !closesFence(lines[start], marker)) start++;
-      start++;
-      continue;
-    }
-    let stop = start + 1;
-    if (lines[start].trim() && !paragraphBoundary.test(lines[start])) {
-      while (stop < lines.length && !summaryCode?.has(stop) && lines[stop].trim() && !paragraphBoundary.test(lines[stop])) stop++;
-    }
-    const spans = inlineSpans(lines.slice(start, stop).join('\n'), tags);
-    let offset = 0, index = 0;
-    for (let row = start; row < stop; row++) {
-      const line = lines[row], next = offset + line.length + 1;
-      let end = 0, onlyTags = true;
-      while (index < spans.length && spans[index].start < next) {
-        const span = spans[index++];
-        if (line.slice(end, span.start - offset).trim()) onlyTags = false;
-        end = span.end - offset;
-      }
-      if (end && onlyTags && !line.slice(end).trim()) kept[row] = null;
-      offset = next;
-    }
-    start = stop;
-  }
-  if (summaryCode) {
-    const lastBody = kept.findLastIndex(line => line?.trim());
-    return lines.map((line, index) => index > lastBody && kept[index] === null ? '' : line);
-  }
-  const result = [];
-  for (let index = 0; index < kept.length;) {
-    if (kept[index]?.trim()) { result.push(kept[index++]); continue; }
-    const start = index;
-    let removed = false, blank;
-    while (index < kept.length && !kept[index]?.trim()) {
-      if (kept[index] === null) removed = true;
-      else blank ??= kept[index];
-      index++;
-    }
-    if (!removed) result.push(...kept.slice(start, index));
-    else if (result.length && index < kept.length && blank !== undefined) result.push(blank);
-  }
-  return result;
-}
-
-export function walkSummaryBody(content, tags) {
-  const source = content.replace(/\r\n?/g, '\n').split('\n');
-  const code = summaryFenceLines(source);
-  const lines = removeTagLines(source, new Set(tags || []), code);
-  const parts = [], prose = [];
-  function finishProse() {
-    if (prose.length) parts.push(cleanSummaryProse(prose.join('\n')));
-    prose.length = 0;
-  }
-  for (const [index, line] of lines.entries()) {
-    if (code.has(index) || !line.trim() || (!prose.length && /^(?: {4}|\t)/.test(line))) {
-      finishProse();
-      parts.push(code.get(index) ?? line);
-    } else prose.push(line);
-  }
-  finishProse();
-  return parts.join(' ').replace(/\s+/gu, ' ').trim();
-}
-
-function cleanSummaryProse(text) {
-  const removed = new Uint8Array(text.length), code = codeSpans(text);
-  for (const span of code) {
-    removed.fill(1, span.opening, span.start);
-    removed.fill(1, span.stop, span.end);
-  }
-  let codeIndex = 0;
-  const insideCode = offset => {
-    while (code[codeIndex]?.end <= offset) codeIndex++;
-    return code[codeIndex]?.opening <= offset;
-  };
-  for (const prefix of text.matchAll(/^ {0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-+*][ \t]+|\d+[.)][ \t]+)/gm)) {
-    if (!insideCode(prefix.index)) removed.fill(1, prefix.index, prefix.index + prefix[0].length);
-  }
-  codeIndex = 0;
-  const openers = new Map([['*', []], ['**', []], ['__', []], ['~~', []]]);
-  for (const run of text.matchAll(/\*+|_+|~+|\n/g)) {
-    const [raw] = run, end = run.index + raw.length;
-    if (raw === '\n') {
-      for (const stack of openers.values()) stack.length = 0;
-      continue;
-    }
-    const start = run.index + Number(escapedAt(text, run.index));
-    const marker = start === run.index ? raw : raw.slice(1);
-    const stack = openers.get(marker);
-    if (!stack || removed[start] || insideCode(start)) continue;
-    const before = start ? String.fromCodePoint(text.codePointAt(start - (/[\uDC00-\uDFFF]/.test(text[start - 1]) &&
-      /[\uD800-\uDBFF]/.test(text[start - 2] || '') ? 2 : 1))) : ' ';
-    const after = end < text.length ? String.fromCodePoint(text.codePointAt(end)) : ' ';
-    const beforeSpace = /\s/u.test(before), afterSpace = /\s/u.test(after);
-    const beforePunctuation = /[\p{P}\p{S}]/u.test(before), afterPunctuation = /[\p{P}\p{S}]/u.test(after);
-    const left = !afterSpace && (!afterPunctuation || beforeSpace || beforePunctuation);
-    const right = !beforeSpace && (!beforePunctuation || afterSpace || afterPunctuation);
-    if (stack.length && right && (marker !== '__' || !left || afterPunctuation)) {
-      const opening = stack.pop();
-      removed.fill(1, opening, opening + marker.length);
-      removed.fill(1, start, end);
-      for (const other of openers.values()) while (other.at(-1) > opening) other.pop();
-    } else if (left && (marker !== '__' || !right || beforePunctuation)) stack.push(start);
-  }
-  const parts = [];
-  let start = 0;
-  for (let offset = 0; offset < text.length; offset++) {
-    if (!removed[offset]) continue;
-    if (start < offset) parts.push(text.slice(start, offset));
-    start = offset + 1;
-  }
-  parts.push(text.slice(start));
-  return parts.join('');
-}
-
-function* spansInRange(spans, start, end) {
-  let low = 0, high = spans.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (spans[middle].start < start) low = middle + 1;
-    else high = middle;
-  }
-  for (let index = low; index < spans.length && spans[index].end <= end; index++) yield spans[index];
-}
-
-function appendPlain(parent, text, start, end, spans, onTag, renderedTags) {
-  for (const span of spansInRange(spans, start, end)) {
-    parent.append(document.createTextNode(text.slice(start, span.start)));
-    const control = document.createElement(onTag ? 'button' : 'span');
-    control.className = 'inline-tag';
-    control.textContent = `#${span.tag}`;
-    if (onTag) { control.type = 'button'; control.addEventListener('click', () => onTag(span.tag)); }
-    parent.append(control);
-    renderedTags.add(span.tag);
-    start = span.end;
-  }
-  parent.append(document.createTextNode(text.slice(start, end)));
-}
-
-function inlineMatch(text, i, next) {
-  const image = text[i] === '!' && text[i + 1] === '[';
-  if (text[i] === '[' || image) {
-    const start = i + (image ? 2 : 1), stop = next[']'][start];
-    if (stop < text.length && stop < next['\n'][start] && text[stop + 1] === '(') {
-      const urlStart = stop + 2, urlStop = next.stop[urlStart];
-      if (urlStart < urlStop && text[urlStop] === ')') {
-        return { tag: 'a', start, stop, end: urlStop + 1, image, urlStart, urlStop };
-      }
-    }
-  }
-  for (const [marker, tag] of emphasis) {
-    if (!text.startsWith(marker, i)) continue;
-    const start = i + marker.length;
-    if (start >= text.length) continue;
-    const stop = next[marker[0]][start];
-    if (start < stop && stop < next['\n'][start] && text.startsWith(marker, stop)) {
-      return { tag, start, stop, end: stop + marker.length };
-    }
-  }
-  return null;
-}
-
-function escapedAt(text, index) {
-  let slash = index;
-  while (slash > 0 && text[slash - 1] === '\\') slash--;
-  return (index - slash) % 2 !== 0;
-}
-
-function codeSpans(text) {
-  const nextRun = new Map(), matches = [], runs = [...text.matchAll(/`+/g)];
-  const blankLines = [...text.matchAll(/\n[ \t]*\n/g)];
-  let blank = blankLines.length - 1;
-  for (let index = runs.length - 1; index >= 0; index--) {
-    const run = runs[index];
-    while (blank >= 0 && run.index < blankLines[blank].index) {
-      nextRun.clear();
-      blank--;
-    }
-    const opening = run.index + Number(escapedAt(text, run.index));
-    const start = run.index + run[0].length;
-    const size = start - opening;
-    const stop = nextRun.get(size);
-    if (stop !== undefined) matches.push({ opening, tag: 'code', start, stop, end: stop + size });
-    nextRun.set(run[0].length, run.index);
-  }
-  const spans = [];
-  let end = 0;
-  for (const match of matches.reverse()) {
-    if (match.opening < end) continue;
-    spans.push(match);
-    end = match.end;
-  }
-  return spans;
-}
-
-function inlineSpans(text, tags, code, precedingAt, allowBare = false) {
-  if (tags?.size === 0 || !text.includes('#')) return [];
-  code ??= codeSpans(text);
-  const spans = [];
-  let offset = 0;
-  let protectedIndex = 0;
-  for (const [row, line] of text.split('\n').entries()) {
-    for (const span of tagSpans(line, tags, precedingAt?.(row), allowBare)) {
-      const start = span.start + offset, end = span.end + offset;
-      while (protectedIndex < code.length && code[protectedIndex].end <= start) protectedIndex++;
-      if (code[protectedIndex]?.opening < end) continue;
-      spans.push({ start, end, tag: span.tag });
-    }
-    offset += line.length + 1;
-  }
-  return spans;
-}
-
-function* inlineMatches(text, depth, code, startAt = 0) {
-  if (depth > 8 || startAt >= text.length || !/[`*_~\[]/.test(text)) return;
-  const next = inlineIndex(text);
-  const matches = code ?? new Map(codeSpans(text).map(span => [span.opening, span]));
-  for (let offset = startAt; offset < text.length;) {
-    const match = matches.get(offset) ?? inlineMatch(text, offset, next);
-    if (!match) { offset++; continue; }
-    yield { ...match, from: offset };
-    offset = match.end;
-  }
-}
-
-function inline(parent, text, attachments, spans, onTag, renderedTags, depth = 0) {
-  const append = (start, end) => appendPlain(parent, text, start, end, spans, onTag, renderedTags);
-  let last = 0;
-  for (const match of inlineMatches(text, depth)) {
-    append(last, match.from);
-    const content = text.slice(match.start, match.stop);
-    if (match.tag === 'code') {
-      const code = document.createElement('code');
-      code.textContent = content.replaceAll('\n', ' ');
-      parent.append(code);
-    } else if (match.tag === 'a') {
-      const target = linkTarget(text.slice(match.urlStart, match.urlStop), attachments);
-      if (target && !match.image) {
-        const link = document.createElement('a');
-        link.href = target.url;
-        link.rel = 'noopener noreferrer';
-        if (/^https?:/.test(target.url)) link.target = '_blank';
-        link.textContent = content;
-        parent.append(link);
-      } else if (target?.image && match.image) {
-        const image = document.createElement('img');
-        image.src = target.url;
-        image.alt = content;
-        prepareImage(image, target.key);
-        parent.append(image);
-      } else {
-        parent.append(document.createTextNode(text.slice(match.from, match.end)));
-      }
-    } else {
-      const node = document.createElement(match.tag);
-      const nested = [...spansInRange(spans, match.start, match.stop)]
-        .map(span => ({ ...span, start: span.start - match.start, end: span.end - match.start }));
-      inline(node, content, attachments, nested, onTag, renderedTags, depth + 1);
-      parent.append(node);
-    }
-    last = match.end;
-  }
-  append(last, text.length);
-}
-
-function* markdownBlocks(lines) {
-  for (let row = 0; row < lines.length;) {
-    const from = row, line = lines[row++];
-    if (!line.trim()) continue;
-    const fence = fenceMarker(line);
-    if (fence) {
-      while (row < lines.length && !closesFence(lines[row], fence)) row++;
-      const bodyEnd = row;
-      if (row < lines.length) row++;
-      yield { type: 'pre', from, to: row, bodyEnd };
-      continue;
-    }
-    const item = listItem.exec(line);
-    if (item) {
-      const items = [item];
-      while (row < lines.length) {
-        const next = listItem.exec(lines[row]);
-        if (!next || !!next[1] !== !!item[1]) break;
-        items.push(next);
-        row++;
-      }
-      yield { type: item[1] ? 'ul' : 'ol', from, to: row, items };
-      continue;
-    }
-    const heading = headingLine.exec(line);
-    const quote = /^>\s?(.*)$/.exec(line);
-    if (heading) {
-      yield { type: `h${heading[1].length}`, from, to: row, prefixes: [line.length - heading[2].length] };
-    } else if (quote) {
-      const prefixes = [line.length - quote[1].length];
-      while (row < lines.length && lines[row].startsWith('>')) prefixes.push(/^>[ \t]?/.exec(lines[row++])[0].length);
-      yield { type: 'blockquote', from, to: row, prefixes };
-    } else {
-      while (row < lines.length && lines[row].trim() && !paragraphBoundary.test(lines[row])) row++;
-      yield { type: 'p', from, to: row };
-    }
-  }
-}
-
-function blockLines(lines, { from, to, prefixes }) {
-  return lines.slice(from, to).map((line, index) => line.slice(prefixes?.[index] ?? 0));
-}
-
-export function renderMarkdown(text, note, { onTag, renderedTags = new Set() } = {}) {
-  const attachments = attachmentLinks(note);
-  const tags = new Set(note?.tags || []);
-  const fragment = document.createDocumentFragment();
-  const lines = removeTagLines(text.replace(/\r\n?/g, '\n').split('\n'), tags);
-  for (const block of markdownBlocks(lines)) {
-    const { type, from, bodyEnd, items } = block;
-    const node = document.createElement(type);
-    if (type === 'pre') {
-      const code = document.createElement('code');
-      code.textContent = lines.slice(from + 1, bodyEnd).join('\n');
-      node.append(code);
-    } else if (items) {
-      let ordinal = Number(items[0][2]);
-      if (type === 'ol') node.start = ordinal;
-      for (const [, bullet, number, value] of items) {
-        const li = document.createElement('li');
-        if (!bullet) {
-          if (Number(number) !== ordinal) li.value = Number(number);
-          ordinal = Number(number) + 1;
-        }
-        inline(li, value, attachments, inlineSpans(value, tags), onTag, renderedTags);
-        node.append(li);
-      }
-    } else {
-      const value = blockLines(lines, block).join('\n');
-      if (!value.trim()) continue;
-      const preceding = block.prefixes && (row => lines[from + row][block.prefixes[row] - 1]);
-      const spans = type.startsWith('h') ? [] : inlineSpans(value, tags, undefined, preceding);
-      inline(node, value, attachments, spans, onTag, renderedTags);
-    }
-    fragment.append(node);
-  }
-  return fragment;
-}
-
-function* previewInline(text, tags, attachments, offset = 0, depth = 0, context) {
-  let last = context?.skip ?? 0;
-  for (const match of inlineMatches(text, depth, context?.matches, last)) {
-    for (const span of spansInRange(tags, offset + last, offset + match.from)) {
-      yield { kind: 'tag', from: span.start, to: span.end };
-    }
-    const { tag, from, start, stop, end } = match;
-    if (end <= text.length && (tag !== 'a' || !match.image && linkTarget(text.slice(match.urlStart, match.urlStop), attachments))) {
-      yield { kind: tag, from: from + offset, to: end + offset, start: start + offset, end: stop + offset };
-      if (tag !== 'a' && tag !== 'code') {
-        yield* previewInline(text.slice(start, stop), tags, attachments, offset + start, depth + 1);
-      }
-    }
-    last = end;
-  }
-  for (const span of spansInRange(tags, offset + last, offset + text.length)) {
-    yield { kind: 'tag', from: span.start, to: span.end };
-  }
-}
-
-function rowAt(starts, offset) {
-  let low = 0, high = starts.length;
-  while (low + 1 < high) {
-    const middle = (low + high) >>> 1;
-    if (starts[middle] <= offset) low = middle;
-    else high = middle;
-  }
-  return low;
-}
-
-function shiftToken(token, offset) {
-  const { kind, from, to, start, end } = token;
-  return start === undefined ? { kind, from: from + offset, to: to + offset } :
-    { kind, from: from + offset, to: to + offset, start: start + offset, end: end + offset };
-}
-
-function previewCodeRows(lines, block, starts) {
-  if (block.to - block.from < 2 || block.items || block.type === 'pre') return null;
-  const rows = blockLines(lines, block);
-  if (!rows.some(line => line.includes('`'))) return null;
-  const offsets = [0];
-  for (const row of rows) offsets.push(offsets.at(-1) + row.length + 1);
-  const code = codeSpans(rows.join('\n'));
-  const spanning = code.flatMap(span => {
-    const first = rowAt(offsets, span.opening), last = rowAt(offsets, span.stop);
-    return first === last ? [] : [{ span, first, last }];
-  });
-  if (!spanning.length) return null;
-  const contexts = new Map();
-  const contextAt = row => {
-    if (!contexts.has(row)) contexts.set(row, { matches: new Map(), protected: [], skip: 0, tokens: [] });
-    return contexts.get(row);
-  };
-  for (const { first, last } of spanning) {
-    for (let row = first; row <= last; row++) contextAt(row);
-  }
-  for (const span of code) {
-    const first = rowAt(offsets, span.opening), last = rowAt(offsets, span.stop);
-    const context = contexts.get(first);
-    if (!context) continue;
-    const offset = offsets[first];
-    const local = { opening: span.opening - offset, tag: 'code', start: span.start - offset,
-      stop: span.stop - offset, end: span.end - offset };
-    context.matches.set(local.opening, local);
-    for (let row = first; row <= last; row++) {
-      contextAt(row).protected.push({ opening: span.opening - offsets[row], end: span.end - offsets[row] });
-    }
-  }
-  const sourceOffset = offset => {
-    const row = rowAt(offsets, offset), index = block.from + row;
-    return starts[index] + lines[index].length - rows[row].length + offset - offsets[row];
-  };
-  for (const { span, first, last } of spanning) {
-    const origin = contextAt(first);
-    const opening = span.opening - offsets[first];
-    let accepted = false;
-    for (const match of inlineMatches(rows[first], 0, origin.matches, origin.skip)) {
-      if (match.end <= opening) continue;
-      accepted = match.from === opening;
-      break;
-    }
-    if (!accepted) continue;
-    const token = { kind: 'code', from: sourceOffset(span.opening), to: sourceOffset(span.end),
-      start: sourceOffset(span.start), end: sourceOffset(span.stop) };
-    for (let row = first; row <= last; row++) {
-      const context = contextAt(row);
-      context.tokens.push(token);
-      if (row > first) context.skip = Math.min(rows[row].length, span.end - offsets[row]);
-    }
-  }
-  return contexts;
-}
-
-export function markdownPreviewScanner(note, allowBare = false) {
-  const attachments = attachmentLinks(note), lineCache = new Map();
-  function lineTokens(text, heading, preceding, context) {
-    const key = !context && text.length <= 4096 ? `${heading ? 'h' : preceding}\n${text}` : null;
-    const cached = lineCache.get(key);
-    if (cached) {
-      lineCache.delete(key); lineCache.set(key, cached);
-      return cached;
-    }
-    const tags = heading ? [] : inlineSpans(text, undefined, context?.protected, () => preceding, allowBare);
-    const tokens = [...previewInline(text, tags, attachments, 0, 0, context)];
-    if (key !== null) {
-      lineCache.set(key, tokens);
-      if (lineCache.size > 512) lineCache.delete(lineCache.keys().next().value);
-    }
-    return tokens;
-  }
-  return text => previewDocument(text, lineTokens, allowBare);
-}
-
-export function createMarkdownPreview(text, note) {
-  return markdownPreviewScanner(note)(text);
-}
-
-export function markdownTags(text) {
-  if (!text.includes('#')) return [];
-  const tags = new Set();
-  for (const { kind, from, to } of markdownPreviewScanner(undefined, true)(text)()) {
-    if (kind !== 'tag' || to <= from + 1) continue;
-    let path = '';
-    for (const part of text.slice(from + 1, to).split('/')) {
-      path = path ? `${path}/${part}` : part;
-      tags.add(path);
-    }
-  }
-  return [...tags];
-}
-
-export function initialEditorSelection(content, scan = markdownPreviewScanner(undefined, true)) {
-  if (!content.includes('#')) return content.length;
-  const tags = [...scan(content)()].filter(token => token.kind === 'tag' && token.to > token.from + 1);
-  let cursor = content.trimEnd().length;
-  let trailing = false;
-  for (const { from, to } of tags.reverse()) {
-    if (to !== cursor) break;
-    trailing = true;
-    cursor = content.slice(0, from).trimEnd().length;
-  }
-  return trailing && cursor > 0 ? cursor : content.length;
-}
-
-export function writingTagContext(text, caret, scan = markdownPreviewScanner(undefined, true)) {
-  const hash = text.lastIndexOf('#', caret - 1);
-  if (caret <= 0 || hash < 0 || /[\p{White_Space}`]/u.test(text.slice(hash, caret))) return null;
-  const tags = [...scan(text)()].filter(token => token.kind === 'tag');
-  const active = tags.find(({ from, to }) => from < caret && caret <= to);
-  if (!active) return null;
-  return { from: active.from, to: active.to, prefix: text.slice(active.from + 1, caret),
-    used: new Set(tags.filter(tag => tag !== active && tag.to > tag.from + 1)
-      .map(({ from, to }) => text.slice(from + 1, to).toLowerCase())) };
-}
-
 export function matchWritingTags(tags, { prefix, used }, limit = 8) {
   const start = [], contains = [];
   prefix = prefix.toLowerCase();
@@ -687,42 +59,323 @@ export function matchWritingTags(tags, { prefix, used }, limit = 8) {
   return [...start, ...contains].slice(0, limit);
 }
 
-function previewDocument(text, lineTokens, writingTags) {
-  const lines = text.split(/\r\n?|\n/);
-  const starts = [0, ...Array.from(text.matchAll(/\r\n?|\n/g), match => match.index + match[0].length)];
-  const fences = writingTags ? summaryFenceLines(lines) : null;
-  const blocks = [...markdownBlocks(fences ? lines.map((line, row) => fences.has(row) ? '' : line) : lines)];
-  const blockStarts = blocks.map(block => starts[block.from]);
-  const codeBlocks = new Map(), parsedRows = new Map();
-  return function* visibleTokens(from = 0, to = text.length) {
-    const first = rowAt(starts, from), last = rowAt(starts, to);
-    const emitted = new Set();
-    for (let index = rowAt(blockStarts, from); index < blocks.length; index++) {
-      const block = blocks[index];
-      const { type, from: start, to: stop, bodyEnd, items, prefixes } = block;
-      if (start > last) break;
-      if (stop <= first) continue;
-      if (!codeBlocks.has(start)) codeBlocks.set(start, previewCodeRows(lines, block, starts));
-      const code = codeBlocks.get(start);
-      for (let row = Math.max(start, first); row < Math.min(stop, last + 1); row++) {
-        const lineStart = starts[row], lineEnd = lineStart + lines[row].length;
-        const prefix = items ? lines[row].length - items[row - start][3].length : prefixes?.[row - start] ?? 0;
-        if (type !== 'p') {
-          yield { kind: type, from: lineStart, to: lineEnd, prefix: lineStart + prefix,
-            ...(type === 'pre' && (row === start || row === bodyEnd) ? { fenceMarker: true } : {}) };
-        }
-        if (type === 'pre') continue;
-        const context = code?.get(row - start);
-        for (const token of context?.tokens ?? []) {
-          if (!emitted.has(token)) { emitted.add(token); yield token; }
-        }
-        if (!parsedRows.has(row)) {
-          const value = lines[row].slice(prefix), preceding = lines[row][prefix - 1] ?? '';
-          parsedRows.set(row, lineTokens(value, type.startsWith('h'), preceding, context)
-            .map(token => shiftToken(token, lineStart + prefix)));
-        }
-        yield* parsedRows.get(row);
+const tagName = /[\p{L}\p{N}\p{M}\p{So}_+&\u200D-]+(?:\/[\p{L}\p{N}\p{M}\p{So}_+&\u200D-]+)*/uy;
+const tagSeparator = char => !'#/\\_'.includes(char) && /[\p{White_Space}\p{P}]/u.test(char);
+export const chineseLinkEnd = /[。、「」『』，；：！？（）【】]/u;
+export const highlightPattern = /(?<!=)(?!(?<=[^\s\p{P}])==\p{P})==([^\s=](?:(?:(?!==)[^\n])*?[^\s=])?)==(?!=)/guy;
+
+export function* tagSpans(text, allowBare = false) {
+  let previousEnd = -1;
+  for (let start = text.indexOf('#'); start >= 0; start = text.indexOf('#', start + 1)) {
+    const previous = text.charCodeAt(start - 1);
+    const left = start ? String.fromCodePoint(text.codePointAt(start - (previous >= 0xDC00 && previous <= 0xDFFF &&
+      /[\uD800-\uDBFF]/.test(text[start - 2] || '') ? 2 : 1))) : '';
+    tagName.lastIndex = start + 1;
+    const tag = tagName.exec(text)?.[0] ?? '';
+    const end = start + 1 + tag.length;
+    const adjacent = previousEnd === start;
+    previousEnd = end;
+    if (!adjacent && (tag || allowBare) && (!left || tagSeparator(left) || /\p{Script=Han}/u.test(left)) &&
+        (end === text.length || tagSeparator(String.fromCodePoint(text.codePointAt(end))))) yield { start, end, tag };
+  }
+}
+
+export function flipTaskAtOffset(content, offset) {
+  if (!Number.isInteger(offset) || content[offset - 1] !== '[' || content[offset + 1] !== ']') return null;
+  const mark = content[offset];
+  if (mark !== ' ' && mark !== 'x' && mark !== 'X') return null;
+  return content.slice(0, offset) + (mark === ' ' ? 'x' : ' ') + content.slice(offset + 1);
+}
+
+const md = new MarkdownIt({ html: false, breaks: true, linkify: true });
+md.linkify.set({ fuzzyLink: true });
+md.block.ruler.before('list', 'ordered-no-space', (state, startLine, endLine, silent) => {
+  const start = state.bMarks[startLine] + state.tShift[startLine];
+  const line = state.src.slice(start, state.eMarks[startLine]);
+  if (!/^\d{1,9}[.)]\S/.test(line)) return false;
+  if (silent) return true;
+  let stopLine = startLine + 1;
+  while (stopLine < endLine && state.src.slice(state.bMarks[stopLine] + state.tShift[stopLine], state.eMarks[stopLine]).trim() &&
+      !/^\s*(?:[-+*]|\d{1,9}[.)])\s+/.test(
+        state.src.slice(state.bMarks[stopLine] + state.tShift[stopLine], state.eMarks[stopLine]))) {
+    stopLine++;
+  }
+  const token = state.push('paragraph_open', 'p', 1);
+  token.map = [startLine, stopLine];
+  const inline = state.push('inline', '', 0);
+  inline.map = [startLine, stopLine];
+  inline.content = state.src.slice(start, state.eMarks[stopLine - 1]);
+  inline.children = [];
+  state.push('paragraph_close', 'p', -1);
+  state.line = stopLine;
+  return true;
+}, { alt: ['paragraph'] });
+for (const method of ['match', 'matchAtStart']) {
+  const match = md.linkify[method].bind(md.linkify);
+  const trim = link => {
+    const end = link.raw.search(chineseLinkEnd);
+    if (end < 0) return link;
+    const removed = link.raw.length - end;
+    link.raw = link.raw.slice(0, end);
+    link.text = link.text.slice(0, -removed);
+    link.url = link.url.slice(0, -removed);
+    link.lastIndex -= removed;
+    return link;
+  };
+  md.linkify[method] = text => {
+    const result = match(text);
+    return method === 'match' ? result?.map(trim) ?? null : result && trim(result);
+  };
+}
+
+md.core.ruler.before('inline', 'note-source', state => {
+  for (let index = 0; index < state.tokens.length; index++) {
+    const token = state.tokens[index];
+    if (token.type !== 'inline') continue;
+    const parent = state.tokens[index - 1];
+    const item = state.tokens[index - 2];
+    if (parent?.type === 'heading_open') token.meta = { heading: true };
+    if (item?.type === 'list_item_open' && parent?.type === 'paragraph_open' && item.map[0] === token.map[0]) {
+      const task = /^\[([ xX])\][ \t]+/.exec(token.content);
+      if (task) {
+        token.meta = { task: { checked: task[1] !== ' ', firstLine: token.content.split('\n', 1)[0].trimEnd() } };
+        token.content = token.content.slice(task[0].length);
       }
     }
-  };
+  }
+});
+md.core.ruler.after('inline', 'note-quote-boundary', state => {
+  const sourceLines = state.src.split('\n');
+  for (const token of state.tokens) {
+    if (token.type !== 'inline' || !token.map || !token.children?.length) continue;
+    const rows = token.content.split('\n');
+    let offset = 0;
+    for (const [row, text] of rows.entries()) {
+      if (/^ {0,3}>#/.test(sourceLines[token.map[0] + row] || '')) {
+        const end = offset + text.length;
+        for (const child of token.children) {
+          if (child.type === 'note_tag' && child.meta.start >= offset && child.meta.end <= end) child.type = 'text';
+        }
+      }
+      offset += text.length + 1;
+    }
+  }
+});
+md.core.ruler.after('inline', 'note-heading', state => {
+  for (const token of state.tokens) {
+    if (!token.meta?.heading) continue;
+    for (const child of token.children) if (child.type === 'note_tag') child.type = 'text';
+  }
+});
+md.inline.ruler.before('text', 'note-tag', (state, silent) => {
+  if (state.src[state.pos] !== '#' || state.linkLevel) return false;
+  state.noteTags ??= new Map(Array.from(tagSpans(state.src), span => [span.start, span]));
+  const span = state.noteTags.get(state.pos);
+  if (!span || span.end > state.posMax) return false;
+  const lineStart = state.src.lastIndexOf('\n', span.start - 1) + 1;
+  const prefix = state.src.slice(lineStart, span.start);
+  if (prefix.endsWith('>') || /<[^>]*$/.test(prefix) || /(?:[:/]\/|\bwww\.)[^\s<>]*$/i.test(prefix)) return false;
+  if (!silent) {
+    const token = state.push('note_tag', '', 0);
+    token.content = `#${span.tag}`;
+    token.meta = span;
+  }
+  state.pos = span.end;
+  return true;
+});
+md.inline.ruler.before('text', 'mark', (state, silent) => {
+  if (!state.src.startsWith('==', state.pos)) return false;
+  highlightPattern.lastIndex = state.pos;
+  const match = highlightPattern.exec(state.src);
+  if (!match || state.pos + match[0].length > state.posMax || /(?:^|[^\\])(?:\\\\)*\\$/.test(match[1])) return false;
+  if (!silent) {
+    state.push('mark_open', 'mark', 1);
+    const max = state.posMax;
+    state.pos += 2;
+    state.posMax = state.pos + match[1].length;
+    md.inline.tokenize(state);
+    state.posMax = max;
+    state.push('mark_close', 'mark', -1);
+  }
+  state.pos = match.index + match[0].length;
+  return true;
+});
+
+export function markdownTags(text) {
+  if (!text.includes('#')) return [];
+  const tags = new Set();
+  for (const token of md.parse(text, {})) {
+    for (const child of token.children ?? []) {
+      if (child.type !== 'note_tag') continue;
+      let path = '';
+      for (const part of child.meta.tag.split('/')) {
+        path = path ? `${path}/${part}` : part;
+        tags.add(path);
+      }
+    }
+  }
+  return [...tags];
+}
+
+function removeTagLines(lines, tokens, tags) {
+  if (!tags.size) return lines;
+  const removed = new Set();
+  for (const token of tokens) {
+    if (token.type !== 'inline' || !token.map || !token.children.some(child => child.type === 'note_tag')) continue;
+    const spans = token.children.filter(child => child.type === 'note_tag').map(child => child.meta);
+    let start = 0, index = 0;
+    for (const [row, text] of token.content.split('\n').entries()) {
+      const end = start + text.length;
+      const line = lines[token.map[0] + row];
+      let cursor = start, onlyTags = true;
+      while (index < spans.length && spans[index].start < end) {
+        const span = spans[index++];
+        if (token.content.slice(cursor, span.start).trim() || !tags.has(span.tag)) onlyTags = false;
+        cursor = span.end;
+      }
+      if (line?.text.trim() === text.trim() && onlyTags && cursor > start && !token.content.slice(cursor, end).trim()) {
+        removed.add(token.map[0] + row);
+      }
+      start = end + 1;
+    }
+  }
+  const kept = [];
+  for (let index = 0; index < lines.length;) {
+    if (!removed.has(index) && lines[index].text.trim()) { kept.push(lines[index++]); continue; }
+    const start = index;
+    let tagOnly = false, blank;
+    while (index < lines.length && (removed.has(index) || !lines[index].text.trim())) {
+      if (removed.has(index)) tagOnly = true;
+      else blank ??= lines[index];
+      index++;
+    }
+    if (!tagOnly) kept.push(...lines.slice(start, index));
+    else if (kept.length && index < lines.length && blank) kept.push(blank);
+  }
+  return kept;
+}
+
+export function renderMarkdown(text, note, { onTag, renderedTags = new Set(), onToggleTask } = {}) {
+  const attachments = attachmentLinks(note), tags = new Set(note?.tags || []);
+  const starts = [0, ...Array.from(text.matchAll(/\r\n?|\n/g), match => match.index + match[0].length)];
+  const lines = text.split(/\r\n?|\n/).map((text, row) => ({ text, start: starts[row] }));
+  const parsed = md.parse(text, {});
+  const kept = removeTagLines(lines, parsed, tags);
+  const tokens = kept.length === lines.length ? parsed : md.parse(kept.map(line => line.text).join('\n'), {});
+  const fragment = document.createDocumentFragment();
+
+  function render(parent, tokens) {
+    const stack = [parent];
+    const orderedLists = [];
+    const listMarker = /^\s*(?:[-+*]|\d{1,9}[.)])\s+/;
+    const splitOrderedList = token => {
+      const row = token.map?.[0];
+      if (row == null || row === 0) return false;
+      const previous = kept[row - 1]?.text;
+      return !!previous?.trim() && !listMarker.test(previous);
+    };
+    for (let index = 0; index < tokens.length; index++) {
+      const token = tokens[index];
+      let node = stack.at(-1);
+      if (token.hidden) continue;
+      if (token.type === 'ordered_list_open') {
+        const element = document.createElement('ol');
+        const start = Number(token.attrGet('start') || 1);
+        element.start = start;
+        node.append(element);
+        stack.push(element);
+        orderedLists.push(element);
+        continue;
+      }
+      if (token.type === 'ordered_list_close') {
+        stack.pop();
+        orderedLists.pop();
+        continue;
+      }
+      if (token.type === 'list_item_open' && orderedLists.length &&
+          stack.at(-1) === orderedLists.at(-1) && splitOrderedList(token)) {
+        const parent = stack.at(-2);
+        const element = document.createElement('ol');
+        element.start = Number(token.info || 1);
+        parent.append(element);
+        stack[stack.length - 1] = element;
+        orderedLists[orderedLists.length - 1] = element;
+        node = element;
+      }
+      if (token.type === 'inline') {
+        const task = token.meta?.task;
+        if (task) {
+          const line = kept[token.map[0]];
+          const at = line.text.lastIndexOf(task.firstLine);
+          if (at >= 0) {
+            const offset = line.start + at + 1, checked = task.checked;
+            const item = tokens[index - 1].hidden ? node : stack.at(-2);
+            item.className = 'task-item';
+            item.setAttribute('data-checked', String(checked));
+            const box = document.createElement('button');
+            box.type = 'button';
+            box.className = 'task-toggle task-box';
+            box.setAttribute('role', 'checkbox');
+            box.setAttribute('aria-checked', String(checked));
+            box.setAttribute('data-task-offset', String(offset));
+            box.disabled = !onToggleTask;
+            box.textContent = checked ? '✓' : '';
+            if (onToggleTask) box.addEventListener('click', () => onToggleTask(offset));
+            node.append(box);
+          }
+        }
+        render(node, token.children);
+      } else if (token.type === 'note_tag' && tags.has(token.meta.tag)) {
+        const control = document.createElement(onTag ? 'button' : 'span');
+        control.className = 'inline-tag';
+        control.textContent = token.content;
+        if (onTag) { control.type = 'button'; control.addEventListener('click', () => onTag(token.meta.tag)); }
+        node.append(control);
+        renderedTags.add(token.meta.tag);
+      } else if (token.type === 'text' || token.type === 'note_tag') {
+        node.append(document.createTextNode(token.content));
+      } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
+        node.append(document.createElement('br'), document.createTextNode('\n'));
+      } else if (token.type === 'fence' || token.type === 'code_block' || token.type === 'code_inline') {
+        const code = document.createElement('code');
+        code.textContent = token.type === 'code_inline' ? token.content : token.content.replace(/\n$/, '');
+        if (token.type === 'code_inline') node.append(code);
+        else {
+          const pre = document.createElement('pre');
+          pre.append(code); node.append(pre);
+        }
+      } else if (token.type === 'image') {
+        const src = token.attrGet('src'), target = linkTarget(src, attachments);
+        if (target?.image) {
+          const image = document.createElement('img');
+          image.src = target.url; image.alt = token.content;
+          prepareImage(image, target.key); node.append(image);
+        } else node.append(document.createTextNode(`![${token.content}](${src})`));
+      } else if (token.type === 'link_open') {
+        const href = token.attrGet('href'), target = linkTarget(href, attachments);
+        if (target) {
+          const link = document.createElement('a');
+          link.href = target.url; link.rel = 'noopener noreferrer';
+          if (/^https?:/.test(target.url)) link.target = '_blank';
+          node.append(link); stack.push(link);
+        } else {
+          const end = tokens.findIndex((child, at) => at > index && child.type === 'link_close');
+          const label = tokens.slice(index + 1, end).map(child => child.content).join('');
+          node.append(document.createTextNode(token.info === 'auto' ? label : `[${label}](${href})`));
+          index = end;
+        }
+      } else if (token.nesting === -1) stack.pop();
+      else if (token.tag) {
+        const element = document.createElement(token.tag === 's' ? 'del' : token.tag);
+        if (token.tag === 'ol' && token.attrGet('start')) element.start = Number(token.attrGet('start'));
+        if (token.tag === 'li' && orderedLists.length && stack.at(-1) === orderedLists.at(-1) && token.info) {
+          element.setAttribute('value', token.info);
+        }
+        node.append(element);
+        if (token.nesting === 1) stack.push(element);
+      }
+    }
+  }
+  render(fragment, tokens);
+  return fragment;
 }

@@ -7,25 +7,39 @@ import org.intellij.markdown.parser.MarkdownParser
 
 private val listItemStart = Regex("""^ {0,3}(?:[-+*]|\d+[.)])(?:[ \t]+|$)""")
 
+fun flipTaskAtOffset(content: String, sourceOffset: Int): String? {
+    if (content.getOrNull(sourceOffset - 1) != '[' || content.getOrNull(sourceOffset + 1) != ']') return null
+    val marker = when (content[sourceOffset]) {
+        ' ' -> "x"
+        'x', 'X' -> " "
+        else -> return null
+    }
+    return content.replaceRange(sourceOffset, sourceOffset + 1, marker)
+}
+
 internal fun markdownTree(content: String, parseInlines: Boolean): ASTNode =
     MarkdownParser(GFMFlavourDescriptor()).parse(MarkdownElementTypes.MARKDOWN_FILE, content, parseInlines)
 
-fun splitMarkdownBlocks(content: String): List<String> {
+fun splitMarkdownBlocks(content: String): List<String> = splitMarkdownBlocksWithLines(content).map { it.first }
+
+fun splitMarkdownBlocksWithLines(content: String): List<Pair<String, Int>> {
     if (content.isBlank()) return emptyList()
-    val normalized = content.replace("\r\n", "\n")
+    val normalized = content.replace("\r\n", "\n").replace('\r', '\n')
     val lines = normalized.split('\n')
     val protected = protectedBlockLines(normalized, lines)
-    val blocks = mutableListOf<String>()
+    val blocks = mutableListOf<Pair<String, Int>>()
     val current = mutableListOf<String>()
     var inList = false
+    var firstLine = 0
     fun finishBlock() {
-        if (current.isNotEmpty()) blocks.add(current.joinToString("\n"))
+        if (current.isNotEmpty()) blocks.add(current.joinToString("\n") to firstLine)
         current.clear()
         inList = false
     }
     for (index in lines.indices) {
         val line = lines[index]
         if (protected[index]) {
+            if (current.isEmpty()) firstLine = index
             current += line
         } else if (line.isBlank()) {
             var next = index + 1
@@ -37,6 +51,7 @@ fun splitMarkdownBlocks(content: String): List<String> {
             val listItem = listItemStart.containsMatchIn(line)
             if (!line.startsWith(' ') && !line.startsWith('\t') && inList != listItem) finishBlock()
             if (listItem) inList = true
+            if (current.isEmpty()) firstLine = index
             current += line
         }
     }

@@ -675,6 +675,55 @@ test('inline tags filter within the timeline and copy preserves the source even 
   await page.waitForURL(value => value.pathname === '/archived' && value.searchParams.get('tag') === '灵感');
 });
 
+test('reading syntax and filter paper match writing preview across themes', async t => {
+  const { page, state, url } = await fixture(t);
+  const raw = '  > 第一段\n  >\n  > 第二段\n\n- [ ] ==重读==\n  - 子项\n- [x] 摘录\n\n---\n\nhttps://example.org/notes。\n文末#想法';
+  state.notes.get('n00').content = raw;
+  await page.goto(url);
+  await login(page);
+  const card = page.locator('#notes article[data-name="memos/n00"]');
+  const inlineTag = card.getByRole('button', { name: '#想法', exact: true });
+  await inlineTag.waitFor();
+  assert.deepEqual(await card.locator('blockquote p').allTextContents(), ['第一段', '第二段']);
+  const tasks = card.getByRole('checkbox');
+  assert.deepEqual(await tasks.evaluateAll(boxes => boxes.map(box =>
+    [box.getAttribute('aria-checked'), box.disabled])), [['false', false], ['true', false]]);
+  assert.equal(await card.locator('ul ul li').textContent(), '子项');
+  assert.equal(await card.locator('mark').textContent(), '重读');
+  assert.equal(await card.locator('hr').count(), 1);
+  assert.equal(await card.getByRole('link', { name: 'https://example.org/notes', exact: true }).getAttribute('href'), 'https://example.org/notes');
+  const patched = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith('/notes/n00'));
+  await tasks.first().click();
+  assert.ok((await patched).ok());
+  await tasks.first().and(card.locator('[aria-checked="true"]')).waitFor();
+  const patch = state.requests.find(request => request.method === 'PATCH' && request.path === '/notes/n00');
+  assert.deepEqual(patch.body, { content: raw.replace('[ ]', '[x]'), source_hash: 'v-n00' });
+  assert.ok(patch.headers['idempotency-key']);
+  await inlineTag.click();
+  const pill = page.locator('#filters .fc');
+  await pill.waitFor();
+  for (const [scheme, color] of [['light', 'rgb(252, 251, 248)'], ['dark', 'rgb(42, 41, 37)']]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForFunction(expected => getComputedStyle(document.querySelector('#filters .fc')).backgroundColor === expected, color);
+    assert.equal(await pill.evaluate(node => getComputedStyle(node).borderTopWidth), '1px');
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await pill.isVisible());
+  const field = page.locator('#composer').getByRole('textbox');
+  await field.fill(raw);
+  await field.press('Control+End');
+  assert.deepEqual(await field.locator('.task-box').allTextContents(), ['', '✓']);
+  assert.equal(await field.locator('.cm-md-mark').textContent(), '重读');
+  assert.equal(await field.locator('.cm-md-link').textContent(), 'https://example.org/notes');
+  await field.fill('重读');
+  await page.locator('#composer').getByRole('button', { name: '待办', exact: true }).click();
+  await field.press('End');
+  await field.press('Enter');
+  assert.equal(await editorValue(field), '- [ ] 重读\n- [ ] ');
+  await field.press('Enter');
+  assert.equal(await editorValue(field), '- [ ] 重读\n');
+});
+
 test('archive undo uses the returned hash and expires after three seconds', async t => {
   const { page, state, url } = await fixture(t);
   await page.goto(url); await login(page);
@@ -4292,7 +4341,13 @@ async function waitForNoteCache(page, match) {
 
 test('cached notes paint during session confirmation and survive an offline cold reopen', { timeout: 35_000 }, async t => {
   const { page, context, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });
+  const taskNote = state.notes.get('n00');
+  taskNote.content = '#想法\r\n\r\n- [ ] 重读\r\n\r\n`- [ ] 字面`';
+  state.notes.get('n01').content += '\n\n- [ ] 另一项';
   await page.goto(url); await login(page);
+  const draftKey = `moerise.draft:${encodeURIComponent(`${state.instance}\0${state.user}`)}:${encodeURIComponent('memos/n01')}`;
+  const savedDraft = JSON.stringify({ content: '未提交的编辑', baselineSourceHash: 'v-n01' });
+  await page.evaluate(([key, draft]) => localStorage.setItem(key, draft), [draftKey, savedDraft]);
   await waitForNoteCache(page, 'populated');
   const [snapshot] = await page.evaluate(readNoteCache);
   await page.waitForFunction(() => navigator.serviceWorker.controller);
@@ -4305,13 +4360,22 @@ test('cached notes paint during session confirmation and survive an offline cold
   }, { times: 1 });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await requested.promise;
-  await page.locator('article[data-name="memos/n00"]').waitFor();
+  const task = page.locator('article[data-name="memos/n00"]').getByRole('checkbox');
+  await task.waitFor();
+  assert.ok(await task.isDisabled());
   await page.locator('#add-attachment').click();
   await page.getByText('正在确认会话，请稍后再提交。').waitFor();
   assert.equal(state.requests.filter(request => request.method === 'POST' && request.path === '/attachments').length, 0);
   const resumed = page.waitForRequest(request => request.url().includes('/sync/notes?'));
   gate.resolve();
   assert.equal(new URL((await resumed).url()).searchParams.get('cursor'), snapshot.cursor);
+  assert.ok(await page.locator('article[data-name="memos/n01"]').getByRole('checkbox').isDisabled());
+  const patched = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith('/notes/n00'));
+  await task.click();
+  assert.ok((await patched).ok());
+  await task.and(page.locator('[aria-checked="true"]')).waitFor();
+  assert.equal(taskNote.content, '#想法\r\n\r\n- [x] 重读\r\n\r\n`- [ ] 字面`');
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), draftKey), savedDraft);
   await page.locator('#content[contenteditable="true"]').fill('断网前还没有提交的草稿');
   await page.waitForFunction(() => Object.values(localStorage).includes('断网前还没有提交的草稿'));
   await page.evaluate(async () => {

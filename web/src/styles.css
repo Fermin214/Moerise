@@ -50,7 +50,9 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 #composer-status { position:absolute; inset:14px auto auto 18px; color:var(--ink-colophon); font-size:var(--writing-font-size); line-height:var(--writing-line-height); letter-spacing:var(--body-ls); opacity:0; pointer-events:none; transition:opacity 80ms; }
 #composer-editor.is-empty ~ #composer-status.shown { opacity:1; }
 #composer:has(#composer-status.shown) #composer-editor.is-empty .cm-placeholder { visibility:hidden; }
-.composer-tools { display:flex; align-items:center; gap:4px; }
+.composer-tools { display:flex; align-items:center; gap:4px; min-width:0; overflow-x:auto; scrollbar-width:none; }
+.composer-tools > .btn,.composer .bar > :is(.save,.editor-actions) { flex:none; }
+.composer-tools .i { stroke-width:1.75; }
 .note-colophon { display:flex; align-items:center; justify-content:space-between; min-height:36px; margin-top:2px; }
 .card[data-saving] .note-colophon { justify-content:flex-start; gap:12px; color:var(--ink-colophon); font-size:var(--t4); }
 .note-colophon .dlink { color:var(--ink-colophon); font-size:.75rem; line-height:20px; font-variant-numeric:tabular-nums; }
@@ -156,7 +158,7 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 .save { height:34px; padding:0 13px; }
 :is(.save,.memos-login button:not(.password-toggle)):not(:disabled):is(:hover,:active) { background:var(--accent-hover); background-clip:padding-box; }
 .memos-login button:not(.password-toggle) { display:inline-flex; border:0; border-radius:10px; font-size:var(--t3); }
-.note-content p { white-space:break-spaces; }
+.note-content p { white-space:normal; }
 .card .note-content p { margin:0 0 6px; }
 .app .note-content :is(h1,h2,h3,h4,h5,h6) { margin:6px 0; font-weight:var(--weight-heading); }
 .app .note-content h1 { font-size:1.125rem; line-height:1.45; }
@@ -164,14 +166,25 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 .app .note-content :is(h4,h5,h6) { font-size:var(--t3); line-height:1.6; }
 .note-content :is(strong,b) { font-weight:var(--weight-strong); }
 .note-content a { color:var(--accent); text-decoration:underline; }
-.inline-tag { color:var(--accent); }
-button.inline-tag { display:inline; padding:0; border:0; background:none; font:inherit; color:var(--accent); cursor:pointer; }
-button.inline-tag:hover { text-decoration:underline; }
+.inline-tag { color:var(--ink-tag); }
+button.inline-tag { display:inline; padding:0; border:0; background:none; font:inherit; cursor:pointer; }
+button.inline-tag:is(:hover,:active) { color:var(--accent); }
 .clipboard-field { position:fixed; inset-block-start:0; inset-inline-start:0; opacity:0; pointer-events:none; }
 .note-content pre { overflow-x:auto; background:var(--surface-muted); padding:12px; border-radius:8px; white-space:pre; font-size:var(--t4); }
 .note-content code { background:var(--surface-muted); color:var(--accent); font-size:var(--t4); border-radius:4px; padding:0 3px; }
 .note-content pre code { padding:0; }
-.note-content blockquote { margin:8px 0; border-left:3px solid var(--line); padding-left:14px; color:var(--muted); white-space:break-spaces; }
+.note-content blockquote { margin:8px 0; border-inline-start:3px solid var(--quote-bar); padding-inline-start:12px; color:var(--muted); white-space:break-spaces; }
+.note-content blockquote p + p { margin-top:6px; }
+.note-content hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
+.note-content mark,.cm-md-mark { background:var(--highlight-bg); color:inherit; border-radius:3px; padding:0 2px; }
+.task-item { list-style:none; }
+.task-item[data-checked="true"] { color:var(--muted); }
+.task-box { display:inline-flex; width:13px; height:13px; margin-inline-end:6px; align-items:center; justify-content:center; border:1px solid var(--muted); border-radius:3px; vertical-align:baseline; font-size:10px; line-height:1; color:var(--accent); }
+.task-box[aria-checked="true"] { border-color:var(--accent); background:var(--accent-surface); }
+.task-toggle { padding:0; position:relative; background:transparent; }
+.task-toggle:not(:disabled) { cursor:pointer; }
+.task-toggle::after { content:''; position:absolute; inset:-8px -4px; }
+.task-item > .task-toggle,.task-item > p:first-child > .task-toggle { margin-inline-start:-19px; }
 .note-content ul,.note-content ol { margin:2px 0 6px; padding-left:24px; white-space:break-spaces; }
 .card .note-content > :last-child { margin-bottom:0; }
 .attachment-list { display:flow-root; }
@@ -210,8 +223,8 @@ button.inline-tag:hover { text-decoration:underline; }
 .card .note-tags { margin-top:6px; }
 .note-tags:empty { display:none; }
 .main:is([data-page="home"],[data-page="archived"],[data-page="review"],[data-page="walk"]) .note-tags { gap:10px; }
-.main:is([data-page="home"],[data-page="archived"],[data-page="review"],[data-page="walk"]) .note-tags .tag { padding:0; border:0; background:transparent; color:var(--ink-tag); font-size:var(--t4); font-weight:400; }
-.main:is([data-page="home"],[data-page="archived"],[data-page="review"],[data-page="walk"]) .note-tags button.tag:is(:hover,:active) { color:var(--accent); }
+.note-tags .tag,.discovery-meta .tag { padding:0; border:0; background:transparent; color:var(--ink-tag); font-size:.875rem; font-weight:450; }
+:is(.note-tags,.discovery-meta) button.tag:is(:hover,:active) { color:var(--accent); }
 .note-actions { display:flex; align-items:center; gap:4px; flex-wrap:wrap; border-top:1px solid var(--surface-muted); margin-top:14px; padding-top:10px; }
 .note-actions .note-keep { color:var(--ink); }
 .note-actions .dg { margin-left:auto; }
@@ -222,7 +235,8 @@ button.inline-tag:hover { text-decoration:underline; }
 .menu a.mi { display:flex; align-items:center; text-decoration:none; }
 .tag-row { width:100%; border:0; background:transparent; text-align:left; cursor:pointer; }
 #tags .tag-row.ent.on { background:var(--selected-wash); color:var(--accent); font-weight:600; }
-#filters .ghost { height:28px; font-size:var(--t4); padding:0 8px; }
+#filters .ghost { height:28px; font-size:var(--t4); padding:0 6px; color:var(--muted); }
+#filters .ghost:is(:hover,:active) { color:var(--accent); }
 #load-more { align-self:center; }
 #back { align-self:flex-start; }
 #list-retry { align-self:flex-start; }

@@ -34,7 +34,8 @@ internal fun markdownEditorTransformation(
                     Heading2, Heading3, Heading4 -> SpanStyle(fontWeight = palette.HeadingWeight, fontSize = 17.sp)
                     Heading5, Heading6 -> SpanStyle(fontWeight = palette.HeadingWeight, fontSize = 15.sp)
                     SyntaxMarker, LinkMeta -> continue
-                    ListPrefix, QuotePrefix -> SpanStyle(color = palette.Muted)
+                    ListPrefix, QuotePrefix, QuoteBody, TaskPrefix, Divider -> SpanStyle(color = palette.Muted)
+                    Highlight -> SpanStyle(background = palette.HighlightBg)
                     Bold -> SpanStyle(fontWeight = if (palette.dark) FontWeight.Medium else FontWeight.Bold)
                     Italic -> SpanStyle(fontStyle = FontStyle.Italic)
                     Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)

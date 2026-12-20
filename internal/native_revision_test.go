@@ -187,6 +187,9 @@ func TestNativeV050RevisionUpgradeAndDirectoryRollback(t *testing.T) {
 }
 
 func TestNativeTagExtractionMatchesEditorCharacters(t *testing.T) {
+	if tags := nativeTags("测试#标签 𠀀#生僻 C# F# abc#标签 issue#123 #a#b #未完成#相邻"); !slices.Equal(tags, []string{"标签", "生僻"}) {
+		t.Fatalf("unexpected tag boundaries: %v", tags)
+	}
 	if tags := nativeTags("#abc$def"); len(tags) != 0 {
 		t.Fatalf("invalid tag recognized: %v", tags)
 	}

@@ -81,6 +81,21 @@ class NotePresentationTest {
     }
 
     @Test
+    fun editorHighlightsExtractsAndQuotesWithoutChangingOffsets() {
+        val text = "  >引文\n\n- [x] ==摘录==\n\n---\n\n`==代码==` \\==转义=="
+        val spans = markdownHighlightSpans(text)
+        fun samples(style: MarkdownHighlightStyle) = spans.filter { it.style == style }.map { text.substring(it.start, it.end) }
+        assertEquals(listOf("  >引文"), samples(MarkdownHighlightStyle.QuoteBody))
+        assertEquals(listOf("- [x] "), samples(MarkdownHighlightStyle.TaskPrefix))
+        assertEquals(listOf("---"), samples(MarkdownHighlightStyle.Divider))
+        assertEquals(listOf("摘录"), samples(MarkdownHighlightStyle.Highlight))
+        val source = "𠀀#项"
+        assertEquals("项", NoteTagScanner(source).prefixAt(source.length)?.tag)
+        assertEquals(" #", tagMarkerAt("中文", 2))
+        assertEquals(null, NoteTagScanner("#前#后").prefixAt(4))
+    }
+
+    @Test
     fun editorSpansDegradeAtSixteenKibibytesWithoutLeakingFencedTags() {
         val text = "汉".repeat(6000) + "\n\n###### 标题 ######\r\n\n**普通** `#代码` #有效\n\n~~~md\n# 标题\n#隐藏\n~~~"
         val spans = markdownHighlightSpans(text)
@@ -188,7 +203,9 @@ class NotePresentationTest {
     fun confirmedHistoricalTagWithPunctuationStillMovesToTheFooter() {
         val content = "正文\n\n#work.log"
         assertEquals(content, localNotePresentation(content).body)
-        assertEquals(NotePresentation("正文\n", listOf("work.log")), notePresentation(content, listOf("work.log")))
+        val note = notePresentation(content, listOf("work.log"))
+        assertEquals("正文\n", note.body)
+        assertEquals(listOf("work.log"), note.tags)
     }
 
     @Test

@@ -6,6 +6,9 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -16,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -31,7 +35,7 @@ fun WebFilterBar(query: SearchQuery, strings: Strings, onChange: (SearchQuery) -
         if (shown != labels) delay(if (reduced) 80 else 220)
         shown = labels
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically) {
         Text(strings.text("筛选", "Filters"), style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Muted)
         for (label in shown) key(label) {
@@ -58,17 +62,25 @@ fun WebFilterBar(query: SearchQuery, strings: Strings, onChange: (SearchQuery) -
                 }
             }
         }
-        TextButton(onClick = { onChange(query.copy(tags = emptySet(), date = "")) }) { Text(strings.text("清除全部", "Clear all")) }
+        val interaction = remember { MutableInteractionSource() }
+        val active = actionHighlighted(interaction)
+        Box(Modifier.heightIn(min = 44.dp).clickable(interaction, indication = null, role = Role.Button) {
+            onChange(query.copy(tags = emptySet(), date = ""))
+        }.padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+            Text(strings.text("清除全部", "Clear all"), style = MaterialTheme.typography.bodySmall,
+                color = if (active) MoeriseColors.Accent else MoeriseColors.Muted)
+        }
     }
 }
 
 @Composable
 private fun FilterPill(label: String, strings: Strings, onRemove: () -> Unit) {
-    Surface(color = MoeriseColors.Hover, shape = RoundedCornerShape(50)) {
+    Surface(color = MoeriseColors.ButtonSecondaryBg, shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, MoeriseColors.ButtonSecondaryBorder)) {
         Row(Modifier.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.bodySmall)
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MoeriseColors.Ink)
             IconButton(onRemove, Modifier.size(28.dp)) {
-                WebIcon(WebIcon.Close, strings.text("移除筛选 $label", "Remove filter $label"), Modifier.size(12.dp))
+                WebIcon(WebIcon.Close, strings.text("移除筛选 $label", "Remove filter $label"), Modifier.size(12.dp), tint = MoeriseColors.Muted)
             }
         }
     }

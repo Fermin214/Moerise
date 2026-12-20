@@ -30,7 +30,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
@@ -171,6 +174,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val timeline = if (page == "archive") archive else home
     val timelineController = if (page == "archive") mobile.archive else mobile.timeline
     val timelineScroll = if (page == "archive") archiveScroll else homeScroll
+    LaunchedEffect(timelineScroll) {
+        snapshotFlow { timelineScroll.isScrollInProgress }.collect { if (it) focusManager.clearFocus() }
+    }
     val expandedNotes = remember(account, page) { mutableStateMapOf<String, Boolean>() }
     val editorStates = noteEditors.mapValues { (_, controller) ->
         key(controller) { controller.state.collectAsState().value }
@@ -219,6 +225,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val composerReady = connection.captureAccount != null && !clearing
     val editingEntry = noteEditors.entries.firstOrNull { editorStates[it.key]?.draft != null }
     val writing = composerReady && (composerOpen && composer.accountKey == account || editingEntry != null)
+    LaunchedEffect(writing) { if (writing) focusManager.clearFocus() }
     val canDraw = !connection.loading
     val capsuleVisible = page == "home" && canDraw && account != null && !connection.needsLogin && !clearing
     val capsuleEnabled = capsuleVisible && composerReady && !writing && !drawerVisible && conflictKey == null && logout == null
@@ -468,6 +475,12 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                                 }
                                             },
                                             onEdit = { mobile.editNote(it) },
+                                            onToggleTask = mobile::toggleNoteTask,
+                                            onToggleLocalTask = mobile::toggleLocalTask,
+                                            taskBusy = (connection.connected && sync.status == SyncStatus.SYNCING) ||
+                                                entry.actionNote.name in editorsByKey ||
+                                                (entry as? TimelineEntry.Local)?.draft?.id?.let(editorsByKey::containsKey) == true ||
+                                                composerOpen && composer.draft?.targetName == entry.actionNote.name,
                                             onState = { mobile.changeNoteState(it) },
                                             onPin = if (!rankedSearch || search.hasReplicaVersion(entry.actionNote)) mobile::togglePinned else null,
                                             onDelete = { mobile.deleteNote(it) },
@@ -824,6 +837,7 @@ private fun SheetEditor(
     val saveTag = editorId?.let { "save_note_$it" } ?: "quick_save"
     val cancelTag = editorId?.let { "cancel_note_$it" } ?: "quick_cancel"
     var focused by remember(draft.id) { mutableStateOf(false) }
+    val toolbarScroll = rememberScrollState()
     LaunchedEffect(draft.id) {
         if (requestFocus) {
             withFrameNanos { }
@@ -926,29 +940,46 @@ private fun SheetEditor(
                 }, Modifier.heightIn(min = 32.dp)) }
             }
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { pick(draft) }, enabled = !state.busy && !state.importing && state.pending == null && draft.conflictJson == null,
-                    modifier = Modifier.size(44.dp).testTag("add_attachment")) {
-                    WebIcon(WebIcon.Plus, if (state.importing) strings.text("读取附件…", "Reading files…") else strings.text("添加附件", "Add files"))
-                }
-                IconButton(enabled = !state.busy && field.composition == null, onClick = {
-                    suggestionsActive = true
-                    if (field.selection.collapsed && scanner?.prefixAt(field.selection.start) != null) {
-                        editorFocus.requestFocus()
-                        return@IconButton
+                Box(Modifier.weight(1f)) {
+                    Row(Modifier.horizontalScroll(toolbarScroll), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { pick(draft) }, enabled = !state.busy && !state.importing && state.pending == null && draft.conflictJson == null,
+                            modifier = Modifier.size(40.dp, 44.dp).testTag("add_attachment")) {
+                            WebIcon(WebIcon.Plus, if (state.importing) strings.text("读取附件…", "Reading files…") else strings.text("添加附件", "Add files"), tint = MoeriseColors.Muted)
+                        }
+                        IconButton(enabled = !state.busy && field.composition == null, onClick = {
+                            suggestionsActive = true
+                            if (field.selection.collapsed && scanner?.prefixAt(field.selection.start) != null) {
+                                editorFocus.requestFocus()
+                                return@IconButton
+                            }
+                            val start = field.selection.min
+                            val insertion = tagMarkerAt(field.text, start, field.selection.max)
+                            val marker = start + insertion.indexOf('#')
+                            changeField(TextFieldValue(field.text.replaceRange(start, field.selection.max, insertion),
+                                TextRange(marker + 1)))
+                            val preview = field.text.replaceRange(marker + 1, marker + 1, "a")
+                            suggestionsActive = true
+                            insertedMarker = marker.takeIf { NoteTagScanner(preview).prefixAt(marker + 2)?.start == marker }
+                            editorFocus.requestFocus()
+                        }, modifier = Modifier.size(40.dp, 44.dp).testTag("insert_tag")) {
+                            WebIcon(WebIcon.Hash, strings.text("添加标签", "Add tag"), tint = MoeriseColors.Muted)
+                        }
+                        val labels = listOf(
+                            ">" to strings.text("引用", "Quote"), "☐" to strings.text("待办", "Task"),
+                            "•" to strings.text("列表", "List"), "B" to strings.text("加粗", "Bold"),
+                            "==" to strings.text("高亮", "Highlight"), "</>" to strings.text("代码", "Code"),
+                        )
+                        WritingFormat.entries.forEachIndexed { index, format ->
+                            val (glyph, label) = labels[index]
+                            IconButton(onClick = { changeField(applyWritingFormat(field, format)); editorFocus.requestFocus() },
+                                enabled = !state.busy && field.composition == null, modifier = Modifier.size(40.dp, 44.dp)) {
+                                Text(glyph, Modifier.semantics { contentDescription = label }, color = MoeriseColors.Muted)
+                            }
+                        }
                     }
-                    val start = field.selection.min
-                    val insertion = tagMarkerAt(field.text, start, field.selection.max)
-                    val marker = start + insertion.indexOf('#')
-                    changeField(TextFieldValue(field.text.replaceRange(start, field.selection.max, insertion),
-                        TextRange(marker + 1)))
-                    val preview = field.text.replaceRange(marker + 1, marker + 1, "a")
-                    suggestionsActive = true
-                    insertedMarker = marker.takeIf { NoteTagScanner(preview).prefixAt(marker + 2)?.start == marker }
-                    editorFocus.requestFocus()
-                }, modifier = Modifier.size(44.dp).testTag("insert_tag")) {
-                    WebIcon(WebIcon.Hash, strings.text("添加标签", "Add tag"), tint = MoeriseColors.Muted)
+                    if (toolbarScroll.canScrollForward) Spacer(Modifier.align(Alignment.CenterEnd).size(16.dp, 44.dp)
+                        .background(Brush.horizontalGradient(listOf(palette.SheetSurface.copy(alpha = 0f), palette.SheetSurface))))
                 }
-                Spacer(Modifier.weight(1f))
                 PaperSecondaryButton(strings.text("取消", "Cancel"), onClick = onCancel,
                     modifier = Modifier.testTag(cancelTag), enabled = !state.busy && !state.importing)
                 Spacer(Modifier.width(8.dp))
@@ -972,9 +1003,9 @@ private fun SheetEditor(
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(editorScroll).testTag("writing_scroll")) {
             BasicTextField(
-                value = field, onValueChange = ::changeField, visualTransformation = transformation,
+                value = field, onValueChange = { changeField(continueMarkdownInput(field, it)) }, visualTransformation = transformation,
                 onTextLayout = { textLayout = it },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(bottom = 4.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 8.dp, bottom = 4.dp)
                     .testTag(editorTag).onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
                             onCancel(); true
@@ -990,7 +1021,18 @@ private fun SheetEditor(
                 cursorBrush = SolidColor(MoeriseColors.Accent),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MoeriseColors.Ink),
                 decorationBox = { input ->
-                    Box(Modifier.testTag(if (draft.content.isEmpty()) "${editorTag}_empty" else "${editorTag}_filled")) {
+                    Box(Modifier.testTag(if (draft.content.isEmpty()) "${editorTag}_empty" else "${editorTag}_filled").drawBehind {
+                        val layout = textLayout ?: return@drawBehind
+                        if (layout.layoutInput.text.text != field.text) return@drawBehind
+                        val stroke = 3.dp.toPx()
+                        val left = -6.dp.toPx()
+                        for (span in highlightSpans) if (span.style == MarkdownHighlightStyle.QuoteBody) {
+                            val first = layout.getLineForOffset(span.start)
+                            val last = layout.getLineForOffset(span.end - 1)
+                            drawLine(palette.QuoteBar, Offset(left, layout.getLineTop(first) + stroke / 2),
+                                Offset(left, layout.getLineBottom(last) - stroke / 2), stroke, StrokeCap.Round)
+                        }
+                    }) {
                         if (draft.content.isEmpty()) Text(
                             strings.text("此刻……", "Right now…"),
                             color = MoeriseColors.InkColophon, style = MaterialTheme.typography.bodyLarge,

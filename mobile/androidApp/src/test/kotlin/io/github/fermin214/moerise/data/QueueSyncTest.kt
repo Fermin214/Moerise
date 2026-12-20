@@ -276,6 +276,48 @@ class QueueSyncTest {
     }
 
     @Test
+    fun twoOfflineTaskTogglesSyncFromTheSameDraft() = runBlocking {
+        val folder = Files.createTempDirectory("moerise-queue-tasks-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val db = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repo = NoteRepository(db)
+        val original = "#阅读\n\n- [ ] 第一项\n- [ ] 第二项"
+        val requests = mutableListOf<Pair<HttpMethod, String>>()
+        val core = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/session")) respond(identity)
+            else {
+                val content = CoreJson.parseToJsonElement(request.body.toByteArray().decodeToString())
+                    .jsonObject.getValue("content").jsonPrimitive.content
+                requests += request.method to content
+                respond(CoreJson.encodeToString(note(content)))
+            }
+        })
+        try {
+            val fixture = DraftQueueFixture({ repo }, core, scope)
+            fixture.composer.open(account)
+            fixture.composer.change(original)
+            assertTrue(fixture.composer.enqueue())
+            val id = repo.queuedDrafts(account).single().id
+            for (marker in listOf("[ ] 第一项", "[ ] 第二项")) {
+                val draft = repo.storedDraft(account, id).draft
+                assertEquals(id, repo.submitTaskToggle(draft, original.indexOf(marker) + 1)?.frozen?.id)
+            }
+            val updated = original.replace("[ ]", "[x]")
+            assertEquals(updated, repo.queuedDrafts(account).single().content)
+            assertTrue(requests.isEmpty())
+            assertTrue(fixture.queue.drain(account, core).drained)
+            assertEquals(listOf(HttpMethod.Post to original, HttpMethod.Patch to updated), requests)
+            assertEquals(updated, repo.localNote(account, "memos/one")?.content)
+            assertTrue(repo.queuedDrafts(account).isEmpty())
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            core.close()
+            db.close()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
     fun lostResponseReplaysSameKeyAndBodyAndKeepsQueueBoundToItsAccount() = runBlocking {
         val folder = Files.createTempDirectory("moerise-queue-replay-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
