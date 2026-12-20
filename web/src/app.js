@@ -959,7 +959,7 @@ function visibleNoteCard(name) {
   return [...$('notes').children].find(node => node.dataset.name === name);
 }
 function taskWritable(name) {
-  return sessionOnline() && !editors.has(name) && !pendingWrites.has(name) && !failures.has(name) &&
+  return sessionOnline() && !backgroundSync && !editors.has(name) && !pendingWrites.has(name) && !failures.has(name) &&
     !readDraft(sessionOwner(identity), name);
 }
 function refreshTaskControls(card) {
@@ -1632,8 +1632,13 @@ function syncReplica({ silent = false, immediate = false } = {}) {
       $('notes').setAttribute('aria-busy', 'false');
     }
     return false;
-  }).finally(() => { if (backgroundSync === operation) backgroundSync = null; });
+  }).finally(() => {
+    if (backgroundSync !== operation) return;
+    backgroundSync = null;
+    for (const card of $('notes').children) refreshTaskControls(card);
+  });
   backgroundSync = operation;
+  for (const card of $('notes').children) refreshTaskControls(card);
   return operation.promise;
 }
 function publishReplicaNow(operation) {
