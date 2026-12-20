@@ -3629,7 +3629,7 @@ class AndroidUiRegressionTest {
                 (text.getLinkAnnotations(index, text.length).single().item as LinkAnnotation.Clickable).styles?.style?.color
             }
             compose.waitUntil(10_000) { rendered.isDisplayed() }
-            assertEquals(LightMoerisePalette.Accent, tagInk())
+            assertEquals(LightMoerisePalette.InkTag, tagInk())
             waitForMainCondition("the cached draft is ready for writing") { mobile.restoredEditors.value == account }
             compose.onNodeWithTag("compose_capsule").assertIsEnabled().performClick()
             val editor = compose.onNodeWithTag("quick_editor")
@@ -3649,7 +3649,7 @@ class AndroidUiRegressionTest {
             assertTrue(bars.isAppearanceLightStatusBars)
             compose.runOnIdle { session.theme(UiTheme.DARK) }
             val palette = DarkMoerisePalette
-            assertEquals(palette.Accent, tagInk())
+            assertEquals(palette.InkTag, tagInk())
             val (surface, line) = sheetPaint()
             assertEquals(palette.SheetSurface, surface)
             val expectedLine = palette.CardBorder.compositeOver(palette.SheetSurface)

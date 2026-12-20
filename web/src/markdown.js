@@ -89,6 +89,27 @@ export function flipTaskAtOffset(content, offset) {
 
 const md = new MarkdownIt({ html: false, breaks: true, linkify: true });
 md.linkify.set({ fuzzyLink: true });
+md.block.ruler.before('list', 'ordered-no-space', (state, startLine, endLine, silent) => {
+  const start = state.bMarks[startLine] + state.tShift[startLine];
+  const line = state.src.slice(start, state.eMarks[startLine]);
+  if (!/^\d{1,9}[.)]\S/.test(line)) return false;
+  if (silent) return true;
+  let stopLine = startLine + 1;
+  while (stopLine < endLine && state.src.slice(state.bMarks[stopLine] + state.tShift[stopLine], state.eMarks[stopLine]).trim() &&
+      !/^\s*(?:[-+*]|\d{1,9}[.)])\s+/.test(
+        state.src.slice(state.bMarks[stopLine] + state.tShift[stopLine], state.eMarks[stopLine]))) {
+    stopLine++;
+  }
+  const token = state.push('paragraph_open', 'p', 1);
+  token.map = [startLine, stopLine];
+  const inline = state.push('inline', '', 0);
+  inline.map = [startLine, stopLine];
+  inline.content = state.src.slice(start, state.eMarks[stopLine - 1]);
+  inline.children = [];
+  state.push('paragraph_close', 'p', -1);
+  state.line = stopLine;
+  return true;
+}, { alt: ['paragraph'] });
 for (const method of ['match', 'matchAtStart']) {
   const match = md.linkify[method].bind(md.linkify);
   const trim = link => {
@@ -228,9 +249,42 @@ export function renderMarkdown(text, note, { onTag, renderedTags = new Set(), on
 
   function render(parent, tokens) {
     const stack = [parent];
+    const orderedLists = [];
+    const listMarker = /^\s*(?:[-+*]|\d{1,9}[.)])\s+/;
+    const splitOrderedList = token => {
+      const row = token.map?.[0];
+      if (row == null || row === 0) return false;
+      const previous = kept[row - 1]?.text;
+      return !!previous?.trim() && !listMarker.test(previous);
+    };
     for (let index = 0; index < tokens.length; index++) {
-      const token = tokens[index], node = stack.at(-1);
+      const token = tokens[index];
+      let node = stack.at(-1);
       if (token.hidden) continue;
+      if (token.type === 'ordered_list_open') {
+        const element = document.createElement('ol');
+        const start = Number(token.attrGet('start') || 1);
+        element.start = start;
+        node.append(element);
+        stack.push(element);
+        orderedLists.push(element);
+        continue;
+      }
+      if (token.type === 'ordered_list_close') {
+        stack.pop();
+        orderedLists.pop();
+        continue;
+      }
+      if (token.type === 'list_item_open' && orderedLists.length &&
+          stack.at(-1) === orderedLists.at(-1) && splitOrderedList(token)) {
+        const parent = stack.at(-2);
+        const element = document.createElement('ol');
+        element.start = Number(token.info || 1);
+        parent.append(element);
+        stack[stack.length - 1] = element;
+        orderedLists[orderedLists.length - 1] = element;
+        node = element;
+      }
       if (token.type === 'inline') {
         const task = token.meta?.task;
         if (task) {
@@ -297,6 +351,9 @@ export function renderMarkdown(text, note, { onTag, renderedTags = new Set(), on
       else if (token.tag) {
         const element = document.createElement(token.tag === 's' ? 'del' : token.tag);
         if (token.tag === 'ol' && token.attrGet('start')) element.start = Number(token.attrGet('start'));
+        if (token.tag === 'li' && orderedLists.length && stack.at(-1) === orderedLists.at(-1) && token.info) {
+          element.setAttribute('value', token.info);
+        }
         node.append(element);
         if (token.nesting === 1) stack.push(element);
       }
