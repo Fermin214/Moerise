@@ -5,6 +5,11 @@ export const protectedTagNode = /^(?:ATXHeading\d|SetextHeading\d|FencedCode|Cod
 export function tagAllowed(tree, from, to, slice) {
   let allowed = true;
   tree.iterate({ from, to, enter(node) {
+    if (node.name === 'Blockquote') {
+      let lineStart = from;
+      while (lineStart > 0 && slice(lineStart - 1, lineStart) !== '\n') lineStart--;
+      if (slice(lineStart, from).endsWith('>')) allowed = false;
+    }
     if (node.from < to && node.to > from && protectedTagNode.test(node.name)) {
       if (node.name !== 'URL' || !chineseLinkEnd.test(slice(node.from, from))) allowed = false;
       return false;

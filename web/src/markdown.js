@@ -144,6 +144,23 @@ md.core.ruler.before('inline', 'note-source', state => {
     }
   }
 });
+md.core.ruler.after('inline', 'note-quote-boundary', state => {
+  const sourceLines = state.src.split('\n');
+  for (const token of state.tokens) {
+    if (token.type !== 'inline' || !token.map || !token.children?.length) continue;
+    const rows = token.content.split('\n');
+    let offset = 0;
+    for (const [row, text] of rows.entries()) {
+      if (/^ {0,3}>#/.test(sourceLines[token.map[0] + row] || '')) {
+        const end = offset + text.length;
+        for (const child of token.children) {
+          if (child.type === 'note_tag' && child.meta.start >= offset && child.meta.end <= end) child.type = 'text';
+        }
+      }
+      offset += text.length + 1;
+    }
+  }
+});
 md.core.ruler.after('inline', 'note-heading', state => {
   for (const token of state.tokens) {
     if (!token.meta?.heading) continue;
@@ -157,7 +174,7 @@ md.inline.ruler.before('text', 'note-tag', (state, silent) => {
   if (!span || span.end > state.posMax) return false;
   const lineStart = state.src.lastIndexOf('\n', span.start - 1) + 1;
   const prefix = state.src.slice(lineStart, span.start);
-  if (/<[^>]*$/.test(prefix) || /(?:[:/]\/|\bwww\.)[^\s<>]*$/i.test(prefix)) return false;
+  if (prefix.endsWith('>') || /<[^>]*$/.test(prefix) || /(?:[:/]\/|\bwww\.)[^\s<>]*$/i.test(prefix)) return false;
   if (!silent) {
     const token = state.push('note_tag', '', 0);
     token.content = `#${span.tag}`;
