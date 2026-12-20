@@ -51,6 +51,9 @@ fun TimelineNoteCard(
     onOpenLocal: (DraftEntity) -> Unit,
     modifier: Modifier = Modifier,
     onEdit: ((Note) -> Unit)? = null,
+    onToggleTask: ((Note, Int) -> Unit)? = null,
+    onToggleLocalTask: ((String, Int) -> Unit)? = null,
+    taskBusy: Boolean = false,
     onState: ((Note) -> Unit)? = null,
     onPin: ((Note) -> Unit)? = null,
     onDelete: ((Note) -> Unit)? = null,
@@ -112,6 +115,9 @@ fun TimelineNoteCard(
         core = core,
         note = note,
         onTag = onTag,
+        onToggleTask = if (note.state != "NORMAL" || hasFailure || busy || pendingAction || taskBusy) null
+            else if (draft != null) onToggleLocalTask?.let { toggle -> { offset -> toggle(draft.id, offset) } }
+            else onToggleTask?.let { toggle -> { offset -> toggle(note, offset) } },
         expanded = expanded,
         onExpand = onExpand,
         first = first,
@@ -167,6 +173,7 @@ private fun NoteCardScaffold(
     core: CoreClient?,
     note: Note?,
     onTag: ((String) -> Unit)?,
+    onToggleTask: ((Int) -> Unit)?,
     expanded: Boolean?,
     onExpand: (Boolean) -> Unit,
     first: Boolean,
@@ -184,7 +191,8 @@ private fun NoteCardScaffold(
                             SelectionContainer {
                                 MarkdownBody(presentation.body, note = note, core = core,
                                     tags = presentation.inlineTags, onTag = onTag, originalContent = content, strings = strings,
-                                    modifier = Modifier.testTag("note_markdown"), selectionHeight = selectionHeight)
+                                    modifier = Modifier.testTag("note_markdown"), selectionHeight = selectionHeight,
+                                    sourceLineStarts = presentation.sourceLineStarts, onToggleTask = onToggleTask)
                             }
                         }
                         NoteAttachments(note, core, strings, stagedAttachments)

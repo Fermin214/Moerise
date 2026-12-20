@@ -10,12 +10,13 @@ const source = fileURLToPath(new URL('./src/', import.meta.url));
 const output = fileURLToPath(new URL('./dist/', import.meta.url));
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-await cp(source, output, { recursive: true, filter: path => !['cm-vendor.js', 'qr-vendor.js', 'QR-CODE-LICENSE'].includes(basename(path)) });
+const vendors = ['cm-vendor.js', 'md-vendor.js', 'qr-vendor.js'];
+await cp(source, output, { recursive: true, filter: path => ![...vendors, 'QR-CODE-LICENSE'].includes(basename(path)) });
 let html = await readFile(`${output}/index.html`, 'utf8');
 const pkg = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
 html = html.replace('</head>', `  <meta name="moerise-version" content="${pkg.version}">\n</head>`);
 const modules = new Map();
-for (const name of (await readdir(source)).filter(name => name.endsWith('.js') && !['cm-vendor.js', 'qr-vendor.js', 'sw.js'].includes(name)).sort()) {
+for (const name of (await readdir(source)).filter(name => name.endsWith('.js') && ![...vendors, 'sw.js'].includes(name)).sort()) {
   modules.set(name, await readFile(`${source}/${name}`, 'utf8'));
 }
 let shimmedStyles = false;
@@ -36,12 +37,19 @@ const editor = await build({
   }],
 });
 if (!shimmedStyles) throw new Error('CodeMirror must use static styles');
-const packages = new Set(Object.keys(editor.metafile.inputs).flatMap(path => {
-  const match = /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(path);
-  return match ? [match[1]] : [];
-}));
-const licenses = await Promise.all([...packages].sort().map(path => readFile(`${path}/LICENSE`, 'utf8')));
-modules.set('cm-editor.js', editor.outputFiles[0].text + licenses.map(text => `\n/*! ${text.trim()} */\n`).join(''));
+const markdown = await build({ entryPoints: [`${source}/md-vendor.js`], bundle: true, format: 'esm', minify: true, write: false, metafile: true });
+for (const [name, bundle] of [['cm-editor.js', editor], ['md-vendor.js', markdown]]) {
+  const packages = new Set(Object.keys(bundle.metafile.inputs).flatMap(path => {
+    const match = /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(path);
+    return match ? [match[1]] : [];
+  }));
+  const licenses = await Promise.all([...packages].sort().map(async path => {
+    const files = (await readdir(path)).filter(name => /^licen[cs]e(?:[.-]|$)/i.test(name)).sort();
+    if (!files.length) throw new Error(`Missing license: ${path}`);
+    return Promise.all(files.map(file => readFile(`${path}/${file}`, 'utf8')));
+  }));
+  modules.set(name, bundle.outputFiles[0].text + licenses.flat().map(text => `\n/*! ${text.trim()} */\n`).join(''));
+}
 const qr = await build({ entryPoints: [`${source}/qr-vendor.js`], bundle: true, format: 'esm', minify: true, write: false });
 const qrLicense = await readFile(`${source}/QR-CODE-LICENSE`, 'utf8');
 modules.set('qr-code.js', `${qr.outputFiles[0].text}

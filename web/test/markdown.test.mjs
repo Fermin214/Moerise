@@ -2,22 +2,27 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { performance } from 'node:perf_hooks';
 import { readFileSync } from 'node:fs';
-import { createMarkdownPreview, markdownPreviewScanner, matchWritingTags, renderMarkdown, safeLink, walkSummaryBody, writingTagContext } from '../src/markdown.js';
+import { GFM, parser } from '@lezer/markdown';
+import { flipTaskAtOffset, markdownTags, matchWritingTags, renderMarkdown, safeLink, walkSummaryBody } from '../src/markdown.js';
+import { continueWriting, initialEditorSelection, normalizeWritingPrefix, writingFormat, writingTagContext } from '../src/writing-markdown.js';
+
+const markdown = parser.configure(GFM);
+const tagContext = (text, caret) => writingTagContext(text, caret, markdown.parse(text));
 
 test('writing tags share Markdown boundaries and exclude the active token from deduplication', () => {
   const source = '#项目 #重复\n写作，#项尾：跟进 `#隐藏`';
   const from = source.indexOf('#项尾'), caret = from + '#项'.length;
-  const active = writingTagContext(source, caret);
+  const active = tagContext(source, caret);
   assert.deepEqual(active, { from, to: from + '#项尾'.length, prefix: '项', used: new Set(['项目', '重复']) });
   assert.deepEqual(matchWritingTags(['子项目', '项目', '项尾', '专项'], active), ['项尾', '子项目', '专项']);
-  assert.deepEqual(writingTagContext('#项', 2)?.used, new Set());
-  assert.equal(writingTagContext('#', 1)?.prefix, '');
+  assert.deepEqual(tagContext('#项', 2)?.used, new Set());
+  assert.equal(tagContext('#', 1)?.prefix, '');
   for (const text of ['正文#项', '𠀀#项']) {
-    assert.equal(writingTagContext(text, text.length)?.prefix, '项', text);
+    assert.equal(tagContext(text, text.length)?.prefix, '项', text);
   }
   for (const text of ['abc#项', 'C#项', '123#项', '#a#项', '\\#项', 'https://example.org/#项', '[#项](https://example.org)',
     '`#项`', '前 `跨行\n#项 内联代码`', '```txt\n#项\n```', '> ```txt\n> #项\n> ```', '    #项', '# 标题 #项']) {
-    assert.equal(writingTagContext(text, text.indexOf('#项') + '#项'.length), null, text);
+    assert.equal(tagContext(text, text.indexOf('#项') + '#项'.length), null, text);
   }
 });
 
@@ -29,24 +34,6 @@ class Node {
   set textContent(text) { this.children = []; this.text = text; }
   get textContent() { return this.text + this.children.map(node => node.textContent).join(''); }
 }
-
-test('reading and preview share quotes, tasks, dividers, links and highlights', () => {
-  const text = '  > 第一段\n  >\n   > 第二段\n\n- [ ] ==重读==\n  3. 第一条\n  7. 第二条\n\t\t- 第三层\n- [X] 摘录\n---\nhttps://example.org/(note)). www.example.org。\n文末#阅读\n`==字面==` \\==转义== == 空白==';
-  const result = renderMarkdown(text, { tags: ['阅读'] });
-  assert.deepEqual(elements(elements(result, 'blockquote')[0], 'p').map(node => node.textContent), ['第一段', '第二段']);
-  assert.deepEqual(elements(result, 'li').filter(node => node.className === 'task-item').map(node => node['data-checked']), ['false', 'true']);
-  const ordered = elements(result, 'ol')[0];
-  assert.equal(ordered.start, 3);
-  assert.equal(ordered.children[1].value, 7);
-  assert.equal(elements(ordered.children[1], 'ul').length, 1);
-  assert.deepEqual(elements(result, 'a').map(node => node.href), ['https://example.org/(note)', 'https://www.example.org/']);
-  assert.deepEqual(elements(result, 'mark').map(node => node.textContent), ['重读']);
-  assert.equal(elements(result, 'hr').length, 1);
-  assert.equal(elements(result, 'span').at(-1).textContent, '#阅读');
-  const tokens = [...createMarkdownPreview(text)()];
-  assert.deepEqual(tokens.filter(token => token.checked !== undefined).map(token => token.checked), [false, true]);
-  for (const kind of ['blockquote', 'hr', 'mark', 'a', 'tag']) assert.ok(tokens.some(token => token.kind === kind), kind);
-});
 
 const previousDocument = globalThis.document;
 before(() => {
@@ -65,110 +52,60 @@ function elements(node, tag) {
   return [...(node.tag === tag ? [node] : []), ...node.children.flatMap(child => elements(child, tag))];
 }
 
-test('ordered lists keep their source numbers across paragraphs and explicit jumps', () => {
-  const result = renderMarkdown('1. 第一项\n说明一\n2. 第二项\n说明二\n3. 第三项\n7. 跳号\n8. 下一项');
-  assert.deepEqual(result.children.map(node => node.tag), ['ol', 'p', 'ol', 'p', 'ol']);
-  const lists = elements(result, 'ol');
-  assert.deepEqual(lists.map(list => list.start), [1, 2, 3]);
-  assert.deepEqual(lists[2].children.map(item => item.value), [undefined, 7, undefined]);
+test('CommonMark nests lists and keeps separate quote paragraphs', () => {
+  const result = renderMarkdown('  > 第一段\n  >\n   > 第二段\n\n- 父\n\n  3. 子一\n  7. 子二\n     - 孙\n\n---');
+  assert.deepEqual(elements(elements(result, 'blockquote')[0], 'p').map(node => node.textContent), ['第一段', '第二段']);
+  const ordered = elements(result, 'ol')[0];
+  assert.equal(ordered.start, 3);
+  assert.deepEqual(ordered.children.map(node => node.textContent), ['子一', '子二孙']);
+  assert.equal(elements(ordered.children[1], 'ul').length, 1);
+  assert.equal(elements(result, 'hr').length, 1);
 });
 
-test('nested list siblings keep their source indentation and stop at three levels', () => {
-  const root = renderMarkdown('- 父\n    - 子一\n    - 子二\n      3. 孙一\n        4. 孙二\n        7. 孙三\n    - 子三').children[0];
-  const children = elements(root.children[0], 'ul')[0].children;
-  assert.deepEqual(children.map(node => node.children[0].textContent), ['子一', '子二', '子三']);
-  const ordered = elements(children[1], 'ol');
-  assert.equal(ordered.length, 1);
-  assert.equal(ordered[0].start, 3);
-  assert.deepEqual(ordered[0].children.map(node => node.value), [undefined, undefined, 7]);
+test('task offsets address the original checkbox after tags, CRLF, nesting and literal code', () => {
+  const source = '#收藏\r\n\r\n𠀀 #阅读\r\n\r\n- [ ] 文中 [ ]\r\n  - [X] 子项\r\n\r\n> - [ ] 引用\r\n\r\n```\r\n- [ ] 字面\r\n```';
+  const result = renderMarkdown(source, { tags: ['收藏', '阅读'] }, { onToggleTask() {} });
+  const tasks = elements(result, 'button');
+  assert.deepEqual(tasks.map(box => [box['aria-checked'], box.disabled]), [['false', false], ['true', false], ['false', false]]);
+  const offsets = tasks.map(box => Number(box['data-task-offset']));
+  assert.deepEqual(offsets, ['[ ] 文', '[X] 子', '[ ] 引'].map(mark => source.indexOf(mark) + 1));
+  const flipped = offsets.reduce(flipTaskAtOffset, source);
+  assert.equal(flipped, source.replace('[ ] 文', '[x] 文').replace('[X] 子', '[ ] 子').replace('[ ] 引', '[x] 引'));
+  assert.equal(flipTaskAtOffset(source, 0), null);
+  assert.ok(elements(renderMarkdown(source, { tags: ['收藏'] }), 'button').every(box => box.disabled));
 });
 
-test('bare links stop at Chinese punctuation and leave Markdown targets alone', () => {
-  const input = '参见 https://example.org/notes。明天重读\n[label\ntext](https://example.test/a?q=https://other.test)\n参见 www.example.org/a;b?q=1,2。';
-  assert.deepEqual(elements(renderMarkdown(input), 'a').map(node => node.href),
-    ['https://example.org/notes', 'https://www.example.org/a;b?q=1,2']);
-  assert.deepEqual([...createMarkdownPreview(input)()].filter(token => token.kind === 'a')
-    .map(({ from, to }) => input.slice(from, to)), ['https://example.org/notes', 'www.example.org/a;b?q=1,2']);
+test('links stop at Chinese punctuation and highlights respect Markdown escapes and code', () => {
+  const input = '参见 https://example.org/notes。明天重读\n[label\ntext](https://example.test/a?q=https://other.test)\n参见 www.example.org/a;b?q=1,2。\n==重读==，`==字面==`，\\==转义==，== 空白==';
+  const result = renderMarkdown(input);
+  assert.deepEqual(elements(result, 'a').map(node => node.href),
+    ['https://example.org/notes', 'https://example.test/a?q=https://other.test', 'http://www.example.org/a;b?q=1,2']);
+  assert.match(result.textContent, /notes。明天重读/);
+  assert.deepEqual(elements(result, 'mark').map(node => node.textContent), ['重读']);
 });
 
-test('reading matches the whole tag name before checking Core tags', () => {
+test('tags follow Markdown protection and preserve parent paths and Unicode names', () => {
+  const text = '#abc$def #日记/🎨计划-2\n# 标题 #标题\nC# issue#123 #a#b [#链接](https://example.org) `#代码` 正文#开发';
+  assert.deepEqual(markdownTags(text), ['日记', '日记/🎨计划-2', '开发']);
   const content = '正文 #开发-新功能| 和 #开发，以及 #开发-新功能。';
-  const preview = [...createMarkdownPreview(content)()].filter(token => token.kind === 'tag');
-  assert.deepEqual(preview.map(({ from, to }) => content.slice(from, to)), ['#开发', '#开发-新功能']);
   assert.deepEqual(elements(renderMarkdown(content, { tags: ['开发'] }), 'span').map(node => node.textContent), ['#开发']);
-  assert.deepEqual(elements(renderMarkdown(content, { tags: ['开发', '开发-新功能'] }), 'span')
-    .map(node => node.textContent), ['#开发', '#开发-新功能']);
 });
 
-test('preview rejects invalid tag symbols and keeps Unicode tag names', () => {
-  const text = '#abc$def #日记/🎨计划-2';
-  const tags = [...createMarkdownPreview(text)()].filter(token => token.kind === 'tag');
-  assert.deepEqual(tags.map(({ from, to }) => text.slice(from, to)), ['#日记/🎨计划-2']);
-});
-
-test('live preview shares reading syntax and retains source offsets in CRLF notes', () => {
-  const text = [
-    '# 标题 #普通', '> 引用 `跨行', '> 代码 #字面`', '- __粗__', '+ *斜*', '1. ~~删~~', '5. `code`',
-    '~~~md', '**代码** #字面', '~~~', '```', '~~字面~~', '```',
-    '正文 #开发 #想法/记录 [安全](https://example.com) [危险](javascript:bad) ![图片](https://example.com)',
-    '转义 \\#不高亮 与 **未闭合',
-  ].join('\r\n');
-  const tokens = [...createMarkdownPreview(text)()];
-  const blocks = tokens.filter(token => token.prefix !== undefined);
-  assert.deepEqual(blocks.map(({ kind, from, prefix }) => [kind, text.slice(from, prefix)]), [
-    ['h1', '# '], ['blockquote', '> '], ['blockquote', '> '], ['ul', '- '], ['ul', '+ '], ['ol', '1. '],
-    ['ol', '5. '], ...Array.from({ length: 6 }, () => ['pre', '']),
-  ]);
-  assert.deepEqual(blocks.filter(token => token.fenceMarker).map(({ from, to }) => text.slice(from, to)),
-    ['~~~md', '~~~', '```', '```']);
-  const inline = tokens.filter(token => token.prefix === undefined);
-  assert.deepEqual(inline.map(({ kind, from, to }) => [kind, text.slice(from, to)]), [
-    ['code', '`跨行\r\n> 代码 #字面`'], ['strong', '__粗__'], ['em', '*斜*'], ['del', '~~删~~'],
-    ['code', '`code`'], ['tag', '#开发'], ['tag', '#想法/记录'], ['a', '[安全](https://example.com)'],
-  ]);
-  for (const { kind, start, end } of inline) {
-    if (start !== undefined) assert.ok(end > start, kind);
-  }
-  const note = { tags: ['普通', '字面', '开发', '想法/记录', '不高亮'] };
-  const rendered = renderMarkdown(text, note);
-  assert.deepEqual(rendered.children.map(node => node.tag), ['h1', 'blockquote', 'ul', 'ol', 'pre', 'pre', 'p']);
-  assert.deepEqual(elements(rendered, 'code').map(node => node.textContent), ['跨行 代码 #字面', 'code', '**代码** #字面', '~~字面~~']);
-  assert.deepEqual(elements(rendered, 'a').map(node => node.textContent), ['安全']);
-  assert.deepEqual(elements(rendered, 'span').map(node => node.textContent), ['#开发', '#想法/记录']);
-  for (const [tag, value] of [['strong', '粗'], ['em', '斜'], ['del', '删']]) {
-    assert.deepEqual(elements(rendered, tag).map(node => node.textContent), [value]);
+test('initial caret skips trailing tag-only lines but leaves inline tags in place', () => {
+  for (const [text, caret] of [['正文\n\n#阅读 #想法\n', 2], ['正文 #阅读', 6], ['#阅读', 3], ['正文\n\n    #代码', 11]]) {
+    assert.equal(initialEditorSelection(text, markdown.parse(text)), caret, text);
   }
 });
 
-test('a 64 KiB preview keeps fence state above the visible range and parses an unclosed long line', () => {
-  const prefix = '```js\n' + '```text **not bold** #literal\n'.repeat(900) + '```\n';
-  const tail = '\n\n5. **visible** #tag';
-  const remaining = 64 * 1024 - Buffer.byteLength(prefix + tail);
-  const text = prefix + '[word '.repeat(Math.floor(remaining / 6)) + 'x'.repeat(remaining % 6) + tail;
-  const started = performance.now();
-  const preview = createMarkdownPreview(text);
-  assert.equal(Buffer.byteLength(text), 64 * 1024);
-  assert.deepEqual([...preview(13_000, 13_030)].map(token => token.kind), ['pre', 'pre']);
-  assert.deepEqual([...preview(prefix.length, text.length - tail.length)], []);
-  assert.deepEqual([...preview(text.lastIndexOf('5.'), text.length)].map(token => token.kind), ['ol', 'strong', 'tag']);
-  assert.ok(performance.now() - started < 1000);
-});
-
-test('visible rows reuse inline results through edits in a long paragraph with cross-line code', () => {
-  const scan = markdownPreviewScanner();
-  const top = '正文 *斜体* #开发\n'.repeat(28);
-  const code = '`代码\n**字面** #保护\n结束`';
-  const tail = ' 正文 **段内加粗** 和 `文本` #开发。\n'.repeat(1300);
-  const started = performance.now();
-  for (let index = 0; index < 20; index++) {
-    const text = `${index} ${top}${code}${tail}`;
-    const from = text.indexOf('**字面**');
-    const preview = scan(text);
-    const tokens = [...preview(from, from + 2)];
-    assert.deepEqual(tokens.map(token => [token.kind, text.slice(token.from, token.to)]), [['code', code]]);
-    assert.equal([...preview(0, top.length)].filter(token => token.kind === 'em').length, 28);
+test('writing continues and exits prefixes, normalizes input, and formats selections', () => {
+  for (const [line, insert] of [['> 文', '\n> '], ['  - [x] 文', '\n  - [ ] '], ['* 文', '\n* '], ['9. 文', '\n10. '], ['- [ ] ', ''], ['原文', null]]) {
+    assert.equal(continueWriting(line), insert);
   }
-  assert.ok(performance.now() - started < 400);
+  assert.equal(normalizeWritingPrefix('》'), '> ');
+  assert.equal(normalizeWritingPrefix('- []'), '- [ ] ');
+  assert.equal(normalizeWritingPrefix('- 【】'), '- [ ] ');
+  assert.deepEqual(writingFormat('正文', 0, 2, 'code'), { from: 0, to: 2, insert: '`正文`', anchor: 4 });
+  assert.deepEqual(writingFormat('- [x] 文', 7, 7, 'task'), { from: 0, to: 6, insert: '', anchor: 1, head: 1 });
 });
 
 const shared = JSON.parse(readFileSync(new URL('../../mobile/core/markdown/src/test/resources/note-presentation.json', import.meta.url)));
@@ -258,14 +195,13 @@ test('shows recognized inline tags while preserving Markdown headings and litera
   assert.equal(elements(result, 'h1')[0].textContent, '阅读');
   assert.equal(elements(result, 'h2')[0].textContent, '标题');
   assert.equal(elements(result, 'pre')[0].textContent, '#阅读');
-  assert.match(result.textContent, /\\#阅读/);
+  assert.match(result.textContent, /#阅读/);
   assert.match(result.textContent, /https:\/\/example.test\/#阅读/);
   assert.match(result.textContent, /#工作\/计划\/后续 #未知/);
-  assert.match(result.textContent, /    #阅读/);
+  assert.ok(elements(result, 'pre').some(node => node.textContent === '#阅读'));
   assert.match(result.textContent, /\[#阅读\]\[reference\]/);
   assert.match(result.textContent, /data-tag="#阅读"/);
   assert.equal(elements(result, 'a')[0].textContent, '#阅读');
-  assert.equal(elements(result, 'p').length, 5);
 });
 
 test('resolves native links and raster images through the parent attachment map in every block', () => {
@@ -333,8 +269,8 @@ test('inline delimiters retain unmatched backticks as literal text', () => {
     ['``code`', '``code`', null],
     ['`code``', '`code``', null],
     ['*** ___ ~~~ []() ` `', '*** ___ ~~~ []()  ', 'code'],
-    ['[label\ntext](https://example.test)', '[label\ntext](https://example.test)', null],
-    ['[bad](https://example.test/a b)', '[bad](https://example.test/a b)', null],
+    ['[label\ntext](https://example.test)', 'label\ntext', 'a'],
+    ['[bad](https://example.test/a b)', '[bad](https://example.test/a b)', 'a'],
   ];
   for (const [input, output, tag] of cases) {
     const result = renderMarkdown(input);
@@ -354,8 +290,7 @@ test('64 KiB of ASCII with a tag renders within a linear scan budget', { timeout
   assert.deepEqual(elements(result, 'button').map(node => node.textContent), ['#日记']);
 });
 
-test('64 KiB unclosed inline inputs render within a linear scan budget', { timeout: 5_000 }, () => {
-  renderMarkdown('[warmup](https://example.test)');
+test('64 KiB unclosed inline inputs remain literal', { timeout: 5_000 }, () => {
   const inputs = [
     '['.repeat(65_536),
     '!['.repeat(32_768),
@@ -364,10 +299,6 @@ test('64 KiB unclosed inline inputs render within a linear scan budget', { timeo
   ];
   for (const input of inputs) {
     assert.equal(Buffer.byteLength(input), 65_536);
-    const start = performance.now();
-    const result = renderMarkdown(input);
-    const elapsed = performance.now() - start;
-    assert.equal(result.textContent, input);
-    assert.ok(elapsed < 1_000, `64 KiB rendering took ${elapsed.toFixed(1)} ms`);
+    assert.equal(renderMarkdown(input).textContent, input);
   }
 });

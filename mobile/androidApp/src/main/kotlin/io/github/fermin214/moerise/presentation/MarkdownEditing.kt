@@ -6,14 +6,21 @@ import androidx.compose.ui.text.input.TextFieldValue
 private val continuation = Regex("""^([ \t]*)(> |[-*] (?:\[[ xX]\] )?|\d{1,9}\. )""")
 
 internal fun continueMarkdownInput(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
-    if (previous.composition != null || next.composition != null || !previous.selection.collapsed ||
+    if (next.composition != null || !previous.selection.collapsed ||
         !next.selection.collapsed) return next
     val caret = previous.selection.start
     if (next.selection.start != caret + 1 || next.text.length != previous.text.length + 1 ||
         next.text.removeRange(caret, caret + 1) != previous.text) return next
     val lineStart = previous.text.lastIndexOf('\n', caret - 1) + 1
-    if (next.text[caret] == ' ' && previous.text.substring(lineStart, caret) == "》") {
-        return next.copy(text = next.text.replaceRange(lineStart, caret, ">"))
+    val prefixInput = next.text.substring(lineStart, caret + 1)
+    val normalized = when (prefixInput) {
+        "》 " -> "> "
+        "- [] ", "- 【】", "- 【】 " -> "- [ ] "
+        else -> null
+    }
+    if (normalized != null) {
+        return next.copy(text = next.text.replaceRange(lineStart, caret + 1, normalized),
+            selection = TextRange(lineStart + normalized.length))
     }
     if (next.text[caret] != '\n' || caret < previous.text.length && previous.text[caret] != '\n') return next
     val line = previous.text.substring(lineStart, caret)
@@ -32,7 +39,7 @@ internal fun continueMarkdownInput(previous: TextFieldValue, next: TextFieldValu
 }
 
 internal enum class WritingFormat(val syntax: String, val line: Boolean) {
-    Quote("> ", true), Task("- [ ] ", true), List("- ", true), Bold("**", false), Highlight("==", false),
+    Quote("> ", true), Task("- [ ] ", true), List("- ", true), Bold("**", false), Highlight("==", false), Code("`", false),
 }
 
 internal fun applyWritingFormat(field: TextFieldValue, format: WritingFormat): TextFieldValue {

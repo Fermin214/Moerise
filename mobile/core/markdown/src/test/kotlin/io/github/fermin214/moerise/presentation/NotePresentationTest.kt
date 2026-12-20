@@ -203,7 +203,9 @@ class NotePresentationTest {
     fun confirmedHistoricalTagWithPunctuationStillMovesToTheFooter() {
         val content = "正文\n\n#work.log"
         assertEquals(content, localNotePresentation(content).body)
-        assertEquals(NotePresentation("正文\n", listOf("work.log")), notePresentation(content, listOf("work.log")))
+        val note = notePresentation(content, listOf("work.log"))
+        assertEquals("正文\n", note.body)
+        assertEquals(listOf("work.log"), note.tags)
     }
 
     @Test

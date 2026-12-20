@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -112,7 +113,7 @@ fun NoteTags(tags: List<String>, modifier: Modifier = Modifier, plain: Boolean =
             if (plain) {
                 val interactions = remember { MutableInteractionSource() }
                 val active = actionHighlighted(interactions)
-                Text("#${tag.removePrefix("#")}", style = MaterialTheme.typography.bodySmall,
+                Text("#${tag.removePrefix("#")}", style = MaterialTheme.typography.bodySmall, fontSize = 14.sp,
                     color = if (active) MoeriseColors.Accent else MoeriseColors.InkTag,
                     modifier = if (onTag == null) Modifier else Modifier.clickable(interactions, indication = null, role = Role.Button) { onTag(tag) })
             } else if (onTag != null) WebTag(tag, { onTag(tag) })
@@ -177,12 +178,26 @@ internal fun extractReferenceDefinitions(content: String, parser: MarkdownParser
     return result
 }
 
+private val LocalTaskOffset = compositionLocalOf<(Int) -> Int?> { { null } }
+
 @Composable
 fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = null, core: CoreClient? = null,
     tags: List<String> = emptyList(), onTag: ((String) -> Unit)? = null, originalContent: String = content,
-    strings: Strings = Strings(UiLanguage.SYSTEM), selectionHeight: Int? = null) {
-    val blocks = remember(content) { splitMarkdownBlocks(content) }
+    strings: Strings = Strings(UiLanguage.SYSTEM), selectionHeight: Int? = null,
+    sourceLineStarts: List<Int>? = null, onToggleTask: ((Int) -> Unit)? = null) {
+    val blocksWithLines = remember(content) { splitMarkdownBlocksWithLines(content) }
+    val blocks = remember(blocksWithLines) { blocksWithLines.map { it.first } }
     if (blocks.isEmpty()) return
+    val originalLines = remember(originalContent, sourceLineStarts) {
+        sourceLineStarts ?: (listOf(0) + Regex("\\r\\n?|\\n").findAll(originalContent).map { it.range.last + 1 })
+    }
+    fun taskOffset(block: Int, offset: Int): Int? {
+        val (text, firstLine) = blocksWithLines[block]
+        val line = firstLine + (0 until offset).count { text[it] == '\n' }
+        val column = offset - text.lastIndexOf('\n', offset - 1) - 1
+        return originalLines.getOrNull(line)?.plus(column)
+    }
+    val taskAction by rememberUpdatedState(onToggleTask)
     val flavour = remember { GFMFlavourDescriptor() }
     val parser = remember(flavour) { MarkdownParser(flavour) }
     val defBlocks = remember(blocks) { blocks.filter { referenceDefRegex.containsMatchIn(it) }.joinToString("\n\n") }
@@ -227,7 +242,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     val latestTagAction by rememberUpdatedState(onTag)
     fun mapSpans(): Map<String, List<NoteTagSpan>> {
         if (tags.isEmpty()) return emptyMap()
-        val normalized = content.replace("\r\n", "\n")
+        val normalized = content.replace("\r\n", "\n").replace('\r', '\n')
         val spans = noteTagSpans(normalized, tags)
         val byBlock = mutableMapOf<String, List<NoteTagSpan>>()
         var offset = 0
@@ -258,8 +273,10 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     val accent = MoeriseColors.Accent
     val dark = MoeriseColors.dark
     val highlight = MoeriseColors.HighlightBg
-    val annotator = remember(note, renderedSpans, marks, onTag != null, accent, dark, highlight, refHandler, safeUri) {
-        val tagStyle = SpanStyle(color = accent)
+    val inkTag = MoeriseColors.InkTag
+    val surfaceMuted = MoeriseColors.SurfaceMuted
+    val annotator = remember(note, renderedSpans, marks, onTag != null, accent, inkTag, surfaceMuted, dark, highlight, refHandler, safeUri) {
+        val tagStyle = SpanStyle(color = inkTag)
         lateinit var settings: DefaultAnnotatorSettings
         val renderer = markdownAnnotator(markdownAnnotatorConfig(eolAsNewLine = true)) { text, child ->
             when {
@@ -290,7 +307,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
         }
         settings = DefaultAnnotatorSettings(
             TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
-            SpanStyle(color = accent, fontFamily = FontFamily.Monospace, fontSize = 13.sp), renderer, refHandler,
+            SpanStyle(color = accent, background = surfaceMuted, fontFamily = FontFamily.Monospace, fontSize = 13.sp), renderer, refHandler,
             LinkInteractionListener { link ->
                 (link as? LinkAnnotation.Url)?.url?.let { safeUri.openUri(refHandler.find(it)?.takeIf(String::isNotEmpty) ?: it) }
             },
@@ -300,7 +317,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     val body = MaterialTheme.typography.bodyLarge.copy(letterSpacing = if (dark) 0.3.sp else 0.2.sp)
     val heading = body.copy(fontSize = 16.sp, lineHeight = 23.5.sp, fontWeight = MoeriseColors.HeadingWeight)
     val minorHeading = body.copy(fontWeight = MoeriseColors.HeadingWeight)
-    val colors = markdownColor(inlineCodeBackground = Color.Transparent, codeBackground = MoeriseColors.SurfaceMuted)
+    val colors = markdownColor(inlineCodeBackground = surfaceMuted, codeBackground = surfaceMuted)
     val padding = markdownPadding(block = 2.dp, list = 0.dp, listItemTop = 2.dp, listItemBottom = 2.dp)
     val typography = markdownTypography(
         h1 = heading.copy(fontSize = 18.sp, lineHeight = 26.sp),
@@ -336,19 +353,29 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                 }
             },
             checkbox = { model ->
-                val checked = model.node.getUnescapedTextInNode(model.content).contains('x', ignoreCase = true)
+                val marker = model.node.startOffset + model.node.getUnescapedTextInNode(model.content).indexOf('[') + 1
+                val checked = model.content.getOrNull(marker)?.equals('x', ignoreCase = true) == true
+                val offset = LocalTaskOffset.current(marker)
+                val action = taskAction
+                val haptic = rememberMoeriseHaptic()
                 val palette = MoeriseColors
                 val shape = RoundedCornerShape(3.dp)
-                Box(Modifier.size(14.dp).background(if (checked) palette.AccentSurface else Color.Transparent, shape)
-                    .border(1.dp, if (checked) palette.Accent else palette.FieldBorder, shape)
-                    .semantics { toggleableState = ToggleableState(checked) }
-                    .drawBehind {
-                        if (checked) {
-                            val joint = Offset(size.width * .43f, size.height * .68f)
-                            drawLine(palette.Accent, Offset(size.width * .23f, size.height * .48f), joint, 1.25.dp.toPx(), StrokeCap.Round)
-                            drawLine(palette.Accent, joint, Offset(size.width * .77f, size.height * .32f), 1.25.dp.toPx(), StrokeCap.Round)
-                        }
-                    })
+                DisableSelection {
+                    Box(Modifier.then(if (action == null || offset == null) Modifier.semantics { disabled() }
+                        else Modifier.clickable(role = Role.Checkbox) { haptic(); action(offset) })
+                        .semantics { toggleableState = ToggleableState(checked) }
+                        .padding(5.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(14.dp).background(if (checked) palette.AccentSurface else Color.Transparent, shape)
+                            .border(1.dp, if (checked) palette.Accent else palette.FieldBorder, shape)
+                            .drawBehind {
+                                if (checked) {
+                                    val joint = Offset(size.width * .43f, size.height * .68f)
+                                    drawLine(palette.Accent, Offset(size.width * .23f, size.height * .48f), joint, 1.25.dp.toPx(), StrokeCap.Round)
+                                    drawLine(palette.Accent, joint, Offset(size.width * .77f, size.height * .32f), 1.25.dp.toPx(), StrokeCap.Round)
+                                }
+                            })
+                    }
+                }
             },
             horizontalRule = { HorizontalDivider(thickness = 1.dp, color = MoeriseColors.Line) },
             paragraph = { model ->
@@ -427,7 +454,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                     }
                     if (rendered != null) {
                         SideEffect { retainedBlocks[block] = rendered }
-                        Markdown(
+                        CompositionLocalProvider(LocalTaskOffset provides { taskOffset(index, it) }) { Markdown(
                             state = rendered,
                             modifier = Modifier.fillMaxWidth(),
                             inlineContent = inlineContent,
@@ -437,7 +464,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                             padding = padding,
                             components = components,
                             animations = animations,
-                        )
+                        ) }
                     }
                 }
             }
@@ -478,7 +505,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                         retainedBlocks[tail] = rendered
                         if (retainedTail != rendered) retainedTail = rendered
                     }
-                    Markdown(
+                    CompositionLocalProvider(LocalTaskOffset provides { taskOffset(blocks.lastIndex, it) }) { Markdown(
                         state = rendered,
                         modifier = Modifier.fillMaxWidth(),
                         inlineContent = inlineContent,
@@ -488,7 +515,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                         padding = padding,
                         components = components,
                         animations = animations,
-                    )
+                    ) }
                 }
             }
         }

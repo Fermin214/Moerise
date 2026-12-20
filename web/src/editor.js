@@ -1,5 +1,6 @@
-import { Compartment, Decoration, EditorState, EditorView, ViewPlugin, WidgetType, defaultKeymap, history, historyKeymap, keymap, placeholder } from './cm-editor.js';
-import { initialEditorSelection, markdownPreviewScanner, matchWritingTags, writingTagContext } from './markdown.js';
+import { Compartment, Decoration, EditorState, EditorView, GFM, ViewPlugin, WidgetType, defaultKeymap, history, historyKeymap, keymap, markdown, placeholder, syntaxTree } from './cm-editor.js';
+import { chineseLinkEnd, matchWritingTags, safeLink, tagSpans } from './markdown.js';
+import { continueWriting, initialEditorSelection, normalizeWritingPrefix, tagAllowed, writingFormat, writingHighlights, writingTagContext } from './writing-markdown.js';
 import { editorSource, sourceText } from './editor-source.js';
 import { l, resolveText, setAttr } from './i18n.js';
 
@@ -60,47 +61,101 @@ class Bullet extends WidgetType {
 const bullet = Decoration.replace({ widget: new Bullet() });
 const tasks = [false, true].map(checked => Decoration.replace({ widget: new Bullet(checked) }));
 
-function liveDecorations(view, tokens, composing) {
-  const { doc, selection } = view.state;
+const inlineNodes = { StrongEmphasis: 'strong', Emphasis: 'em', Strikethrough: 'del', InlineCode: 'code', Link: 'a', Autolink: 'a', URL: 'a' };
+const markdownLanguage = markdown({ extensions: GFM, addKeymap: false });
+
+function liveDecorations(view, composing) {
+  const { doc, selection } = view.state, tree = syntaxTree(view.state);
+  const slice = (from, to) => doc.sliceString(from, to);
   const intersects = (from, to) => selection.ranges.some(range => range.from <= to && range.to >= from);
-  const activeLine = (from, to) => intersects(doc.lineAt(from).from, doc.lineAt(to).to);
-  const decorations = [];
-  const decoratedLines = new Set();
+  const activeLine = line => intersects(line.from, line.to);
+  const decorations = [], lines = new Map(), visited = new Set();
   const add = (style, from, to) => { if (from < to) decorations.push(style.range(from, to)); };
   for (const visible of view.visibleRanges) {
-    for (const token of tokens(visible.from, visible.to)) {
-      const { kind, from, to, prefix, start, end } = token;
-      if (Object.hasOwn(lineStyles, kind)) {
-        if (doc.lineAt(from).from === from && !decoratedLines.has(from)) {
-          decoratedLines.add(from);
-          decorations.push((token.fenceMarker ? fenceMarker : lineStyles[kind]).range(from));
+    const syntax = (from, to, style = hidden, reveal = intersects(from, to)) => {
+      if (from < visible.from || to > visible.to) return;
+      add(reveal || composing && activeLine(doc.lineAt(from)) ? marker : style, from, to);
+    };
+    tree.iterate({ from: visible.from, to: visible.to, enter(ref) {
+      const { name, from, to, node } = ref;
+      const key = "" + from + ':' + to + ':' + name;
+      if (visited.has(key)) return;
+      visited.add(key);
+      if (name === 'FencedCode' || name === 'CodeBlock' || name === 'Blockquote') {
+        const first = doc.lineAt(Math.max(from, visible.from)).number;
+        const last = doc.lineAt(Math.min(to, visible.to)).number;
+        for (let row = first; row <= last; row++) lines.set(doc.line(row).from, lineStyles[name === 'Blockquote' ? 'blockquote' : 'pre']);
+        if (name !== 'Blockquote') {
+          for (const mark of node.getChildren('CodeMark')) lines.set(doc.lineAt(mark.from).from, fenceMarker);
+          return false;
         }
-        if (from >= visible.from && prefix <= visible.to) {
-          const style = kind === 'ol' ? ordinal : activeLine(from, to) ? marker :
-            token.checked !== undefined ? tasks[Number(token.checked)] : kind === 'ul' ? bullet : hidden;
-          add(style, from, prefix);
+      } else if (/^(?:ATX|Setext)Heading[1-6]$/.test(name)) {
+        const line = doc.lineAt(from);
+        lines.set(line.from, lineStyles['h' + name.at(-1)]);
+        for (const mark of node.getChildren('HeaderMark')) {
+          const row = doc.lineAt(mark.from);
+          const end = mark.to + (/^[ \t]*/.exec(slice(mark.to, row.to))[0].length);
+          syntax(mark.from, end, hidden, activeLine(row));
         }
-      } else {
-        add(inlineStyles[kind], Math.max(start ?? from, visible.from), Math.min(end ?? to, visible.to));
-        if (start === undefined) continue;
-        const reveal = intersects(from, to);
-        for (const [left, right] of [[from, start], [end, to]]) {
-          if (left >= visible.from && right <= visible.to) {
-            add(reveal || composing && activeLine(left, right) ? marker : hidden, left, right);
-          }
+      } else if (name === 'QuoteMark') {
+        const line = doc.lineAt(from);
+        syntax(from, to + Number(slice(to, to + 1) === ' '), hidden, activeLine(line));
+      } else if (name === 'ListItem') {
+        const mark = node.getChild('ListMark');
+        if (!mark) return;
+        const line = doc.lineAt(mark.from), ordered = node.parent?.name === 'OrderedList';
+        if (!lines.has(line.from)) lines.set(line.from, lineStyles[ordered ? 'ol' : 'ul']);
+        const task = node.getChild('Task')?.getChild('TaskMarker');
+        const end = task?.to ?? mark.to;
+        const prefix = end + (/^[ \t]*/.exec(slice(end, line.to))[0].length);
+        if (ordered && !task) add(ordinal, mark.from, prefix);
+        else syntax(mark.from, prefix, task ? tasks[Number(/[xX]/.test(slice(task.from, task.to)))] : bullet, activeLine(line));
+      } else if (name === 'HorizontalRule') {
+        lines.set(doc.lineAt(from).from, lineStyles.hr);
+        syntax(from, to, hidden, activeLine(doc.lineAt(from)));
+      } else if (Object.hasOwn(inlineNodes, name)) {
+        let start = from, end = to, last = to;
+        const marks = node.getChildren({ Link: 'LinkMark', Autolink: 'LinkMark', InlineCode: 'CodeMark',
+          Emphasis: 'EmphasisMark', StrongEmphasis: 'EmphasisMark', Strikethrough: 'StrikethroughMark' }[name] ?? '');
+        if (marks.length >= 2) { start = marks[0].to; end = marks[1].from; }
+        if (name === 'URL') {
+          const value = slice(from, to), stop = value.search(chineseLinkEnd);
+          if (stop >= 0) last = end = from + stop;
+          if (!safeLink(value.slice(0, end - from)) && !/^www\.|^[^@\s]+@/i.test(value)) return false;
         }
+        if (name === 'Link') {
+          const url = node.getChild('URL');
+          if (url && !safeLink(slice(url.from, url.to))) return false;
+        }
+        add(inlineStyles[inlineNodes[name]], Math.max(start, visible.from), Math.min(end, visible.to));
+        syntax(from, start, hidden, intersects(from, last));
+        syntax(end, last, hidden, intersects(from, last));
+        if (name === 'Link' || name === 'Autolink' || name === 'InlineCode') return false;
+      }
+    } });
+    for (let row = doc.lineAt(visible.from).number; row <= doc.lineAt(visible.to).number; row++) {
+      const line = doc.line(row);
+      for (const span of tagSpans(line.text)) {
+        const from = line.from + span.start, to = line.from + span.end;
+        if (from >= visible.from && to <= visible.to && tagAllowed(tree, from, to, slice)) add(inlineStyles.tag, from, to);
+      }
+      for (const span of writingHighlights(line.text)) {
+        const from = line.from + span.from, to = line.from + span.to;
+        if (!tagAllowed(tree, from, to, slice)) continue;
+        add(inlineStyles.mark, Math.max(from + 2, visible.from), Math.min(to - 2, visible.to));
+        syntax(from, from + 2, hidden, intersects(from, to));
+        syntax(to - 2, to, hidden, intersects(from, to));
       }
     }
   }
+  for (const [from, style] of lines) decorations.push(style.range(from));
   return Decoration.set(decorations, true);
 }
 
 export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, initialValue = '', readOnly = false,
-  note, onChange, onSubmit, onFiles, writingTags, writingToolbar }) {
+  onChange, onSubmit, onFiles, writingTags, writingToolbar }) {
   const access = new Compartment(), language = new Compartment();
   let locked = readOnly, composing = false, destroyed = false, compositionRevision = 0;
-  const scan = markdownPreviewScanner(note);
-  const scanWritingTags = writingTags && markdownPreviewScanner(undefined, true);
   const tagList = writingTags && host.ownerDocument.createElement('div');
   const floating = tagList && typeof tagList.showPopover === 'function';
   const listeners = tagList && new AbortController();
@@ -193,7 +248,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     const previous = tagRange;
     const line = view.state.doc.lineAt(main.head);
     const prefix = line.text.slice(0, main.head - line.from);
-    tagRange = prefix.includes('#') ? writingTagContext(view.state.doc.toString(), main.head, scanWritingTags) : null;
+    tagRange = prefix.includes('#') ? writingTagContext(view.state.doc.toString(), main.head, syntaxTree(view.state)) : null;
     const next = tagRange && matchWritingTags(writingTags(), tagRange);
     if (!tagRange) tagsActive = false;
     if (!next?.length || next.length === 1 && next[0].toLowerCase() === tagRange.prefix.toLowerCase()) {
@@ -228,16 +283,15 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
   }
   const preview = ViewPlugin.fromClass(class {
     constructor(view) {
-      this.tokens = scan(view.state.doc.toString());
       this.composing = composingNow(view);
-      this.decorations = liveDecorations(view, this.tokens, this.composing);
+      this.decorations = liveDecorations(view, this.composing);
     }
     update(update) {
       const current = composingNow(update.view);
-      if (update.docChanged) this.tokens = scan(update.state.doc.toString());
-      if (update.docChanged || update.viewportChanged || update.selectionSet || this.composing !== current) {
+      if (update.docChanged || update.viewportChanged || update.selectionSet || this.composing !== current ||
+          syntaxTree(update.startState) !== syntaxTree(update.state)) {
         this.composing = current;
-        this.decorations = liveDecorations(update.view, this.tokens, current);
+        this.decorations = liveDecorations(update.view, current);
       }
     }
   }, { decorations: plugin => plugin.decorations });
@@ -267,6 +321,19 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     if (!composingNow(view)) onSubmit();
     return true;
   };
+  const continueLine = view => {
+    const { doc, readOnly, selection } = view.state;
+    const { from, empty } = selection.main;
+    if (readOnly || composingNow(view) || !empty || selection.ranges.length !== 1) return false;
+    const line = doc.lineAt(from);
+    if (line.to !== from) return false;
+    const insert = continueWriting(line.text);
+    if (insert === null) return false;
+    const start = insert ? from : line.from;
+    view.dispatch({ changes: { from: start, to: from, insert }, selection: { anchor: start + insert.length },
+      userEvent: 'input', scrollIntoView: true });
+    return true;
+  };
   const stateFor = value => {
     const source = editorSource(value);
     return EditorState.create({ doc: source.doc, extensions: [
@@ -276,7 +343,16 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
       ...(tagList ? [EditorView.contentAttributes.of({
         'aria-controls': tagList.id, 'aria-autocomplete': 'list',
       })] : []),
-      EditorView.lineWrapping, access.of(readAccess()), language.of(localize()), history(), preview,
+      EditorView.lineWrapping, access.of(readAccess()), language.of(localize()), history(), markdownLanguage, preview,
+      EditorView.inputHandler.of((view, from, to, text) => {
+        if (locked || composingNow(view) || from !== to || ![' ', '】'].includes(text)) return false;
+        const line = view.state.doc.lineAt(from), prefix = line.text.slice(0, from - line.from);
+        const insert = text === ' ' ? normalizeWritingPrefix(prefix) : prefix === '- 【' ? '- [ ] ' : null;
+        if (!insert) return false;
+        view.dispatch({ changes: { from: line.from, to, insert }, selection: { anchor: line.from + insert.length },
+          userEvent: 'input.type', scrollIntoView: true });
+        return true;
+      }),
       EditorView.domEventObservers({
         compositionstart: (_, view) => compositionChanged(true, view),
         compositionend: (_, view) => compositionChanged(false, view),
@@ -314,7 +390,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
       }),
       keymap.of([
         { key: 'Mod-Enter', run: submit }, { key: 'Ctrl-Enter', run: submit }, { key: 'Cmd-Enter', run: submit },
-        ...historyKeymap, ...writingKeymap,
+        { key: 'Enter', run: continueLine }, ...historyKeymap, ...writingKeymap,
       ]),
       EditorView.updateListener.of(update => {
         if (update.docChanged) tagsActive = update.transactions.some(transaction =>
@@ -361,7 +437,7 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
     insertTag() {
       if (!tagList || locked || composingNow(view)) return;
       const { from, to, empty } = view.state.selection.main;
-      const active = empty && writingTagContext(view.state.doc.toString(), from, scanWritingTags);
+      const active = empty && writingTagContext(view.state.doc.toString(), from, syntaxTree(view.state));
       view.focus();
       if (active) { tagsActive = true; refreshTags(view); return; }
       const before = view.state.doc.sliceString(Math.max(0, from - 1), from);
@@ -369,9 +445,19 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
       view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length },
         userEvent: 'input.type', scrollIntoView: true });
     },
+    insertFormat(format) {
+      if (locked || composingNow(view)) return;
+      const { doc, selection } = view.state;
+      const { from, to } = selection.main, line = doc.lineAt(from);
+      const change = writingFormat(doc.sliceString(line.from, Math.max(line.to, to)), from - line.from, to - line.from, format);
+      view.dispatch({ changes: { from: line.from + change.from, to: line.from + change.to, insert: change.insert },
+        selection: { anchor: line.from + change.anchor, head: line.from + (change.head ?? change.anchor) },
+        userEvent: 'input', scrollIntoView: true });
+      view.focus();
+    },
     refreshTags: () => refreshTags(view),
     handleEscape: () => composingNow(view) || dismissTags(view),
-    moveCursorToInitial: () => view.dispatch({ selection: { anchor: initialEditorSelection(view.state.doc.toString(), scanWritingTags) },
+    moveCursorToInitial: () => view.dispatch({ selection: { anchor: initialEditorSelection(view.state.doc.toString(), syntaxTree(view.state)) },
       scrollIntoView: true }),
     moveCursorToEnd: () => view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true }),
     isFocused: () => view.hasFocus,

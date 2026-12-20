@@ -129,7 +129,15 @@
             <div id="composer-editor" class="writing-editor" data-user-content></div>
             <span id="composer-status" role="status"></span>
             <div id="draft-attachments" class="attachment-list"></div>
-            <div class="bar"><div class="composer-tools"><button id="add-attachment" class="btn" type="button" aria-label="添加附件" data-i18n-aria-label="添加附件"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button><button id="insert-tag" class="btn" type="button" aria-label="插入标签" data-i18n-aria-label="插入标签"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9h14M4 15h14M11 4 7 20M17 4l-4 16"></path></svg></button><input id="attachment-input" class="sr" type="file" multiple tabindex="-1"></div><button id="save" class="save" type="submit" data-i18n="保存">保存</button></div>
+            <div class="bar"><div class="composer-tools"><button id="add-attachment" class="btn" type="button" aria-label="添加附件" data-i18n-aria-label="添加附件"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button><button id="insert-tag" class="btn" type="button" aria-label="插入标签" data-i18n-aria-label="插入标签"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h15M4 15h15M10 4 7 20M17 4l-3 16"></path></svg></button><input id="attachment-input" class="sr" type="file" multiple tabindex="-1"></div><button id="save" class="save" type="submit" data-i18n="保存">保存</button></div>
+            <template id="writing-formats">
+              <button class="btn" type="button" data-format="quote" aria-label="引用" title="引用" data-i18n-aria-label="引用" data-i18n-title="引用"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h4v5H6V9l2-4M16 8h4v5h-5V9l2-4"></path></svg></button>
+              <button class="btn" type="button" data-format="task" aria-label="待办" title="待办" data-i18n-aria-label="待办" data-i18n-title="待办"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12v7H5V5h10M9 11l3 3 8-8"></path></svg></button>
+              <button class="btn" type="button" data-format="list" aria-label="列表" title="列表" data-i18n-aria-label="列表" data-i18n-title="列表"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"></path></svg></button>
+              <button class="btn" type="button" data-format="bold" aria-label="加粗" title="加粗" data-i18n-aria-label="加粗" data-i18n-title="加粗"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h6a3.5 3.5 0 0 1 0 7H7m0-7v14h7a3.5 3.5 0 0 0 0-7H7"></path></svg></button>
+              <button class="btn" type="button" data-format="highlight" aria-label="高亮" title="高亮" data-i18n-aria-label="高亮" data-i18n-title="高亮"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"></path></svg></button>
+              <button class="btn" type="button" data-format="code" aria-label="代码" title="代码" data-i18n-aria-label="代码" data-i18n-title="代码"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5m8-10 5 5-5 5M14 5l-4 14"></path></svg></button>
+            </template>
             <p id="save-error" class="error" role="alert" hidden></p>
             <div id="create-failures"></div>
           </form>

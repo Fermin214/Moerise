@@ -11,6 +11,7 @@ import io.github.fermin214.moerise.presentation.DayCount
 import io.github.fermin214.moerise.presentation.SearchQuery
 import io.github.fermin214.moerise.presentation.TagCount
 import io.github.fermin214.moerise.presentation.TagPage
+import io.github.fermin214.moerise.presentation.flipTaskAtOffset
 import io.github.fermin214.moerise.presentation.localNotePresentation
 import java.time.Duration
 import java.time.Instant
@@ -282,6 +283,11 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
                 enqueueLocked(frozen, write).also { clearActiveEditor(draft.accountKey, draft.id) }
             }
         }
+    }
+
+    internal suspend fun submitTaskToggle(draft: DraftEntity, sourceOffset: Int): QueuedDraft? {
+        val content = flipTaskAtOffset(draft.content, sourceOffset) ?: return null
+        return submit(draft.copy(content = content, revision = draft.revision + 1))
     }
 
     private suspend fun latestEditBaseline(draft: DraftEntity): Note? {

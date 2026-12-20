@@ -107,10 +107,10 @@ function renderAttachments(note, body, foldImages = false) {
   return { box, showClippedImages };
 }
 
-function noteBody(note, onTag, renderedTags) {
+function noteBody(note, onTag, renderedTags, onToggleTask) {
   const content = el('div', 'note-content');
   content.dataset.userContent = '';
-  content.append(renderMarkdown(note.content, note, { onTag, renderedTags }));
+  content.append(renderMarkdown(note.content, note, { onTag, renderedTags, onToggleTask }));
   return content;
 }
 
@@ -234,7 +234,7 @@ function foldBody(card, body, expandedNotes, showClippedImages) {
   return [preview, toggle];
 }
 
-export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, href, onTag, actions, expandedNotes }) {
+export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, href, onTag, actions, expandedNotes, onToggleTask }) {
   const card = el('article', `card${detail ? ' note' : ''}`);
   card.dataset.name = note.name;
   card.dataset.sourceHash = note.source_hash;
@@ -267,7 +267,7 @@ export function renderNoteCard(note, { detail, formatTime, formatTimelineTime, h
   }
   const tags = el('div', 'note-tags');
   const renderedTags = new Set();
-  const body = noteBody(note, onTag, renderedTags);
+  const body = noteBody(note, onTag, renderedTags, onToggleTask);
   appendTags(tags, note.tags, renderedTags, onTag);
   const attachments = renderAttachments(note, body, !!expandedNotes);
   if (detail) card.append(colophon);

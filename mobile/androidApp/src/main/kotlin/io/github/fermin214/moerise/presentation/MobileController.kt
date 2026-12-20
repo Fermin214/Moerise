@@ -578,6 +578,45 @@ class MobileController(
     fun editNote(note: Note, onComposer: () -> Unit = {}) {
         openEditing(note.name, note, onComposer = onComposer) {}
     }
+
+    fun toggleNoteTask(note: Note, sourceOffset: Int) {
+        if (note.state != "NORMAL") return
+        queueTaskToggle(note.name, sourceOffset) { repo, key ->
+            if (repo.queuedNotes(key).any { it.targetName == note.name }) null
+            else repo.restore(key, note).takeIf { it.pending == null }?.draft?.takeIf { it.content == note.content }
+        }
+    }
+
+    fun toggleLocalTask(id: String, sourceOffset: Int) {
+        queueTaskToggle(id, sourceOffset) { repo, key ->
+            repo.storedDraftOrNull(key, id)?.takeUnless { it.pending?.status in setOf("sending", "unknown", "conflict") }?.draft
+        }
+    }
+
+    private fun queueTaskToggle(id: String, sourceOffset: Int, load: suspend (NoteRepository, String) -> DraftEntity?) {
+        val key = session.state.value.captureAccount?.takeIf(::accountVisible) ?: return
+        scope.launch {
+            try {
+                registryLock.withLock {
+                    if (!accountVisible(key) || getNoteEditor(id) != null) return@launch
+                    val open = editor.state.value.draft
+                    if (mutableComposerOpen.value && (open?.targetName == id || open?.id == id)) return@launch
+                    editorLock.withLock {
+                        if (!accountVisible(key) || session.state.value.connected && sync.state.value.status == SyncStatus.SYNCING) return@launch
+                        val repo = repository()
+                        val draft = load(repo, key)?.takeIf { it.conflictJson == null } ?: return@launch
+                        val queued = repo.submitTaskToggle(draft, sourceOffset)?.frozen ?: return@launch
+                        sync.publishEnqueued(queued)
+                        publishLocalNote(key, queued.noteName, repo.effectiveNote(key, queued.noteName), queued)
+                    }
+                }
+                scheduleActions()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (accountVisible(key)) notice("LOCAL_WRITE_FAILED")
+            }
+        }
+    }
     fun finishEditing() {
         focusedEditor?.let { finishEditing(it) }
     }

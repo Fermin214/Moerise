@@ -6,7 +6,8 @@ import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.parser.MarkdownParser
 
-data class NotePresentation(val body: String, val tags: List<String>, val inlineTags: List<String> = emptyList())
+data class NotePresentation(val body: String, val tags: List<String>, val inlineTags: List<String> = emptyList(),
+    val sourceLineStarts: List<Int>? = null)
 
 data class NoteTagSpan(val start: Int, val end: Int, val tag: String)
 
@@ -29,11 +30,12 @@ private fun presentTags(content: String, tags: List<String>, spans: List<NoteTag
     spans.forEach { removed.fill(true, it.start, it.end) }
     val inline = mutableSetOf<String>()
     var index = 0
-    val body = withoutTagLines(content, removed, trailingOnly) { start, end ->
+    val sourceLineStarts = mutableListOf<Int>()
+    val body = withoutTagLines(content, removed, trailingOnly, sourceLineStarts) { start, end ->
         while (index < spans.size && spans[index].start < start) index++
         while (index < spans.size && spans[index].start < end) inline += spans[index++].tag
     }
-    return NotePresentation(body, tags.filterNot { it in inline }, inline.toList())
+    return NotePresentation(body, tags.filterNot { it in inline }, inline.toList(), sourceLineStarts.takeIf { body != content })
 }
 
 class NoteTagScanner private constructor(private val content: String, lightweight: Boolean, tree: ASTNode?) {
@@ -293,9 +295,10 @@ private fun tagBoundary(point: Int): Boolean =
     point != '#'.code && point != '/'.code && point != '\\'.code && point != '_'.code &&
         tagSeparator.matches(String(Character.toChars(point)))
 
-private data class TagDisplayLine(val text: String, val ending: String, val tagOnly: Boolean)
+private data class TagDisplayLine(val text: String, val ending: String, val tagOnly: Boolean, val start: Int)
 
-private fun withoutTagLines(content: String, removed: BooleanArray, trailingOnly: Boolean, onInlineLine: (Int, Int) -> Unit): String {
+private fun withoutTagLines(content: String, removed: BooleanArray, trailingOnly: Boolean, sourceLineStarts: MutableList<Int>,
+    onInlineLine: (Int, Int) -> Unit): String {
     val lines = mutableListOf<TagDisplayLine>()
     var start = 0
     while (start < content.length) {
@@ -307,21 +310,28 @@ private fun withoutTagLines(content: String, removed: BooleanArray, trailingOnly
         val tagOnly = (start until end).all { removed[it] || content[it].isWhitespace() } && (start until end).any { removed[it] }
         val text = if (tagOnly && !trailingOnly) "" else content.substring(start, end)
         if (!tagOnly) onInlineLine(start, end)
-        lines += TagDisplayLine(text, content.substring(end, next), tagOnly)
+        lines += TagDisplayLine(text, content.substring(end, next), tagOnly, start)
         start = next
     }
     if (trailingOnly) {
         val lastBody = lines.indexOfLast { !it.tagOnly && it.text.isNotBlank() }
         return lines.withIndex().joinToString("") { (index, line) ->
-            if (index <= lastBody || !line.tagOnly) line.text + line.ending else ""
+            if (index <= lastBody || !line.tagOnly) {
+                sourceLineStarts += line.start
+                line.text + line.ending
+            } else ""
         }
     }
     return buildString {
+        fun appendLine(line: TagDisplayLine) {
+            sourceLineStarts += line.start
+            append(line.text)
+            append(line.ending)
+        }
         var index = 0
         while (index < lines.size) {
             if (lines[index].text.isNotBlank()) {
-                append(lines[index].text)
-                append(lines[index].ending)
+                appendLine(lines[index])
                 index++
                 continue
             }
@@ -329,9 +339,9 @@ private fun withoutTagLines(content: String, removed: BooleanArray, trailingOnly
             while (index < lines.size && lines[index].text.isBlank()) index++
             val blanks = lines.subList(startOfBlanks, index)
             if (blanks.none { it.tagOnly }) {
-                blanks.forEach { append(it.text); append(it.ending) }
+                blanks.forEach(::appendLine)
             } else if (isNotEmpty() && index < lines.size) {
-                blanks.firstOrNull { !it.tagOnly }?.let { append(it.text); append(it.ending) }
+                blanks.firstOrNull { !it.tagOnly }?.let(::appendLine)
             }
         }
     }
