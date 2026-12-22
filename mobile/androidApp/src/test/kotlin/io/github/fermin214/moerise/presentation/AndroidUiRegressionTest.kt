@@ -3025,13 +3025,16 @@ class AndroidUiRegressionTest {
         compose.onNodeWithTag("note_more_memos/quote1").performClick()
         compose.onNodeWithTag("select_note_memos/quote1").assertExists().performClick()
         compose.onNodeWithTag("free_select_dialog").assertExists()
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("free_select_text").fetchSemanticsNodes().isNotEmpty() }
+        fun textView(view: View): android.widget.TextView? {
+            if (view is android.widget.ScrollView) return view.getChildAt(0) as? android.widget.TextView
+            return if (view is ViewGroup) (0 until view.childCount).firstNotNullOfOrNull { textView(view.getChildAt(it)) } else null
+        }
+        val decor = compose.runOnUiThread { requireNotNull(ShadowDialog.getLatestDialog().window).decorView }
+        waitForMainCondition("the selectable native text view is mounted") {
+            textView(decor)?.isAttachedToWindow == true
+        }
         compose.runOnIdle {
-            fun textView(view: View): android.widget.TextView? {
-                if (view is android.widget.ScrollView) return view.getChildAt(0) as? android.widget.TextView
-                return if (view is ViewGroup) (0 until view.childCount).firstNotNullOfOrNull { textView(view.getChildAt(it)) } else null
-            }
-            val view = requireNotNull(textView(requireNotNull(ShadowDialog.getLatestDialog().window).decorView))
+            val view = requireNotNull(textView(decor))
             assertEquals("想法\n\n第一段\n\n第二段", view.text.toString())
             assertTrue(view.isTextSelectable)
         }
