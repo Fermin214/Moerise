@@ -20,7 +20,6 @@
 .cm-line.cm-md-h1 { font-size:1.125rem; line-height:1.45; }
 .cm-line:is(.cm-md-h2,.cm-md-h3) { font-size:1rem; line-height:1.45; }
 .cm-line:is(.cm-md-h4,.cm-md-h5,.cm-md-h6) { font-size:var(--t3); line-height:1.6; }
-.cm-line.cm-md-quote { position:relative; padding-inline-start:14px; color:var(--muted); }
 .cm-line.cm-md-quote::before { content:""; position:absolute; inset-block:0; inset-inline-start:0; width:2px; background:var(--quote-bar); pointer-events:none; }
 .cm-line.cm-md-quote:not(.cm-md-quote + .cm-md-quote)::before { inset-block-start:.22em; }
 .cm-line.cm-md-quote:not(:has(+ .cm-md-quote))::before { inset-block-end:.22em; }
@@ -29,6 +28,7 @@
 .cm-md-ordinal { font-variant-numeric:tabular-nums; font-family:ui-monospace,monospace; }
 .cm-md-bullet { display:inline-block; min-inline-size:1rem; color:var(--muted); }
 .cm-line.cm-md-fence { background:var(--surface-muted); padding-inline:8px; font-family:ui-monospace,monospace; }
+.cm-line.cm-md-quote { position:relative; padding-inline-start:14px; color:var(--muted); }
 .cm-md-strong { font-weight:var(--weight-strong); }
 .cm-md-em { font-style:italic; }
 .cm-md-del { text-decoration:line-through; }

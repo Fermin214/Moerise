@@ -31,24 +31,29 @@ private val headingLine = Regex("""^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$""")
 private val trailingHeadingMarker = Regex("""[ \t]+(#+)[ \t]*$""")
 private val taskLine = Regex("""^[ \t]*[-+*][ \t]+\[[ xX]\](?:[ \t]+|$)""")
 private val divider = Regex(markdownDivider)
+private val quoteMarker = Regex(""" {0,3}>[ \t]?""")
 
 fun markdownHighlightSpans(text: String): List<MarkdownHighlightSpan> = buildList {
     fun span(start: Int, end: Int, style: MarkdownHighlightStyle) {
         if (start < end) add(MarkdownHighlightSpan(start, end, style))
     }
     fun span(node: ASTNode, style: MarkdownHighlightStyle) = span(node.startOffset, node.endOffset, style)
+    val quoteLines = mutableMapOf<Int, Int>()
     val lightweight = markdownIsLong(text)
     val scanner = if (lightweight) {
         var fence: String? = null
         var offset = 0
         var quoteDepth = 0
         for (line in text.split('\n')) {
-            val quote = quotePrefix.find(line)?.value.orEmpty()
-            val depth = quote.count { it == '>' }
-            if (depth != quoteDepth) fence = null
-            quoteDepth = depth
-            val start = offset + quote.length
-            val body = line.substring(quote.length).trimEnd('\r')
+            val prefix = quotePrefix.find(line)?.value.orEmpty()
+            val depth = prefix.count { it == '>' }
+            if (depth < quoteDepth) fence = null
+            if (fence == null) quoteDepth = depth
+            val quoteLength = if (depth == quoteDepth) prefix.length
+                else quoteMarker.findAll(prefix).take(quoteDepth).sumOf { it.value.length }
+            if (quoteLength > 0) quoteLines[offset] = quoteLength
+            val start = offset + quoteLength
+            val body = line.substring(quoteLength).trimEnd('\r')
             val marker = fencePattern.find(body)?.groups?.get(1)
             val open = fence
             if (open != null || marker != null) {
@@ -77,7 +82,16 @@ fun markdownHighlightSpans(text: String): List<MarkdownHighlightSpan> = buildLis
             span(node.startOffset, node.startOffset + width, syntax)
             span(node.endOffset - width, node.endOffset, syntax)
         }
-        fun walk(node: ASTNode) {
+        fun walk(node: ASTNode, inQuote: Boolean = false) {
+            val quoted = inQuote || node.type == Element.BLOCK_QUOTE
+            if (quoted && !inQuote) {
+                var offset = text.lastIndexOf('\n', node.startOffset - 1) + 1
+                while (offset < node.endOffset) {
+                    val end = text.indexOf('\n', offset).takeIf { it >= 0 } ?: text.length
+                    quotePrefix.find(text.substring(offset, end))?.let { quoteLines[offset] = it.value.length }
+                    offset = end + 1
+                }
+            }
             headings[node.type]?.let { span(node, it) }
             when (node.type) {
                 Token.ATX_HEADER -> span(node, syntax)
@@ -110,7 +124,7 @@ fun markdownHighlightSpans(text: String): List<MarkdownHighlightSpan> = buildLis
                 }
                 Token.EXCLAMATION_MARK -> span(node, syntax)
             }
-            node.children.forEach(::walk)
+            node.children.forEach { walk(it, quoted) }
         }
         walk(tree)
         NoteTagScanner(text, tree)
@@ -122,10 +136,10 @@ fun markdownHighlightSpans(text: String): List<MarkdownHighlightSpan> = buildLis
         val end = offset + line.length
         while (codeIndex < code.size && code[codeIndex].end <= offset) codeIndex++
         val codeStart = code.getOrNull(codeIndex)?.start ?: Int.MAX_VALUE
-        val quote = quotePrefix.find(line)?.value
-        val body = line.drop(quote?.length ?: 0).trimEnd('\r')
-        val start = end - line.length + (quote?.length ?: 0)
-        if (quote != null && codeStart >= start) {
+        val quoteLength = quoteLines[offset] ?: 0
+        val body = line.drop(quoteLength).trimEnd('\r')
+        val start = offset + quoteLength
+        if (quoteLength > 0) {
             span(offset, end, MarkdownHighlightStyle.QuoteBody)
             span(offset, start, MarkdownHighlightStyle.QuotePrefix)
         }

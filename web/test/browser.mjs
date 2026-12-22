@@ -715,7 +715,7 @@ test('quote bars keep optical endpoints and continuous two-pixel strokes', async
     const rect = node.getBoundingClientRect(), style = getComputedStyle(node, '::before');
     return {
       top: rect.top + parseFloat(style.top), bottom: rect.bottom - parseFloat(style.bottom),
-      width: parseFloat(style.width), color: style.backgroundColor,
+      left: rect.left + parseFloat(style.left), width: parseFloat(style.width), color: style.backgroundColor,
       start: parseFloat(style.top), end: parseFloat(style.bottom), height: rect.height,
     };
   }));
@@ -756,6 +756,23 @@ test('quote bars keep optical endpoints and continuous two-pixel strokes', async
       assert.ok(Math.abs(top) <= 3 && Math.abs(bottom) <= 3, JSON.stringify(optical));
     }
   }
+
+  const mixed = '> 引用\n> # 标题\n> - 列表\n> ---\n> ```md\n> 代码\n> ```\n> 结束\n\n```md\n> 字面\n```\n\n> 独立';
+  await replaceEditorText(field, mixed);
+  await field.press('Control+End');
+  assert.equal(await editorValue(field), mixed);
+  assert.equal(await lines.count(), 9);
+  for (const [kind, count] of [['h1', 1], ['ul', 1], ['divider', 1], ['fence', 3]]) {
+    assert.equal(await field.locator(`.cm-md-quote.cm-md-${kind}`).count(), count, kind);
+  }
+  assert.equal(await field.locator('.cm-md-fence:not(.cm-md-quote)').count(), 3);
+  const mixedBars = await bars(lines);
+  for (const bar of mixedBars) assert.equal(bar.width, 2);
+  for (let i = 1; i < 8; i++) {
+    assert.ok(Math.abs(mixedBars[i - 1].bottom - mixedBars[i].top) < .1, JSON.stringify(mixedBars));
+    assert.equal(mixedBars[i].left, mixedBars[0].left);
+  }
+  assert.ok(mixedBars[8].top > mixedBars[7].bottom);
 });
 
 test('reading syntax and filter paper match writing preview across themes', async t => {

@@ -98,6 +98,22 @@ class NotePresentationTest {
     }
 
     @Test
+    fun editorQuoteSpansIncludeMixedBlocksAndExcludeLiteralFenceMarkers() {
+        val quote = "> 引用\n> # 标题\n> - 列表\n> ---\n> ```md\n> > 字面\n>\n> ```\n> 结束"
+        val outside = "~~~md\n> 普通代码\n> ```\n> 仍是代码\n~~~\n\n"
+        for (prefix in listOf("", "汉".repeat(6000) + "\n\n")) {
+            val text = prefix + outside + quote + "\n\n> 独立"
+            val spans = markdownHighlightSpans(text)
+            val quotes = spans.filter { it.style == MarkdownHighlightStyle.QuoteBody }
+            assertEquals(quote.lines() + "> 独立", quotes.map { text.substring(it.start, it.end) })
+            for (code in listOf("普通代码", "仍是代码", "字面")) {
+                val offset = text.indexOf(code)
+                assertTrue(spans.any { it.style == MarkdownHighlightStyle.CodeFence && offset in it.start until it.end }, code)
+            }
+        }
+    }
+
+    @Test
     fun editorSpansDegradeAtSixteenKibibytesWithoutLeakingFencedTags() {
         val text = "汉".repeat(6000) + "\n\n###### 标题 ######\r\n\n**普通** `#代码` #有效\n\n~~~md\n# 标题\n#隐藏\n~~~"
         val spans = markdownHighlightSpans(text)

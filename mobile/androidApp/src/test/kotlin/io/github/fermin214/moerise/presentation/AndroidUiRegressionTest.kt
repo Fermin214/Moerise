@@ -1391,6 +1391,67 @@ class AndroidUiRegressionTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun readingQuoteBarsIncludeImageAndDividerBoundaries() {
+        createHost()
+        val imageColor = android.graphics.Color.rgb(82, 75, 62)
+        val png = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888).let { bitmap ->
+            try {
+                bitmap.eraseColor(imageColor)
+                ByteArrayOutputStream().use { output ->
+                    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)); output.toByteArray()
+                }
+            } finally { bitmap.recycle() }
+        }
+        val requested = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val origin = "https://quote-boundary.example"
+        val client = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/session"))
+                respond("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+            else { requested.complete(Unit); release.await(); respond(png) }
+        }).also { runBlocking { it.bindAccount("$origin\u0000instance\u0000users/owner") } }
+        val item = CoreJson.parseToJsonElement("""{"name":"attachments/quote","type":"image/png","filename":"quote.png"}""").jsonObject
+        val image = "![图片](/file/attachments/quote)"
+        val text = mutableStateOf("> $image\n>\n> 引用正文\n>\n> $image")
+        val note = Note("instance", "memos/quote-boundary", text.value, "NORMAL", "hash", attachments = listOf(item))
+        try {
+            compose.runOnUiThread {
+                host.get().setContent {
+                    MoeriseTheme {
+                        MarkdownBody(text.value, Modifier.width(150.dp).background(MoeriseColors.Paper).testTag("quote_body"),
+                            note = note, core = client, strings = strings)
+                    }
+                }
+            }
+            fun assertBoundaries(color: Int) {
+                withNodeBitmap(compose.onNodeWithTag("quote_body")) { bitmap ->
+                    val density = host.get().resources.displayMetrics.density
+                    val bar = LightMoerisePalette.QuoteBar.toArgb()
+                    val rows = (0 until bitmap.height).filter { y ->
+                        (0 until (5 * density).toInt()).any { bitmap.getPixel(it, y) == bar }
+                    }
+                    val edges = (0 until bitmap.height).filter { y -> bitmap.getPixel(bitmap.width / 2, y) == color }
+                    assertTrue(rows.isNotEmpty() && edges.isNotEmpty(), "bar $rows, edges $edges")
+                    assertEquals((rows.first()..rows.last()).toList(), rows)
+                    assertTrue(kotlin.math.abs(rows.first() - edges.first()) <= 2 * density &&
+                        kotlin.math.abs(rows.last() - edges.last()) <= 2 * density,
+                        "bar ${rows.first()}..${rows.last()}, content ${edges.first()}..${edges.last()}")
+                }
+            }
+            compose.onNodeWithText("引用正文").assertIsDisplayed()
+            waitForMainCondition("the quoted image request has started") { requested.isCompleted }
+            assertBoundaries(LightMoerisePalette.Line.toArgb())
+            release.complete(Unit)
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("decoded_attachment_image").fetchSemanticsNodes().size == 2 }
+            assertBoundaries(imageColor)
+            compose.runOnIdle { text.value = "> ---\n>\n> 分隔正文\n>\n> ---" }
+            compose.onNodeWithText("分隔正文").assertIsDisplayed()
+            assertBoundaries(LightMoerisePalette.Line.toArgb())
+        } finally { release.complete(Unit); client.close() }
+    }
+
+    @Test
     fun markdownListsKeepTopLevelAlignmentCompactSpacingAndClickableTags() {
         createHost()
         val input = mutableStateOf("前面一段\n- 列表项\n\n1.有序列表\n2、普通写法 #日记")
@@ -3864,6 +3925,18 @@ class AndroidUiRegressionTest {
                         kotlin.math.abs(block.last - glyphs.last()) <= 2 * density,
                         "bar $block, glyphs ${glyphs.first()}..${glyphs.last()}")
                 }
+            }
+
+            val mixed = "> 引用\n> # 标题\n> - 列表\n> ---\n> ```md\n> 代码\n> ```\n> 结束"
+            editor.performTextReplacement(mixed)
+            editor.assertTextContains(mixed)
+            withNodeBitmap(compose.onNodeWithTag("writing_scroll"), window.decorView) { bitmap ->
+                val bar = LightMoerisePalette.QuoteBar.toArgb()
+                val rows = (0 until bitmap.height).filter { y ->
+                    (0 until (6 * density).toInt()).any { bitmap.getPixel(it, y) == bar }
+                }
+                assertTrue(rows.size > 6 * 24 * density, "bar rows $rows")
+                assertEquals((rows.first()..rows.last()).toList(), rows)
             }
         } finally {
             compose.runOnUiThread { job.cancel(); session.close() }

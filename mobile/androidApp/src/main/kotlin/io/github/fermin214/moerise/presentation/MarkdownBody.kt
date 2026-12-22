@@ -29,15 +29,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.LastBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalUriHandler
@@ -338,28 +343,48 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
             blockQuote = { model ->
                 val palette = MoeriseColors
                 val components = LocalMarkdownComponents.current
-                var baselines by remember { mutableStateOf<IntRange?>(null) }
-                Column(Modifier.fillMaxWidth().drawBehind {
-                    val stroke = 2.dp.toPx()
-                    val fontSize = model.typography.quote.fontSize.toPx()
-                    val top = baselines?.let { (it.first - .85f * fontSize).coerceAtLeast(0f) } ?: 1.5.dp.toPx()
-                    val bottom = baselines?.let { (it.last + .15f * fontSize).coerceAtMost(size.height) } ?: (size.height - 1.5.dp.toPx())
-                    if (bottom - top >= stroke) drawLine(palette.QuoteBar, Offset(stroke / 2, top + stroke / 2),
-                        Offset(stroke / 2, bottom - stroke / 2), stroke, StrokeCap.Round)
-                }.layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints)
-                    val first = placeable[FirstBaseline]
-                    val last = placeable[LastBaseline]
-                    baselines = if (first != AlignmentLine.Unspecified && last != AlignmentLine.Unspecified) first..last else null
-                    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
-                }.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val typography = model.typography
-                    CompositionLocalProvider(com.mikepenz.markdown.compose.LocalMarkdownTypography provides
-                        markdownTypography(text = typography.quote, paragraph = typography.quote, quote = typography.quote,
-                            list = typography.quote, bullet = typography.quote, ordered = typography.quote)) {
-                        model.node.children.filter { it.type != MarkdownTokenTypes.BLOCK_QUOTE }.forEach { child ->
-                            MarkdownElement(child, components, model.content)
+                var barBounds by remember { mutableStateOf(0f..0f) }
+                Layout(
+                    modifier = Modifier.fillMaxWidth().drawBehind {
+                        val top = barBounds.start
+                        val height = barBounds.endInclusive - top
+                        if (height > 0f) drawRoundRect(palette.QuoteBar, Offset(0f, top),
+                            Size(2.dp.toPx(), height), CornerRadius(1.dp.toPx()))
+                    }.padding(start = 14.dp),
+                    content = {
+                        val typography = model.typography
+                        CompositionLocalProvider(com.mikepenz.markdown.compose.LocalMarkdownTypography provides
+                            markdownTypography(text = typography.quote, paragraph = typography.quote, quote = typography.quote,
+                                list = typography.quote, bullet = typography.quote, ordered = typography.quote)) {
+                            model.node.children.filter { it.type != MarkdownTokenTypes.BLOCK_QUOTE }.forEach { child ->
+                                MarkdownElement(child, components, model.content, includeSpacer = false)
+                            }
                         }
+                    },
+                ) { measurables, constraints ->
+                    val spacing = 8.dp.roundToPx()
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val positions = IntArray(measurables.size)
+                    var height = 0
+                    val children = measurables.mapIndexed { index, measurable ->
+                        if (index > 0) height = (height + spacing).coerceAtMost(constraints.maxHeight)
+                        positions[index] = height
+                        measurable.measure(loose.offset(vertical = -height)).also { height += it.height }
+                    }
+                    val first = children.indexOfFirst { it.height > 0 }
+                    val last = children.indexOfLast { it.height > 0 }
+                    barBounds = if (first < 0) 0f..0f else {
+                        val fontSize = model.typography.quote.fontSize.toPx()
+                        val firstBaseline = children[first][FirstBaseline]
+                        val lastBaseline = children[last][LastBaseline]
+                        val top = if (firstBaseline == AlignmentLine.Unspecified) 0f
+                            else (firstBaseline - .85f * fontSize).coerceIn(0f, children[first].height.toFloat())
+                        val bottom = if (lastBaseline == AlignmentLine.Unspecified) children[last].height.toFloat()
+                            else (lastBaseline + .15f * fontSize).coerceIn(0f, children[last].height.toFloat())
+                        (positions[first] + top)..(positions[last] + bottom)
+                    }
+                    layout(constraints.constrainWidth(children.maxOfOrNull { it.width } ?: 0), constraints.constrainHeight(height)) {
+                        children.forEachIndexed { index, child -> child.placeRelative(0, positions[index]) }
                     }
                 }
             },
