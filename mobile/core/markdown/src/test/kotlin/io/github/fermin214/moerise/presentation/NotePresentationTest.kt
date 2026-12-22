@@ -336,4 +336,17 @@ class NotePresentationTest {
         }.sortedBy { it.first }.map { it.second }
         assertEquals(listOf(2, 4, 1, 0, 3), selected)
     }
+
+    @Test
+    fun plainReadableBodyStripsMarkdownMarkersWhilePreservingParagraphBreaks() {
+        val raw = "我的感想\n\n> 第一段 **重点** 和 ==高亮==\n>\n> 第二段 [链接](https://example.org)\n\n- [x] 已完成任务\n\n#摘录"
+        assertEquals(
+            "我的感想\n\n第一段 重点 和 高亮\n\n第二段 链接\n\n已完成任务",
+            plainReadableBody(raw, listOf("摘录")),
+        )
+        assertEquals("#仅标签", plainReadableBody("#仅标签", listOf("仅标签")))
+        assertEquals("标题\n\n斜体 粗斜体 链接 [字面](地址)\n\nfirst\n\nsecond", plainReadableBody(
+            "## 标题 ##\n\n_斜体_ ***粗斜体*** [链接](https://example.org/a(b)) `[字面](地址)`\n\n```txt\nfirst\n\nsecond\n```",
+        ))
+    }
 }

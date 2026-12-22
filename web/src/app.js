@@ -107,7 +107,8 @@ let savedEcho;
 let draftOwner = null;
 let timeline = null;
 const keptFilter = { selected: false };
-let month = '', routeReturnKey = null;
+let month = '', calendarMode = 'day', calendarYear = 0, calendarYearPageStart = 0, routeReturnKey = null;
+const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 let monthDirection = 0, lastSyncAt = null;
 let moduleReload = false;
 let lastTimeline = { path: '/', values: filters('') };
@@ -290,6 +291,8 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   for (const id of ['save-error', 'list-error']) showError($(id), null);
   $('empty').hidden = $('account').hidden = true;
   setText($('account-name'), setText($('calendar-title'), ''));
+  $('calendar-today').hidden = true;
+  $('calendar').classList.remove('ym');
   cardObserver.disconnect(); observeFoldedBodies($('notes')); noteSizes.clear(); expandedNotes.clear(); measuredCards.clear(); clearMedia();
   $('search-mode-keyword').checked = true;
   viewports.clear();
@@ -297,7 +300,7 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   discovery = null;
   mapView = mapSnapshot = null;
   clearTimeout(serviceDayTimer);
-  month = serviceDay = ''; identity = null; routeReturnKey = null;
+  month = serviceDay = ''; calendarMode = 'day'; calendarYear = calendarYearPageStart = 0; identity = null; routeReturnKey = null;
   lastTimeline = { path: '/', values: filters('') };
   closeMenus(); closePaperPicker(); leaveGuard.update();
   return discardedDraft;
@@ -354,12 +357,16 @@ function refreshServiceDay(timezoneChanged = false) {
   if (changed) {
     serviceDay = day;
     const calendar = $('calendar');
-    calendar.querySelector('.today')?.classList.remove('today');
-    calendar.querySelector(`[data-date="${day}"]`)?.classList.add('today');
+    if (calendarMode === 'day') {
+      calendar.querySelector('.today')?.classList.remove('today');
+      calendar.querySelector(`[data-date="${day}"]`)?.classList.add('today');
+    }
     if (!timezoneChanged && month === previous.slice(0, 7) && month && month !== day.slice(0, 7) &&
-        !sidebarDate() && !calendar.contains(document.activeElement)) {
+        calendarMode === 'day' && !sidebarDate() && !calendar.contains(document.activeElement)) {
       month = day.slice(0, 7);
       loadSidebar(null, { calendarOnly: true });
+    } else if (month && previous.slice(0, 7) !== day.slice(0, 7)) {
+      loadSidebar(null, { calendarOnly: true, preserveFocus: true });
     }
   }
   if (changed || timezoneChanged) $('notes').querySelectorAll('.note-colophon time').forEach(localize);
@@ -833,8 +840,7 @@ function loadSidebar(_event, { calendarOnly = false, preserveFocus = false } = {
   const { path, values } = sidebarTagContext();
   if (!calendarOnly) commitSidebar($('tags'), preserveFocus, () =>
     renderTags(store.selectTags(path === '/archived' ? 'ARCHIVED' : 'NORMAL'), values.tags));
-  commitSidebar($('calendar'), preserveFocus, () =>
-    renderCalendar(store.selectCalendar('NORMAL', month, identity.timezone), sidebarDate()));
+  commitSidebar($('calendar'), preserveFocus, () => renderCalendar(sidebarDate()));
 }
 function renderTags(items, selectedTags) {
   const host = $('tags');
@@ -856,27 +862,100 @@ function renderTags(items, selectedTags) {
   if (!matches.length && store.hydrated) fragment.append(el('p', 'sub', l("暂无标签")));
   host.replaceChildren(fragment);
 }
-function renderCalendar(days, selected) {
+function renderCalendar(selected) {
   const [year, number] = month.split('-').map(Number);
-  setText($('calendar-title'), monthLabel(year, number, true));
-  const calendar = $('calendar');
-  calendar.replaceChildren(...weekdays.map(label => el('span', '', label)));
-  const counts = new Map(days.map(day => [day.date, day.count]));
+  const currentMonth = serviceDay.slice(0, 7);
   const offset = (new Date(year, number - 1, 1).getDay() + 6) % 7, size = new Date(year, number, 0).getDate();
-  for (let i = 0; i < offset; i++) {
-    const blank = button('', 'blank', () => {}); blank.disabled = true; blank.tabIndex = -1; calendar.append(blank);
-  }
-  const today = serviceDay;
-  for (let day = 1; day <= size; day++) {
-    const date = `${month}-${String(day).padStart(2, '0')}`, count = counts.get(date) || 0;
-    const cell = button(String(day), [selected === date ? 'sel' : count > 1 ? 'h2' : count ? 'h1' : '', date === today ? 'today' : ''].join(' '),
-      () => navigate(timelineURL('/', location.pathname === '/'
-        ? { ...filters(location.search), query: $('q').value, date: sidebarDate() === date ? '' : date }
-        : { date })));
-    cell.dataset.date = date;
-    setAttr(cell, 'aria-label', l("{0}，{1} 条笔记", { 0: date, 1: count }));
-    cell.setAttribute('aria-pressed', String(selected === date));
-    calendar.append(cell);
+  const currentYear = Number(currentMonth.slice(0, 4)) || year;
+  const currentMonthNumber = Number(currentMonth.slice(5, 7)) || number;
+  const calendar = $('calendar');
+  calendar.dataset.rows = String(Math.ceil((offset + size) / 7));
+  const title = $('calendar-title');
+  const todayBtn = $('calendar-today');
+  const prevBtn = $('month-prev');
+  const nextBtn = $('month-next');
+  const offCurrent = calendarMode === 'day' ? month !== currentMonth
+    : calendarMode === 'month' ? (calendarYear !== currentYear || month !== currentMonth)
+    : (month !== currentMonth || calendarYearPageStart > currentYear || calendarYearPageStart + 11 < currentYear);
+  todayBtn.hidden = !currentMonth || !offCurrent;
+  if (calendarMode === 'day') {
+    calendar.classList.remove('ym');
+    setText(title, monthLabel(year, number, true));
+    setAttr(title, 'aria-label', l("选择年月"));
+    setAttr(prevBtn, 'aria-label', l("上个月"));
+    setAttr(nextBtn, 'aria-label', l("下个月"));
+    const days = store.selectCalendar('NORMAL', month, identity.timezone);
+    calendar.replaceChildren(...weekdays.map(label => el('span', '', label)));
+    const counts = new Map(days.map(day => [day.date, day.count]));
+    for (let i = 0; i < offset; i++) {
+      const blank = button('', 'blank', () => {}); blank.disabled = true; blank.tabIndex = -1; calendar.append(blank);
+    }
+    const today = serviceDay;
+    for (let day = 1; day <= size; day++) {
+      const date = `${month}-${String(day).padStart(2, '0')}`, count = counts.get(date) || 0;
+      const cell = button(String(day), [selected === date ? 'sel' : count > 1 ? 'h2' : count ? 'h1' : '', date === today ? 'today' : ''].join(' '),
+        () => navigate(timelineURL('/', location.pathname === '/'
+          ? { ...filters(location.search), query: $('q').value, date: sidebarDate() === date ? '' : date }
+          : { date })));
+      cell.dataset.date = date;
+      setAttr(cell, 'aria-label', l("{0}，{1} 条笔记", { 0: date, 1: count }));
+      cell.setAttribute('aria-pressed', String(selected === date));
+      calendar.append(cell);
+    }
+  } else if (calendarMode === 'month') {
+    calendar.classList.add('ym');
+    setText(title, l("{0}年", { 0: calendarYear }));
+    setAttr(title, 'aria-label', l("选择年份"));
+    setAttr(prevBtn, 'aria-label', l("上一年"));
+    setAttr(nextBtn, 'aria-label', l("下一年"));
+    const counts = store.selectCalendarMonths('NORMAL', calendarYear, identity.timezone);
+    const items = [];
+    for (let m = 1; m <= 12; m++) {
+      const ym = `${String(calendarYear).padStart(4, '0')}-${String(m).padStart(2, '0')}`;
+      const count = counts.get(m) || 0;
+      const isSelected = calendarYear === year && m === number;
+      const isToday = calendarYear === currentYear && m === currentMonthNumber;
+      const cell = button('', [isSelected ? 'sel' : count >= 5 ? 'h2' : count > 0 ? 'h1' : '', isToday ? 'today' : ''].join(' '), () => {
+        month = ym;
+        calendarMode = 'day';
+        monthDirection = 0;
+        loadSidebar(null, { calendarOnly: true });
+      });
+      cell.dataset.month = ym;
+      setAttr(cell, 'aria-label', l("{0}，{1} 条笔记", { 0: ym, 1: count }));
+      cell.setAttribute('aria-pressed', String(isSelected));
+      const chip = el('span', 'ym-chip');
+      setText(chip, () => locale() === 'en' ? shortMonths[m - 1] : `${m}月`);
+      cell.append(chip);
+      items.push(cell);
+    }
+    calendar.replaceChildren(...items);
+  } else {
+    calendar.classList.add('ym');
+    const start = calendarYearPageStart, end = start + 11;
+    setText(title, `${start}–${end}`);
+    setAttr(title, 'aria-label', l("返回选月"));
+    setAttr(prevBtn, 'aria-label', l("上十二年"));
+    setAttr(nextBtn, 'aria-label', l("下十二年"));
+    const counts = store.selectCalendarYears('NORMAL', identity.timezone);
+    const items = [];
+    for (let y = start; y <= end; y++) {
+      const count = counts.get(y) || 0;
+      const isSelected = y === year;
+      const isToday = y === currentYear;
+      const cell = button('', [isSelected ? 'sel' : count >= 20 ? 'h2' : count > 0 ? 'h1' : '', isToday ? 'today' : ''].join(' '), () => {
+        calendarYear = y;
+        calendarMode = 'month';
+        monthDirection = 0;
+        loadSidebar(null, { calendarOnly: true });
+      });
+      cell.dataset.year = String(y);
+      setAttr(cell, 'aria-label', l("{0}，{1} 条笔记", { 0: String(y), 1: count }));
+      cell.setAttribute('aria-pressed', String(isSelected));
+      cell.append(el('span', 'ym-chip', String(y)));
+      items.push(cell);
+    }
+    calendar.replaceChildren(...items);
   }
   if (monthDirection) {
     animateMotion(calendar, [{ transform: `translateX(${monthDirection * 12}px)`, opacity: .45 }, { transform: 'none', opacity: 1 }]);
@@ -884,11 +963,48 @@ function renderCalendar(days, selected) {
   }
 }
 function changeMonth(delta) {
+  if (calendarMode === 'month') {
+    const next = calendarYear + delta;
+    if (next < 1000 || next > 9999) return;
+    calendarYear = next;
+    monthDirection = delta;
+    loadSidebar(null, { calendarOnly: true });
+    return;
+  }
+  if (calendarMode === 'year') {
+    const next = Math.max(1000, Math.min(9988, calendarYearPageStart + delta * 12));
+    if (next === calendarYearPageStart) return;
+    calendarYearPageStart = next;
+    monthDirection = delta;
+    loadSidebar(null, { calendarOnly: true });
+    return;
+  }
   const [year, number] = month.split('-').map(Number), date = new Date(year, number - 1 + delta, 1);
   if (date.getFullYear() < 1000 || date.getFullYear() > 9999) return;
   month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
   monthDirection = delta;
-  loadSidebar();
+  loadSidebar(null, { calendarOnly: true });
+}
+function toggleCalendarMode() {
+  if (!month) return;
+  if (calendarMode === 'day') {
+    calendarYear = Number(month.slice(0, 4));
+    calendarMode = 'month';
+  } else if (calendarMode === 'month') {
+    calendarYearPageStart = Math.max(1000, Math.min(9988, Math.floor(calendarYear / 12) * 12));
+    calendarMode = 'year';
+  } else {
+    calendarMode = 'month';
+  }
+  monthDirection = 0;
+  loadSidebar(null, { calendarOnly: true });
+}
+function jumpToCurrentMonth() {
+  if (!serviceDay) return;
+  month = serviceDay.slice(0, 7);
+  calendarMode = 'day';
+  monthDirection = 0;
+  loadSidebar(null, { calendarOnly: true });
 }
 function renderNote(note, detail = false) {
   const actions = [
@@ -1473,7 +1589,7 @@ async function mountRoute({ focus = false } = {}) {
   if ($('q').value.trim() && (!shell.isCompact() || focus)) shell.openSearch({ focus: false });
   $(`search-mode-${sourceTimeline().values.mode}`).checked = true;
   lastTimeline = sourceTimeline();
-  if (sidebarDate()) month = sidebarDate().slice(0, 7);
+  if (sidebarDate()) { month = sidebarDate().slice(0, 7); calendarMode = 'day'; }
   document.querySelectorAll('[data-route]').forEach(link => {
     const active = link.getAttribute('href') === location.pathname; link.classList.toggle('on', active);
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
@@ -1963,6 +2079,8 @@ $('search-mode').addEventListener('change', event => {
   searchInput.cancel();
   sidebarFilter({ mode: event.target.value });
 });
+$('calendar-title').addEventListener('click', toggleCalendarMode);
+$('calendar-today').addEventListener('click', jumpToCurrentMonth);
 $('month-prev').addEventListener('click', () => changeMonth(-1));
 $('month-next').addEventListener('click', () => changeMonth(1));
 $('load-more').addEventListener('click', () => timeline?.loadMore());

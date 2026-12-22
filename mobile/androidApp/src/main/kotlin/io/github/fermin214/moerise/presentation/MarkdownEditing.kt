@@ -38,35 +38,50 @@ internal fun continueMarkdownInput(previous: TextFieldValue, next: TextFieldValu
     return next.copy(text = next.text.replaceRange(cursor, cursor, following), selection = TextRange(cursor + following.length))
 }
 
-internal enum class WritingFormat(val syntax: String, val line: Boolean) {
-    Quote("> ", true), Task("- [ ] ", true), List("- ", true), Bold("**", false), Highlight("==", false), Code("`", false),
-}
+private val quoteLinePrefix = Regex("""^( {0,3})>[ \t]?""")
 
-internal fun applyWritingFormat(field: TextFieldValue, format: WritingFormat): TextFieldValue {
+internal fun toggleQuoteSelection(field: TextFieldValue): TextFieldValue {
     if (field.composition != null) return field
     val text = field.text
-    val start = field.selection.min
-    val end = field.selection.max
-    val syntax = format.syntax
-    if (!format.line) {
-        val value = text.substring(start, end)
-        return field.copy(text = text.replaceRange(start, end, syntax + value + syntax),
-            selection = TextRange(if (start == end) start + syntax.length else end + 2 * syntax.length))
+    val selMin = field.selection.min
+    val selMax = field.selection.max
+    val blockStart = text.lastIndexOf('\n', selMin - 1) + 1
+    val endProbe = if (selMax > selMin && text.getOrNull(selMax - 1) == '\n') selMax - 1 else selMax
+    val blockEnd = text.indexOf('\n', endProbe).takeIf { it >= 0 } ?: text.length
+    val block = text.substring(blockStart, blockEnd)
+    val relStart = field.selection.start - blockStart
+    val relEnd = field.selection.end - blockStart
+    val lines = block.split('\n')
+    val quoted = lines.map { quoteLinePrefix.find(it) }
+    val remove = lines.any { it.isNotBlank() } && lines.indices.all { lines[it].isBlank() || quoted[it] != null }
+    if (selMin == selMax && lines.size == 1 && lines[0].isBlank()) {
+        return field.copy(text = text.replaceRange(blockStart, blockEnd, "> "), selection = TextRange(blockStart + 2))
     }
-    val lineStart = text.lastIndexOf('\n', start - 1) + 1
-    val lineEnd = text.indexOf('\n', start).takeIf { it >= 0 } ?: text.length
-    val line = text.substring(lineStart, lineEnd)
-    val indent = line.takeWhile { it == ' ' || it == '\t' }.length
-    val markerStart = lineStart + indent
-    val marker = continuation.find(line)?.groups?.get(2)?.value.orEmpty()
-    val toggleOff = when (format) {
-        WritingFormat.Task -> marker.startsWith("- [") || marker.startsWith("* [")
-        WritingFormat.List -> marker == "- " || marker == "* "
-        else -> marker == syntax
+    var offset = 0
+    var mappedStart = relStart
+    var mappedEnd = relEnd
+    val nextLines = lines.mapIndexed { index, line ->
+        val match = quoted[index]
+        val indent = line.takeWhile { it == ' ' || it == '\t' }
+        var start = if (remove) match?.groupValues?.get(1)?.length ?: 0
+            else if (indent.length <= 3 && '\t' !in indent) indent.length else 0
+        var length = 0
+        var prefix = ""
+        if (remove && match != null) length = match.value.length - start
+        else if (!remove && match == null) {
+            if (line.isNotBlank()) prefix = "> "
+            else { start = 0; length = line.length; prefix = ">" }
+        }
+        val at = offset + start
+        fun shift(point: Int) = if (point < at) point else maxOf(at + prefix.length, point + prefix.length - length)
+        mappedStart = shift(mappedStart)
+        mappedEnd = shift(mappedEnd)
+        val next = line.replaceRange(start, start + length, prefix)
+        offset += next.length + 1
+        next
     }
-    val replacement = if (toggleOff) "" else syntax
-    fun shift(offset: Int) = if (offset < markerStart) offset else
-        maxOf(markerStart + replacement.length, offset - marker.length + replacement.length)
-    return field.copy(text = text.replaceRange(markerStart, markerStart + marker.length, replacement),
-        selection = TextRange(shift(field.selection.start), shift(field.selection.end)))
+    return field.copy(
+        text = text.replaceRange(blockStart, blockEnd, nextLines.joinToString("\n")),
+        selection = TextRange(blockStart + mappedStart, blockStart + mappedEnd),
+    )
 }

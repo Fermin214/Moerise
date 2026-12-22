@@ -3,6 +3,8 @@ package io.github.fermin214.moerise.presentation
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 
 internal const val markdownDivider = """ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})"""
 private val summaryDivider = Regex(markdownDivider)
@@ -161,3 +163,81 @@ fun walkStartPriority(body: String, hasAttachment: Boolean): Int? = when {
 fun limitWalkSummary(text: String): String = if (text.codePointCount(0, text.length) > 64) {
     text.substring(0, text.offsetByCodePoints(0, 64)) + "…"
 } else text
+
+fun plainReadableBody(content: String, tags: List<String>? = null): String {
+    val presentation = if (tags == null) localNotePresentation(content) else notePresentation(content, tags)
+    val body = presentation.body.replace("\r\n", "\n").replace('\r', '\n')
+    if (body.isBlank()) return content
+    val tree = markdownTree(body, parseInlines = true)
+    val removed = BooleanArray(body.length)
+    fun remove(start: Int, end: Int) = removed.fill(true, start, end)
+    fun raw(node: ASTNode) = body.substring(node.startOffset, node.endOffset)
+    fun visit(node: ASTNode) {
+        val children = node.children
+        when (node.type) {
+            MarkdownElementTypes.CODE_FENCE -> {
+                remove(node.startOffset, node.endOffset)
+                val first = children.indexOfFirst { it.type == MarkdownTokenTypes.CODE_FENCE_CONTENT }
+                val last = children.indexOfLast { it.type == MarkdownTokenTypes.CODE_FENCE_CONTENT }
+                if (first >= 0) for (child in children.subList(first, last + 1)) {
+                    if (child.type == MarkdownTokenTypes.CODE_FENCE_CONTENT || child.type == MarkdownTokenTypes.EOL) {
+                        removed.fill(false, child.startOffset, child.endOffset)
+                    }
+                }
+                return
+            }
+            MarkdownElementTypes.CODE_SPAN -> {
+                remove(node.startOffset, children.first().endOffset)
+                remove(children.last().startOffset, node.endOffset)
+                return
+            }
+            MarkdownElementTypes.CODE_BLOCK -> return
+            MarkdownElementTypes.EMPH -> {
+                remove(node.startOffset, node.startOffset + 1)
+                remove(node.endOffset - 1, node.endOffset)
+            }
+            MarkdownElementTypes.STRONG, GFMElementTypes.STRIKETHROUGH -> {
+                remove(node.startOffset, node.startOffset + 2)
+                remove(node.endOffset - 2, node.endOffset)
+            }
+            MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.FULL_REFERENCE_LINK -> {
+                val label = children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
+                if (label != null) {
+                    remove(node.startOffset, label.startOffset + 1)
+                    remove(label.endOffset - 1, node.endOffset)
+                    visit(label)
+                }
+                return
+            }
+            MarkdownElementTypes.IMAGE -> remove(node.startOffset, node.startOffset + 1)
+            MarkdownElementTypes.LINK_DEFINITION, MarkdownTokenTypes.BLOCK_QUOTE,
+            MarkdownTokenTypes.LIST_BULLET, MarkdownTokenTypes.LIST_NUMBER, GFMTokenTypes.CHECK_BOX,
+            MarkdownTokenTypes.ATX_HEADER, MarkdownTokenTypes.SETEXT_1, MarkdownTokenTypes.SETEXT_2,
+            MarkdownTokenTypes.HORIZONTAL_RULE -> {
+                remove(node.startOffset, node.endOffset)
+                return
+            }
+            MarkdownTokenTypes.WHITE_SPACE -> {
+                quotePrefix.find(raw(node))?.let { remove(node.startOffset, node.startOffset + it.value.length) }
+            }
+            MarkdownTokenTypes.ATX_CONTENT -> {
+                val text = raw(node)
+                remove(node.startOffset, node.startOffset + text.length - text.trimStart().length)
+                remove(node.startOffset + text.trimEnd().length, node.endOffset)
+            }
+        }
+        if (node.type == MarkdownElementTypes.PARAGRAPH || node.type == MarkdownTokenTypes.ATX_CONTENT ||
+            node.type == MarkdownTokenTypes.SETEXT_CONTENT) {
+            for (mark in markdownMarkSpans(raw(node))) {
+                remove(node.startOffset + mark.first, node.startOffset + mark.first + 2)
+                remove(node.startOffset + mark.last - 1, node.startOffset + mark.last + 1)
+            }
+        }
+        children.forEach(::visit)
+    }
+    visit(tree)
+    val result = buildString(body.length) {
+        for (index in body.indices) if (!removed[index]) append(body[index])
+    }.trim()
+    return result.ifBlank { content }
+}

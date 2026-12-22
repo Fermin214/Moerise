@@ -1,6 +1,6 @@
 import { Compartment, Decoration, EditorState, EditorView, GFM, ViewPlugin, WidgetType, defaultKeymap, history, historyKeymap, keymap, markdown, placeholder, syntaxTree } from './cm-editor.js';
 import { chineseLinkEnd, matchWritingTags, safeLink, tagSpans } from './markdown.js';
-import { continueWriting, initialEditorSelection, normalizeWritingPrefix, tagAllowed, writingFormat, writingHighlights, writingTagContext } from './writing-markdown.js';
+import { continueWriting, initialEditorSelection, normalizeWritingPrefix, tagAllowed, toggleQuoteLines, writingHighlights, writingTagContext } from './writing-markdown.js';
 import { editorSource, sourceText } from './editor-source.js';
 import { l, resolveText, setAttr } from './i18n.js';
 
@@ -446,12 +446,16 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
         userEvent: 'input.type', scrollIntoView: true });
     },
     insertFormat(format) {
-      if (locked || composingNow(view)) return;
+      if (format !== 'quote' || locked || composingNow(view)) return;
       const { doc, selection } = view.state;
-      const { from, to } = selection.main, line = doc.lineAt(from);
-      const change = writingFormat(doc.sliceString(line.from, Math.max(line.to, to)), from - line.from, to - line.from, format);
-      view.dispatch({ changes: { from: line.from + change.from, to: line.from + change.to, insert: change.insert },
-        selection: { anchor: line.from + change.anchor, head: line.from + (change.head ?? change.anchor) },
+      const { anchor, head, from, to } = selection.main;
+      const startLine = doc.lineAt(from);
+      const endPos = to > from && doc.lineAt(to).from === to ? to - 1 : to;
+      const endLine = doc.lineAt(endPos);
+      const block = doc.sliceString(startLine.from, endLine.to);
+      const change = toggleQuoteLines(block, anchor - startLine.from, head - startLine.from);
+      view.dispatch({ changes: { from: startLine.from + change.from, to: startLine.from + change.to, insert: change.insert },
+        selection: { anchor: startLine.from + change.anchor, head: startLine.from + change.head },
         userEvent: 'input', scrollIntoView: true });
       view.focus();
     },

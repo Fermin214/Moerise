@@ -66,18 +66,33 @@ export function normalizeWritingPrefix(line) {
   return line === '》' ? '> ' : line === '- []' || line === '- 【】' ? '- [ ] ' : null;
 }
 
-export function writingFormat(line, from, to, format) {
-  const inline = { bold: '**', highlight: '==', code: '`' }[format];
-  if (inline) return { from, to, insert: inline + line.slice(from, to) + inline,
-    anchor: from === to ? from + inline.length : to + inline.length * 2 };
-  const syntax = { quote: '> ', task: '- [ ] ', list: '- ' }[format];
-  const match = continuation.exec(line), indent = line.match(/^[ \t]*/)[0].length;
-  const marker = match?.[2] ?? '';
-  const matches = format === 'task' ? marker.includes('[') : format === 'list' ? /^[-*] $/.test(marker) : marker === syntax;
-  const insert = matches ? '' : syntax;
-  return { from: indent, to: indent + marker.length, insert,
-    anchor: from < indent ? from : Math.max(indent + insert.length, from - marker.length + insert.length),
-    head: to < indent ? to : Math.max(indent + insert.length, to - marker.length + insert.length) };
+export function toggleQuoteLines(block, from, to) {
+  const lines = block.split('\n');
+  const quoted = lines.map(line => /^( {0,3})>[ \t]?/.exec(line));
+  const remove = lines.some(line => line.trim()) && lines.every((line, i) => !line.trim() || quoted[i]);
+  if (from === to && lines.length === 1 && !lines[0].trim()) {
+    return { from: 0, to: block.length, insert: '> ', anchor: 2, head: 2 };
+  }
+  let offset = 0, anchor = from, head = to;
+  const nextLines = lines.map((line, i) => {
+    const match = quoted[i];
+    const indent = line.match(/^[ \t]*/)[0];
+    let start = remove ? match?.[1].length ?? 0 : indent.length <= 3 && !indent.includes('\t') ? indent.length : 0;
+    let length = 0, prefix = '';
+    if (remove && match) length = match[0].length - start;
+    else if (!remove && !match) {
+      if (line.trim()) prefix = '> ';
+      else { start = 0; length = line.length; prefix = '>'; }
+    }
+    const at = offset + start;
+    const shift = point => point < at ? point : Math.max(at + prefix.length, point + prefix.length - length);
+    anchor = shift(anchor);
+    head = shift(head);
+    const next = line.slice(0, start) + prefix + line.slice(start + length);
+    offset += next.length + 1;
+    return next;
+  });
+  return { from: 0, to: block.length, insert: nextLines.join('\n'), anchor, head };
 }
 
 export function* writingHighlights(text) {

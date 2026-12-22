@@ -341,7 +341,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                     val stroke = 3.dp.toPx()
                     drawLine(palette.QuoteBar, Offset(stroke / 2, stroke / 2),
                         Offset(stroke / 2, size.height - stroke / 2), stroke, StrokeCap.Round)
-                }.padding(start = 15.dp)) {
+                }.padding(start = 15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val typography = model.typography
                     CompositionLocalProvider(com.mikepenz.markdown.compose.LocalMarkdownTypography provides
                         markdownTypography(text = typography.quote, paragraph = typography.quote, quote = typography.quote,

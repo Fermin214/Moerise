@@ -105,6 +105,8 @@ class SidebarFilterTest {
             assertEquals(3, repository.localCalendarPage("account", "ALL", "2026-03", zone).days[1].count)
             assertEquals(listOf(DayCount("2026-04-01", 1)), repository.localCalendarPage("account", "NORMAL", "2026-04", zone).days)
             assertEquals(listOf(DayCount("2026-11-01", 2)), repository.localCalendarPage("account", "NORMAL", "2026-11", zone).days)
+            assertEquals(CalendarSummary(mapOf("2026-02" to 1, "2026-03" to 4, "2026-04" to 1, "2026-11" to 2), mapOf(2026 to 8)),
+                repository.localCalendarSummary("account", "NORMAL", zone))
             assertEquals(listOf(DayCount("1969-12-01", 1), DayCount("1969-12-31", 3)),
                 repository.localCalendarPage("historic", "NORMAL", "1969-12", "UTC").days)
             assertEquals(listOf(DayCount("1970-01-01", 3)),
@@ -138,6 +140,7 @@ class SidebarFilterTest {
             sidebar.filters(month)
             assertFalse(sidebar.state.value.filtersLoading)
             assertEquals(prewarmed.calendar, sidebar.state.value.calendar)
+            assertEquals(prewarmed.summary, sidebar.state.value.calendarSummary)
             assertEquals(1, readsFromRepository)
             assertEquals(prewarmed, reads.filters("NORMAL", month))
             assertEquals(1, readsFromRepository)
@@ -156,6 +159,7 @@ class SidebarFilterTest {
             val archivePage = reads.filters("ARCHIVED", month)
             assertEquals(listOf(TagCount("new", 1)), archivePage.tags.tags)
             assertTrue(archivePage.calendar.days.isEmpty())
+            assertEquals(CalendarSummary(), archivePage.summary)
             assertSame(archivePage.calendar, reads.filters("NORMAL", month).calendar)
             zone = "America/New_York"
             assertNull(reads.cached("ARCHIVED", month))
@@ -190,7 +194,7 @@ class SidebarFilterTest {
                 Note("instance", "memos/archived", "archived", "ARCHIVED", "hash", "$month-02T02:00:00Z", tags = listOf("archived")))
             val reads = FilterReads({ repository }, { owner }, { "UTC" }, scope)
             val archived = reads.filters("ARCHIVED", month)
-            assertEquals(FilterPage(archiveTags, expected), archived)
+            assertEquals(FilterPage(archiveTags, expected, CalendarSummary(mapOf(month to 2), mapOf(2026 to 2))), archived)
             assertSame(archived.calendar, reads.filters("NORMAL", month).calendar)
             assertEquals(listOf(TagCount("normal", 2)), reads.filters("NORMAL", month).tags.tags)
         } finally {

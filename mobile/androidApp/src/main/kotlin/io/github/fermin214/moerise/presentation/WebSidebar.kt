@@ -47,7 +47,7 @@ fun WebSidebar(
         }
             Column(Modifier.weight(1f).fillMaxWidth().testTag("sidebar_scroll").verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                SidebarCalendar(month, filters.calendar, strings, onMonth, onDate, selectedDate, today)
+                SidebarCalendar(month, filters.calendar, filters.calendarSummary, strings, onMonth, onDate, selectedDate, today)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     listOf(
                         Triple("home", strings.text("随笔", "Notes"), WebIcon.Home),
@@ -183,58 +183,245 @@ private fun SidebarEntry(
     }
 }
 
+private enum class CalendarPickerMode { Day, Month, Year }
+
+private val englishShortMonths = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
 @Composable
 private fun SidebarCalendar(
-    month: String, calendar: CalendarPage?, strings: Strings, onMonth: (String) -> Unit, onDate: (String) -> Unit,
-    selectedDate: String, today: String,
+    month: String, calendar: CalendarPage?, summary: CalendarSummary, strings: Strings,
+    onMonth: (String) -> Unit, onDate: (String) -> Unit, selectedDate: String, today: String,
 ) {
     val grid = monthGrid(month)
-    val counts = calendar?.days.orEmpty().associate { it.date to it.count }
-    val heading = strings.text("${grid.year}年${grid.month}月", "${grid.year}-${grid.month.toString().padStart(2, '0')}")
+    val currentMonth = today.takeIf { it.length >= 7 }?.substring(0, 7).orEmpty()
+    val currentYear = currentMonth.take(4).toIntOrNull() ?: grid.year
+    val currentMonthNumber = currentMonth.drop(5).toIntOrNull() ?: grid.month
+    var mode by remember { mutableStateOf(CalendarPickerMode.Day) }
+    var pickerYear by remember(grid.year) { mutableIntStateOf(grid.year) }
+    var yearPageStart by remember(grid.year) { mutableIntStateOf((grid.year / 12) * 12) }
+    val offCurrent = when (mode) {
+        CalendarPickerMode.Day -> currentMonth.isNotEmpty() && month != currentMonth
+        CalendarPickerMode.Month -> currentMonth.isNotEmpty() && (pickerYear != currentYear || month != currentMonth)
+        CalendarPickerMode.Year -> currentMonth.isNotEmpty() && (month != currentMonth || currentYear !in yearPageStart..(yearPageStart + 11))
+    }
+    val titleText = when (mode) {
+        CalendarPickerMode.Day -> strings.text("${grid.year}年${grid.month}月", "${java.time.Month.of(grid.month).getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH)} ${grid.year}")
+        CalendarPickerMode.Month -> strings.text("${pickerYear}年", pickerYear.toString())
+        CalendarPickerMode.Year -> "$yearPageStart–${yearPageStart + 11}"
+    }
+    val titleActionLabel = when (mode) {
+        CalendarPickerMode.Day -> strings.text("选择年月", "Choose month and year")
+        CalendarPickerMode.Month -> strings.text("选择年份", "Choose year")
+        CalendarPickerMode.Year -> strings.text("返回选月", "Back to months")
+    }
+    val prevLabel = when (mode) {
+        CalendarPickerMode.Day -> strings.text("上个月", "Previous month")
+        CalendarPickerMode.Month -> strings.text("上一年", "Previous year")
+        CalendarPickerMode.Year -> strings.text("上十二年", "Previous 12 years")
+    }
+    val nextLabel = when (mode) {
+        CalendarPickerMode.Day -> strings.text("下个月", "Next month")
+        CalendarPickerMode.Month -> strings.text("下一年", "Next year")
+        CalendarPickerMode.Year -> strings.text("下十二年", "Next 12 years")
+    }
     Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(heading, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.Medium, color = MoeriseColors.BrandInk,
-                modifier = Modifier.weight(1f))
-            LightIconButton(WebIcon.ChevronLeft, strings.text("上个月", "Previous month"), { onMonth(shiftMonth(month, -1)) }, glyphSize = 16.dp)
-            LightIconButton(WebIcon.ChevronRight, strings.text("下个月", "Next month"), { onMonth(shiftMonth(month, 1)) }, glyphSize = 16.dp)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            strings.text("一,二,三,四,五,六,日", "M,T,W,T,F,S,S").split(',').forEach {
-                Box(Modifier.weight(1f).height(18.dp), contentAlignment = Alignment.Center) {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MoeriseColors.InkColophon)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button, onClickLabel = titleActionLabel) {
+                            mode = when (mode) {
+                                CalendarPickerMode.Day -> { pickerYear = grid.year; CalendarPickerMode.Month }
+                                CalendarPickerMode.Month -> { yearPageStart = ((pickerYear / 12) * 12).coerceIn(1000, 9988); CalendarPickerMode.Year }
+                                CalendarPickerMode.Year -> CalendarPickerMode.Month
+                            }
+                        }
+                        .testTag("calendar_title")
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(titleText, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Medium, color = MoeriseColors.BrandInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            if (offCurrent) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button) {
+                            mode = CalendarPickerMode.Day
+                            onMonth(currentMonth)
+                        }
+                        .testTag("calendar_this_month")
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(strings.text("本月", "Today"), style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium, color = MoeriseColors.Accent)
+                }
+            }
+            LightIconButton(WebIcon.ChevronLeft, prevLabel, {
+                when (mode) {
+                    CalendarPickerMode.Day -> onMonth(shiftMonth(month, -1))
+                    CalendarPickerMode.Month -> if (pickerYear > 1000) pickerYear -= 1
+                    CalendarPickerMode.Year -> yearPageStart = (yearPageStart - 12).coerceAtLeast(1000)
+                }
+            }, glyphSize = 16.dp)
+            LightIconButton(WebIcon.ChevronRight, nextLabel, {
+                when (mode) {
+                    CalendarPickerMode.Day -> onMonth(shiftMonth(month, 1))
+                    CalendarPickerMode.Month -> if (pickerYear < 9999) pickerYear += 1
+                    CalendarPickerMode.Year -> yearPageStart = (yearPageStart + 12).coerceAtMost(9988)
+                }
+            }, glyphSize = 16.dp)
         }
-        val cells = ((grid.offset + grid.days + 6) / 7) * 7
-        Column(Modifier.motionEnter(month, distance = -5f, animateInitial = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (row in 0 until cells / 7) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (column in 0..6) {
-                val day = row * 7 + column - grid.offset + 1
-                val valid = day in 1..grid.days
-                val date = "$month-${day.toString().padStart(2, '0')}"
-                val count = counts[date] ?: 0
-                Surface(Modifier.weight(1f).aspectRatio(1f)
-                    .then(if (valid) Modifier.clickable { onDate(date) }.semantics {
-                        selected = selectedDate == date
-                        contentDescription = "$date, $count " + strings.text("条笔记", "notes")
-                    } else Modifier),
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (selectedDate == date) MoeriseColors.Accent else if (count > 1) MoeriseColors.HeatmapMedium
-                        else if (count > 0) MoeriseColors.HeatmapLight else Color.Transparent) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (valid) Text(day.toString(), style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                            color = if (selectedDate == date) MoeriseColors.OnAccent else if (count > 0) MoeriseColors.Accent else MoeriseColors.InkColophon,
-                            fontWeight = if (date == today) FontWeight.SemiBold else if (count > 0) FontWeight.Medium else FontWeight.Normal)
-                        if (valid && date == today) {
-                            val dotColor = if (selectedDate == date) MoeriseColors.OnAccent else MoeriseColors.Accent
-                            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
-                                .size(3.dp).background(dotColor, CircleShape))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val rows = (grid.offset + grid.days + 6) / 7
+            val dayHeight = 18.dp + (maxWidth - 24.dp) / 7 * rows + 4.dp * rows
+            Column(Modifier.heightIn(min = maxOf(dayHeight, 190.dp))) {
+                when (mode) {
+                    CalendarPickerMode.Day -> {
+                        val counts = calendar?.days.orEmpty().associate { it.date to it.count }
+                        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            strings.text("一,二,三,四,五,六,日", "M,T,W,T,F,S,S").split(',').forEach {
+                                Box(Modifier.weight(1f).height(18.dp), contentAlignment = Alignment.Center) {
+                                    Text(it, style = MaterialTheme.typography.labelSmall, color = MoeriseColors.InkColophon)
+                                }
+                            }
+                        }
+                        val cells = ((grid.offset + grid.days + 6) / 7) * 7
+                        Column(Modifier.motionEnter(month, distance = -5f, animateInitial = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (row in 0 until cells / 7) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (column in 0..6) {
+                                    val day = row * 7 + column - grid.offset + 1
+                                    val valid = day in 1..grid.days
+                                    val date = "$month-${day.toString().padStart(2, '0')}"
+                                    val count = counts[date] ?: 0
+                                    Surface(Modifier.weight(1f).aspectRatio(1f)
+                                        .then(if (valid) Modifier.clickable { onDate(date) }.semantics {
+                                            selected = selectedDate == date
+                                            contentDescription = "$date, $count " + strings.text("条笔记", "notes")
+                                        } else Modifier),
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (selectedDate == date) MoeriseColors.Accent else if (count > 1) MoeriseColors.HeatmapMedium
+                                            else if (count > 0) MoeriseColors.HeatmapLight else Color.Transparent) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (valid) Text(day.toString(), style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                color = if (selectedDate == date) MoeriseColors.OnAccent else if (count > 0) MoeriseColors.Accent else MoeriseColors.InkColophon,
+                                                fontWeight = if (date == today) FontWeight.SemiBold else if (count > 0) FontWeight.Medium else FontWeight.Normal)
+                                            if (valid && date == today) {
+                                                val dotColor = if (selectedDate == date) MoeriseColors.OnAccent else MoeriseColors.Accent
+                                                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+                                                    .size(3.dp).background(dotColor, CircleShape))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    CalendarPickerMode.Month -> {
+                        Column(Modifier.padding(top = 6.dp, bottom = 4.dp).motionEnter("m-$pickerYear", distance = -5f, animateInitial = false),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (row in 0..3) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (col in 0..2) {
+                                    val m = row * 3 + col + 1
+                                    val ym = "${pickerYear.toString().padStart(4, '0')}-${m.toString().padStart(2, '0')}"
+                                    val count = summary.months[ym] ?: 0
+                                    val isSelected = pickerYear == grid.year && m == grid.month
+                                    val isCurrent = pickerYear == currentYear && m == currentMonthNumber
+                                    val label = strings.text("${m}月", englishShortMonths[m - 1])
+                                    CalendarCompactChipCell(
+                                        label = label,
+                                        description = "$ym, $count " + strings.text("条笔记", "notes"),
+                                        selected = isSelected,
+                                        current = isCurrent,
+                                        heat = if (count >= 5) 2 else if (count > 0) 1 else 0,
+                                        modifier = Modifier.weight(1f).testTag("calendar_month_$ym"),
+                                        onClick = {
+                                            mode = CalendarPickerMode.Day
+                                            onMonth(ym)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    CalendarPickerMode.Year -> {
+                        Column(Modifier.padding(top = 6.dp, bottom = 4.dp).motionEnter("y-$yearPageStart", distance = -5f, animateInitial = false),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (row in 0..3) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (col in 0..2) {
+                                    val y = yearPageStart + row * 3 + col
+                                    val count = summary.years[y] ?: 0
+                                    val isSelected = y == grid.year
+                                    val isCurrent = y == currentYear
+                                    CalendarCompactChipCell(
+                                        label = y.toString(),
+                                        description = "$y, $count " + strings.text("条笔记", "notes"),
+                                        selected = isSelected,
+                                        current = isCurrent,
+                                        heat = if (count >= 20) 2 else if (count > 0) 1 else 0,
+                                        modifier = Modifier.weight(1f).testTag("calendar_year_$y"),
+                                        onClick = {
+                                            pickerYear = y
+                                            mode = CalendarPickerMode.Month
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CalendarCompactChipCell(
+    label: String, description: String, selected: Boolean, current: Boolean, heat: Int,
+    modifier: Modifier = Modifier, onClick: () -> Unit,
+) {
+    val background = when {
+        selected -> MoeriseColors.Accent
+        heat >= 2 -> MoeriseColors.HeatmapMedium
+        heat >= 1 -> MoeriseColors.HeatmapLight
+        else -> Color.Transparent
+    }
+    val textColor = when {
+        selected -> MoeriseColors.OnAccent
+        current || heat > 0 -> MoeriseColors.Accent
+        else -> MoeriseColors.InkColophon
+    }
+    val dotColor = if (selected) MoeriseColors.OnAccent else MoeriseColors.Accent
+    Box(
+        modifier.height(42.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                this.selected = selected
+                contentDescription = description
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.width(48.dp).height(28.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(background),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = textColor,
+                fontWeight = if (current) FontWeight.SemiBold else if (selected || heat > 0) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1,
+            )
+            if (current) {
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+                    .size(3.dp).background(dotColor, CircleShape))
+            }
         }
     }
 }

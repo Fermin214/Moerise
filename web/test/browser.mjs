@@ -284,7 +284,7 @@ test('session probing hides login until the result and exposes a retry on networ
   assert.equal(await page.locator('#auth').isHidden(), true);
 });
 
-test('wide paper layout, growing editors and explicit ordered list markers', async t => {
+test('wide paper layout, growing editors and CommonMark ordered lists', async t => {
   const { page, state, url } = await fixture(t, 'zh-CN', { viewport: { width: 1920, height: 1000 } });
   state.notes.get('n00').content = '1. 甲\n说明一\n2. 乙\n说明二\n3. 丙\n7. 跳号';
   await page.goto(url); await login(page);
@@ -297,8 +297,10 @@ test('wide paper layout, growing editors and explicit ordered list markers', asy
   assert.ok((await composerScroll.boundingBox()).height > bounds.height);
   assert.equal(await composerScroll.evaluate(node => getComputedStyle(node).overscrollBehavior), 'contain');
   const note = page.locator('article[data-name="memos/n00"]');
-  assert.deepEqual(await note.locator('ol').evaluateAll(lists => lists.map(list => list.start)), [1, 2, 3]);
-  assert.equal(await note.locator('li[value="7"]').innerText(), '跳号');
+  assert.deepEqual(await note.locator('ol').evaluateAll(lists => lists.map(list => list.start)), [1]);
+  assert.deepEqual(await note.locator('ol > li').allTextContents(), ['甲\n说明一', '乙\n说明二', '丙', '跳号']);
+  assert.equal(await note.locator('ol > li > br').count(), 2);
+  assert.equal(await note.locator('li[value]').count(), 0);
   assert.equal(await note.locator('.note-content').evaluate(node => getComputedStyle(node).fontSize), '16px');
 
   await menu(page, 'n00', '编辑');
@@ -378,8 +380,19 @@ test('writing live preview, original text and shortcuts work under the Core CSP'
   assert.notEqual(focused[1], paper[4]);
   await field.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'add-attachment');
+  assert.deepEqual(await form.locator('.composer-tools button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))), ['添加附件', '插入标签', '引用']);
+  await field.fill('第一段\n\n第二段\n末行');
+  await field.press('Control+Home');
+  await field.press('Shift+ArrowDown');
+  await field.press('Shift+ArrowDown');
+  await field.press('Shift+ArrowDown');
+  await form.getByRole('button', { name: '引用' }).click();
+  assert.equal(await editorValue(field), '> 第一段\n>\n> 第二段\n末行');
+  await form.getByRole('button', { name: '引用' }).click();
+  assert.equal(await editorValue(field), '第一段\n\n第二段\n末行');
   const raw = '# 标题\n**粗体** *斜体* ~~删除线~~ `code` [文字](https://example.com) #开发\n> 引用\n- 圆点\n1. 甲\n2. 乙\n5. 戊\n~~~md\n**代码** #字面\n~~~\n末行';
-  await field.fill(raw);
+  await replaceEditorText(field, raw);
+  assert.equal(await editorValue(field), raw);
   await field.press('Control+End');
   for (const [selector, value] of [
     ['.cm-md-h1', '标题'], ['.cm-md-strong', '粗体'], ['.cm-md-em', '斜体'], ['.cm-md-del', '删除线'],
@@ -420,7 +433,8 @@ test('writing live preview, original text and shortcuts work under the Core CSP'
   assert.equal(await note.locator('h1').textContent(), '标题');
   assert.equal(await note.locator('strong').textContent(), '粗体');
   assert.equal(await note.locator('a[href="https://example.com/"]').textContent(), '文字');
-  assert.equal(await note.locator('li[value="5"]').textContent(), '戊');
+  assert.deepEqual(await note.locator('ol > li').allTextContents(), ['甲', '乙', '戊']);
+  assert.equal(await note.locator('li[value]').count(), 0);
   assert.equal(await note.locator('.inline-tag').textContent(), '#开发');
   await menu(page, 'created-1', '编辑');
   const dialog = page.getByRole('dialog', { name: '编辑笔记' });
@@ -715,8 +729,14 @@ test('reading syntax and filter paper match writing preview across themes', asyn
   assert.deepEqual(await field.locator('.task-box').allTextContents(), ['', '✓']);
   assert.equal(await field.locator('.cm-md-mark').textContent(), '重读');
   assert.equal(await field.locator('.cm-md-link').textContent(), 'https://example.org/notes');
-  await field.fill('重读');
-  await page.locator('#composer').getByRole('button', { name: '待办', exact: true }).click();
+  await field.fill('第一段\n\n第二段');
+  assert.equal(await page.locator('#composer .composer-tools button').count(), 3);
+  await field.press('Control+a');
+  await page.locator('#composer').getByRole('button', { name: '引用', exact: true }).click();
+  assert.equal(await editorValue(field), '> 第一段\n>\n> 第二段');
+  await page.locator('#composer').getByRole('button', { name: '引用', exact: true }).click();
+  assert.equal(await editorValue(field), '第一段\n\n第二段');
+  await field.fill('- [ ] 重读');
   await field.press('End');
   await field.press('Enter');
   assert.equal(await editorValue(field), '- [ ] 重读\n- [ ] ');
@@ -3449,17 +3469,19 @@ test('automatic pagination preserves the connected editor, focus and selection a
 
 test('a hydrated replica serves pages, tags, months, archives and detail offline with zero business GETs', async t => {
   const { page, state, errors, url } = await fixture(t);
+  state.notes.get('n46').create_time = '2025-12-31T12:00:00Z';
   await page.goto(url);
   await page.evaluate(() => window.addEventListener('moerisesync', () => { document.body.dataset.synced = 'true'; }, { once: true }));
   await login(page);
   await page.locator('body[data-synced="true"]').waitFor();
+  await page.context().setOffline(true);
+  await page.locator('#offline-session').waitFor();
   const reads = [];
   page.on('request', request => {
     if (request.method() === 'GET' && /\/api\/app\/v1\/(?:sync\/notes|tags|calendar|notes(?:\/[^/]+)?)$/.test(new URL(request.url()).pathname)) {
       reads.push(request.url());
     }
   });
-  await page.context().setOffline(true);
   await page.locator('#load-more').scrollIntoViewIfNeeded();
   await page.locator('[data-name="memos/n35"]').waitFor();
   await page.locator('[data-name="memos/n35"] .dlink').click();
@@ -3468,7 +3490,36 @@ test('a hydrated replica serves pages, tags, months, archives and detail offline
   await page.locator('[data-name="memos/n35"]').waitFor();
   await page.locator('#month-next').click();
   await page.locator('#calendar [data-date="2026-11-01"]:enabled').waitFor();
+  assert.ok(await page.locator('#calendar-today').isVisible());
+  const navTop = async () => (await page.locator('nav.sidebar-nav').boundingBox()).y;
+  const initialTop = await navTop();
+  const initialURL = page.url();
+  await page.locator('#calendar-title').click();
+  assert.equal(await page.locator('#calendar-title').textContent(), '2026年');
+  const hotMonth = page.locator('#calendar [data-month="2026-10"].h2');
+  await hotMonth.waitFor();
+  assert.ok(Math.abs(await navTop() - initialTop) <= 1);
+  assert.deepEqual(await hotMonth.locator('.ym-chip').evaluate(node => [node.offsetWidth, node.offsetHeight]), [48, 28]);
+  await page.locator('#calendar-title').click();
+  assert.equal(await page.locator('#calendar-title').textContent(), '2016–2027');
+  const currentYear = page.locator('#calendar [data-year="2026"].sel');
+  assert.equal(await currentYear.getAttribute('aria-label'), '2026，46 条笔记');
+  assert.equal(await page.locator('#calendar [data-year="2025"].h1').getAttribute('aria-label'), '2025，1 条笔记');
+  assert.ok(Math.abs(await navTop() - initialTop) <= 1);
+  await page.locator('#calendar [data-year="2025"].h1').click();
+  assert.equal(await page.locator('#calendar-title').textContent(), '2025年');
+  await page.locator('#calendar [data-month="2025-12"].h1').click();
+  assert.equal(await page.locator('#calendar-title').textContent(), '2025年12月');
+  await page.locator('#calendar-title').click();
+  await page.locator('#calendar-title').click();
+  await page.locator('#calendar [data-year="2026"].h2.today').waitFor();
   await page.locator('#month-prev').click();
+  assert.equal(await page.locator('#calendar-title').textContent(), '2004–2015');
+  await page.locator('#month-next').click();
+  await page.locator('#calendar-today').click();
+  assert.equal(await page.locator('#calendar-title').textContent(), '2026年10月');
+  assert.equal(page.url(), initialURL);
+  assert.ok(await page.locator('#calendar-today').isHidden());
   await page.locator('#calendar [data-date="2026-10-29"].h2').click();
   await page.locator('#tags [title="灵感"]').click();
   await page.locator('[data-name="memos/n00"]').waitFor();
@@ -3476,6 +3527,22 @@ test('a hydrated replica serves pages, tags, months, archives and detail offline
   await page.locator('nav a[href="/archived"]').click();
   await page.locator('[data-name="memos/old"]').waitFor();
   assert.equal(await page.locator('#tags [title="想法"] em').textContent(), '1');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setUILanguage(page, 'en');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.locator('#navigation-toggle').click();
+  const narrowTop = await navTop();
+  await page.locator('#calendar-title').click();
+  const october = page.locator('#calendar [data-month="2026-10"].today.sel');
+  assert.equal(await october.textContent(), 'Oct');
+  assert.deepEqual(await october.evaluate(node => {
+    const chip = node.querySelector('.ym-chip');
+    return [node.offsetHeight, chip.offsetWidth, chip.offsetHeight, getComputedStyle(chip, '::after').width];
+  }), [44, 48, 28, '3px']);
+  assert.ok(Math.abs(await navTop() - narrowTop) <= 1);
+  await page.locator('#calendar-title').click();
+  assert.equal(await page.locator('#calendar-title').textContent(), '2016–2027');
+  assert.ok(Math.abs(await navTop() - narrowTop) <= 1);
   assert.deepEqual(reads, []);
   assert.ok(state.requests.some(({ path }) => path === '/sync/notes'));
   assert.deepEqual(errors, []);
@@ -3524,7 +3591,7 @@ test('sidebar hover and selection use distinct cool tones and retain the current
 
 test('primary actions retain white text and note lists sit close to top-level paragraphs', async t => {
   const { page, state, url } = await fixture(t);
-  state.notes.get('n00').content = '段落\n\n- 无序列表\n1.有序列表\n2、普通写法';
+  state.notes.get('n00').content = '段落\n\n- 无序列表\n\n1.有序列表\n2、普通写法';
   await page.goto(url);
   await page.locator('#username').fill('test'); await page.locator('#password').fill('test');
   const primaryStyle = node => {

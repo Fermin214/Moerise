@@ -7,6 +7,7 @@ import androidx.room.useWriterConnection
 import androidx.room.RoomRawQuery
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.presentation.CalendarPage
+import io.github.fermin214.moerise.presentation.CalendarSummary
 import io.github.fermin214.moerise.presentation.DayCount
 import io.github.fermin214.moerise.presentation.SearchQuery
 import io.github.fermin214.moerise.presentation.TagCount
@@ -726,6 +727,30 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         noteRows(key, overlay.keys.toList()).forEach { countDay(it.state, it.createTime, -1) }
         overlay.values.filterNotNull().forEach { countDay(it.state, sortableTime(it.createTime), 1) }
         CalendarPage(month, counts.filterValues { it > 0 }.toSortedMap().map { (day, count) -> DayCount(day, count) })
+    }
+
+    @OptIn(ExperimentalTime::class)
+    suspend fun localCalendarSummary(key: String, state: String, timezone: String): CalendarSummary = withLocalSnapshot {
+        val zone = ZoneId.of(timezone)
+        val times = db.dao().allNoteTimes(key, state)
+        fun yearMonth(time: String): YearMonth {
+            val instant = parseSortableTime(time)
+            return YearMonth.from(Instant.ofEpochSecond(instant.epochSeconds, instant.nanosecondsOfSecond.toLong()).atZone(zone))
+        }
+        val months = mutableMapOf<String, Int>()
+        val years = mutableMapOf<Int, Int>()
+        fun add(noteState: String, time: String, amount: Int) {
+            if (noteState != state) return
+            val ym = yearMonth(time)
+            val keyMonth = ym.toString()
+            months[keyMonth] = (months[keyMonth] ?: 0) + amount
+            years[ym.year] = (years[ym.year] ?: 0) + amount
+        }
+        times.forEach { add(state, it, 1) }
+        val overlay = noteOverlay(key)
+        noteRows(key, overlay.keys.toList()).forEach { add(it.state, it.createTime, -1) }
+        overlay.values.filterNotNull().forEach { add(it.state, sortableTime(it.createTime), 1) }
+        CalendarSummary(months.filterValues { it > 0 }, years.filterValues { it > 0 })
     }
 
     suspend fun localSearch(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> = withLocalSnapshot {

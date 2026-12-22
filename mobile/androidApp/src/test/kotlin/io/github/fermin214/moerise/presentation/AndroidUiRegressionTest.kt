@@ -2881,6 +2881,77 @@ class AndroidUiRegressionTest {
     }
 
     @Test
+    fun sidebarCalendarPickerSwitchesMonthYearAndReturnsToCurrentMonth() {
+        createHost()
+        val month = mutableStateOf("2026-12")
+        val summary = CalendarSummary(
+            months = mapOf("2026-12" to 6, "2024-05" to 3),
+            years = mapOf(2026 to 30, 2024 to 10),
+        )
+        val filters = SearchState(
+            calendar = CalendarPage("2026-12", listOf(DayCount("2026-12-22", 2))),
+            calendarSummary = summary,
+        )
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    Box(Modifier.width(276.dp).background(LightMoerisePalette.Paper)) {
+                        WebSidebar("home", Strings(UiLanguage.CHINESE), "Owner", filters, month.value, {}, {},
+                            { month.value = it }, {}, {}, today = "2026-12-22")
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("calendar_this_month").assertDoesNotExist()
+        compose.onNodeWithTag("calendar_title").performClick()
+        compose.onNodeWithTag("calendar_month_2026-12").assertExists()
+        compose.onNodeWithTag("calendar_title").performClick()
+        compose.onNodeWithTag("calendar_year_2024").performClick()
+        compose.onNodeWithTag("calendar_month_2024-05").performClick()
+        compose.waitForIdle()
+        assertEquals("2024-05", month.value)
+        compose.onNodeWithTag("calendar_this_month").assertExists().performClick()
+        compose.waitForIdle()
+        assertEquals("2026-12", month.value)
+        compose.onNodeWithTag("calendar_this_month").assertDoesNotExist()
+    }
+
+    @Test
+    fun noteCardFreeSelectMenuOpensCleanReadableTextDialog() {
+        createHost()
+        val note = Note(
+            instanceId = "inst",
+            name = "memos/quote1",
+            content = "想法\n\n> **第一段**\n>\n> 第二段\n\n#摘录",
+            state = "NORMAL",
+            sourceHash = "h1",
+            tags = listOf("摘录"),
+            createTime = "2026-12-22T02:00:00Z",
+            updateTime = "2026-12-22T02:00:00Z",
+        )
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    TimelineNoteCard(
+                        entry = TimelineEntry.Remote(note),
+                        timezone = "UTC",
+                        strings = Strings(UiLanguage.CHINESE),
+                        core = null,
+                        onTag = {},
+                        onOpenLocal = {},
+                        today = "2026-12-22",
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("note_more_memos/quote1").performClick()
+        compose.onNodeWithTag("select_note_memos/quote1").assertExists().performClick()
+        compose.onNodeWithTag("free_select_dialog").assertExists()
+        compose.onNodeWithTag("free_select_close").performClick()
+        compose.onNodeWithTag("free_select_dialog").assertDoesNotExist()
+    }
+
+    @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(shadows = [ReadingMagnifierShadow::class])
     fun cardBodyLongPressSelectsTextAndInlineTagsAndActionsStayClickable() {

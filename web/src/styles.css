@@ -91,10 +91,14 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 }
 .sidebar-heading { display:flex; align-items:center; gap:6px; padding:4px 8px 2px; min-height:36px; }
 .sidebar-heading b,.mobile-toolbar b { font-family:var(--font-brand); font-size:1.125rem; font-weight:400; letter-spacing:.04em; color:var(--brand-ink); }
-#calendar-title { font-weight:500; color:var(--brand-ink); font-variant-numeric:tabular-nums; }
+#calendar-title { border:0; background:transparent; font-family:inherit; font-size:var(--t4); font-weight:500; line-height:1.2; color:var(--brand-ink); font-variant-numeric:tabular-nums; padding:4px 7px; margin-inline-start:-7px; border-radius:6px; cursor:pointer; }
+#calendar-title { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#calendar-title:hover { background:var(--hover); color:var(--accent); }
 #sidebar-calendar,.sidebar-nav { display:flex; flex-direction:column; gap:4px; }
 .sidebar-nav { gap:2px; }
-.calendar-controls { display:flex; }
+.calendar-controls { display:flex; flex:none; align-items:center; gap:2px; }
+.calendar-today { border:0; background:transparent; font-family:inherit; font-size:var(--t4); font-weight:500; line-height:1.2; color:var(--accent); padding:4px 7px; border-radius:6px; cursor:pointer; white-space:nowrap; }
+.calendar-today:hover { background:var(--hover); }
 .calendar-month .i { width:16px; height:16px; }
 .sidebar-heading,#account { flex:none; }
 .sidebar-content { position:relative; flex:1; min-height:0; overflow:hidden; margin-inline:calc(-1 * var(--sidebar-start)) calc(-1 * var(--sidebar-end)); }
@@ -131,6 +135,9 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 .navigation-dialog #account { padding-inline-start:max(16px,env(safe-area-inset-left)); padding-block-end:calc(10px + env(safe-area-inset-bottom)); }
 #navigation-dialog .ent { min-height:44px; }
 #navigation-dialog .calendar-month { width:44px; height:44px; }
+#navigation-dialog #calendar-title,#navigation-dialog .calendar-today { min-height:36px; display:inline-flex; align-items:center; }
+#navigation-dialog #sidebar-calendar { --picker-height:198px; }
+#navigation-dialog .hm.ym button { height:44px; }
 #navigation-dialog .hm button { font-size:var(--t4); }
 .main[data-page="map"] { position:relative; background:var(--paper); }
 .main[data-page="map"] > .feed { max-width:none; min-height:0; height:calc(100dvh - var(--shell-top,0px)); padding:0; gap:0; }
@@ -174,7 +181,7 @@ button.inline-tag:is(:hover,:active) { color:var(--accent); }
 .note-content code { background:var(--surface-muted); color:var(--accent); font-size:var(--t4); border-radius:4px; padding:0 3px; }
 .note-content pre code { padding:0; }
 .note-content blockquote { margin:8px 0; border-inline-start:3px solid var(--quote-bar); padding-inline-start:12px; color:var(--muted); white-space:break-spaces; }
-.note-content blockquote p + p { margin-top:6px; }
+.note-content blockquote p + p { margin-top:8px; }
 .note-content hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
 .note-content mark,.cm-md-mark { background:var(--highlight-bg); color:inherit; border-radius:3px; padding:0 2px; }
 .task-item { list-style:none; }
