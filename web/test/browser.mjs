@@ -390,6 +390,13 @@ test('writing live preview, original text and shortcuts work under the Core CSP'
   assert.equal(await editorValue(field), '> 第一段\n>\n> 第二段\n末行');
   await form.getByRole('button', { name: '引用' }).click();
   assert.equal(await editorValue(field), '第一段\n\n第二段\n末行');
+  const mixed = '> 原有引用\n\n普通正文';
+  await replaceEditorText(field, mixed);
+  await field.press('Control+a');
+  await form.getByRole('button', { name: '引用' }).click();
+  assert.equal(await editorValue(field), '> > 原有引用\n>\n> 普通正文');
+  await form.getByRole('button', { name: '引用' }).click();
+  assert.equal(await editorValue(field), mixed);
   const raw = '# 标题\n**粗体** *斜体* ~~删除线~~ `code` [文字](https://example.com) #开发\n> 引用\n- 圆点\n1. 甲\n2. 乙\n5. 戊\n~~~md\n**代码** #字面\n~~~\n末行';
   await replaceEditorText(field, raw);
   assert.equal(await editorValue(field), raw);

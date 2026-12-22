@@ -5,6 +5,8 @@ import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
+import org.intellij.markdown.html.entities.EntityConverter
+import org.intellij.markdown.parser.LinkMap
 
 internal const val markdownDivider = """ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})"""
 private val summaryDivider = Regex(markdownDivider)
@@ -169,13 +171,22 @@ fun plainReadableBody(content: String, tags: List<String>? = null): String {
     val body = presentation.body.replace("\r\n", "\n").replace('\r', '\n')
     if (body.isBlank()) return content
     val tree = markdownTree(body, parseInlines = true)
+    val references = LinkMap.buildLinkMap(tree, body)
     val removed = BooleanArray(body.length)
+    val literal = BooleanArray(body.length)
     fun remove(start: Int, end: Int) = removed.fill(true, start, end)
     fun raw(node: ASTNode) = body.substring(node.startOffset, node.endOffset)
+    fun linkText(node: ASTNode): ASTNode? {
+        val label = node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_LABEL }
+        if (node.type != MarkdownElementTypes.INLINE_LINK &&
+            (label == null || references.getLinkInfo(raw(label)) == null)) return null
+        return node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT } ?: label
+    }
     fun visit(node: ASTNode) {
         val children = node.children
         when (node.type) {
             MarkdownElementTypes.CODE_FENCE -> {
+                literal.fill(true, node.startOffset, node.endOffset)
                 remove(node.startOffset, node.endOffset)
                 val first = children.indexOfFirst { it.type == MarkdownTokenTypes.CODE_FENCE_CONTENT }
                 val last = children.indexOfLast { it.type == MarkdownTokenTypes.CODE_FENCE_CONTENT }
@@ -187,11 +198,15 @@ fun plainReadableBody(content: String, tags: List<String>? = null): String {
                 return
             }
             MarkdownElementTypes.CODE_SPAN -> {
+                literal.fill(true, node.startOffset, node.endOffset)
                 remove(node.startOffset, children.first().endOffset)
                 remove(children.last().startOffset, node.endOffset)
                 return
             }
-            MarkdownElementTypes.CODE_BLOCK -> return
+            MarkdownElementTypes.CODE_BLOCK -> {
+                literal.fill(true, node.startOffset, node.endOffset)
+                return
+            }
             MarkdownElementTypes.EMPH -> {
                 remove(node.startOffset, node.startOffset + 1)
                 remove(node.endOffset - 1, node.endOffset)
@@ -200,16 +215,35 @@ fun plainReadableBody(content: String, tags: List<String>? = null): String {
                 remove(node.startOffset, node.startOffset + 2)
                 remove(node.endOffset - 2, node.endOffset)
             }
-            MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.FULL_REFERENCE_LINK -> {
-                val label = children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
+            MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.FULL_REFERENCE_LINK,
+            MarkdownElementTypes.SHORT_REFERENCE_LINK -> {
+                val label = linkText(node)
                 if (label != null) {
                     remove(node.startOffset, label.startOffset + 1)
                     remove(label.endOffset - 1, node.endOffset)
                     visit(label)
+                    return
+                }
+            }
+            MarkdownElementTypes.IMAGE -> {
+                val link = children.firstOrNull { it.type == MarkdownElementTypes.INLINE_LINK ||
+                    it.type == MarkdownElementTypes.FULL_REFERENCE_LINK || it.type == MarkdownElementTypes.SHORT_REFERENCE_LINK }
+                if (link != null && linkText(link) != null) remove(node.startOffset, node.startOffset + 1)
+            }
+            MarkdownElementTypes.AUTOLINK -> {
+                literal.fill(true, node.startOffset, node.endOffset)
+                remove(node.startOffset, node.startOffset + 1)
+                remove(node.endOffset - 1, node.endOffset)
+                return
+            }
+            MarkdownTokenTypes.EMAIL_AUTOLINK -> {
+                literal.fill(true, node.startOffset, node.endOffset)
+                if (body.getOrNull(node.startOffset - 1) == '<' && body.getOrNull(node.endOffset) == '>') {
+                    remove(node.startOffset - 1, node.startOffset)
+                    remove(node.endOffset, node.endOffset + 1)
                 }
                 return
             }
-            MarkdownElementTypes.IMAGE -> remove(node.startOffset, node.startOffset + 1)
             MarkdownElementTypes.LINK_DEFINITION, MarkdownTokenTypes.BLOCK_QUOTE,
             MarkdownTokenTypes.LIST_BULLET, MarkdownTokenTypes.LIST_NUMBER, GFMTokenTypes.CHECK_BOX,
             MarkdownTokenTypes.ATX_HEADER, MarkdownTokenTypes.SETEXT_1, MarkdownTokenTypes.SETEXT_2,
@@ -237,7 +271,19 @@ fun plainReadableBody(content: String, tags: List<String>? = null): String {
     }
     visit(tree)
     val result = buildString(body.length) {
-        for (index in body.indices) if (!removed[index]) append(body[index])
+        var index = 0
+        while (index < body.length) {
+            if (removed[index]) {
+                index++
+                continue
+            }
+            val start = index++
+            while (index < body.length && !removed[index] && literal[index] == literal[start]) index++
+            val text = body.substring(start, index)
+            append(if (literal[start] || ('&' !in text && '\\' !in text)) text else
+                EntityConverter.replaceEntities(text, processEntities = true, processEscapes = true)
+                    .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&"))
+        }
     }.trim()
     return result.ifBlank { content }
 }

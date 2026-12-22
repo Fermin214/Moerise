@@ -114,6 +114,10 @@ test('writing continues and exits prefixes, normalizes input, and toggles multil
   assert.deepEqual(toggleQuoteLines('> 第一段\n>\n> 第二段', 2, 13), {
     from: 0, to: 13, insert: '第一段\n\n第二段', anchor: 0, head: 8,
   });
+  const mixed = '> 原有引用\n\n普通正文';
+  const nested = toggleQuoteLines(mixed, 0, mixed.length);
+  assert.equal(nested.insert, '> > 原有引用\n>\n> 普通正文');
+  assert.equal(toggleQuoteLines(nested.insert, nested.anchor, nested.head).insert, mixed);
 });
 
 const shared = JSON.parse(readFileSync(new URL('../../mobile/core/markdown/src/test/resources/note-presentation.json', import.meta.url)));

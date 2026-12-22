@@ -20,12 +20,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -224,27 +226,39 @@ private fun SidebarCalendar(
         CalendarPickerMode.Month -> strings.text("下一年", "Next year")
         CalendarPickerMode.Year -> strings.text("下十二年", "Next 12 years")
     }
-    Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                Box(
-                    Modifier.clip(RoundedCornerShape(6.dp))
-                        .clickable(role = Role.Button, onClickLabel = titleActionLabel) {
-                            mode = when (mode) {
-                                CalendarPickerMode.Day -> { pickerYear = grid.year; CalendarPickerMode.Month }
-                                CalendarPickerMode.Month -> { yearPageStart = ((pickerYear / 12) * 12).coerceIn(1000, 9988); CalendarPickerMode.Year }
-                                CalendarPickerMode.Year -> CalendarPickerMode.Month
-                            }
-                        }
-                        .testTag("calendar_title")
-                        .heightIn(min = 44.dp)
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Text(titleText, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Medium, color = MoeriseColors.BrandInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val canGoBack = when (mode) {
+        CalendarPickerMode.Day -> grid.year > 1000 || grid.month > 1
+        CalendarPickerMode.Month -> pickerYear > 1000
+        CalendarPickerMode.Year -> yearPageStart > 1000
+    }
+    val canGoForward = when (mode) {
+        CalendarPickerMode.Day -> grid.year < 9999 || grid.month < 12
+        CalendarPickerMode.Month -> pickerYear < 9999
+        CalendarPickerMode.Year -> yearPageStart < 9988
+    }
+    val titleStyle = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium)
+    val todayStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+    val titleHeight = with(LocalDensity.current) { maxOf(44.dp, titleStyle.lineHeight.toDp() * 2) }
+    val title: @Composable (Modifier) -> Unit = { modifier ->
+        Box(
+            modifier.clip(RoundedCornerShape(6.dp))
+                .clickable(role = Role.Button, onClickLabel = titleActionLabel) {
+                    mode = when (mode) {
+                        CalendarPickerMode.Day -> { pickerYear = grid.year; CalendarPickerMode.Month }
+                        CalendarPickerMode.Month -> { yearPageStart = ((pickerYear / 12) * 12).coerceIn(1000, 9988); CalendarPickerMode.Year }
+                        CalendarPickerMode.Year -> CalendarPickerMode.Month
+                    }
                 }
-            }
+                .testTag("calendar_title")
+                .heightIn(min = titleHeight)
+                .padding(start = 10.dp, end = 2.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(titleText, style = titleStyle, color = MoeriseColors.BrandInk)
+        }
+    }
+    val controls: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             if (offCurrent) {
                 Box(
                     Modifier.clip(RoundedCornerShape(6.dp))
@@ -254,29 +268,50 @@ private fun SidebarCalendar(
                         }
                         .testTag("calendar_this_month")
                         .heightIn(min = 44.dp)
-                        .padding(horizontal = 7.dp),
+                        .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(strings.text("本月", "Today"), style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium, color = MoeriseColors.Accent)
+                    Text(strings.text("本月", "Today"), style = todayStyle, color = MoeriseColors.Accent)
                 }
             }
             LightIconButton(WebIcon.ChevronLeft, prevLabel, {
                 when (mode) {
                     CalendarPickerMode.Day -> onMonth(shiftMonth(month, -1))
-                    CalendarPickerMode.Month -> if (pickerYear > 1000) pickerYear -= 1
+                    CalendarPickerMode.Month -> pickerYear -= 1
                     CalendarPickerMode.Year -> yearPageStart = (yearPageStart - 12).coerceAtLeast(1000)
                 }
-            }, glyphSize = 16.dp)
+            }, enabled = canGoBack, glyphSize = 16.dp)
             LightIconButton(WebIcon.ChevronRight, nextLabel, {
                 when (mode) {
                     CalendarPickerMode.Day -> onMonth(shiftMonth(month, 1))
-                    CalendarPickerMode.Month -> if (pickerYear < 9999) pickerYear += 1
+                    CalendarPickerMode.Month -> pickerYear += 1
                     CalendarPickerMode.Year -> yearPageStart = (yearPageStart + 12).coerceAtMost(9988)
                 }
-            }, glyphSize = 16.dp)
+            }, enabled = canGoForward, glyphSize = 16.dp)
         }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val measurer = rememberTextMeasurer()
+            val oneRowWidth = with(LocalDensity.current) {
+                val monthWidth = measurer.measure(strings.text("9999年12月", "September"), style = titleStyle).size.width
+                val yearWidth = measurer.measure("9999–9999", style = titleStyle).size.width
+                val todayWidth = measurer.measure(strings.text("本月", "Today"), style = todayStyle).size.width
+                (maxOf(monthWidth, yearWidth) + todayWidth).toDp() + 108.dp
+            }
+            if (maxWidth < oneRowWidth) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    title(Modifier.fillMaxWidth())
+                    controls()
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    title(Modifier.weight(1f))
+                    controls()
+                }
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
             val rows = (grid.offset + grid.days + 6) / 7
             val dayHeight = 18.dp + (maxWidth - 24.dp) / 7 * rows + 4.dp * rows
             Column(Modifier.heightIn(min = maxOf(dayHeight, 190.dp))) {

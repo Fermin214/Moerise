@@ -1351,12 +1351,13 @@ class AndroidUiRegressionTest {
     @Test
     fun markdownListsKeepTopLevelAlignmentCompactSpacingAndClickableTags() {
         createHost()
-        val input = mutableStateOf("前面一段\n- 列表项\n1.有序列表\n2、普通写法 #日记")
+        val input = mutableStateOf("前面一段\n- 列表项\n\n1.有序列表\n2、普通写法 #日记")
         val selected = mutableListOf<String>()
+        val toggled = mutableListOf<Int>()
         compose.runOnUiThread {
             host.get().setContent {
                 MoeriseTheme {
-                    MarkdownBody(input.value, tags = listOf("日记"), onTag = { selected += it })
+                    MarkdownBody(input.value, tags = listOf("日记"), onTag = { selected += it }, onToggleTask = { toggled += it })
                 }
             }
         }
@@ -1370,7 +1371,7 @@ class AndroidUiRegressionTest {
         val link = text.getLinkAnnotations(0, text.length).single().item as LinkAnnotation.Clickable
         compose.runOnIdle { requireNotNull(link.linkInteractionListener).onClick(link) }
         assertEquals(listOf("日记"), selected)
-        compose.runOnIdle { input.value = "1. 甲\n2.\n3. 丙\n- `code\nnext`\n正文" }
+        compose.runOnIdle { input.value = "1. 甲\n2.\n3. 丙\n- `code\nnext`\n\n正文" }
         for (marker in listOf("1.", "2.", "3.")) compose.onNodeWithText(marker, substring = true).assertExists()
         val code = compose.onNode(hasText("code", substring = true) and hasText("next", substring = true))
         val codeText = code.fetchSemanticsNode().config[SemanticsProperties.Text].single().text
@@ -1378,7 +1379,19 @@ class AndroidUiRegressionTest {
         assertTrue(code.getUnclippedBoundsInRoot().left > intro.left)
         assertEquals(intro.left, compose.onNodeWithText("正文").getUnclippedBoundsInRoot().left)
         compose.runOnIdle { input.value = "1. 甲\n说明一\n2. 乙\n说明二\n3. 丙\n7. 跳号" }
-        for (marker in listOf("1.", "2.", "3.", "7.")) compose.onAllNodesWithText(marker).assertCountEquals(1)
+        for (marker in listOf("1.", "2.", "3.", "4.")) {
+            val nodes = compose.onAllNodesWithText(marker, substring = true)
+            nodes.assertCountEquals(1)
+            assertEquals(marker, nodes.fetchSemanticsNodes().single().config[SemanticsProperties.Text].single().text.trim())
+        }
+        compose.onNodeWithText("7.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("甲\n说明一").assertExists()
+        compose.onNodeWithText("乙\n说明二").assertExists()
+        val tasks = "开头\r\n\r\n- 列表项\r\n续行\r\n- [ ] 任务"
+        compose.runOnIdle { input.value = tasks }
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState,
+            androidx.compose.ui.state.ToggleableState.Off)).performClick()
+        assertEquals(listOf(tasks.indexOf("[ ]") + 1), toggled)
     }
 
     @Test
@@ -2914,6 +2927,71 @@ class AndroidUiRegressionTest {
         compose.waitForIdle()
         assertEquals("2026-12", month.value)
         compose.onNodeWithTag("calendar_this_month").assertDoesNotExist()
+        for ((boundary, arrow) in listOf("1000-01" to "上", "9999-12" to "下")) {
+            compose.runOnIdle { month.value = boundary }
+            compose.onNodeWithContentDescription("${arrow}个月").assertIsNotEnabled()
+            compose.onNodeWithTag("calendar_title").performClick()
+            compose.onNodeWithContentDescription("${arrow}一年").assertIsNotEnabled()
+            compose.onNodeWithTag("calendar_title").performClick()
+            compose.onNodeWithContentDescription("${arrow}十二年").assertIsNotEnabled()
+            compose.onNodeWithTag("calendar_this_month").performClick()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun narrowEnglishCalendarTitlesFitWithLargeFontsAndKeepTheirNavigationStationary() {
+        createHost()
+        val fontScale = mutableStateOf(1f)
+        val month = mutableStateOf("2025-09")
+        compose.runOnUiThread {
+            host.get().setContent {
+                val density = androidx.compose.ui.platform.LocalDensity.current.density
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                    androidx.compose.ui.unit.Density(density, fontScale.value)) {
+                    MoeriseTheme {
+                        Box(Modifier.width((320 * .74f).dp)) {
+                            WebSidebar("home", strings, "Owner", SearchState(), month.value, {}, {},
+                                { month.value = it }, {}, {}, today = "2026-12-22")
+                        }
+                    }
+                }
+            }
+        }
+        val title = compose.onNodeWithTag("calendar_title")
+        for (scale in listOf(1f, 2f)) {
+            compose.runOnIdle { fontScale.value = scale; month.value = "2025-09" }
+            val dayTop = compose.onNodeWithTag("nav_home").getUnclippedBoundsInRoot().top
+            for ((label, previous, next) in listOf(
+                Triple("September 2025", "Previous month", "Next month"),
+                Triple("2025", "Previous year", "Next year"),
+                Triple("2016–2027", "Previous 12 years", "Next 12 years"),
+            )) {
+                val textNode = compose.onNodeWithText(label, useUnmergedTree = true)
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                textNode.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
+                    assertTrue(it(layouts))
+                }
+                val layout = layouts.single()
+                assertEquals(label.length, layout.getLineEnd(layout.lineCount - 1))
+                for (line in 0 until layout.lineCount) {
+                    assertFalse(layout.isLineEllipsized(line))
+                    assertTrue(layout.getLineLeft(line) >= -1f && layout.getLineRight(line) <= layout.size.width + 1f &&
+                        layout.getLineBottom(line) <= layout.size.height + 1f,
+                        "$label at $scale: line $line, ${layout.getLineLeft(line)}..${layout.getLineRight(line)}, bottom ${layout.getLineBottom(line)}, size ${layout.size}")
+                }
+                val titleBounds = title.getUnclippedBoundsInRoot()
+                for (control in listOf(compose.onNodeWithTag("calendar_this_month"),
+                    compose.onNodeWithContentDescription(previous), compose.onNodeWithContentDescription(next))) {
+                    val bounds = control.assertIsDisplayed().getUnclippedBoundsInRoot()
+                    assertTrue(titleBounds.right <= bounds.left || titleBounds.bottom <= bounds.top)
+                }
+                assertTrue(kotlin.math.abs((compose.onNodeWithTag("nav_home").getUnclippedBoundsInRoot().top - dayTop).value) <= 1f)
+                title.performClick()
+            }
+            compose.onNodeWithTag("calendar_this_month").performClick()
+            assertEquals("2026-12", month.value)
+        }
     }
 
     @Test
@@ -2947,6 +3025,16 @@ class AndroidUiRegressionTest {
         compose.onNodeWithTag("note_more_memos/quote1").performClick()
         compose.onNodeWithTag("select_note_memos/quote1").assertExists().performClick()
         compose.onNodeWithTag("free_select_dialog").assertExists()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("free_select_text").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle {
+            fun textView(view: View): android.widget.TextView? {
+                if (view is android.widget.ScrollView) return view.getChildAt(0) as? android.widget.TextView
+                return if (view is ViewGroup) (0 until view.childCount).firstNotNullOfOrNull { textView(view.getChildAt(it)) } else null
+            }
+            val view = requireNotNull(textView(requireNotNull(ShadowDialog.getLatestDialog().window).decorView))
+            assertEquals("想法\n\n第一段\n\n第二段", view.text.toString())
+            assertTrue(view.isTextSelectable)
+        }
         compose.onNodeWithTag("free_select_close").performClick()
         compose.onNodeWithTag("free_select_dialog").assertDoesNotExist()
     }

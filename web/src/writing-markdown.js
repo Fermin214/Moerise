@@ -80,7 +80,7 @@ export function toggleQuoteLines(block, from, to) {
     let start = remove ? match?.[1].length ?? 0 : indent.length <= 3 && !indent.includes('\t') ? indent.length : 0;
     let length = 0, prefix = '';
     if (remove && match) length = match[0].length - start;
-    else if (!remove && !match) {
+    else if (!remove) {
       if (line.trim()) prefix = '> ';
       else { start = 0; length = line.length; prefix = '>'; }
     }

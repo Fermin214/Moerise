@@ -68,7 +68,7 @@ internal fun toggleQuoteSelection(field: TextFieldValue): TextFieldValue {
         var length = 0
         var prefix = ""
         if (remove && match != null) length = match.value.length - start
-        else if (!remove && match == null) {
+        else if (!remove) {
             if (line.isNotBlank()) prefix = "> "
             else { start = 0; length = line.length; prefix = ">" }
         }

@@ -49,7 +49,9 @@ class MarkdownEditingTest {
         assertEquals(TextFieldValue("第一段\n\n第二段", TextRange(0, 8)), toggleQuoteSelection(quotedMulti))
 
         val partial = TextFieldValue("> 第一段\n\n第二段", TextRange(0, 10))
-        assertEquals(TextFieldValue("> 第一段\n>\n> 第二段", TextRange(0, 13)), toggleQuoteSelection(partial))
+        val nested = toggleQuoteSelection(partial)
+        assertEquals(TextFieldValue("> > 第一段\n>\n> 第二段", TextRange(2, 15)), nested)
+        assertEquals(partial, toggleQuoteSelection(nested))
 
         val reversed = TextFieldValue("甲\n\n乙\n丙", TextRange(5, 0))
         val quotedReversed = TextFieldValue("> 甲\n>\n> 乙\n丙", TextRange(10, 2))

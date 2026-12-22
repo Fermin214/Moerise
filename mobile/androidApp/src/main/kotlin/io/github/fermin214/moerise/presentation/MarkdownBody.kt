@@ -143,11 +143,6 @@ fun managedAttachment(note: Note?, link: String): JsonObject? {
 }
 
 private val referenceDefRegex = Regex("""^\s{0,3}\[[^\]\n]+\]:""", RegexOption.MULTILINE)
-private val noteListMarkers = BulletHandler { _, marker, index, start, _ ->
-    val ordinal = marker?.trimStart()?.takeWhile { it in '0'..'9' }?.toString()?.toIntOrNull() ?: start + index
-    "$ordinal."
-}
-
 private fun inlineAttachmentId(item: JsonObject) = "moerise-attachment:${item["name"]?.jsonPrimitive?.content}"
 
 @Composable
@@ -441,7 +436,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     }
     val retainedBlocks = remember(originalContent, defBlocks) { mutableMapOf<String, MdState.Success>() }
     var retainedTail by remember(originalContent) { mutableStateOf<MdState.Success?>(null) }
-    CompositionLocalProvider(LocalUriHandler provides safeUri, LocalOrderedListHandler provides noteListMarkers) {
+    CompositionLocalProvider(LocalUriHandler provides safeUri) {
         Column(modifier.then(if (selectionHeight == null) Modifier else Modifier.onGloballyPositioned { bodyCoordinates = it })
             .then(if (attachments.isEmpty()) Modifier else Modifier.onSizeChanged { markdownWidth = it.width }),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
