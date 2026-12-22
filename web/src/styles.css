@@ -180,7 +180,10 @@ button.inline-tag:is(:hover,:active) { color:var(--accent); }
 .note-content pre { overflow-x:auto; background:var(--surface-muted); padding:12px; border-radius:8px; white-space:pre; font-size:var(--t4); }
 .note-content code { background:var(--surface-muted); color:var(--accent); font-size:var(--t4); border-radius:4px; padding:0 3px; }
 .note-content pre code { padding:0; }
-.note-content blockquote { margin:8px 0; border-inline-start:3px solid var(--quote-bar); padding-inline-start:12px; color:var(--muted); white-space:break-spaces; }
+.note-content blockquote { position:relative; display:flow-root; margin:8px 0; padding-inline-start:14px; color:var(--muted); white-space:break-spaces; }
+.note-content blockquote::before { content:""; position:absolute; inset-block:.22em; inset-inline-start:0; width:2px; background:var(--quote-bar); pointer-events:none; }
+.note-content blockquote > :first-child { margin-top:0; }
+.note-content blockquote > :last-child { margin-bottom:0; }
 .note-content blockquote p + p { margin-top:8px; }
 .note-content hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
 .note-content mark,.cm-md-mark { background:var(--highlight-bg); color:inherit; border-radius:3px; padding:0 2px; }

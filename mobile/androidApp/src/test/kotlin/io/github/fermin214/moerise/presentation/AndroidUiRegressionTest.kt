@@ -1349,6 +1349,48 @@ class AndroidUiRegressionTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun readingQuoteBarsAlignWithRenderedGlyphs() {
+        createHost()
+        val text = mutableStateOf("> 引用")
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    MarkdownBody(text.value, Modifier.width(150.dp).background(MoeriseColors.Paper).testTag("quote_body"))
+                }
+            }
+        }
+        for (sample in listOf("> 引用", "> " + "长句".repeat(12), "> 首行\n>\n> 末行")) {
+            compose.runOnIdle { text.value = sample }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(sample.substringAfterLast("> "), substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            withNodeBitmap(compose.onNodeWithTag("quote_body")) { bitmap ->
+                val density = host.get().resources.displayMetrics.density
+                val bar = LightMoerisePalette.QuoteBar.toArgb()
+                val rows = (0 until bitmap.height).filter { y ->
+                    (0 until (5 * density).toInt()).any { bitmap.getPixel(it, y) == bar }
+                }
+                assertTrue(rows.isNotEmpty(), sample)
+                assertEquals((rows.first()..rows.last()).toList(), rows, sample)
+                val middle = rows[rows.size / 2]
+                assertEquals((2 * density).toInt(), (0 until bitmap.width).count { bitmap.getPixel(it, middle) == bar }, sample)
+                val glyphs = (0 until bitmap.height).filter { y ->
+                    ((14 * density).toInt() until bitmap.width).any { x ->
+                        android.graphics.Color.red(bitmap.getPixel(x, y)) < 160
+                    }
+                }
+                assertTrue(glyphs.isNotEmpty(), sample)
+                assertTrue(kotlin.math.abs(rows.first() - glyphs.first()) <= 2 * density,
+                    "$sample: bar ${rows.first()}..${rows.last()}, glyphs ${glyphs.first()}..${glyphs.last()}")
+                assertTrue(kotlin.math.abs(rows.last() - glyphs.last()) <= 2 * density,
+                    "$sample: bar ${rows.first()}..${rows.last()}, glyphs ${glyphs.first()}..${glyphs.last()}")
+            }
+        }
+    }
+
+    @Test
     fun markdownListsKeepTopLevelAlignmentCompactSpacingAndClickableTags() {
         createHost()
         val input = mutableStateOf("前面一段\n- 列表项\n\n1.有序列表\n2、普通写法 #日记")
@@ -3756,6 +3798,78 @@ class AndroidUiRegressionTest {
             compose.runOnUiThread { session.close(); job.cancel() }
             database.close()
             folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun writingQuoteBarsJoinEmptyAndWrappedLinesAndAlignWithGlyphs() {
+        createHost()
+        val resolver = host.get().contentResolver
+        val animationScale = Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        val folder = Files.createTempDirectory("moerise-quote-editor").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val secrets = MemorySecrets()
+        val origin = "http://127.0.0.1:1"
+        val account = "$origin\u0000instance\u0000users/owner"
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
+            database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+        }
+        val session = SessionController(secrets, true, scope, themeStore = MemoryUiThemeStore(UiTheme.LIGHT))
+        try {
+            Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+            val mobile = MobileController(session, { repository }, scope, initialForeground = true)
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            waitForMainCondition("the cached draft is ready for writing") { mobile.restoredEditors.value == account }
+            compose.onNodeWithTag("compose_capsule").assertIsEnabled().performClick()
+            val editor = compose.onNodeWithTag("quick_editor")
+            compose.waitUntil(10_000) { editor.isDisplayed() }
+            val text = "> 引用\n>\n> \n> " + "引用".repeat(16) + "\n\n> 引用\n正文\n> 引用"
+            editor.performTextReplacement(text)
+            editor.assertTextContains(text)
+            val window = requireNotNull(ShadowDialog.getLatestDialog()?.window)
+            val density = host.get().resources.displayMetrics.density
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            editor.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            assertTrue(layouts.single().lineCount > text.lines().size)
+            withNodeBitmap(compose.onNodeWithTag("writing_scroll"), window.decorView) { bitmap ->
+                val bar = LightMoerisePalette.QuoteBar.toArgb()
+                val rows = (0 until bitmap.height).filter { y ->
+                    (0 until (6 * density).toInt()).any { bitmap.getPixel(it, y) == bar }
+                }
+                val blocks = rows.fold(mutableListOf<IntRange>()) { groups, row ->
+                    if (groups.lastOrNull()?.last == row - 1) groups[groups.lastIndex] = groups.last().first..row
+                    else groups.add(row..row)
+                    groups
+                }
+                assertEquals(3, blocks.size, blocks.toString())
+                assertTrue(blocks.first().count() > 4 * 24 * density, blocks.toString())
+                for (block in blocks) {
+                    val middle = (block.first + block.last) / 2
+                    assertEquals((2 * density).toInt(), (0 until (6 * density).toInt()).count {
+                        bitmap.getPixel(it, middle) == bar
+                    })
+                    val glyphs = ((block.first - 5 * density).toInt().coerceAtLeast(0)..
+                        (block.last + 5 * density).toInt().coerceAtMost(bitmap.height - 1)).filter { y ->
+                        ((8 * density).toInt() until bitmap.width).any { x ->
+                            android.graphics.Color.red(bitmap.getPixel(x, y)) < 160
+                        }
+                    }
+                    assertTrue(glyphs.isNotEmpty())
+                    assertTrue(kotlin.math.abs(block.first - glyphs.first()) <= 2 * density &&
+                        kotlin.math.abs(block.last - glyphs.last()) <= 2 * density,
+                        "bar $block, glyphs ${glyphs.first()}..${glyphs.last()}")
+                }
+            }
+        } finally {
+            compose.runOnUiThread { job.cancel(); session.close() }
+            waitForMainCondition("quote fixture closes") { job.isCompleted }
+            Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, animationScale)
+            database.close(); folder.deleteRecursively()
         }
     }
 

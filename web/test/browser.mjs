@@ -696,6 +696,68 @@ test('inline tags filter within the timeline and copy preserves the source even 
   await page.waitForURL(value => value.pathname === '/archived' && value.searchParams.get('tag') === '灵感');
 });
 
+test('quote bars keep optical endpoints and continuous two-pixel strokes', async t => {
+  const { page, state, url } = await fixture(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const raw = '> 引用首行\n>\n> \n> ' + '引用长行'.repeat(10) + '\n\n> 独立引用';
+  state.notes.get('n00').content = raw;
+  await page.goto(url);
+  await login(page);
+  const quotes = page.locator('#notes article[data-name="memos/n00"] blockquote');
+  await quotes.last().waitFor();
+  const field = page.locator('#composer').getByRole('textbox');
+  await field.fill(raw);
+  await field.press('Control+End');
+  const lines = field.locator('.cm-md-quote');
+  assert.equal(await lines.count(), 5);
+
+  const bars = locator => locator.evaluateAll(nodes => nodes.map(node => {
+    const rect = node.getBoundingClientRect(), style = getComputedStyle(node, '::before');
+    return {
+      top: rect.top + parseFloat(style.top), bottom: rect.bottom - parseFloat(style.bottom),
+      width: parseFloat(style.width), color: style.backgroundColor,
+      start: parseFloat(style.top), end: parseFloat(style.bottom), height: rect.height,
+    };
+  }));
+  for (const [scheme, color] of [['light', 'rgb(156, 182, 183)'], ['dark', 'rgb(70, 105, 107)']]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForFunction(expected =>
+      getComputedStyle(document.querySelector('.cm-md-quote'), '::before').backgroundColor === expected, color);
+    const [first, second, third, fourth, separate] = await bars(lines);
+    for (const bar of [first, second, third, fourth, separate]) assert.equal(bar.width, 2);
+    assert.ok(first.start > 2 && fourth.end > 2);
+    assert.equal(first.end, 0);
+    assert.equal(second.start, 0);
+    assert.equal(second.end, 0);
+    assert.equal(third.start, 0);
+    assert.equal(third.end, 0);
+    for (const [before, after] of [[first, second], [second, third], [third, fourth]]) {
+      assert.ok(Math.abs(before.bottom - after.top) < .1, JSON.stringify([before, after]));
+    }
+    assert.ok(fourth.height > first.height);
+    assert.ok(separate.top > fourth.bottom && separate.start > 2 && separate.end > 2);
+    const read = await bars(quotes);
+    assert.equal(read.length, 2);
+    for (const quote of read) {
+      assert.equal(quote.width, 2);
+      assert.equal(quote.color, color);
+      assert.ok(quote.start > 2 && quote.start === quote.end);
+    }
+    const optical = await quotes.evaluateAll(nodes => nodes.map(node => {
+      const rect = node.getBoundingClientRect(), style = getComputedStyle(node, '::before');
+      const range = document.createRange();
+      range.selectNodeContents(node.firstElementChild);
+      const first = range.getClientRects()[0];
+      range.selectNodeContents(node.lastElementChild);
+      const last = Array.from(range.getClientRects()).at(-1);
+      return [first.top - (rect.top + parseFloat(style.top)), rect.bottom - parseFloat(style.bottom) - last.bottom];
+    }));
+    for (const [top, bottom] of optical) {
+      assert.ok(Math.abs(top) <= 3 && Math.abs(bottom) <= 3, JSON.stringify(optical));
+    }
+  }
+});
+
 test('reading syntax and filter paper match writing preview across themes', async t => {
   const { page, state, url } = await fixture(t);
   const raw = '  > 第一段\n  >\n  > 第二段\n\n- [ ] ==重读==\n  - 子项\n- [x] 摘录\n\n---\n\nhttps://example.org/notes。\n文末#想法';

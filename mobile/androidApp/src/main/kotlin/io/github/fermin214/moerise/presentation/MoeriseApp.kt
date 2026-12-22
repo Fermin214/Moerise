@@ -879,6 +879,7 @@ private fun SheetEditor(
     val scanner = remember(field.text) { if ('#' in field.text) NoteTagScanner(field.text) else null }
     val palette = MoeriseColors
     val highlightSpans = remember(field.text) { markdownHighlightSpans(field.text) }
+    val quoteSpans = remember(highlightSpans) { highlightSpans.filter { it.style == MarkdownHighlightStyle.QuoteBody } }
     val activeLines = if (focused && field.composition == null) markdownEditorActiveLines(field.text, field.selection) else null
     val transformation = remember(field.text, palette, activeLines) {
         markdownEditorTransformation(field.text, palette, activeLines, highlightSpans)
@@ -1011,13 +1012,20 @@ private fun SheetEditor(
                     Box(Modifier.testTag(if (draft.content.isEmpty()) "${editorTag}_empty" else "${editorTag}_filled").drawBehind {
                         val layout = textLayout ?: return@drawBehind
                         if (layout.layoutInput.text.text != field.text) return@drawBehind
-                        val stroke = 3.dp.toPx()
+                        val stroke = 2.dp.toPx()
                         val left = -6.dp.toPx()
-                        for (span in highlightSpans) if (span.style == MarkdownHighlightStyle.QuoteBody) {
-                            val first = layout.getLineForOffset(span.start)
+                        val fontSize = layout.layoutInput.style.fontSize.toPx()
+                        var first = 0
+                        for ((index, span) in quoteSpans.withIndex()) {
+                            if (quoteSpans.getOrNull(index - 1)?.end?.plus(1) != span.start) {
+                                first = layout.getLineForOffset(span.start)
+                            }
+                            if (quoteSpans.getOrNull(index + 1)?.start == span.end + 1) continue
                             val last = layout.getLineForOffset(span.end - 1)
-                            drawLine(palette.QuoteBar, Offset(left, layout.getLineTop(first) + stroke / 2),
-                                Offset(left, layout.getLineBottom(last) - stroke / 2), stroke, StrokeCap.Round)
+                            val top = maxOf(layout.getLineTop(first), layout.getLineBaseline(first) - .85f * fontSize)
+                            val bottom = minOf(layout.getLineBottom(last), layout.getLineBaseline(last) + .15f * fontSize)
+                            drawLine(palette.QuoteBar, Offset(left, top + stroke / 2),
+                                Offset(left, bottom - stroke / 2), stroke, StrokeCap.Round)
                         }
                     }) {
                         if (draft.content.isEmpty()) Text(

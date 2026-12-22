@@ -31,7 +31,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
@@ -58,6 +62,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import com.mikepenz.markdown.annotator.DefaultAnnotatorSettings
@@ -319,7 +324,8 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
         h2 = heading, h3 = heading, h4 = minorHeading,
         h5 = minorHeading,
         h6 = minorHeading,
-        text = body, paragraph = body, quote = body.copy(color = MoeriseColors.Muted),
+        text = body, paragraph = body, quote = body.copy(color = MoeriseColors.Muted,
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)),
         list = body, ordered = body, bullet = body,
         code = body.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.5.sp),
         inlineCode = body.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = MoeriseColors.Accent),
@@ -332,11 +338,21 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
             blockQuote = { model ->
                 val palette = MoeriseColors
                 val components = LocalMarkdownComponents.current
+                var baselines by remember { mutableStateOf<IntRange?>(null) }
                 Column(Modifier.fillMaxWidth().drawBehind {
-                    val stroke = 3.dp.toPx()
-                    drawLine(palette.QuoteBar, Offset(stroke / 2, stroke / 2),
-                        Offset(stroke / 2, size.height - stroke / 2), stroke, StrokeCap.Round)
-                }.padding(start = 15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val stroke = 2.dp.toPx()
+                    val fontSize = model.typography.quote.fontSize.toPx()
+                    val top = baselines?.let { (it.first - .85f * fontSize).coerceAtLeast(0f) } ?: 1.5.dp.toPx()
+                    val bottom = baselines?.let { (it.last + .15f * fontSize).coerceAtMost(size.height) } ?: (size.height - 1.5.dp.toPx())
+                    if (bottom - top >= stroke) drawLine(palette.QuoteBar, Offset(stroke / 2, top + stroke / 2),
+                        Offset(stroke / 2, bottom - stroke / 2), stroke, StrokeCap.Round)
+                }.layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val first = placeable[FirstBaseline]
+                    val last = placeable[LastBaseline]
+                    baselines = if (first != AlignmentLine.Unspecified && last != AlignmentLine.Unspecified) first..last else null
+                    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                }.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val typography = model.typography
                     CompositionLocalProvider(com.mikepenz.markdown.compose.LocalMarkdownTypography provides
                         markdownTypography(text = typography.quote, paragraph = typography.quote, quote = typography.quote,
