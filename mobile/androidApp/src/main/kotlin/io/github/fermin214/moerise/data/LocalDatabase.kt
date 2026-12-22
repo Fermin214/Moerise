@@ -182,6 +182,8 @@ interface LocalDao {
     suspend fun searchCandidates(query: RoomRawQuery): List<NoteEntity>
     @Query("SELECT createTime FROM notes WHERE accountKey = :key AND state = :state AND createTime >= :start AND createTime < :end")
     suspend fun noteTimes(key: String, state: String, start: String, end: String): List<String>
+    @Query("SELECT createTime FROM notes WHERE accountKey = :key AND state = :state")
+    suspend fun allNoteTimes(key: String, state: String): List<String>
     @Query("SELECT createTime FROM notes WHERE accountKey = :key AND createTime >= :start AND createTime < :end")
     suspend fun noteTimes(key: String, start: String, end: String): List<String>
     @Query("SELECT * FROM pending_writes WHERE accountKey = :key")

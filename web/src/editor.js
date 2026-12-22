@@ -1,6 +1,6 @@
 import { Compartment, Decoration, EditorState, EditorView, GFM, ViewPlugin, WidgetType, defaultKeymap, history, historyKeymap, keymap, markdown, placeholder, syntaxTree } from './cm-editor.js';
 import { chineseLinkEnd, matchWritingTags, safeLink, tagSpans } from './markdown.js';
-import { continueWriting, initialEditorSelection, normalizeWritingPrefix, tagAllowed, writingFormat, writingHighlights, writingTagContext } from './writing-markdown.js';
+import { continueWriting, initialEditorSelection, normalizeWritingPrefix, tagAllowed, toggleQuoteLines, writingHighlights, writingTagContext } from './writing-markdown.js';
 import { editorSource, sourceText } from './editor-source.js';
 import { l, resolveText, setAttr } from './i18n.js';
 
@@ -69,7 +69,7 @@ function liveDecorations(view, composing) {
   const slice = (from, to) => doc.sliceString(from, to);
   const intersects = (from, to) => selection.ranges.some(range => range.from <= to && range.to >= from);
   const activeLine = line => intersects(line.from, line.to);
-  const decorations = [], lines = new Map(), visited = new Set();
+  const decorations = [], lines = new Map(), quoteLines = new Set(), visited = new Set();
   const add = (style, from, to) => { if (from < to) decorations.push(style.range(from, to)); };
   for (const visible of view.visibleRanges) {
     const syntax = (from, to, style = hidden, reveal = intersects(from, to)) => {
@@ -78,17 +78,21 @@ function liveDecorations(view, composing) {
     };
     tree.iterate({ from: visible.from, to: visible.to, enter(ref) {
       const { name, from, to, node } = ref;
+      if (name === 'Blockquote') {
+        const first = doc.lineAt(Math.max(from, visible.from)).number;
+        const last = doc.lineAt(Math.min(to, visible.to)).number;
+        for (let row = first; row <= last; row++) quoteLines.add(doc.line(row).from);
+        return;
+      }
       const key = "" + from + ':' + to + ':' + name;
       if (visited.has(key)) return;
       visited.add(key);
-      if (name === 'FencedCode' || name === 'CodeBlock' || name === 'Blockquote') {
+      if (name === 'FencedCode' || name === 'CodeBlock') {
         const first = doc.lineAt(Math.max(from, visible.from)).number;
         const last = doc.lineAt(Math.min(to, visible.to)).number;
-        for (let row = first; row <= last; row++) lines.set(doc.line(row).from, lineStyles[name === 'Blockquote' ? 'blockquote' : 'pre']);
-        if (name !== 'Blockquote') {
-          for (const mark of node.getChildren('CodeMark')) lines.set(doc.lineAt(mark.from).from, fenceMarker);
-          return false;
-        }
+        for (let row = first; row <= last; row++) lines.set(doc.line(row).from, lineStyles.pre);
+        for (const mark of node.getChildren('CodeMark')) lines.set(doc.lineAt(mark.from).from, fenceMarker);
+        return false;
       } else if (/^(?:ATX|Setext)Heading[1-6]$/.test(name)) {
         const line = doc.lineAt(from);
         lines.set(line.from, lineStyles['h' + name.at(-1)]);
@@ -149,6 +153,7 @@ function liveDecorations(view, composing) {
     }
   }
   for (const [from, style] of lines) decorations.push(style.range(from));
+  for (const from of quoteLines) decorations.push(lineStyles.blockquote.range(from));
   return Decoration.set(decorations, true);
 }
 
@@ -446,12 +451,16 @@ export function createMarkdownEditor({ host, id, ariaLabel, placeholder: hint, i
         userEvent: 'input.type', scrollIntoView: true });
     },
     insertFormat(format) {
-      if (locked || composingNow(view)) return;
+      if (format !== 'quote' || locked || composingNow(view)) return;
       const { doc, selection } = view.state;
-      const { from, to } = selection.main, line = doc.lineAt(from);
-      const change = writingFormat(doc.sliceString(line.from, Math.max(line.to, to)), from - line.from, to - line.from, format);
-      view.dispatch({ changes: { from: line.from + change.from, to: line.from + change.to, insert: change.insert },
-        selection: { anchor: line.from + change.anchor, head: line.from + (change.head ?? change.anchor) },
+      const { anchor, head, from, to } = selection.main;
+      const startLine = doc.lineAt(from);
+      const endPos = to > from && doc.lineAt(to).from === to ? to - 1 : to;
+      const endLine = doc.lineAt(endPos);
+      const block = doc.sliceString(startLine.from, endLine.to);
+      const change = toggleQuoteLines(block, anchor - startLine.from, head - startLine.from);
+      view.dispatch({ changes: { from: startLine.from + change.from, to: startLine.from + change.to, insert: change.insert },
+        selection: { anchor: startLine.from + change.anchor, head: startLine.from + change.head },
         userEvent: 'input', scrollIntoView: true });
       view.focus();
     },

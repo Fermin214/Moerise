@@ -3,6 +3,10 @@ package io.github.fermin214.moerise.presentation
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.util.TypedValue
+import android.view.ViewGroup
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -35,11 +40,16 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.fermin214.moerise.data.CoreClient
 import io.github.fermin214.moerise.data.DraftEntity
 import io.github.fermin214.moerise.data.attachmentEdits
 import io.github.fermin214.moerise.domain.Note
 import io.github.fermin214.moerise.data.StagedAttachment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun TimelineNoteCard(
@@ -84,6 +94,7 @@ fun TimelineNoteCard(
     val notice = LocalMobileNotice.current
     val haptic = rememberMoeriseHaptic()
     var confirmDelete by remember(entry.key) { mutableStateOf(false) }
+    var freeSelectSource by remember(entry.key) { mutableStateOf<Pair<String, List<String>?>?>(null) }
     val canDelete = !busy && !pendingAction
     val menuActions = buildList {
         if (draft != null) add(NoteMenuAction(
@@ -100,11 +111,17 @@ fun TimelineNoteCard(
             add(NoteMenuAction(strings.text("从这条漫步", "Walk from this note"), { it(note) },
                 !busy && (!online || !note.name.startsWith("queued:")), tag = "walk_note_$id"))
         }
+        if (content.isNotBlank()) add(NoteMenuAction(strings.text("自由选字", "Select text"), {
+            freeSelectSource = content to remote?.tags
+        }, tag = "select_note_$id"))
         add(NoteMenuAction(strings.text("复制", "Copy"), {
             if (copyNoteText(context, content)) { haptic(); notice("COPIED") } else notice("COPY_FAILED")
         }, tag = "copy_note_$id"))
         if (onDelete != null) add(NoteMenuAction(strings.text("删除", "Delete"), { confirmDelete = true },
             canDelete, danger = true, tag = "delete_note_$id"))
+    }
+    freeSelectSource?.let { (source, tags) ->
+        FreeSelectDialog(source, tags, strings) { freeSelectSource = null }
     }
     NoteCardScaffold(
         date = date,
@@ -283,6 +300,83 @@ internal fun copyNoteText(context: Context, content: String): Boolean = runCatch
     requireNotNull(context.getSystemService(ClipboardManager::class.java))
         .setPrimaryClip(ClipData.newPlainText("Moerise", content))
 }.isSuccess
+
+@Composable
+internal fun FreeSelectDialog(content: String, tags: List<String>?, strings: Strings, onDismiss: () -> Unit) {
+    val readable by produceState<String?>(null, content, tags) {
+        value = withContext(Dispatchers.Default) { plainReadableBody(content, tags) }
+    }
+    val palette = MoeriseColors
+    val inkArgb = palette.Ink.toArgb()
+    val highlightArgb = palette.HighlightBg.toArgb()
+    val dark = palette.dark
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize().testTag("free_select_dialog"), color = palette.Paper) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().height(56.dp).padding(start = 20.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        strings.text("自由选字", "Select text"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = palette.HeadingWeight,
+                        color = palette.BrandInk,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LightIconButton(WebIcon.Close, strings.text("关闭", "Close"), onDismiss,
+                        modifier = Modifier.testTag("free_select_close"))
+                }
+                HorizontalDivider(color = palette.Line)
+                val text = readable
+                if (text == null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                } else {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize().testTag("free_select_text"),
+                        factory = { context ->
+                            val density = context.resources.displayMetrics.density
+                            val horizontal = (20 * density).toInt()
+                            val top = (18 * density).toInt()
+                            val bottom = (48 * density).toInt()
+                            val view = TextView(context).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                )
+                                setPadding(horizontal, top, horizontal, bottom)
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                                setLineSpacing(0f, 1.6f)
+                                letterSpacing = if (dark) 0.018f else 0.012f
+                                setTextColor(inkArgb)
+                                highlightColor = highlightArgb
+                                setTextIsSelectable(true)
+                                this.text = text
+                            }
+                            ScrollView(context).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                isFillViewport = true
+                                addView(view)
+                            }
+                        },
+                        update = { scroll ->
+                            val view = scroll.getChildAt(0) as? TextView ?: return@AndroidView
+                            view.setTextColor(inkArgb)
+                            view.highlightColor = highlightArgb
+                            view.letterSpacing = if (dark) 0.018f else 0.012f
+                            if (view.text.toString() != text) view.text = text
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
 
 internal fun pinnedActionLabel(note: Note, strings: Strings): String = if (note.pinned)
     strings.text("取消珍藏", "Unkeep") else strings.text("珍藏", "Keep")

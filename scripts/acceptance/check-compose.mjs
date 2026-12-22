@@ -283,9 +283,11 @@ try {
       await page.locator('#back').click();
       await page.locator('#back').waitFor({ state: 'hidden' });
       await imported.waitFor();
+      await imported.locator('.note-colophon .dlink:focus').waitFor();
       assert.deepEqual(reads, []);
       page.off('request', trackReads);
       await page.locator('#account-settings').press('Enter');
+      await page.waitForURL(url => url.pathname === '/settings');
       await page.locator('#settings-panel-general > details:not([open]) > summary').click();
       await page.getByRole('button', { name: '访问令牌' }).click();
       await page.getByRole('button', { name: '创建令牌' }).click();

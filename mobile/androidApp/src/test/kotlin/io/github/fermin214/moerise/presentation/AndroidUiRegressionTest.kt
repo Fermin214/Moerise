@@ -1349,14 +1349,118 @@ class AndroidUiRegressionTest {
     }
 
     @Test
-    fun markdownListsKeepTopLevelAlignmentCompactSpacingAndClickableTags() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun readingQuoteBarsAlignWithRenderedGlyphs() {
         createHost()
-        val input = mutableStateOf("前面一段\n- 列表项\n1.有序列表\n2、普通写法 #日记")
-        val selected = mutableListOf<String>()
+        val text = mutableStateOf("> 引用")
         compose.runOnUiThread {
             host.get().setContent {
                 MoeriseTheme {
-                    MarkdownBody(input.value, tags = listOf("日记"), onTag = { selected += it })
+                    MarkdownBody(text.value, Modifier.width(150.dp).background(MoeriseColors.Paper).testTag("quote_body"))
+                }
+            }
+        }
+        for (sample in listOf("> 引用", "> " + "长句".repeat(12), "> 首行\n>\n> 末行")) {
+            compose.runOnIdle { text.value = sample }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(sample.substringAfterLast("> "), substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            withNodeBitmap(compose.onNodeWithTag("quote_body")) { bitmap ->
+                val density = host.get().resources.displayMetrics.density
+                val bar = LightMoerisePalette.QuoteBar.toArgb()
+                val rows = (0 until bitmap.height).filter { y ->
+                    (0 until (5 * density).toInt()).any { bitmap.getPixel(it, y) == bar }
+                }
+                assertTrue(rows.isNotEmpty(), sample)
+                assertEquals((rows.first()..rows.last()).toList(), rows, sample)
+                val middle = rows[rows.size / 2]
+                assertEquals((2 * density).toInt(), (0 until bitmap.width).count { bitmap.getPixel(it, middle) == bar }, sample)
+                val glyphs = (0 until bitmap.height).filter { y ->
+                    ((14 * density).toInt() until bitmap.width).any { x ->
+                        android.graphics.Color.red(bitmap.getPixel(x, y)) < 160
+                    }
+                }
+                assertTrue(glyphs.isNotEmpty(), sample)
+                assertTrue(kotlin.math.abs(rows.first() - glyphs.first()) <= 2 * density,
+                    "$sample: bar ${rows.first()}..${rows.last()}, glyphs ${glyphs.first()}..${glyphs.last()}")
+                assertTrue(kotlin.math.abs(rows.last() - glyphs.last()) <= 2 * density,
+                    "$sample: bar ${rows.first()}..${rows.last()}, glyphs ${glyphs.first()}..${glyphs.last()}")
+            }
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun readingQuoteBarsIncludeImageAndDividerBoundaries() {
+        createHost()
+        val imageColor = android.graphics.Color.rgb(82, 75, 62)
+        val png = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888).let { bitmap ->
+            try {
+                bitmap.eraseColor(imageColor)
+                ByteArrayOutputStream().use { output ->
+                    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)); output.toByteArray()
+                }
+            } finally { bitmap.recycle() }
+        }
+        val requested = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val origin = "https://quote-boundary.example"
+        val client = CoreClient(origin, SessionCookies(origin, MemorySecrets()), MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/session"))
+                respond("""{"instance_id":"instance","user":{"name":"users/owner"},"timezone":"UTC","expires_at":"2099-01-01T00:00:00Z","csrf_token":"token"}""")
+            else { requested.complete(Unit); release.await(); respond(png) }
+        }).also { runBlocking { it.bindAccount("$origin\u0000instance\u0000users/owner") } }
+        val item = CoreJson.parseToJsonElement("""{"name":"attachments/quote","type":"image/png","filename":"quote.png"}""").jsonObject
+        val image = "![图片](/file/attachments/quote)"
+        val text = mutableStateOf("> $image\n>\n> 引用正文\n>\n> $image")
+        val note = Note("instance", "memos/quote-boundary", text.value, "NORMAL", "hash", attachments = listOf(item))
+        try {
+            compose.runOnUiThread {
+                host.get().setContent {
+                    MoeriseTheme {
+                        MarkdownBody(text.value, Modifier.width(150.dp).background(MoeriseColors.Paper).testTag("quote_body"),
+                            note = note, core = client, strings = strings)
+                    }
+                }
+            }
+            fun assertBoundaries(color: Int) {
+                withNodeBitmap(compose.onNodeWithTag("quote_body")) { bitmap ->
+                    val density = host.get().resources.displayMetrics.density
+                    val bar = LightMoerisePalette.QuoteBar.toArgb()
+                    val rows = (0 until bitmap.height).filter { y ->
+                        (0 until (5 * density).toInt()).any { bitmap.getPixel(it, y) == bar }
+                    }
+                    val edges = (0 until bitmap.height).filter { y -> bitmap.getPixel(bitmap.width / 2, y) == color }
+                    assertTrue(rows.isNotEmpty() && edges.isNotEmpty(), "bar $rows, edges $edges")
+                    assertEquals((rows.first()..rows.last()).toList(), rows)
+                    assertTrue(kotlin.math.abs(rows.first() - edges.first()) <= 2 * density &&
+                        kotlin.math.abs(rows.last() - edges.last()) <= 2 * density,
+                        "bar ${rows.first()}..${rows.last()}, content ${edges.first()}..${edges.last()}")
+                }
+            }
+            compose.onNodeWithText("引用正文").assertIsDisplayed()
+            waitForMainCondition("the quoted image request has started") { requested.isCompleted }
+            assertBoundaries(LightMoerisePalette.Line.toArgb())
+            release.complete(Unit)
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("decoded_attachment_image").fetchSemanticsNodes().size == 2 }
+            assertBoundaries(imageColor)
+            compose.runOnIdle { text.value = "> ---\n>\n> 分隔正文\n>\n> ---" }
+            compose.onNodeWithText("分隔正文").assertIsDisplayed()
+            assertBoundaries(LightMoerisePalette.Line.toArgb())
+        } finally { release.complete(Unit); client.close() }
+    }
+
+    @Test
+    fun markdownListsKeepTopLevelAlignmentCompactSpacingAndClickableTags() {
+        createHost()
+        val input = mutableStateOf("前面一段\n- 列表项\n\n1.有序列表\n2、普通写法 #日记")
+        val selected = mutableListOf<String>()
+        val toggled = mutableListOf<Int>()
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    MarkdownBody(input.value, tags = listOf("日记"), onTag = { selected += it }, onToggleTask = { toggled += it })
                 }
             }
         }
@@ -1370,7 +1474,7 @@ class AndroidUiRegressionTest {
         val link = text.getLinkAnnotations(0, text.length).single().item as LinkAnnotation.Clickable
         compose.runOnIdle { requireNotNull(link.linkInteractionListener).onClick(link) }
         assertEquals(listOf("日记"), selected)
-        compose.runOnIdle { input.value = "1. 甲\n2.\n3. 丙\n- `code\nnext`\n正文" }
+        compose.runOnIdle { input.value = "1. 甲\n2.\n3. 丙\n- `code\nnext`\n\n正文" }
         for (marker in listOf("1.", "2.", "3.")) compose.onNodeWithText(marker, substring = true).assertExists()
         val code = compose.onNode(hasText("code", substring = true) and hasText("next", substring = true))
         val codeText = code.fetchSemanticsNode().config[SemanticsProperties.Text].single().text
@@ -1378,7 +1482,19 @@ class AndroidUiRegressionTest {
         assertTrue(code.getUnclippedBoundsInRoot().left > intro.left)
         assertEquals(intro.left, compose.onNodeWithText("正文").getUnclippedBoundsInRoot().left)
         compose.runOnIdle { input.value = "1. 甲\n说明一\n2. 乙\n说明二\n3. 丙\n7. 跳号" }
-        for (marker in listOf("1.", "2.", "3.", "7.")) compose.onAllNodesWithText(marker).assertCountEquals(1)
+        for (marker in listOf("1.", "2.", "3.", "4.")) {
+            val nodes = compose.onAllNodesWithText(marker, substring = true)
+            nodes.assertCountEquals(1)
+            assertEquals(marker, nodes.fetchSemanticsNodes().single().config[SemanticsProperties.Text].single().text.trim())
+        }
+        compose.onNodeWithText("7.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("甲\n说明一").assertExists()
+        compose.onNodeWithText("乙\n说明二").assertExists()
+        val tasks = "开头\r\n\r\n- 列表项\r\n续行\r\n- [ ] 任务"
+        compose.runOnIdle { input.value = tasks }
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState,
+            androidx.compose.ui.state.ToggleableState.Off)).performClick()
+        assertEquals(listOf(tasks.indexOf("[ ]") + 1), toggled)
     }
 
     @Test
@@ -2881,6 +2997,155 @@ class AndroidUiRegressionTest {
     }
 
     @Test
+    fun sidebarCalendarPickerSwitchesMonthYearAndReturnsToCurrentMonth() {
+        createHost()
+        val month = mutableStateOf("2026-12")
+        val summary = CalendarSummary(
+            months = mapOf("2026-12" to 6, "2024-05" to 3),
+            years = mapOf(2026 to 30, 2024 to 10),
+        )
+        val filters = SearchState(
+            calendar = CalendarPage("2026-12", listOf(DayCount("2026-12-22", 2))),
+            calendarSummary = summary,
+        )
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    Box(Modifier.width(276.dp).background(LightMoerisePalette.Paper)) {
+                        WebSidebar("home", Strings(UiLanguage.CHINESE), "Owner", filters, month.value, {}, {},
+                            { month.value = it }, {}, {}, today = "2026-12-22")
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("calendar_this_month").assertDoesNotExist()
+        compose.onNodeWithTag("calendar_title").performClick()
+        compose.onNodeWithTag("calendar_month_2026-12").assertExists()
+        compose.onNodeWithTag("calendar_title").performClick()
+        compose.onNodeWithTag("calendar_year_2024").performClick()
+        compose.onNodeWithTag("calendar_month_2024-05").performClick()
+        compose.waitForIdle()
+        assertEquals("2024-05", month.value)
+        compose.onNodeWithTag("calendar_this_month").assertExists().performClick()
+        compose.waitForIdle()
+        assertEquals("2026-12", month.value)
+        compose.onNodeWithTag("calendar_this_month").assertDoesNotExist()
+        for ((boundary, arrow) in listOf("1000-01" to "上", "9999-12" to "下")) {
+            compose.runOnIdle { month.value = boundary }
+            compose.onNodeWithContentDescription("${arrow}个月").assertIsNotEnabled()
+            compose.onNodeWithTag("calendar_title").performClick()
+            compose.onNodeWithContentDescription("${arrow}一年").assertIsNotEnabled()
+            compose.onNodeWithTag("calendar_title").performClick()
+            compose.onNodeWithContentDescription("${arrow}十二年").assertIsNotEnabled()
+            compose.onNodeWithTag("calendar_this_month").performClick()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun narrowEnglishCalendarTitlesFitWithLargeFontsAndKeepTheirNavigationStationary() {
+        createHost()
+        val fontScale = mutableStateOf(1f)
+        val month = mutableStateOf("2025-09")
+        compose.runOnUiThread {
+            host.get().setContent {
+                val density = androidx.compose.ui.platform.LocalDensity.current.density
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                    androidx.compose.ui.unit.Density(density, fontScale.value)) {
+                    MoeriseTheme {
+                        Box(Modifier.width((320 * .74f).dp)) {
+                            WebSidebar("home", strings, "Owner", SearchState(), month.value, {}, {},
+                                { month.value = it }, {}, {}, today = "2026-12-22")
+                        }
+                    }
+                }
+            }
+        }
+        val title = compose.onNodeWithTag("calendar_title")
+        for (scale in listOf(1f, 2f)) {
+            compose.runOnIdle { fontScale.value = scale; month.value = "2025-09" }
+            val dayTop = compose.onNodeWithTag("nav_home").getUnclippedBoundsInRoot().top
+            for ((label, previous, next) in listOf(
+                Triple("September 2025", "Previous month", "Next month"),
+                Triple("2025", "Previous year", "Next year"),
+                Triple("2016–2027", "Previous 12 years", "Next 12 years"),
+            )) {
+                val textNode = compose.onNodeWithText(label, useUnmergedTree = true)
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                textNode.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
+                    assertTrue(it(layouts))
+                }
+                val layout = layouts.single()
+                assertEquals(label.length, layout.getLineEnd(layout.lineCount - 1))
+                for (line in 0 until layout.lineCount) {
+                    assertFalse(layout.isLineEllipsized(line))
+                    assertTrue(layout.getLineLeft(line) >= -1f && layout.getLineRight(line) <= layout.size.width + 1f &&
+                        layout.getLineBottom(line) <= layout.size.height + 1f,
+                        "$label at $scale: line $line, ${layout.getLineLeft(line)}..${layout.getLineRight(line)}, bottom ${layout.getLineBottom(line)}, size ${layout.size}")
+                }
+                val titleBounds = title.getUnclippedBoundsInRoot()
+                for (control in listOf(compose.onNodeWithTag("calendar_this_month"),
+                    compose.onNodeWithContentDescription(previous), compose.onNodeWithContentDescription(next))) {
+                    val bounds = control.assertIsDisplayed().getUnclippedBoundsInRoot()
+                    assertTrue(titleBounds.right <= bounds.left || titleBounds.bottom <= bounds.top)
+                }
+                assertTrue(kotlin.math.abs((compose.onNodeWithTag("nav_home").getUnclippedBoundsInRoot().top - dayTop).value) <= 1f)
+                title.performClick()
+            }
+            compose.onNodeWithTag("calendar_this_month").performClick()
+            assertEquals("2026-12", month.value)
+        }
+    }
+
+    @Test
+    fun noteCardFreeSelectMenuOpensCleanReadableTextDialog() {
+        createHost()
+        val note = Note(
+            instanceId = "inst",
+            name = "memos/quote1",
+            content = "想法\n\n> **第一段**\n>\n> 第二段\n\n#摘录",
+            state = "NORMAL",
+            sourceHash = "h1",
+            tags = listOf("摘录"),
+            createTime = "2026-12-22T02:00:00Z",
+            updateTime = "2026-12-22T02:00:00Z",
+        )
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    TimelineNoteCard(
+                        entry = TimelineEntry.Remote(note),
+                        timezone = "UTC",
+                        strings = Strings(UiLanguage.CHINESE),
+                        core = null,
+                        onTag = {},
+                        onOpenLocal = {},
+                        today = "2026-12-22",
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("note_more_memos/quote1").performClick()
+        compose.onNodeWithTag("select_note_memos/quote1").assertExists().performClick()
+        compose.onNodeWithTag("free_select_dialog").assertExists()
+        fun textView(view: View): android.widget.TextView? {
+            if (view is android.widget.ScrollView) return view.getChildAt(0) as? android.widget.TextView
+            return if (view is ViewGroup) (0 until view.childCount).firstNotNullOfOrNull { textView(view.getChildAt(it)) } else null
+        }
+        val decor = compose.runOnUiThread { requireNotNull(ShadowDialog.getLatestDialog().window).decorView }
+        waitForMainCondition("the selectable native text view is mounted") {
+            textView(decor)?.isAttachedToWindow == true
+        }
+        compose.runOnIdle {
+            val view = requireNotNull(textView(decor))
+            assertEquals("想法\n\n第一段\n\n第二段", view.text.toString())
+            assertTrue(view.isTextSelectable)
+        }
+        compose.onNodeWithTag("free_select_close").performClick()
+        compose.onNodeWithTag("free_select_dialog").assertDoesNotExist()
+    }
+
+    @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(shadows = [ReadingMagnifierShadow::class])
     fun cardBodyLongPressSelectsTextAndInlineTagsAndActionsStayClickable() {
@@ -3594,6 +3859,90 @@ class AndroidUiRegressionTest {
             compose.runOnUiThread { session.close(); job.cancel() }
             database.close()
             folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun writingQuoteBarsJoinEmptyAndWrappedLinesAndAlignWithGlyphs() {
+        createHost()
+        val resolver = host.get().contentResolver
+        val animationScale = Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        val folder = Files.createTempDirectory("moerise-quote-editor").toFile()
+        val database = testDatabase(folder.resolve("data.sqlite3").absolutePath)
+        val repository = NoteRepository(database)
+        val secrets = MemorySecrets()
+        val origin = "http://127.0.0.1:1"
+        val account = "$origin\u0000instance\u0000users/owner"
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        runBlocking {
+            secrets.write("selected-profile", CoreJson.encodeToString(ConnectionProfile(origin, account, "instance", "users/owner", "Owner", "UTC")))
+            database.dao().putSyncState(SyncStateEntity(account, "cursor", "generation", true, 1))
+        }
+        val session = SessionController(secrets, true, scope, themeStore = MemoryUiThemeStore(UiTheme.LIGHT))
+        try {
+            Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+            val mobile = MobileController(session, { repository }, scope, initialForeground = true)
+            compose.runOnUiThread { host.get().setContent { MoeriseApp(mobile) } }
+            waitForMainCondition("the cached draft is ready for writing") { mobile.restoredEditors.value == account }
+            compose.onNodeWithTag("compose_capsule").assertIsEnabled().performClick()
+            val editor = compose.onNodeWithTag("quick_editor")
+            compose.waitUntil(10_000) { editor.isDisplayed() }
+            val text = "> 引用\n>\n> \n> " + "引用".repeat(16) + "\n\n> 引用\n正文\n> 引用"
+            editor.performTextReplacement(text)
+            editor.assertTextContains(text)
+            val window = requireNotNull(ShadowDialog.getLatestDialog()?.window)
+            val density = host.get().resources.displayMetrics.density
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            editor.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+            assertTrue(layouts.single().lineCount > text.lines().size)
+            withNodeBitmap(compose.onNodeWithTag("writing_scroll"), window.decorView) { bitmap ->
+                val bar = LightMoerisePalette.QuoteBar.toArgb()
+                val rows = (0 until bitmap.height).filter { y ->
+                    (0 until (6 * density).toInt()).any { bitmap.getPixel(it, y) == bar }
+                }
+                val blocks = rows.fold(mutableListOf<IntRange>()) { groups, row ->
+                    if (groups.lastOrNull()?.last == row - 1) groups[groups.lastIndex] = groups.last().first..row
+                    else groups.add(row..row)
+                    groups
+                }
+                assertEquals(3, blocks.size, blocks.toString())
+                assertTrue(blocks.first().count() > 4 * 24 * density, blocks.toString())
+                for (block in blocks) {
+                    val middle = (block.first + block.last) / 2
+                    assertEquals((2 * density).toInt(), (0 until (6 * density).toInt()).count {
+                        bitmap.getPixel(it, middle) == bar
+                    })
+                    val glyphs = ((block.first - 5 * density).toInt().coerceAtLeast(0)..
+                        (block.last + 5 * density).toInt().coerceAtMost(bitmap.height - 1)).filter { y ->
+                        ((8 * density).toInt() until bitmap.width).any { x ->
+                            android.graphics.Color.red(bitmap.getPixel(x, y)) < 160
+                        }
+                    }
+                    assertTrue(glyphs.isNotEmpty())
+                    assertTrue(kotlin.math.abs(block.first - glyphs.first()) <= 2 * density &&
+                        kotlin.math.abs(block.last - glyphs.last()) <= 2 * density,
+                        "bar $block, glyphs ${glyphs.first()}..${glyphs.last()}")
+                }
+            }
+
+            val mixed = "> 引用\n> # 标题\n> - 列表\n> ---\n> ```md\n> 代码\n> ```\n> 结束"
+            editor.performTextReplacement(mixed)
+            editor.assertTextContains(mixed)
+            withNodeBitmap(compose.onNodeWithTag("writing_scroll"), window.decorView) { bitmap ->
+                val bar = LightMoerisePalette.QuoteBar.toArgb()
+                val rows = (0 until bitmap.height).filter { y ->
+                    (0 until (6 * density).toInt()).any { bitmap.getPixel(it, y) == bar }
+                }
+                assertTrue(rows.size > 6 * 24 * density, "bar rows $rows")
+                assertEquals((rows.first()..rows.last()).toList(), rows)
+            }
+        } finally {
+            compose.runOnUiThread { job.cancel(); session.close() }
+            waitForMainCondition("quote fixture closes") { job.isCompleted }
+            Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, animationScale)
+            database.close(); folder.deleteRecursively()
         }
     }
 

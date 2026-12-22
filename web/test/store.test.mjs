@@ -55,6 +55,16 @@ test('hydration displays its first page and keeps one total order across states 
   assert.deepEqual(store.selectNotes({ state: 'NORMAL', tags: ['纸张', '标签'], query: '正文',
     date: '2026-11-01', timezone: 'Asia/Hong_Kong' }), [newer]);
   assert.deepEqual(store.selectCalendar('NORMAL', '2026-11', 'Asia/Hong_Kong'), [{ date: '2026-11-01', count: 3 }]);
+  assert.deepEqual(store.selectCalendarMonths('NORMAL', 2026, 'Asia/Hong_Kong'), new Map([[11, 3]]));
+  assert.deepEqual(store.selectCalendarMonths('NORMAL', 2026, 'UTC'), new Map([[10, 3]]));
+  assert.deepEqual(store.selectCalendarYears('NORMAL', 'Asia/Hong_Kong'), new Map([[2026, 3]]));
+  store.setOptimistic(newer.name, { ...newer, create_time: '2025-12-31T15:00:00Z' });
+  assert.deepEqual(store.selectCalendarYears('NORMAL', 'Asia/Hong_Kong'), new Map([[2026, 2], [2025, 1]]));
+  store.setOptimistic(older.name, null);
+  assert.deepEqual(store.selectCalendarMonths('NORMAL', 2026, 'Asia/Hong_Kong'), new Map([[11, 1]]));
+  store.clearOptimistic(newer.name);
+  store.clearOptimistic(older.name);
+  assert.deepEqual(store.selectCalendarYears('NORMAL', 'Asia/Hong_Kong'), new Map([[2026, 3]]));
   assert.deepEqual(store.selectTags('ARCHIVED'), [{ tag: '纸张', count: 1 }]);
 });
 

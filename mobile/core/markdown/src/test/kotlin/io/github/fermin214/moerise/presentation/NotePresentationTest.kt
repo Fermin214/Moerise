@@ -11,9 +11,11 @@ import org.intellij.markdown.ast.ASTNode
 
 class NotePresentationTest {
     @Test
-    fun separatedOrderedListsRetainEverySourceMarker() {
+    fun orderedListsKeepCommonMarkLazyContinuationsAndSourceOffsets() {
         val content = "1. 甲\n说明一\n2. 乙\n说明二\n3. 丙\n7. 跳号"
-        assertEquals(listOf("1. 甲", "说明一", "2. 乙", "说明二", "3. 丙\n7. 跳号"), splitMarkdownBlocks(content))
+        assertEquals(listOf(content), splitMarkdownBlocks(content))
+        assertEquals(listOf("前文" to 0, content to 2, "- [ ] 任务" to 9),
+            splitMarkdownBlocksWithLines("前文\r\n\r\n$content\n\n- [ ] 任务"))
     }
 
     @Test
@@ -93,6 +95,22 @@ class NotePresentationTest {
         assertEquals("项", NoteTagScanner(source).prefixAt(source.length)?.tag)
         assertEquals(" #", tagMarkerAt("中文", 2))
         assertEquals(null, NoteTagScanner("#前#后").prefixAt(4))
+    }
+
+    @Test
+    fun editorQuoteSpansIncludeMixedBlocksAndExcludeLiteralFenceMarkers() {
+        val quote = "> 引用\n> # 标题\n> - 列表\n> ---\n> ```md\n> > 字面\n>\n> ```\n> 结束"
+        val outside = "~~~md\n> 普通代码\n> ```\n> 仍是代码\n~~~\n\n"
+        for (prefix in listOf("", "汉".repeat(6000) + "\n\n")) {
+            val text = prefix + outside + quote + "\n\n> 独立"
+            val spans = markdownHighlightSpans(text)
+            val quotes = spans.filter { it.style == MarkdownHighlightStyle.QuoteBody }
+            assertEquals(quote.lines() + "> 独立", quotes.map { text.substring(it.start, it.end) })
+            for (code in listOf("普通代码", "仍是代码", "字面")) {
+                val offset = text.indexOf(code)
+                assertTrue(spans.any { it.style == MarkdownHighlightStyle.CodeFence && offset in it.start until it.end }, code)
+            }
+        }
     }
 
     @Test
@@ -243,21 +261,21 @@ class NotePresentationTest {
     @Test
     fun listBoundariesPreserveEmptyItemsIndentedContinuationsAndCode() {
         val cases = mapOf(
-            "- 无序\n1.有序\n2、普通" to listOf("- 无序", "1.有序\n2、普通"),
-            "1.有序\n- 无序\n2、普通" to listOf("1.有序", "- 无序", "2、普通"),
-            "1. 甲\n2.\n3. 丙\n正文" to listOf("1. 甲\n2.\n3. 丙", "正文"),
-            "- `code\nnext`\n正文" to listOf("- `code\nnext`", "正文"),
-            "- ``code\n`literal`\nnext``\n正文" to listOf("- ``code\n`literal`\nnext``", "正文"),
-            "- 未闭合 `\n1.有序列表" to listOf("- 未闭合 `", "1.有序列表"),
-            "- 未闭合 `\n1.有序列表\n# 标题 `" to listOf("- 未闭合 `", "1.有序列表\n# 标题 `"),
-            "- 未闭合 `\n1.有序列表\n> 引用 `" to listOf("- 未闭合 `", "1.有序列表\n> 引用 `"),
-            "- `代码\n续行`\n1.有序列表\n# 标题 `" to listOf("- `代码\n续行`", "1.有序列表\n# 标题 `"),
-            "- 未闭合 ``\n1.有序列表 `单反引号`" to listOf("- 未闭合 ``", "1.有序列表 `单反引号`"),
+            "- 无序\n1.有序\n2、普通" to listOf("- 无序\n1.有序\n2、普通"),
+            "1.有序\n- 无序\n2、普通" to listOf("1.有序", "- 无序\n2、普通"),
+            "1. 甲\n2.\n3. 丙\n正文" to listOf("1. 甲\n2.\n3. 丙\n正文"),
+            "- `code\nnext`\n正文" to listOf("- `code\nnext`\n正文"),
+            "- ``code\n`literal`\nnext``\n正文" to listOf("- ``code\n`literal`\nnext``\n正文"),
+            "- 未闭合 `\n1.有序列表" to listOf("- 未闭合 `\n1.有序列表"),
+            "- 未闭合 `\n1.有序列表\n# 标题 `" to listOf("- 未闭合 `\n1.有序列表", "# 标题 `"),
+            "- 未闭合 `\n1.有序列表\n> 引用 `" to listOf("- 未闭合 `\n1.有序列表", "> 引用 `"),
+            "- `代码\n续行`\n1.有序列表\n# 标题 `" to listOf("- `代码\n续行`\n1.有序列表", "# 标题 `"),
+            "- 未闭合 ``\n1.有序列表 `单反引号`" to listOf("- 未闭合 ``\n1.有序列表 `单反引号`"),
             "- 未闭合 `\n\n正文`" to listOf("- 未闭合 `", "正文`"),
             "<pre>\n- 原样文本\n\n1. 原样编号\n</pre>\n\n- 真正列表" to listOf("<pre>\n- 原样文本\n\n1. 原样编号\n</pre>", "- 真正列表"),
-            "段落 <pre>\n- 真正列表\n顶格正文" to listOf("段落 <pre>", "- 真正列表", "顶格正文"),
-            "- 甲\n  - 乙\n  显式续行\n\t续行\n正文 #日记" to listOf("- 甲\n  - 乙\n  显式续行\n\t续行", "正文 #日记"),
-            "```text\n- 字面列表\n顶格正文\n```\n\n1) 列表\n正文" to listOf("```text\n- 字面列表\n顶格正文\n```", "1) 列表", "正文"),
+            "段落 <pre>\n- 真正列表\n顶格正文" to listOf("段落 <pre>", "- 真正列表\n顶格正文"),
+            "- 甲\n  - 乙\n  显式续行\n\t续行\n正文 #日记" to listOf("- 甲\n  - 乙\n  显式续行\n\t续行\n正文 #日记"),
+            "```text\n- 字面列表\n顶格正文\n```\n\n1) 列表\n正文" to listOf("```text\n- 字面列表\n顶格正文\n```", "1) 列表\n正文"),
         )
         cases.forEach { (source, blocks) -> assertEquals(blocks, splitMarkdownBlocks(source)) }
     }
@@ -335,5 +353,30 @@ class NotePresentationTest {
             walkStartPriority(walkSummaryBody(raw, listOf("日记")), hasAttachment = index < 5)?.let { it to index }
         }.sortedBy { it.first }.map { it.second }
         assertEquals(listOf(2, 4, 1, 0, 3), selected)
+    }
+
+    @Test
+    fun plainReadableBodyStripsMarkdownMarkersWhilePreservingParagraphBreaks() {
+        val raw = "我的感想\n\n> 第一段 **重点** 和 ==高亮==\n>\n> 第二段 [链接](https://example.org)\n\n- [x] 已完成任务\n\n#摘录"
+        assertEquals(
+            "我的感想\n\n第一段 重点 和 高亮\n\n第二段 链接\n\n已完成任务",
+            plainReadableBody(raw, listOf("摘录")),
+        )
+        assertEquals("#仅标签", plainReadableBody("#仅标签", listOf("仅标签")))
+        assertEquals("标题\n\n斜体 粗斜体 链接 [字面](地址)\n\nfirst\n\nsecond", plainReadableBody(
+            "## 标题 ##\n\n_斜体_ ***粗斜体*** [链接](https://example.org/a(b)) `[字面](地址)`\n\n```txt\nfirst\n\nsecond\n```",
+        ))
+    }
+
+    @Test
+    fun plainReadableBodyResolvesReferencesAndDecodesOnlyProse() {
+        val raw = "[短链接]\n\n[**文字**][REF]\n\n[短链接][]\n\n[正文][字面内容]\n\n![无效][missing]\n\n" +
+            "<https://example.org> <alice@example.org>\n\nA &amp; B &lt; &quot; &#x4e00; &amp;amp; \\*字面\\*\n\n" +
+            "`&amp; \\*`\n\n```txt\n&lt;\n```\n\n[短链接]: https://example.org\n[ref]: https://example.net"
+        assertEquals(
+            "短链接\n\n文字\n\n短链接\n\n[正文][字面内容]\n\n![无效][missing]\n\n" +
+                "https://example.org alice@example.org\n\nA & B < \" 一 &amp; *字面*\n\n&amp; \\*\n\n&lt;",
+            plainReadableBody(raw),
+        )
     }
 }

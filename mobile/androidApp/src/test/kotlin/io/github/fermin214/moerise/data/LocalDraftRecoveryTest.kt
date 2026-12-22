@@ -646,11 +646,14 @@ class LocalDraftRecoveryTest {
             }
             suspend fun ready() {
                 withTimeout(10_000) { session.state.first { it.profile?.accountKey == key && !it.loading } }
+                withTimeout(10_000) { mobile.restoredEditors.first { it == key } }
                 withTimeout(10_000) { mobile.editor.state.first { it.accountKey == key && it.draft != null } }
             }
             suspend fun signedOut() {
                 withTimeout(10_000) { session.state.first { it.profile == null } }
                 withTimeout(10_000) { mobile.clearing.first { !it } }
+                withTimeout(10_000) { mobile.restoredEditors.first { it == null } }
+                withTimeout(10_000) { mobile.editor.state.first { it.accountKey == null } }
             }
             ready()
             withContext(dispatcher) {

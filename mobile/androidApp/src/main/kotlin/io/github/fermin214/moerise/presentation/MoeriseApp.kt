@@ -837,7 +837,6 @@ private fun SheetEditor(
     val saveTag = editorId?.let { "save_note_$it" } ?: "quick_save"
     val cancelTag = editorId?.let { "cancel_note_$it" } ?: "quick_cancel"
     var focused by remember(draft.id) { mutableStateOf(false) }
-    val toolbarScroll = rememberScrollState()
     LaunchedEffect(draft.id) {
         if (requestFocus) {
             withFrameNanos { }
@@ -880,6 +879,7 @@ private fun SheetEditor(
     val scanner = remember(field.text) { if ('#' in field.text) NoteTagScanner(field.text) else null }
     val palette = MoeriseColors
     val highlightSpans = remember(field.text) { markdownHighlightSpans(field.text) }
+    val quoteSpans = remember(highlightSpans) { highlightSpans.filter { it.style == MarkdownHighlightStyle.QuoteBody } }
     val activeLines = if (focused && field.composition == null) markdownEditorActiveLines(field.text, field.selection) else null
     val transformation = remember(field.text, palette, activeLines) {
         markdownEditorTransformation(field.text, palette, activeLines, highlightSpans)
@@ -940,46 +940,34 @@ private fun SheetEditor(
                 }, Modifier.heightIn(min = 32.dp)) }
             }
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    Row(Modifier.horizontalScroll(toolbarScroll), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { pick(draft) }, enabled = !state.busy && !state.importing && state.pending == null && draft.conflictJson == null,
-                            modifier = Modifier.size(40.dp, 44.dp).testTag("add_attachment")) {
-                            WebIcon(WebIcon.Plus, if (state.importing) strings.text("读取附件…", "Reading files…") else strings.text("添加附件", "Add files"), tint = MoeriseColors.Muted)
-                        }
-                        IconButton(enabled = !state.busy && field.composition == null, onClick = {
-                            suggestionsActive = true
-                            if (field.selection.collapsed && scanner?.prefixAt(field.selection.start) != null) {
-                                editorFocus.requestFocus()
-                                return@IconButton
-                            }
-                            val start = field.selection.min
-                            val insertion = tagMarkerAt(field.text, start, field.selection.max)
-                            val marker = start + insertion.indexOf('#')
-                            changeField(TextFieldValue(field.text.replaceRange(start, field.selection.max, insertion),
-                                TextRange(marker + 1)))
-                            val preview = field.text.replaceRange(marker + 1, marker + 1, "a")
-                            suggestionsActive = true
-                            insertedMarker = marker.takeIf { NoteTagScanner(preview).prefixAt(marker + 2)?.start == marker }
-                            editorFocus.requestFocus()
-                        }, modifier = Modifier.size(40.dp, 44.dp).testTag("insert_tag")) {
-                            WebIcon(WebIcon.Hash, strings.text("添加标签", "Add tag"), tint = MoeriseColors.Muted)
-                        }
-                        val labels = listOf(
-                            ">" to strings.text("引用", "Quote"), "☐" to strings.text("待办", "Task"),
-                            "•" to strings.text("列表", "List"), "B" to strings.text("加粗", "Bold"),
-                            "==" to strings.text("高亮", "Highlight"), "</>" to strings.text("代码", "Code"),
-                        )
-                        WritingFormat.entries.forEachIndexed { index, format ->
-                            val (glyph, label) = labels[index]
-                            IconButton(onClick = { changeField(applyWritingFormat(field, format)); editorFocus.requestFocus() },
-                                enabled = !state.busy && field.composition == null, modifier = Modifier.size(40.dp, 44.dp)) {
-                                Text(glyph, Modifier.semantics { contentDescription = label }, color = MoeriseColors.Muted)
-                            }
-                        }
-                    }
-                    if (toolbarScroll.canScrollForward) Spacer(Modifier.align(Alignment.CenterEnd).size(16.dp, 44.dp)
-                        .background(Brush.horizontalGradient(listOf(palette.SheetSurface.copy(alpha = 0f), palette.SheetSurface))))
+                IconButton(onClick = { pick(draft) }, enabled = !state.busy && !state.importing && state.pending == null && draft.conflictJson == null,
+                    modifier = Modifier.size(40.dp, 44.dp).testTag("add_attachment")) {
+                    WebIcon(WebIcon.Plus, if (state.importing) strings.text("读取附件…", "Reading files…") else strings.text("添加附件", "Add files"), tint = MoeriseColors.Muted)
                 }
+                IconButton(enabled = !state.busy && field.composition == null, onClick = {
+                    suggestionsActive = true
+                    if (field.selection.collapsed && scanner?.prefixAt(field.selection.start) != null) {
+                        editorFocus.requestFocus()
+                        return@IconButton
+                    }
+                    val start = field.selection.min
+                    val insertion = tagMarkerAt(field.text, start, field.selection.max)
+                    val marker = start + insertion.indexOf('#')
+                    changeField(TextFieldValue(field.text.replaceRange(start, field.selection.max, insertion),
+                        TextRange(marker + 1)))
+                    val preview = field.text.replaceRange(marker + 1, marker + 1, "a")
+                    suggestionsActive = true
+                    insertedMarker = marker.takeIf { NoteTagScanner(preview).prefixAt(marker + 2)?.start == marker }
+                    editorFocus.requestFocus()
+                }, modifier = Modifier.size(40.dp, 44.dp).testTag("insert_tag")) {
+                    WebIcon(WebIcon.Hash, strings.text("添加标签", "Add tag"), tint = MoeriseColors.Muted)
+                }
+                IconButton(onClick = { changeField(toggleQuoteSelection(field)); editorFocus.requestFocus() },
+                    enabled = !state.busy && field.composition == null,
+                    modifier = Modifier.size(40.dp, 44.dp).testTag("insert_quote")) {
+                    WebIcon(WebIcon.Quote, strings.text("引用", "Quote"), tint = MoeriseColors.Muted)
+                }
+                Spacer(Modifier.weight(1f))
                 PaperSecondaryButton(strings.text("取消", "Cancel"), onClick = onCancel,
                     modifier = Modifier.testTag(cancelTag), enabled = !state.busy && !state.importing)
                 Spacer(Modifier.width(8.dp))
@@ -1024,13 +1012,20 @@ private fun SheetEditor(
                     Box(Modifier.testTag(if (draft.content.isEmpty()) "${editorTag}_empty" else "${editorTag}_filled").drawBehind {
                         val layout = textLayout ?: return@drawBehind
                         if (layout.layoutInput.text.text != field.text) return@drawBehind
-                        val stroke = 3.dp.toPx()
+                        val stroke = 2.dp.toPx()
                         val left = -6.dp.toPx()
-                        for (span in highlightSpans) if (span.style == MarkdownHighlightStyle.QuoteBody) {
-                            val first = layout.getLineForOffset(span.start)
+                        val fontSize = layout.layoutInput.style.fontSize.toPx()
+                        var first = 0
+                        for ((index, span) in quoteSpans.withIndex()) {
+                            if (quoteSpans.getOrNull(index - 1)?.end?.plus(1) != span.start) {
+                                first = layout.getLineForOffset(span.start)
+                            }
+                            if (quoteSpans.getOrNull(index + 1)?.start == span.end + 1) continue
                             val last = layout.getLineForOffset(span.end - 1)
-                            drawLine(palette.QuoteBar, Offset(left, layout.getLineTop(first) + stroke / 2),
-                                Offset(left, layout.getLineBottom(last) - stroke / 2), stroke, StrokeCap.Round)
+                            val top = maxOf(layout.getLineTop(first), layout.getLineBaseline(first) - .85f * fontSize)
+                            val bottom = minOf(layout.getLineBottom(last), layout.getLineBaseline(last) + .15f * fontSize)
+                            drawLine(palette.QuoteBar, Offset(left, top + stroke / 2),
+                                Offset(left, bottom - stroke / 2), stroke, StrokeCap.Round)
                         }
                     }) {
                         if (draft.content.isEmpty()) Text(

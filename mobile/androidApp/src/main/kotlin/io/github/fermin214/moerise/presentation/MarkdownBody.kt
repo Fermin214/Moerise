@@ -29,11 +29,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.LastBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalUriHandler
@@ -58,6 +67,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import com.mikepenz.markdown.annotator.DefaultAnnotatorSettings
@@ -143,11 +153,6 @@ fun managedAttachment(note: Note?, link: String): JsonObject? {
 }
 
 private val referenceDefRegex = Regex("""^\s{0,3}\[[^\]\n]+\]:""", RegexOption.MULTILINE)
-private val noteListMarkers = BulletHandler { _, marker, index, start, _ ->
-    val ordinal = marker?.trimStart()?.takeWhile { it in '0'..'9' }?.toString()?.toIntOrNull() ?: start + index
-    "$ordinal."
-}
-
 private fun inlineAttachmentId(item: JsonObject) = "moerise-attachment:${item["name"]?.jsonPrimitive?.content}"
 
 @Composable
@@ -324,7 +329,8 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
         h2 = heading, h3 = heading, h4 = minorHeading,
         h5 = minorHeading,
         h6 = minorHeading,
-        text = body, paragraph = body, quote = body.copy(color = MoeriseColors.Muted),
+        text = body, paragraph = body, quote = body.copy(color = MoeriseColors.Muted,
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)),
         list = body, ordered = body, bullet = body,
         code = body.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.5.sp),
         inlineCode = body.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = MoeriseColors.Accent),
@@ -337,18 +343,48 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
             blockQuote = { model ->
                 val palette = MoeriseColors
                 val components = LocalMarkdownComponents.current
-                Column(Modifier.fillMaxWidth().drawBehind {
-                    val stroke = 3.dp.toPx()
-                    drawLine(palette.QuoteBar, Offset(stroke / 2, stroke / 2),
-                        Offset(stroke / 2, size.height - stroke / 2), stroke, StrokeCap.Round)
-                }.padding(start = 15.dp)) {
-                    val typography = model.typography
-                    CompositionLocalProvider(com.mikepenz.markdown.compose.LocalMarkdownTypography provides
-                        markdownTypography(text = typography.quote, paragraph = typography.quote, quote = typography.quote,
-                            list = typography.quote, bullet = typography.quote, ordered = typography.quote)) {
-                        model.node.children.filter { it.type != MarkdownTokenTypes.BLOCK_QUOTE }.forEach { child ->
-                            MarkdownElement(child, components, model.content)
+                var barBounds by remember { mutableStateOf(0f..0f) }
+                Layout(
+                    modifier = Modifier.fillMaxWidth().drawBehind {
+                        val top = barBounds.start
+                        val height = barBounds.endInclusive - top
+                        if (height > 0f) drawRoundRect(palette.QuoteBar, Offset(0f, top),
+                            Size(2.dp.toPx(), height), CornerRadius(1.dp.toPx()))
+                    }.padding(start = 14.dp),
+                    content = {
+                        val typography = model.typography
+                        CompositionLocalProvider(com.mikepenz.markdown.compose.LocalMarkdownTypography provides
+                            markdownTypography(text = typography.quote, paragraph = typography.quote, quote = typography.quote,
+                                list = typography.quote, bullet = typography.quote, ordered = typography.quote)) {
+                            model.node.children.filter { it.type != MarkdownTokenTypes.BLOCK_QUOTE }.forEach { child ->
+                                MarkdownElement(child, components, model.content, includeSpacer = false)
+                            }
                         }
+                    },
+                ) { measurables, constraints ->
+                    val spacing = 8.dp.roundToPx()
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val positions = IntArray(measurables.size)
+                    var height = 0
+                    val children = measurables.mapIndexed { index, measurable ->
+                        if (index > 0) height = (height + spacing).coerceAtMost(constraints.maxHeight)
+                        positions[index] = height
+                        measurable.measure(loose.offset(vertical = -height)).also { height += it.height }
+                    }
+                    val first = children.indexOfFirst { it.height > 0 }
+                    val last = children.indexOfLast { it.height > 0 }
+                    barBounds = if (first < 0) 0f..0f else {
+                        val fontSize = model.typography.quote.fontSize.toPx()
+                        val firstBaseline = children[first][FirstBaseline]
+                        val lastBaseline = children[last][LastBaseline]
+                        val top = if (firstBaseline == AlignmentLine.Unspecified) 0f
+                            else (firstBaseline - .85f * fontSize).coerceIn(0f, children[first].height.toFloat())
+                        val bottom = if (lastBaseline == AlignmentLine.Unspecified) children[last].height.toFloat()
+                            else (lastBaseline + .15f * fontSize).coerceIn(0f, children[last].height.toFloat())
+                        (positions[first] + top)..(positions[last] + bottom)
+                    }
+                    layout(constraints.constrainWidth(children.maxOfOrNull { it.width } ?: 0), constraints.constrainHeight(height)) {
+                        children.forEachIndexed { index, child -> child.placeRelative(0, positions[index]) }
                     }
                 }
             },
@@ -441,7 +477,7 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     }
     val retainedBlocks = remember(originalContent, defBlocks) { mutableMapOf<String, MdState.Success>() }
     var retainedTail by remember(originalContent) { mutableStateOf<MdState.Success?>(null) }
-    CompositionLocalProvider(LocalUriHandler provides safeUri, LocalOrderedListHandler provides noteListMarkers) {
+    CompositionLocalProvider(LocalUriHandler provides safeUri) {
         Column(modifier.then(if (selectionHeight == null) Modifier else Modifier.onGloballyPositioned { bodyCoordinates = it })
             .then(if (attachments.isEmpty()) Modifier else Modifier.onSizeChanged { markdownWidth = it.width }),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -13,6 +13,7 @@ import kotlinx.serialization.json.*
 @Serializable data class TagPage(val tags: List<TagCount>)
 @Serializable data class DayCount(val date: String, val count: Int)
 @Serializable data class CalendarPage(val month: String, val days: List<DayCount>)
+data class CalendarSummary(val months: Map<String, Int> = emptyMap(), val years: Map<Int, Int> = emptyMap())
 @Serializable data class SearchSemantic(val used: Boolean = false, val reason: String = "")
 @Serializable data class SearchPage(
     val notes: List<Note>, @SerialName("next_page_token") val nextPageToken: String = "",
@@ -35,6 +36,7 @@ data class SearchQuery(
 data class SearchState(
     val query: SearchQuery = SearchQuery(), val notes: List<Note> = emptyList(), val next: String = "",
     val tags: List<TagCount> = emptyList(), val calendar: CalendarPage? = null,
+    val calendarSummary: CalendarSummary = CalendarSummary(),
     val loading: Boolean = false, val filtersLoading: Boolean = false, val error: String? = null,
     val filtersError: String? = null, val responseMode: String? = null, val semantic: SearchSemantic? = null,
     val tab: Int = 0, val month: String? = null,
@@ -293,16 +295,18 @@ class SearchController(
         filters?.cancel()
         val tags = reads.cachedTags(sourceState)
         val calendar = reads.cachedCalendar(month)
+        val summary = reads.cachedCalendarSummary()
         fun current() = stamp == filterGeneration && key == account() && sourceState == state.value.query.state
         mutable.update {
             it.copy(
                 tags = tags?.tags ?: it.tags,
                 calendar = calendar ?: it.calendar?.takeIf { page -> page.month == month },
-                filtersLoading = tags == null || calendar == null,
+                calendarSummary = summary ?: it.calendarSummary,
+                filtersLoading = tags == null || calendar == null || summary == null,
                 filtersError = null,
             )
         }
-        if (tags != null && calendar != null) return
+        if (tags != null && calendar != null && summary != null) return
         filters = scope.launch {
             suspend fun <T> publish(load: suspend () -> T, apply: SearchState.(T) -> SearchState) {
                 try {
@@ -319,6 +323,9 @@ class SearchController(
                 }
                 if (calendar == null) launch {
                     publish(load = { reads.calendar(month) }) { page -> copy(calendar = page) }
+                }
+                if (summary == null) launch {
+                    publish(load = { reads.calendarSummary() }) { data -> copy(calendarSummary = data) }
                 }
             }
             if (current()) mutable.update { it.copy(filtersLoading = false) }

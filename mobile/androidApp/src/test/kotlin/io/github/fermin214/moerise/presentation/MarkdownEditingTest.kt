@@ -36,22 +36,30 @@ class MarkdownEditingTest {
     }
 
     @Test
-    fun formatButtonsWrapSelectionsAndToggleLinePrefixes() {
-        for (format in listOf(WritingFormat.Quote, WritingFormat.Task, WritingFormat.List)) {
-            val source = field("前文\n  正文")
-            val formatted = applyWritingFormat(source, format)
-            assertEquals(field("前文\n  ${format.syntax}正文"), formatted)
-            assertEquals(source, applyWritingFormat(formatted, format))
-        }
-        assertEquals(field("甲\n乙", 3), applyWritingFormat(field("甲\n- [X] 乙"), WritingFormat.Task))
-        assertEquals(field("- 条目"), applyWritingFormat(field("* [ ] 条目"), WritingFormat.List))
-        for (format in listOf(WritingFormat.Bold, WritingFormat.Highlight, WritingFormat.Code)) {
-            val syntax = format.syntax
-            assertEquals(field("甲$syntax$syntax", 1 + syntax.length), applyWritingFormat(field("甲"), format))
-            assertEquals(field("甲${syntax}乙${syntax}丙", 2 + 2 * syntax.length),
-                applyWritingFormat(TextFieldValue("甲乙丙", TextRange(2, 1)), format))
-        }
+    fun quoteButtonTogglesSingleAndMultilineSelectionsIncludingBlankLines() {
+        assertEquals(field("> ", 2), toggleQuoteSelection(field("", 0)))
+        val single = field("前文\n  正文")
+        val quotedSingle = toggleQuoteSelection(single)
+        assertEquals(field("前文\n  > 正文"), quotedSingle)
+        assertEquals(single, toggleQuoteSelection(quotedSingle))
+
+        val multi = TextFieldValue("第一段\n\n第二段", TextRange(0, 8))
+        val quotedMulti = toggleQuoteSelection(multi)
+        assertEquals(TextFieldValue("> 第一段\n>\n> 第二段", TextRange(2, 13)), quotedMulti)
+        assertEquals(TextFieldValue("第一段\n\n第二段", TextRange(0, 8)), toggleQuoteSelection(quotedMulti))
+
+        val partial = TextFieldValue("> 第一段\n\n第二段", TextRange(0, 10))
+        val nested = toggleQuoteSelection(partial)
+        assertEquals(TextFieldValue("> > 第一段\n>\n> 第二段", TextRange(2, 15)), nested)
+        assertEquals(partial, toggleQuoteSelection(nested))
+
+        val reversed = TextFieldValue("甲\n\n乙\n丙", TextRange(5, 0))
+        val quotedReversed = TextFieldValue("> 甲\n>\n> 乙\n丙", TextRange(10, 2))
+        assertEquals(quotedReversed, toggleQuoteSelection(reversed))
+        assertEquals(reversed, toggleQuoteSelection(quotedReversed))
+        assertEquals(field(">     代码"), toggleQuoteSelection(field("    代码")))
+        assertEquals(field("    代码"), toggleQuoteSelection(field(">     代码")))
         val composing = field("文").copy(composition = TextRange(0, 1))
-        assertEquals(composing, applyWritingFormat(composing, WritingFormat.Bold))
+        assertEquals(composing, toggleQuoteSelection(composing))
     }
 }

@@ -233,5 +233,24 @@ export function createNoteStore({ request, onChange = () => {}, onConfirmed = ()
       }
       return Array.from(counts, ([date, count]) => ({ date, count }));
     },
+    selectCalendarMonths(state, year, timezone) {
+      const counts = new Map();
+      const prefix = `${String(year).padStart(4, '0')}-`;
+      for (const note of visibleNotes()) {
+        if (note.state !== state) continue;
+        const date = dateOf(note, timezone);
+        if (date.startsWith(prefix)) increment(counts, Number(date.slice(5, 7)));
+      }
+      return counts;
+    },
+    selectCalendarYears(state, timezone) {
+      const counts = new Map();
+      for (const note of visibleNotes()) {
+        if (note.state !== state) continue;
+        const date = dateOf(note, timezone);
+        if (date.length >= 4) increment(counts, Number(date.slice(0, 4)));
+      }
+      return counts;
+    },
   };
 }

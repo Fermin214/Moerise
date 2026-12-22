@@ -4,7 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { readFileSync } from 'node:fs';
 import { GFM, parser } from '@lezer/markdown';
 import { flipTaskAtOffset, markdownTags, matchWritingTags, renderMarkdown, safeLink, walkSummaryBody } from '../src/markdown.js';
-import { continueWriting, initialEditorSelection, normalizeWritingPrefix, writingFormat, writingTagContext } from '../src/writing-markdown.js';
+import { continueWriting, initialEditorSelection, normalizeWritingPrefix, toggleQuoteLines, writingTagContext } from '../src/writing-markdown.js';
 
 const markdown = parser.configure(GFM);
 const tagContext = (text, caret) => writingTagContext(text, caret, markdown.parse(text));
@@ -97,15 +97,27 @@ test('initial caret skips trailing tag-only lines but leaves inline tags in plac
   }
 });
 
-test('writing continues and exits prefixes, normalizes input, and formats selections', () => {
+test('writing continues and exits prefixes, normalizes input, and toggles multiline quotes', () => {
   for (const [line, insert] of [['> 文', '\n> '], ['  - [x] 文', '\n  - [ ] '], ['* 文', '\n* '], ['9. 文', '\n10. '], ['- [ ] ', ''], ['原文', null]]) {
     assert.equal(continueWriting(line), insert);
   }
   assert.equal(normalizeWritingPrefix('》'), '> ');
   assert.equal(normalizeWritingPrefix('- []'), '- [ ] ');
   assert.equal(normalizeWritingPrefix('- 【】'), '- [ ] ');
-  assert.deepEqual(writingFormat('正文', 0, 2, 'code'), { from: 0, to: 2, insert: '`正文`', anchor: 4 });
-  assert.deepEqual(writingFormat('- [x] 文', 7, 7, 'task'), { from: 0, to: 6, insert: '', anchor: 1, head: 1 });
+  assert.deepEqual(toggleQuoteLines('', 0, 0), { from: 0, to: 0, insert: '> ', anchor: 2, head: 2 });
+  assert.deepEqual(toggleQuoteLines('第一段\n\n第二段', 0, 8), {
+    from: 0, to: 8, insert: '> 第一段\n>\n> 第二段', anchor: 2, head: 13,
+  });
+  assert.deepEqual(toggleQuoteLines('甲\n\n乙', 5, 0), { from: 0, to: 4, insert: '> 甲\n>\n> 乙', anchor: 10, head: 2 });
+  assert.deepEqual(toggleQuoteLines('> 甲\n>\n> 乙', 10, 2), { from: 0, to: 9, insert: '甲\n\n乙', anchor: 5, head: 0 });
+  assert.equal(toggleQuoteLines('    代码', 6, 6).insert, '>     代码');
+  assert.deepEqual(toggleQuoteLines('> 第一段\n>\n> 第二段', 2, 13), {
+    from: 0, to: 13, insert: '第一段\n\n第二段', anchor: 0, head: 8,
+  });
+  const mixed = '> 原有引用\n\n普通正文';
+  const nested = toggleQuoteLines(mixed, 0, mixed.length);
+  assert.equal(nested.insert, '> > 原有引用\n>\n> 普通正文');
+  assert.equal(toggleQuoteLines(nested.insert, nested.anchor, nested.head).insert, mixed);
 });
 
 const shared = JSON.parse(readFileSync(new URL('../../mobile/core/markdown/src/test/resources/note-presentation.json', import.meta.url)));
