@@ -132,7 +132,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 `/mcp` 为 MCP 客户端提供笔记检索、主题探索及按权限授权的写入工具。
 
-- **传输方式与认证**：`/mcp` 使用无会话 Streamable HTTP 并返回 JSON。通过反向代理访问时可保留公网 `Host`。支持静态令牌、手动动态令牌，以及内置 **MCP OAuth 2.1（CIMD + PKCE S256 + RFC 9207 + RFC 8707 + 严格一次性 Refresh Token 轮换）**。当启用了 Web 且本地账号已配置密码并处于就绪状态时，OAuth 自动可用：
+- **传输方式与认证**：`/mcp` 使用无会话 Streamable HTTP 并返回 JSON。通过反向代理访问时可保留公网 `Host`。支持静态令牌、手动动态令牌，以及内置 **MCP OAuth 2.1（CIMD + PKCE S256 + RFC 9207 + RFC 8707 + 严格一次性 Refresh Token 轮换）**。当启用了 Web、请求所属 `origin` 为 HTTPS（`public_origin` 或 `extra_origins`）且本地账号已配置密码并处于就绪状态时，OAuth 自动可用：
   - `GET /.well-known/oauth-protected-resource/mcp`（RFC 9728）：声明受保护资源 `<origin>/mcp`、授权服务器 `<origin>` 及最小默认读取权限（`notes:read`、`reviews:read`）。
   - `GET /.well-known/oauth-authorization-server`（RFC 8414）：声明 `authorization_endpoint`（`/oauth/authorize`）、`token_endpoint`（`/oauth/token`）、`client_id_metadata_document_supported: true`、`authorization_response_iss_parameter_supported: true`、`code_challenge_methods_supported: ["S256"]` 与 `token_endpoint_auth_methods_supported: ["none"]`。
   - 未认证调用 `/mcp` 返回 `401` 并附带 `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp", scope="notes:read reviews:read"`（凭据失效或撤销时附加 `error="invalid_token"`）。

@@ -31,7 +31,7 @@ flowchart LR
 
 - **本地账号**：通过停服 CLI 或一次性 Setup 令牌认领实例；密码使用 Argon2id 哈希，登录实施 IP 与账号阶梯限流。
 - **本人会话**：HTTPS 使用 `__Host-moerise_session` Cookie（`HttpOnly`、`SameSite=Lax`、`Secure`），本地回环使用 `moerise_local_session`。登录校验 `Origin`，登录后非只读请求同时校验 `Origin` 与内存 `X-CSRF-Token`。改密递增密码代次并吊销旧会话。
-- **外部令牌与 MCP OAuth**：`/api/ext/v1` 接受静态或手动动态 Bearer 令牌，无可用手动令牌时返回 `404`；`/mcp` 在此基础上内置 MCP OAuth 2.1（CIMD + PKCE S256 + RFC 9207 + RFC 8707 + 严格一次性 Refresh Token 轮换），当 Web 启用且本地账号已设置密码并就绪时自动开放发现与本人授权页。所有动态令牌、授权码与 OAuth 令牌仅存 SHA-256 摘要，OAuth 令牌严格绑定当前 origin 的 `/mcp` 资源且不访问 `/api/ext/v1`，恢复备份时统一吊销。`sync:read` 仅返回同步状态，读取笔记内容须具备 `notes:read`。
+- **外部令牌与 MCP OAuth**：`/api/ext/v1` 接受静态或手动动态 Bearer 令牌，无可用手动令牌时返回 `404`；`/mcp` 在此基础上内置 MCP OAuth 2.1（CIMD + PKCE S256 + RFC 9207 + RFC 8707 + 严格一次性 Refresh Token 轮换），当 Web 启用、配置了 HTTPS 公开源且本地账号已设置密码并就绪时自动开放发现与本人授权页。所有动态令牌、授权码与 OAuth 令牌仅存 SHA-256 摘要，OAuth 令牌严格绑定当前 HTTPS origin 的 `/mcp` 资源且不访问 `/api/ext/v1`，恢复备份时统一吊销。`sync:read` 仅返回同步状态，读取笔记内容须具备 `notes:read`。
 
 ### 2. 笔记读写与幂等保障
 

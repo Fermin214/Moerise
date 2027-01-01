@@ -40,7 +40,7 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
     mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
     hold: null, holdCheck: null, holdNotes: null, notesFail: null, nextSettingsRead: null, csrf: false,
     notes: [], notesReads: [], trash: [], revisions: [], tokens: [], importGate: null,
-    mapData: null, modelVersion: null, holdLogout: null, holdSession: null,
+    mapData: null, modelVersion: null, holdLogout: null, holdSession: null, onSessionGet: null,
     oauthInspect: null, oauthAuthorize: null, oauthRequests: [],
     lan: { enabled: false, paired: false }, pairingCount: 0 };
   const sync = syncFixture();
@@ -70,7 +70,10 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
         res.writeHead(204); res.end(); return;
       }
       if (!csrf) { error('SESSION_UNAUTHORIZED', 401); return; }
-      if (req.method === 'GET' && state.holdSession) await state.holdSession;
+      if (req.method === 'GET') {
+        state.onSessionGet?.();
+        if (state.holdSession) await state.holdSession;
+      }
       if (req.method === 'GET' && state.sessionReadUnavailable) { error('SOURCE_UNAVAILABLE', 503); return; }
       json({ ...state.account, timezone: state.value.settings.timezone,
         stargazing_enabled: state.value.settings.stargazing.enabled, csrf_token: csrf });

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"moerise/web"
 )
 
@@ -144,6 +146,30 @@ func TestOAuthAvailabilityAndDiscoveryFullStack(t *testing.T) {
 		t.Fatalf("passwordless desktop OAuth should be 404, got %d", rec.Code)
 	}
 
+	// 2b. HTTP non-HTTPS local origin (even with password configured) does NOT expose OAuth per RFC 8414 §2.
+	httpSettings := nativeTestSettings(t)
+	httpSettings.Web.Enabled = true
+	httpSettings.Web.PublicOrigin = "http://localhost:3000"
+	httpApp, err := OpenApp(httpSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(httpApp.Close)
+	if err := httpApp.localSessions.claim(t.Context(), accountSetup{
+		Username: "owner", Password: "fixture-passphrase", SetupToken: httpApp.localSessions.setupToken,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	httpHandler, err := NewHandler(httpApp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{oauthProtectedResourceMCPPath, oauthAuthorizationServerPath} {
+		if rec := oauthRequest(httpHandler, http.MethodGet, httpSettings.Web.PublicOrigin+path, "", "", nil, "", "", ""); rec.Code != http.StatusNotFound {
+			t.Fatalf("HTTP issuer %s should be 404, got %d", path, rec.Code)
+		}
+	}
+
 	// 3. Claimed instance through full web.Handler -> NewHandler stack.
 	_, full, _, _, origin := oauthTestFixture(t)
 	prm := oauthRequest(full, http.MethodGet, origin+oauthProtectedResourceMCPPath, "", "", nil, "", "", "")
@@ -262,6 +288,60 @@ func TestOAuthCIMDTransportAndSSRFGuard(t *testing.T) {
 	pkURL, _ := url.Parse("https://pk.example/client.json")
 	if _, err := parseCIMDDocument(pkURL.String(), pkURL, []byte(pkOnly)); err == nil {
 		t.Fatal("expected private_key_jwt-only CIMD to be rejected")
+	}
+
+	// Explicit empty arrays must be rejected (M1), while grant_types=["authorization_code"] disables refresh.
+	for _, tc := range []struct {
+		name        string
+		doc         string
+		wantErr     bool
+		wantRefresh bool
+	}{
+		{
+			name:    "empty response_types",
+			doc:     `{"client_id":"https://c.example/m.json","redirect_uris":["https://c.example/cb"],"response_types":[]}`,
+			wantErr: true,
+		},
+		{
+			name:    "empty grant_types",
+			doc:     `{"client_id":"https://c.example/m.json","redirect_uris":["https://c.example/cb"],"grant_types":[]}`,
+			wantErr: true,
+		},
+		{
+			name:    "empty token_endpoint_auth_methods_supported",
+			doc:     `{"client_id":"https://c.example/m.json","redirect_uris":["https://c.example/cb"],"token_endpoint_auth_methods_supported":[]}`,
+			wantErr: true,
+		},
+		{
+			name:        "authorization_code only disables refresh",
+			doc:         `{"client_id":"https://c.example/m.json","redirect_uris":["https://c.example/cb"],"grant_types":["authorization_code"]}`,
+			wantErr:     false,
+			wantRefresh: false,
+		},
+	} {
+		u, _ := url.Parse("https://c.example/m.json")
+		got, parseErr := parseCIMDDocument(u.String(), u, []byte(tc.doc))
+		if tc.wantErr && parseErr == nil {
+			t.Fatalf("%s: expected error, got %+v", tc.name, got)
+		}
+		if !tc.wantErr && (parseErr != nil || got.AllowRefresh != tc.wantRefresh) {
+			t.Fatalf("%s: got (%+v, %v), want allowRefresh=%v", tc.name, got, parseErr, tc.wantRefresh)
+		}
+	}
+
+	// Claude.ai production-style CIMD sample.
+	claudeDoc := `{"client_id":"https://claude.ai/oauth/mcp-oauth-client-metadata","client_name":"Claude","redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}`
+	claudeURL, _ := url.Parse("https://claude.ai/oauth/mcp-oauth-client-metadata")
+	claudeMeta, err := parseCIMDDocument(claudeURL.String(), claudeURL, []byte(claudeDoc))
+	if err != nil || claudeMeta.ClientName != "Claude" || claudeMeta.ClientHost != "claude.ai" || !claudeMeta.AllowRefresh {
+		t.Fatalf("Claude CIMD failed: %+v %v", claudeMeta, err)
+	}
+
+	// Redirect query preservation (M6): preserve original query encoding & order byte-for-byte.
+	orig := "https://nocache.example/cb?z=hello%20world&a=1&flag"
+	built, err := buildOAuthRedirect(orig, map[string]string{"code": "abc", "state": "s1", "iss": "https://notes.example.com"})
+	if err != nil || !strings.HasPrefix(built, orig+"&") {
+		t.Fatalf("buildOAuthRedirect altered original query: %q", built)
 	}
 
 	// Loopback ephemeral port matching (RFC 8252).
@@ -656,8 +736,52 @@ func TestOAuthCodeReplayLogoutPasswordMultiOriginAndRestore(t *testing.T) {
 		t.Fatalf("unredeemed code must fail after logout, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Re-login, issue grant, backup & restore revokes all OAuth grants & tokens.
-	raw2, id2, err := app.localSessions.Login(t.Context(), "owner", "fixture-passphrase")
+	// 4b. Authorization header at /oauth/token returns 401 with WWW-Authenticate (L1).
+	authReq := httptest.NewRequest(http.MethodPost, origin+oauthTokenPath, strings.NewReader("grant_type=authorization_code"))
+	authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	authReq.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+	authReq.Header.Set("X-Forwarded-Proto", "https")
+	authRec := httptest.NewRecorder()
+	full.ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusUnauthorized || !strings.Contains(authRec.Header().Get("WWW-Authenticate"), "Basic") {
+		t.Fatalf("token endpoint Authorization rejection: %d %q", authRec.Code, authRec.Header().Get("WWW-Authenticate"))
+	}
+
+	// 4c. Real password change invalidates unredeemed code while keeping existing exchanged grant active.
+	rawPw, idPw, err := app.localSessions.Login(t.Context(), "owner", "fixture-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookiePw := &http.Cookie{Name: cookie.Name, Value: rawPw}
+	exchangedCode, exchangedVerifier := issueCode(cookiePw, idPw.CSRFToken)
+	exchangedRec := oauthRequest(full, http.MethodPost, origin+oauthTokenPath, exchangeForm(exchangedCode, exchangedVerifier), "application/x-www-form-urlencoded", nil, "", "", "")
+	if exchangedRec.Code != 200 {
+		t.Fatalf("exchange before password change: %d %s", exchangedRec.Code, exchangedRec.Body.String())
+	}
+	var existingTok struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(exchangedRec.Body.Bytes(), &existingTok)
+	unredeemedCode, unredeemedVerifier := issueCode(cookiePw, idPw.CSRFToken)
+	if _, _, err := app.localSessions.changePassword(t.Context(), idPw, "fixture-passphrase", "new-fixture-passphrase", false); err != nil {
+		t.Fatal(err)
+	}
+	if rec := oauthRequest(full, http.MethodPost, origin+oauthTokenPath, exchangeForm(unredeemedCode, unredeemedVerifier), "application/x-www-form-urlencoded", nil, "", "", ""); rec.Code != 400 {
+		t.Fatalf("unredeemed code must fail after password change, got %d %s", rec.Code, rec.Body.String())
+	}
+	mcpReq := httptest.NewRequest(http.MethodPost, origin+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpReq.Header.Set("Accept", "application/json, text/event-stream")
+	mcpReq.Header.Set("Authorization", "Bearer "+existingTok.AccessToken)
+	mcpReq.Header.Set("X-Forwarded-Proto", "https")
+	mcpRec := httptest.NewRecorder()
+	full.ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != 200 {
+		t.Fatalf("already-exchanged grant should survive password change, got %d %s", mcpRec.Code, mcpRec.Body.String())
+	}
+
+	// 5. Re-login with new password, issue grant + unredeemed code, backup & restore revokes ALL OAuth state.
+	raw2, id2, err := app.localSessions.Login(t.Context(), "owner", "new-fixture-passphrase")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,9 +792,11 @@ func TestOAuthCodeReplayLogoutPasswordMultiOriginAndRestore(t *testing.T) {
 		t.Fatalf("exchange before backup: %d", okRec4.Code)
 	}
 	var tok4 struct {
-		AccessToken string `json:"access_token"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
 	}
 	_ = json.Unmarshal(okRec4.Body.Bytes(), &tok4)
+	pendingCode, pendingVerifier := issueCode(cookie2, id2.CSRFToken)
 	settings := app.Store.Settings
 	backupDir := filepath.Join(t.TempDir(), "backup")
 	app.Close()
@@ -690,6 +816,222 @@ func TestOAuthCodeReplayLogoutPasswordMultiOriginAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rec := oauthRequest(restoredHandler, http.MethodPost, origin+"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "application/json", nil, "", "", tok4.AccessToken); rec.Code != 401 {
-		t.Fatalf("OAuth token survived restore: %d", rec.Code)
+		t.Fatalf("OAuth access token survived restore: %d", rec.Code)
+	}
+	refreshAfterRestore := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {tok4.RefreshToken},
+		"client_id":     {"https://chatgpt.com/oauth/client.json"},
+	}.Encode()
+	if rec := oauthRequest(restoredHandler, http.MethodPost, origin+oauthTokenPath, refreshAfterRestore, "application/x-www-form-urlencoded", nil, "", "", ""); rec.Code != 400 {
+		t.Fatalf("OAuth refresh token survived restore: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := oauthRequest(restoredHandler, http.MethodPost, origin+oauthTokenPath, exchangeForm(pendingCode, pendingVerifier), "application/x-www-form-urlencoded", nil, "", "", ""); rec.Code != 400 {
+		t.Fatalf("OAuth unredeemed code survived restore: %d %s", rec.Code, rec.Body.String())
+	}
+	tokensAfterRestore, err := restored.Store.listAPITokens(t.Context())
+	if err != nil || len(tokensAfterRestore.Tokens) != 0 {
+		t.Fatalf("OAuth grants still listed after restore: %+v %v", tokensAfterRestore.Tokens, err)
+	}
+}
+
+type slowReader struct {
+	data   []byte
+	offset int
+	onRead func()
+}
+
+func (r *slowReader) Read(p []byte) (int, error) {
+	if r.onRead != nil {
+		r.onRead()
+		r.onRead = nil
+	}
+	if r.offset >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.offset:])
+	r.offset += n
+	return n, nil
+}
+
+func (r *slowReader) Close() error { return nil }
+
+func TestOAuthCIMDReleasesRuntimeLockDuringBodyRead(t *testing.T) {
+	app, full, cookie, csrf, origin := oauthTestFixture(t)
+	bodyReadUnlocked := false
+	app.oauth.cimdFetch = func(_ context.Context, _ string) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: &slowReader{
+				data: []byte(chatgptProductionCIMD),
+				onRead: func() {
+					// If runtimeMu read lock is truly released during body read, TryLock must succeed!
+					if app.runtimeMu.TryLock() {
+						bodyReadUnlocked = true
+						app.runtimeMu.Unlock()
+					}
+				},
+			},
+		}, nil
+	}
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {"https://chatgpt.com/oauth/client.json"},
+		"redirect_uri":          {"https://chatgpt.com/connector_platform_oauth_redirect"},
+		"code_challenge":        {pkceS256("verifier-lock-test-012345678901234567890123456")},
+		"code_challenge_method": {"S256"},
+	}.Encode()
+	body, _ := json.Marshal(oauthInspectInput{RawQuery: q})
+	rec := oauthRequest(full, http.MethodPost, origin+"/api/app/v1/oauth/inspect", string(body), "application/json", cookie, origin, csrf, "")
+	if rec.Code != 200 {
+		t.Fatalf("inspect: %d %s", rec.Code, rec.Body.String())
+	}
+	if !bodyReadUnlocked {
+		t.Fatal("runtimeMu read lock was still held while reading CIMD response body")
+	}
+}
+
+type bearerRoundTripper struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (b bearerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	clone.Header.Set("Authorization", "Bearer "+b.token)
+	return b.base.RoundTrip(clone)
+}
+
+func TestOAuthGoMCPSDKInterop(t *testing.T) {
+	var handler http.Handler
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	settings := nativeTestSettings(t)
+	settings.Web.Enabled = true
+	settings.Web.PublicOrigin = server.URL
+	settings.Web.StateEncryptionKey = "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="
+	app, err := OpenApp(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	if err := app.localSessions.claim(t.Context(), accountSetup{
+		Username: "owner", Password: "fixture-passphrase", SetupToken: app.localSessions.setupToken,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rawSession, identity, err := app.localSessions.Login(t.Context(), "owner", "fixture-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.oauth.cimdFetch = func(_ context.Context, _ string) (*http.Response, error) {
+		return mockJSONResponse(200, chatgptProductionCIMD, "max-age=600"), nil
+	}
+	apiHandler, err := NewHandler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler = web.Handler("", apiHandler)
+
+	// 1. Official Go MCP SDK discovery chain: 401 -> ParseWWWAuthenticate -> GetProtectedResourceMetadata -> GetAuthServerMeta.
+	httpClient := server.Client()
+	probeResp, err := httpClient.Post(server.URL+"/mcp", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeResp.Body.Close()
+	if probeResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 from /mcp, got %d", probeResp.StatusCode)
+	}
+	challenges, err := oauthex.ParseWWWAuthenticate(probeResp.Header.Values("WWW-Authenticate"))
+	if err != nil || len(challenges) == 0 || challenges[0].Params["resource_metadata"] == "" {
+		t.Fatalf("ParseWWWAuthenticate failed: %+v %v", challenges, err)
+	}
+	prm, err := oauthex.GetProtectedResourceMetadata(t.Context(), challenges[0].Params["resource_metadata"], server.URL+"/mcp", httpClient)
+	if err != nil || prm.Resource != server.URL+"/mcp" || len(prm.AuthorizationServers) != 1 {
+		t.Fatalf("GetProtectedResourceMetadata failed: %+v %v", prm, err)
+	}
+	asMeta, err := oauthex.GetAuthServerMeta(t.Context(), prm.AuthorizationServers[0]+oauthAuthorizationServerPath, prm.AuthorizationServers[0], httpClient)
+	if err != nil || asMeta.Issuer != server.URL || !asMeta.ClientIDMetadataDocumentSupported || asMeta.TokenEndpoint != server.URL+"/oauth/token" {
+		t.Fatalf("GetAuthServerMeta failed: %+v %v", asMeta, err)
+	}
+
+	// 2. Owner approves notes:read + notes:create, client exchanges code for access token.
+	verifier := "sdk-interop-verifier-01234567890123456789012345"
+	authQuery := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {"https://chatgpt.com/oauth/client.json"},
+		"redirect_uri":          {"https://chatgpt.com/connector_platform_oauth_redirect"},
+		"code_challenge":        {pkceS256(verifier)},
+		"code_challenge_method": {"S256"},
+		"resource":              {prm.Resource},
+	}.Encode()
+	authBody, _ := json.Marshal(oauthAuthorizeInput{RawQuery: authQuery, Decision: "allow", Scopes: []string{"notes:read", "notes:create"}})
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/app/v1/oauth/authorize", bytes.NewReader(authBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", server.URL)
+	req.Header.Set("X-CSRF-Token", identity.CSRFToken)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName(server.URL), Value: rawSession})
+	authResp, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authOut oauthAuthorizeResponse
+	_ = json.NewDecoder(authResp.Body).Decode(&authOut)
+	authResp.Body.Close()
+	redirectURL, _ := url.Parse(authOut.RedirectTo)
+	code := redirectURL.Query().Get("code")
+
+	tokResp, err := httpClient.PostForm(asMeta.TokenEndpoint, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {"https://chatgpt.com/oauth/client.json"},
+		"code_verifier": {verifier},
+		"resource":      {prm.Resource},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokOut struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.NewDecoder(tokResp.Body).Decode(&tokOut)
+	tokResp.Body.Close()
+	if tokOut.AccessToken == "" {
+		t.Fatalf("empty access token from %s", asMeta.TokenEndpoint)
+	}
+
+	// 3. Connect official Go MCP SDK client over StreamableClientTransport using the OAuth Bearer token.
+	authedClient := &http.Client{Transport: bearerRoundTripper{base: httpClient.Transport, token: tokOut.AccessToken}}
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "sdk-test", Version: "1.0.0"}, nil)
+	session, err := mcpClient.Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint:   server.URL + "/mcp",
+		HTTPClient: authedClient,
+	}, nil)
+	if err != nil {
+		t.Fatalf("SDK MCP connect failed: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("SDK ListTools failed: %v", err)
+	}
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+	}
+	if !slices.Contains(names, "list_memos") || !slices.Contains(names, "create_note") || slices.Contains(names, "edit_note") {
+		t.Fatalf("unexpected SDK tools list: %v", names)
+	}
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "create_note",
+		Arguments: map[string]any{"content": "SDK interop note #sdk", "idempotency_key": "sdk-note-1"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("SDK CallTool failed: %+v %v", res, err)
 	}
 }

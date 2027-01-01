@@ -93,6 +93,14 @@ func Handler(directory string, next http.Handler) http.Handler {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		if name == "index.html" || name == "sw.js" {
+			if path == "/oauth/authorize" {
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.WriteHeader(http.StatusOK)
+				if r.Method == http.MethodGet {
+					_, _ = w.Write(body)
+				}
+				return
+			}
 			cache := "no-cache"
 			if name == "sw.js" {
 				cache = "private, no-store, no-cache, must-revalidate"

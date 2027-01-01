@@ -121,7 +121,13 @@ let settingsModule, mapModule, warmController, cancelWarmIdle;
 let discoveryPage = null, discovery = null;
 let sessionPhase = 'checking', sessionProbe, sessionExpiryTimer, cachedDrafts;
 const sessionOnline = () => sessionPhase === 'online';
+let oauthController = null;
 const noteCache = createNoteCache(signedOut => {
+  if (isOAuthPage) {
+    client.cancel();
+    oauthController?.handleSignOut(signedOut);
+    return;
+  }
   expire(signedOut ? null : { code: 'SESSION_UNAUTHORIZED' }, true, false);
 });
 const client = createClient({
@@ -2142,16 +2148,18 @@ setAttr(authLanguage, 'aria-label', l("语言"));
 $('auth-language').replaceWith(authLanguage);
 initI18n();
 if (isOAuthPage) {
-  import('./oauth.js').then(({ startOAuthAuthorize }) => startOAuthAuthorize({
-    $,
-    request,
-    authControls,
-    showError,
-    loginReady,
-    updateLoginButton,
-    readCapabilities,
-    setOAuthSession: value => { identity = value; },
-  })).catch(err => {
+  import('./oauth.js').then(({ startOAuthAuthorize }) => {
+    oauthController = startOAuthAuthorize({
+      $,
+      request,
+      authControls,
+      showError,
+      loginReady,
+      updateLoginButton,
+      readCapabilities,
+      setOAuthSession: value => { identity = value; },
+    });
+  }).catch(err => {
     $('auth').hidden = false;
     authControls({ login: false });
     showError($('auth-error'), { code: 'WEB_MODULE_UNAVAILABLE' });

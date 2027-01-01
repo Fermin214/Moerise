@@ -226,7 +226,7 @@ func (a *App) oauthIssuer(r *http.Request) (string, bool, error) {
 		return "", false, err
 	}
 	origin, err := a.startup.Web.requestOrigin(r)
-	if err != nil {
+	if err != nil || !strings.HasPrefix(origin, "https://") {
 		return "", false, nil
 	}
 	return origin, true, nil
@@ -455,19 +455,19 @@ func parseCIMDDocument(clientID string, parsedURL *url.URL, body []byte) (cimdMe
 	}
 	// Negotiate public client authentication method ("none"):
 	// Prefer plural token_endpoint_auth_methods_supported (ChatGPT production CIMD),
-	// falling back to singular token_endpoint_auth_method when plural is omitted.
-	if len(doc.TokenEndpointAuthMethodsSup) > 0 {
+	// falling back to singular token_endpoint_auth_method only when plural is omitted (nil).
+	if doc.TokenEndpointAuthMethodsSup != nil {
 		if !slices.Contains(doc.TokenEndpointAuthMethodsSup, "none") {
 			return cimdMetadata{}, failure("INVALID_CLIENT", "Client does not support public PKCE authentication", 422, false)
 		}
 	} else if doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != "none" {
 		return cimdMetadata{}, failure("INVALID_CLIENT", "Client requires an unsupported authentication method", 422, false)
 	}
-	if len(doc.ResponseTypes) > 0 && !slices.Contains(doc.ResponseTypes, "code") {
+	if doc.ResponseTypes != nil && !slices.Contains(doc.ResponseTypes, "code") {
 		return cimdMetadata{}, failure("INVALID_CLIENT", "Client does not support authorization code flow", 422, false)
 	}
 	allowRefresh := true
-	if len(doc.GrantTypes) > 0 {
+	if doc.GrantTypes != nil {
 		if !slices.Contains(doc.GrantTypes, "authorization_code") {
 			return cimdMetadata{}, failure("INVALID_CLIENT", "Client does not support authorization_code grant", 422, false)
 		}
@@ -518,43 +518,56 @@ func (o *oauthService) resolveCIMD(ctx context.Context, clientID string) (cimdMe
 	}
 	o.mu.Unlock()
 
-	var resp *http.Response
-	fetch := func() (*http.Response, error) {
+	var (
+		body   []byte
+		header http.Header
+	)
+	fetch := func() error {
 		relock := releaseRuntimeRead(ctx)
 		defer relock()
+		var (
+			resp *http.Response
+			err  error
+		)
 		if o.cimdFetch != nil {
-			return o.cimdFetch(ctx, clientID)
+			resp, err = o.cimdFetch(ctx, clientID)
+		} else {
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
+			if reqErr != nil {
+				return reqErr
+			}
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("User-Agent", "Moerise/"+Version)
+			resp, err = o.cimdClient.Do(req)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
 		if err != nil {
-			return nil, err
+			return failure("INVALID_CLIENT", "Failed to fetch client metadata document", 422, false)
 		}
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "Moerise/"+Version)
-		return o.cimdClient.Do(req)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return failure("INVALID_CLIENT", "Client metadata document returned a non-200 status", 422, false)
+		}
+		mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if mediaErr != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")) {
+			return failure("INVALID_CLIENT", "Client metadata document must be JSON", 422, false)
+		}
+		limited := io.LimitReader(resp.Body, oauthCIMDMaxBytes+1)
+		data, readErr := io.ReadAll(limited)
+		if readErr != nil || len(data) > oauthCIMDMaxBytes {
+			return failure("INVALID_CLIENT", "Client metadata document is unreadable or too large", 422, false)
+		}
+		body = data
+		header = resp.Header.Clone()
+		return nil
 	}
-	resp, err = fetch()
-	if err != nil {
-		return cimdMetadata{}, failure("INVALID_CLIENT", "Failed to fetch client metadata document", 422, false)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return cimdMetadata{}, failure("INVALID_CLIENT", "Client metadata document returned a non-200 status", 422, false)
-	}
-	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if mediaErr != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")) {
-		return cimdMetadata{}, failure("INVALID_CLIENT", "Client metadata document must be JSON", 422, false)
-	}
-	limited := io.LimitReader(resp.Body, oauthCIMDMaxBytes+1)
-	body, err := io.ReadAll(limited)
-	if err != nil || len(body) > oauthCIMDMaxBytes {
-		return cimdMetadata{}, failure("INVALID_CLIENT", "Client metadata document is unreadable or too large", 422, false)
+	if err := fetch(); err != nil {
+		return cimdMetadata{}, err
 	}
 	meta, err := parseCIMDDocument(clientID, parsedURL, body)
 	if err != nil {
 		return cimdMetadata{}, err
 	}
-	if ttl, cacheable := cimdCacheTTL(resp.Header); cacheable && ttl > 0 {
+	if ttl, cacheable := cimdCacheTTL(header); cacheable && ttl > 0 {
 		o.mu.Lock()
 		if len(o.cache) >= oauthCIMDCacheMax {
 			for k, v := range o.cache {
@@ -732,13 +745,20 @@ func buildOAuthRedirect(baseURI string, extra map[string]string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	q := parsed.Query()
+	added := url.Values{}
 	for k, v := range extra {
 		if v != "" {
-			q.Set(k, v)
+			added.Set(k, v)
 		}
 	}
-	parsed.RawQuery = q.Encode()
+	encoded := added.Encode()
+	if encoded != "" {
+		if parsed.RawQuery != "" {
+			parsed.RawQuery += "&" + encoded
+		} else {
+			parsed.RawQuery = encoded
+		}
+	}
 	return parsed.String(), nil
 }
 
@@ -949,7 +969,12 @@ func (a *API) oauthTokenRoute(w http.ResponseWriter, r *http.Request) (any, int,
 	if !ok {
 		return nil, 0, failure("NOT_FOUND", "Not Found", http.StatusNotFound, false)
 	}
-	if r.Header.Get("Authorization") != "" {
+	if authHeader := r.Header.Get("Authorization"); authHeader != "" {
+		scheme := "Basic"
+		if parts := strings.Fields(authHeader); len(parts) > 0 && strings.EqualFold(parts[0], "Bearer") {
+			scheme = "Bearer"
+		}
+		w.Header().Set("WWW-Authenticate", scheme+` realm="moerise"`)
 		writeOAuthError(w, http.StatusUnauthorized, "invalid_client", "Client authentication via Authorization header is not supported")
 		return nil, 0, nil
 	}

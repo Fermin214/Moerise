@@ -60,7 +60,7 @@ if (process.argv.includes('--oauth')) {
 
     await page.emulateMedia({ colorScheme: 'light' });
     await page.goto(`${url}/oauth/authorize?response_type=code&client_id=https%3A%2F%2Fchatgpt.com%2Foauth%2Fclient.json`);
-    await page.getByRole('heading', { name: '授权应用访问' }).waitFor();
+    await page.getByRole('heading', { name: '授权应用访问', level: 2 }).waitFor();
     await shot('oauth-03-consent-light');
     await page.emulateMedia({ colorScheme: 'dark' });
     await shot('oauth-04-consent-dark');
@@ -76,7 +76,7 @@ if (process.argv.includes('--oauth')) {
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
     await setUILanguage(page, 'zh-CN');
     await page.goto(`${url}/oauth/authorize?response_type=code&client_id=bad`);
-    await page.getByRole('heading', { name: '无法完成授权' }).waitFor();
+    await page.getByRole('heading', { name: '无法完成授权', level: 2 }).waitFor();
     await shot('oauth-06-error-light');
     if (errors.length) throw new Error(errors.join('\n'));
     console.log(fileURLToPath(output));

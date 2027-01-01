@@ -24,31 +24,53 @@ export function startOAuthAuthorize({
   let runId = 0;
   let submitting = false;
 
+  function setAuthTitle(label) {
+    setText($('auth-title'), label);
+  }
+
   function showConsentHost(visible) {
     host.hidden = !visible;
     if (!visible) host.replaceChildren();
+  }
+
+  function resetToLogin(err = null) {
+    runId++;
+    submitting = false;
+    setOAuthSession(null);
+    showConsentHost(false);
+    setAuthTitle(l("登录"));
+    $('retry-session').hidden = true;
+    authControls({ login: true });
+    showError($('auth-error'), err);
+    $('username').focus();
   }
 
   function renderLocalError(messageText) {
     authControls({ login: false });
     $('retry-session').hidden = true;
     showError($('auth-error'), null);
+    setAuthTitle(l("无法完成授权"));
     showConsentHost(true);
     const title = el('h2', 'oauth-heading', l("无法完成授权"));
+    title.tabIndex = -1;
     const detail = el('p', 'sub oauth-message', messageText);
+    detail.setAttribute('role', 'alert');
     const back = el('a', 'ghost oauth-back', l("‹ 返回主页"));
     back.href = '/';
     host.replaceChildren(title, detail, back);
+    title.focus();
   }
 
   function renderConsent(session, data) {
     authControls({ login: false });
     $('retry-session').hidden = true;
     showError($('auth-error'), null);
+    setAuthTitle(l("授权应用访问"));
     showConsentHost(true);
 
     const form = el('form', 'paper-form-stack oauth-form');
     const heading = el('h2', 'oauth-heading', l("授权应用访问"));
+    heading.tabIndex = -1;
     const clientBlock = el('div', 'oauth-client');
     clientBlock.append(el('div', 'oauth-client-name', data.client_name));
     if (data.client_host === data.redirect_host) {
@@ -119,11 +141,12 @@ export function startOAuthAuthorize({
         error.hidden = false;
       } catch (err) {
         if (err.status === 401) {
+          resetToLogin(err);
+          return;
+        }
+        if (err.code === 'CSRF_REJECTED') {
           submitting = false;
-          setOAuthSession(null);
-          showConsentHost(false);
-          authControls({ login: true });
-          showError($('auth-error'), err);
+          checkSession();
           return;
         }
         setText(error, errorMessage(err));
@@ -142,6 +165,7 @@ export function startOAuthAuthorize({
     form.append(clientBlock, permissions, error, actions);
     syncButtons();
     host.replaceChildren(heading, form);
+    heading.focus();
   }
 
   async function inspectWithSession(session, currentRun) {
@@ -151,8 +175,11 @@ export function startOAuthAuthorize({
     authControls({ login: false });
     $('retry-session').hidden = true;
     showError($('auth-error'), null);
+    setAuthTitle(l("授权应用访问"));
     showConsentHost(true);
-    host.replaceChildren(el('p', 'sub oauth-loading', l("正在验证授权请求…")));
+    const loading = el('p', 'sub oauth-loading', l("正在验证授权请求…"));
+    loading.setAttribute('role', 'status');
+    host.replaceChildren(loading);
     try {
       const data = await request('/oauth/inspect', {
         method: 'POST',
@@ -164,10 +191,11 @@ export function startOAuthAuthorize({
     } catch (err) {
       if (currentRun !== runId || err.name === 'AbortError') return;
       if (err.status === 401) {
-        setOAuthSession(null);
-        showConsentHost(false);
-        authControls({ login: true });
-        showError($('auth-error'), err);
+        resetToLogin(err);
+        return;
+      }
+      if (err.code === 'CSRF_REJECTED') {
+        checkSession();
         return;
       }
       if (err.status === 404) {
@@ -183,6 +211,7 @@ export function startOAuthAuthorize({
     submitting = false;
     $('app').hidden = true;
     $('auth').hidden = false;
+    setAuthTitle(l("登录"));
     showConsentHost(false);
     authControls({ busy: true, login: false });
     showError($('auth-error'), null);
@@ -264,4 +293,9 @@ export function startOAuthAuthorize({
   $('retry-session').addEventListener('click', checkSession);
   window.addEventListener('pageshow', event => { if (event.persisted) checkSession(); });
   checkSession();
+  return {
+    handleSignOut(signedOut) {
+      resetToLogin(signedOut ? null : { code: 'SESSION_UNAUTHORIZED' });
+    },
+  };
 }

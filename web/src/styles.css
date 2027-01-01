@@ -165,6 +165,8 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 .save { height:34px; padding:0 13px; }
 :is(.save,.memos-login button:not(.password-toggle):not(.secondary):not(.ghost)):not(:disabled):is(:hover,:active) { background:var(--accent-hover); background-clip:padding-box; }
 .memos-login button:not(.password-toggle):not(.secondary):not(.ghost) { display:inline-flex; border:0; border-radius:10px; font-size:var(--t3); }
+.oauth-heading:focus { outline:none; }
+.oauth-actions > button { height:38px; width:100%; justify-content:center; border-radius:8px; font-size:.84375rem; line-height:1; }
 .note-content p { white-space:normal; }
 .card .note-content p { margin:0 0 6px; }
 .app .note-content :is(h1,h2,h3,h4,h5,h6) { margin:6px 0; font-weight:var(--weight-heading); }
