@@ -1281,7 +1281,7 @@ func (s *Store) exchangeOAuthRefresh(ctx context.Context, now time.Time, issuer,
 		includeOffline := offlineAccess == 1
 		if strings.TrimSpace(requestedScope) != "" {
 			reqBusiness, reqOffline, unknown := parseOAuthScopeString(requestedScope)
-			if len(unknown) > 0 {
+			if len(unknown) > 0 || len(reqBusiness) == 0 || (reqOffline && offlineAccess == 0) {
 				protoErr = &oauthProtocolError{http.StatusBadRequest, "invalid_scope", "Requested scope exceeds original authorization"}
 				return nil
 			}
@@ -1291,13 +1291,8 @@ func (s *Store) exchangeOAuthRefresh(ctx context.Context, now time.Time, issuer,
 					return nil
 				}
 			}
-			if len(reqBusiness) > 0 {
-				slices.Sort(reqBusiness)
-				tokenScopes = slices.Compact(reqBusiness)
-			} else if !reqOffline {
-				protoErr = &oauthProtocolError{http.StatusBadRequest, "invalid_scope", "Requested scope is empty"}
-				return nil
-			}
+			slices.Sort(reqBusiness)
+			tokenScopes = slices.Compact(reqBusiness)
 			includeOffline = reqOffline
 		}
 

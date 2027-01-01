@@ -550,6 +550,17 @@ func TestOAuthChatGPTFlowDownscopeReplayAndRevocation(t *testing.T) {
 		t.Fatalf("scope escalation: %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Refresh requesting ONLY offline_access (no business scopes) must fail invalid_scope without rotating.
+	offlineOnlyForm := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {tok.RefreshToken},
+		"client_id":     {"https://chatgpt.com/oauth/client.json"},
+		"scope":         {"offline_access"},
+	}.Encode()
+	if rec := oauthRequest(full, http.MethodPost, origin+oauthTokenPath, offlineOnlyForm, "application/x-www-form-urlencoded", nil, "", "", ""); rec.Code != 400 || !strings.Contains(rec.Body.String(), "invalid_scope") {
+		t.Fatalf("offline_access-only refresh must fail invalid_scope: %d %s", rec.Code, rec.Body.String())
+	}
+
 	// Refresh with downscoping to notes:read only.
 	narrowForm := url.Values{
 		"grant_type":    {"refresh_token"},
@@ -710,9 +721,20 @@ func TestOAuthCodeReplayLogoutPasswordMultiOriginAndRestore(t *testing.T) {
 	code2, verifier2 := issueCode(cookie, csrf)
 	okRec2 := oauthRequest(full, http.MethodPost, origin+oauthTokenPath, exchangeForm(code2, verifier2), "application/x-www-form-urlencoded", nil, "", "", "")
 	var tok2 struct {
-		AccessToken string `json:"access_token"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
 	}
 	_ = json.Unmarshal(okRec2.Body.Bytes(), &tok2)
+	// Grant authorized without offline_access must reject refresh requesting offline_access.
+	addOfflineForm := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {tok2.RefreshToken},
+		"client_id":     {"https://chatgpt.com/oauth/client.json"},
+		"scope":         {"notes:read offline_access"},
+	}.Encode()
+	if rec := oauthRequest(full, http.MethodPost, origin+oauthTokenPath, addOfflineForm, "application/x-www-form-urlencoded", nil, "", "", ""); rec.Code != 400 || !strings.Contains(rec.Body.String(), "invalid_scope") {
+		t.Fatalf("adding offline_access on refresh must fail invalid_scope: %d %s", rec.Code, rec.Body.String())
+	}
 	listRec := oauthRequest(full, http.MethodGet, origin+"/api/app/v1/ai/tokens", "", "", cookie, "", "", "")
 	var list apiTokenList
 	_ = json.Unmarshal(listRec.Body.Bytes(), &list)

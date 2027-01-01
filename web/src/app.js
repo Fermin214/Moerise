@@ -287,7 +287,8 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
       task.status = 'failed'; task.error = { code: 'NOTE_SAVE_UNCONFIRMED' };
     }
   } else discardedDraft = clearDrafts({ discard });
-  $('app').hidden = $('workspace').hidden = true;
+  $('app').hidden = $('workspace').hidden = $('oauth-consent').hidden = true;
+  $('oauth-consent').replaceChildren();
   setSessionPhase('checking');
   $('auth').hidden = probing;
   $('retry-session').hidden = true;
@@ -2158,6 +2159,10 @@ if (isOAuthPage) {
       updateLoginButton,
       readCapabilities,
       setOAuthSession: value => { identity = value; },
+      isSignedOut: () => noteCache.signedOut(),
+      markSignedIn: () => noteCache.signedIn(),
+      hasPendingLogout: () => Boolean(logoutCSRF),
+      runPendingLogout: () => { authBusy = false; return logout(); },
     });
   }).catch(err => {
     $('auth').hidden = false;

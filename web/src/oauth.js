@@ -19,6 +19,10 @@ export function startOAuthAuthorize({
   updateLoginButton,
   readCapabilities,
   setOAuthSession,
+  isSignedOut,
+  markSignedIn,
+  hasPendingLogout,
+  runPendingLogout,
 }) {
   const host = $('oauth-consent');
   let runId = 0;
@@ -207,12 +211,23 @@ export function startOAuthAuthorize({
   }
 
   async function checkSession() {
+    if (hasPendingLogout?.()) {
+      setAuthTitle(l("登录"));
+      showConsentHost(false);
+      return runPendingLogout();
+    }
     const currentRun = ++runId;
     submitting = false;
     $('app').hidden = true;
     $('auth').hidden = false;
     setAuthTitle(l("登录"));
     showConsentHost(false);
+    if (isSignedOut?.()) {
+      authControls({ login: true });
+      showError($('auth-error'), null);
+      $('retry-session').hidden = true;
+      return;
+    }
     authControls({ busy: true, login: false });
     showError($('auth-error'), null);
     try {
@@ -245,7 +260,7 @@ export function startOAuthAuthorize({
 
   $('login-form').addEventListener('submit', async event => {
     event.preventDefault();
-    if (submitting || !loginReady()) return;
+    if (submitting || hasPendingLogout?.() || !loginReady()) return;
     const currentRun = ++runId;
     authControls({ busy: true });
     showError($('auth-error'), null);
@@ -253,6 +268,7 @@ export function startOAuthAuthorize({
     try {
       const session = await request('/session', { method: 'POST', body });
       if (currentRun !== runId) return;
+      markSignedIn?.();
       $('password').value = '';
       updateLoginButton();
       await inspectWithSession(session, currentRun);
@@ -280,6 +296,7 @@ export function startOAuthAuthorize({
       $('username').value = body.username;
       const session = await request('/session', { method: 'POST', body: { username: body.username, password: body.password } });
       if (currentRun !== runId) return;
+      markSignedIn?.();
       await inspectWithSession(session, currentRun);
     } catch (err) {
       if (currentRun !== runId || err.name === 'AbortError') return;

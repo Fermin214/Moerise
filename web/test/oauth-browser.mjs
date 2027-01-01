@@ -185,6 +185,18 @@ test('oauth authorize handles cross-tab signout, CSRF_REJECTED recovery, and BFC
   await page.locator('#login-form').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#oauth-consent').isHidden(), true);
   assert.equal(await page.locator('#auth-title').textContent(), '登录');
+
+  // 4. Reloading /oauth/authorize while locally signed out does NOT reuse the old cookie; re-login clears signedOut.
+  const sessionGetsBefore = state.sessionRequests.filter(r => r.method === 'GET').length;
+  await page.reload();
+  await page.locator('#login-form').waitFor({ state: 'visible' });
+  assert.equal(state.sessionRequests.filter(r => r.method === 'GET').length, sessionGetsBefore);
+  assert.equal(await page.locator('#oauth-consent').isHidden(), true);
+  await page.locator('#username').fill('owner');
+  await page.locator('#password').fill('secret');
+  await page.locator('#login').click();
+  await page.getByRole('heading', { name: '授权应用访问', level: 2 }).waitFor();
+  assert.equal(inspectCount, 4);
   assert.deepEqual(errors, []);
 });
 
