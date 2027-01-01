@@ -40,7 +40,8 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
     mapReads: 0, rebuilds: 0, deliveries: [], retries: [], fail: null, checkFail: null,
     hold: null, holdCheck: null, holdNotes: null, notesFail: null, nextSettingsRead: null, csrf: false,
     notes: [], notesReads: [], trash: [], revisions: [], tokens: [], importGate: null,
-    mapData: null, modelVersion: null, holdLogout: null,
+    mapData: null, modelVersion: null, holdLogout: null, holdSession: null,
+    oauthInspect: null, oauthAuthorize: null, oauthRequests: [],
     lan: { enabled: false, paired: false }, pairingCount: 0 };
   const sync = syncFixture();
   const core = http.createServer(async (req, res) => {
@@ -69,6 +70,7 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
         res.writeHead(204); res.end(); return;
       }
       if (!csrf) { error('SESSION_UNAUTHORIZED', 401); return; }
+      if (req.method === 'GET' && state.holdSession) await state.holdSession;
       if (req.method === 'GET' && state.sessionReadUnavailable) { error('SOURCE_UNAVAILABLE', 503); return; }
       json({ ...state.account, timezone: state.value.settings.timezone,
         stargazing_enabled: state.value.settings.stargazing.enabled, csrf_token: csrf });
@@ -150,6 +152,35 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
       res.writeHead(204); res.end(); return;
     }
     if (path === '/api/app/v1/ai/tokens') { json({ tokens: state.tokens }); return; }
+    if (path.startsWith('/api/app/v1/ai/tokens/') && req.method === 'DELETE') {
+      assert.equal(req.headers['x-csrf-token'], csrf);
+      const id = path.slice('/api/app/v1/ai/tokens/'.length);
+      state.tokens = state.tokens.filter(item => item.id !== id);
+      res.writeHead(204); res.end(); return;
+    }
+    if (path === '/api/app/v1/oauth/inspect' && req.method === 'POST') {
+      assert.equal(req.headers['x-csrf-token'], csrf);
+      const body = JSON.parse(raw);
+      state.oauthRequests.push({ path, body });
+      if (typeof state.oauthInspect === 'function') {
+        const result = state.oauthInspect(body);
+        if (result.error) { error(result.error, result.status || 422); return; }
+        json(result); return;
+      }
+      if (state.oauthInspect) { json(state.oauthInspect); return; }
+      error('NOT_FOUND', 404); return;
+    }
+    if (path === '/api/app/v1/oauth/authorize' && req.method === 'POST') {
+      assert.equal(req.headers['x-csrf-token'], csrf);
+      const body = JSON.parse(raw);
+      state.oauthRequests.push({ path, body });
+      if (typeof state.oauthAuthorize === 'function') {
+        const result = state.oauthAuthorize(body);
+        if (result.error) { error(result.error, result.status || 422); return; }
+        json(result); return;
+      }
+      json({ redirect_to: 'https://chatgpt.com/connector_platform_oauth_redirect?code=test-code&state=st1&iss=http%3A%2F%2F127.0.0.1' }); return;
+    }
     if (path === '/api/app/v1/ai/revisions') { json({ revisions: state.revisions, next_before: 0 }); return; }
     if (path === '/api/app/v1/ai/revisions/rollback') {
       const { revision_id: id } = JSON.parse(raw);

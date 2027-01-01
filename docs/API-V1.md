@@ -109,7 +109,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 ## 二、外部开放接口 (`/api/ext/v1`)
 
-外部接口使用 `Authorization: Bearer <令牌>`。支持配置中的静态令牌，以及本人在 Web「通用 → 高级设置」或 Android「通用 → 数据与 AI」创建的动态令牌。没有静态令牌且没有有效动态令牌时，`/api/ext/v1` 与 `/mcp` 返回 `404`。启用后未认证返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
+外部 REST 接口使用 `Authorization: Bearer <令牌>`，支持配置中的静态令牌，以及本人在 Web「通用 → 高级设置」或 Android「通用 → 数据与 AI」创建的动态令牌。没有静态令牌且没有有效手动动态令牌时，`/api/ext/v1` 返回 `404`；启用后未认证或提交仅限 MCP 的 OAuth 令牌返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
 
 | 方法 | 路径 | 所需 Scope | 功能说明 |
 | --- | --- | --- | --- |
@@ -132,7 +132,12 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 `/mcp` 为 MCP 客户端提供笔记检索、主题探索及按权限授权的写入工具。
 
-- **传输方式**：`/mcp` 使用无会话 Streamable HTTP 并返回 JSON。通过反向代理访问时可保留公网 `Host`。调用方需携带 Bearer 令牌，已认证的跨站浏览器请求返回 `403`。`tools/list` 仅列出该令牌授权的工具，直接调用未授权工具返回 JSON-RPC 错误。
+- **传输方式与认证**：`/mcp` 使用无会话 Streamable HTTP 并返回 JSON。通过反向代理访问时可保留公网 `Host`。支持静态令牌、手动动态令牌，以及内置 **MCP OAuth 2.1（CIMD + PKCE S256 + RFC 9207 + RFC 8707 + 严格一次性 Refresh Token 轮换）**。当启用了 Web 且本地账号已配置密码并处于就绪状态时，OAuth 自动可用：
+  - `GET /.well-known/oauth-protected-resource/mcp`（RFC 9728）：声明受保护资源 `<origin>/mcp`、授权服务器 `<origin>` 及最小默认读取权限（`notes:read`、`reviews:read`）。
+  - `GET /.well-known/oauth-authorization-server`（RFC 8414）：声明 `authorization_endpoint`（`/oauth/authorize`）、`token_endpoint`（`/oauth/token`）、`client_id_metadata_document_supported: true`、`authorization_response_iss_parameter_supported: true`、`code_challenge_methods_supported: ["S256"]` 与 `token_endpoint_auth_methods_supported: ["none"]`。
+  - 未认证调用 `/mcp` 返回 `401` 并附带 `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp", scope="notes:read reviews:read"`（凭据失效或撤销时附加 `error="invalid_token"`）。
+  - 授权确认页（`/oauth/authorize`）要求本人会话显式确认权限（写权限默认不勾选）；授权码有效期 5 分钟并绑定发起会话与密码代次，Access Token 有效期 1 小时，Refresh Token 有效期 90 天且严格一次性轮换（重放立即吊销整条授权）。OAuth 令牌仅限 `/mcp` 资源，不可访问 `/api/ext/v1`。
+  - 已认证的跨站浏览器请求返回 `403`。`tools/list` 仅列出该令牌当前生效权限授权的工具，直接调用未授权工具返回 JSON-RPC 错误。
 - **暴露的 MCP 工具**：
   - `semantic_search`：多模式检索笔记，要求 `notes:read`。
   - `get_memo`：通过 `name`（如 `memos/abc123`）获取笔记，要求 `notes:read`。
@@ -156,9 +161,11 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| `GET` | `/ai/tokens` | 列出有效动态令牌的名称、权限和最近使用时间。 |
+| `GET` | `/ai/tokens` | 列出有效手动动态令牌与活跃 OAuth 授权（`kind: "oauth"`）的名称、来源域名、权限和最近使用时间。 |
 | `POST` | `/ai/tokens` | 接收 `name`、`scopes`，在创建响应中一次性返回 `token`。 |
-| `DELETE` | `/ai/tokens/{token_id}` | 删除动态令牌，使用该令牌的客户端立即失去访问权限。 |
+| `DELETE` | `/ai/tokens/{token_id}` | 删除手动动态令牌或撤销对应 OAuth 授权，客户端立即失去访问权限。 |
+| `POST` | `/oauth/inspect` | 校验 `/oauth/authorize` 原始查询参数与 CIMD 客户端元数据，返回授权确认页所需信息。 |
+| `POST` | `/oauth/authorize` | 提交本人授权决定（`allow` / `deny`）与所选 MCP 权限，返回带 `iss` 参数的回调跳转地址。 |
 | `GET` | `/ai/revisions` | 按新增倒序列出 AI 修改，支持 `before` 游标。 |
 | `POST` | `/ai/revisions/rollback` | 用 `revision_id` 回滚一条，或 `actor_id` + `batch_id` 倒序回滚一批。 |
 

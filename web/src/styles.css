@@ -158,13 +158,13 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 @media (forced-colors:active) {
   .search-mode input:checked + label { forced-color-adjust:none; background:Highlight; color:HighlightText; }
 }
-.save,.memos-login button:not(.password-toggle) {
+.save,.memos-login button:not(.password-toggle):not(.secondary):not(.ghost) {
   display:inline-flex; align-items:center; justify-content:center; gap:8px; border:1px solid transparent; border-radius:8px;
   background:var(--accent); background-clip:padding-box; color:var(--on-accent); font-size:.84375rem; font-weight:500; line-height:1; cursor:pointer; white-space:nowrap;
 }
 .save { height:34px; padding:0 13px; }
-:is(.save,.memos-login button:not(.password-toggle)):not(:disabled):is(:hover,:active) { background:var(--accent-hover); background-clip:padding-box; }
-.memos-login button:not(.password-toggle) { display:inline-flex; border:0; border-radius:10px; font-size:var(--t3); }
+:is(.save,.memos-login button:not(.password-toggle):not(.secondary):not(.ghost)):not(:disabled):is(:hover,:active) { background:var(--accent-hover); background-clip:padding-box; }
+.memos-login button:not(.password-toggle):not(.secondary):not(.ghost) { display:inline-flex; border:0; border-radius:10px; font-size:var(--t3); }
 .note-content p { white-space:normal; }
 .card .note-content p { margin:0 0 6px; }
 .app .note-content :is(h1,h2,h3,h4,h5,h6) { margin:6px 0; font-weight:var(--weight-heading); }

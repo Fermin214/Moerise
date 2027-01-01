@@ -297,7 +297,8 @@ func clientQueryError(r *http.Request) error {
 		}
 	case "/api/app/v1/attachments", "/api/app/v1/capabilities", "/api/app/v1/session", "/api/app/v1/account", "/api/app/v1/account/password", "/api/app/v1/settings", "/api/app/v1/telemetry",
 		"/api/app/v1/models", "/api/app/v1/models/embedding/check", "/api/app/v1/channels/check", "/api/app/v1/map", "/api/app/v1/map/rebuild",
-		"/api/app/v1/search", "/api/app/v1/reviews/daily", "/api/app/v1/walks/start", "/api/app/v1/walks/next":
+		"/api/app/v1/search", "/api/app/v1/reviews/daily", "/api/app/v1/walks/start", "/api/app/v1/walks/next",
+		"/api/app/v1/oauth/inspect", "/api/app/v1/oauth/authorize":
 	default:
 		if !strings.HasPrefix(r.URL.Path, "/api/app/v1/notes/") &&
 			!strings.HasPrefix(r.URL.Path, "/api/app/v1/admin/notifications/") {
@@ -482,6 +483,9 @@ func (a *ClientAPI) route(w http.ResponseWriter, r *http.Request, unlock func())
 			return a.apiTokensRoute(w, r)
 		}
 		return a.noteRevisionsRoute(w, r)
+	}
+	if strings.HasPrefix(path, "/api/app/v1/oauth/") {
+		return a.oauthRoute(w, r, identity)
 	}
 	switch path {
 	case "/api/app/v1/attachments":

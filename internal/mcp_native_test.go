@@ -600,8 +600,12 @@ func TestNativeAIManagementSession(t *testing.T) {
 	if got := clientCall(client, "DELETE", base+"/"+token.Credential.ID, "", cookie, origin, identity.CSRFToken); got.Code != 204 {
 		t.Fatalf("revoke: %d %s", got.Code, got.Body)
 	}
-	if got := externalCall(api, "POST", "/mcp", token.Token, ""); got.Code != 404 {
-		t.Fatalf("last token revoked: %d", got.Code)
+	if got := externalCall(api, "POST", "/mcp", token.Token, ""); got.Code != 401 ||
+		!strings.Contains(got.Header().Get("WWW-Authenticate"), origin+oauthProtectedResourceMCPPath) {
+		t.Fatalf("last token revoked with OAuth enabled: %d %q", got.Code, got.Header().Get("WWW-Authenticate"))
+	}
+	if got := externalCall(api, "GET", "/api/ext/v1/notes", token.Token, ""); got.Code != 404 {
+		t.Fatalf("external REST disabled after last manual token revoked: %d", got.Code)
 	}
 }
 

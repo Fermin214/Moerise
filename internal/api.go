@@ -26,10 +26,10 @@ func NewAPI(app *App) (*API, error) {
 	return api, nil
 }
 
-func (a *API) authenticate(request *http.Request) (machineAccess, error) {
+func (a *API) authenticate(request *http.Request, allowOAuth bool, issuer string) (machineAccess, bool, error) {
 	parts := strings.Fields(request.Header.Get("Authorization"))
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		return machineAccess{}, failure("UNAUTHENTICATED", "A Bearer token is required", 401, false)
+		return machineAccess{}, false, failure("UNAUTHENTICATED", "A Bearer token is required", 401, false)
 	}
 	provided := sha256.Sum256([]byte(parts[1]))
 	var matched *AccessToken
@@ -40,9 +40,24 @@ func (a *API) authenticate(request *http.Request) (machineAccess, error) {
 		}
 	}
 	if matched != nil {
-		return machineAccess{ID: "static:" + hex.EncodeToString(provided[:]), Name: matched.Name, Scopes: matched.Scopes}, nil
+		return machineAccess{ID: "static:" + hex.EncodeToString(provided[:]), Name: matched.Name, Scopes: matched.Scopes}, true, nil
 	}
-	return a.Store.authenticateDynamic(request.Context(), hex.EncodeToString(provided[:]))
+	tokenHash := hex.EncodeToString(provided[:])
+	access, err := a.Store.authenticateDynamic(request.Context(), tokenHash)
+	if err == nil {
+		return access, true, nil
+	}
+	if allowOAuth && issuer != "" {
+		var service *ServiceError
+		if errors.As(err, &service) && service.Status == 401 {
+			oauthAccess, oauthErr := a.Store.authenticateOAuth(request.Context(), tokenHash, issuer, a.oauth.now())
+			if oauthErr == nil {
+				return oauthAccess, true, nil
+			}
+			return machineAccess{}, true, oauthErr
+		}
+	}
+	return machineAccess{}, true, err
 }
 
 func (a *API) verifySource(ctx context.Context) error {
@@ -67,7 +82,7 @@ func writeError(writer http.ResponseWriter, err error, requestID string) {
 		slog.Error("request failed", "request_id", requestID)
 		service = &ServiceError{"INTERNAL", "Internal service error", 500, true}
 	}
-	if service.Status == 401 {
+	if service.Status == 401 && writer.Header().Get("WWW-Authenticate") == "" {
 		writer.Header().Set("WWW-Authenticate", "Bearer")
 	}
 	writeJSON(writer, service.Status, map[string]any{"error": map[string]any{
@@ -109,8 +124,25 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 	if path == "/hooks/feishu" && a.Feishu != nil {
 		return a.Feishu.Receive(request)
 	}
+	if path == oauthProtectedResourceMCPPath || path == oauthAuthorizationServerPath {
+		return a.oauthMetadataRoute(writer, request)
+	}
+	if path == oauthTokenPath {
+		return a.oauthTokenRoute(writer, request)
+	}
 	if path == "/mcp" || path == "/api/ext/v1" || strings.HasPrefix(path, "/api/ext/v1/") {
-		if len(a.startup.AccessTokens) == 0 {
+		var (
+			oauthIssuer string
+			oauthOK     bool
+		)
+		if path == "/mcp" {
+			var err error
+			oauthIssuer, oauthOK, err = a.oauthIssuer(request)
+			if err != nil {
+				return nil, 0, err
+			}
+		}
+		if len(a.startup.AccessTokens) == 0 && !oauthOK {
 			enabled, err := a.Store.hasDynamicTokens(request.Context())
 			if err != nil {
 				return nil, 0, err
@@ -119,8 +151,12 @@ func (a *API) route(writer http.ResponseWriter, request *http.Request) (any, int
 				return nil, 0, failure("NOT_FOUND", "External access is disabled", 404, false)
 			}
 		}
-		access, err := a.authenticate(request)
+		access, hadBearer, err := a.authenticate(request, path == "/mcp" && oauthOK, oauthIssuer)
 		if err != nil {
+			var service *ServiceError
+			if path == "/mcp" && oauthOK && errors.As(err, &service) && service.Status == 401 {
+				writer.Header().Set("WWW-Authenticate", oauthWWWAuthenticate(oauthIssuer, hadBearer))
+			}
 			return nil, 0, err
 		}
 		if path != "/mcp" && !externalReadOperation(method, path) {

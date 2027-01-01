@@ -61,7 +61,7 @@ func TestStaticRoutesAndEncodings(t *testing.T) {
 	handler := Handler(dir, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	}))
-	for _, path := range []string{"/", "/archived", "/review", "/walk", "/map", "/settings", "/notes/a-b_1"} {
+	for _, path := range []string{"/", "/archived", "/review", "/walk", "/map", "/settings", "/oauth/authorize", "/notes/a-b_1"} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 || w.Body.String() != "<html>app</html>" ||
@@ -69,7 +69,8 @@ func TestStaticRoutesAndEncodings(t *testing.T) {
 			t.Fatalf("%s: %d %v %s", path, w.Code, w.Header(), w.Body.String())
 		}
 	}
-	for _, path := range []string{"/api/ext/v1/notes", "/api/app/v1/session", "/mcp", "/hooks/feishu", "/health/ready", "/docs"} {
+	for _, path := range []string{"/api/ext/v1/notes", "/api/app/v1/session", "/mcp", "/hooks/feishu", "/health/ready", "/docs",
+		"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/token"} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != http.StatusTeapot || w.Header().Get("Content-Security-Policy") != "" {
