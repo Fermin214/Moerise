@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -351,6 +354,79 @@ func TestOAuthCIMDTransportAndSSRFGuard(t *testing.T) {
 	if redirectURIMatches("https://chatgpt.com/cb", "https://chatgpt.com:8443/cb") {
 		t.Fatal("non-loopback port change must not match")
 	}
+}
+
+func TestOAuthHappyEyeballsDial(t *testing.T) {
+	v6A := netip.MustParseAddr("2606:4700:4408::ac40:9bd1")
+	v6B := netip.MustParseAddr("2a06:98c1:3101::6812:202f")
+	v4A := netip.MustParseAddr("172.64.155.209")
+	v4B := netip.MustParseAddr("104.18.32.47")
+
+	// 1. Blackholed IPv6 falls back to IPv4 after fallbackDelay without exhausting total timeout.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var v6Canceled atomic.Bool
+	start := time.Now()
+	conn, err := dialOAuthPublicAddrs(ctx, []netip.Addr{v6A, v6B, v4A, v4B}, 30*time.Millisecond, func(dctx context.Context, ip netip.Addr) (net.Conn, error) {
+		if ip.Is6() {
+			<-dctx.Done()
+			v6Canceled.Store(true)
+			return nil, dctx.Err()
+		}
+		a, b := net.Pipe()
+		t.Cleanup(func() { _ = b.Close() })
+		return a, nil
+	})
+	if err != nil {
+		t.Fatalf("expected IPv4 fallback to succeed, got %v", err)
+	}
+	_ = conn.Close()
+	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+		t.Fatalf("expected fast Happy Eyeballs fallback, took %v", elapsed)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for !v6Canceled.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !v6Canceled.Load() {
+		t.Fatal("expected hung IPv6 dial to be canceled after IPv4 won")
+	}
+
+	// 2. Fast IPv6 wins before fallbackDelay and never dials IPv4.
+	var v4Dialed atomic.Bool
+	conn, err = dialOAuthPublicAddrs(t.Context(), []netip.Addr{v6A, v4A}, 200*time.Millisecond, func(_ context.Context, ip netip.Addr) (net.Conn, error) {
+		if ip.Is4() {
+			v4Dialed.Store(true)
+			return nil, errors.New("should not dial IPv4")
+		}
+		a, b := net.Pipe()
+		t.Cleanup(func() { _ = b.Close() })
+		return a, nil
+	})
+	if err != nil {
+		t.Fatalf("expected fast IPv6 to succeed, got %v", err)
+	}
+	_ = conn.Close()
+	if v4Dialed.Load() {
+		t.Fatal("IPv4 fallback should not be dialed when primary succeeds before delay")
+	}
+
+	// 3. Same-family blackholed first address splits deadline so second address still succeeds.
+	ctx3, cancel3 := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel3()
+	conn, err = dialOAuthPublicAddrs(ctx3, []netip.Addr{v4A, v4B}, 30*time.Millisecond, func(dctx context.Context, ip netip.Addr) (net.Conn, error) {
+		if ip == v4A {
+			<-dctx.Done()
+			return nil, dctx.Err()
+		}
+		a, b := net.Pipe()
+		t.Cleanup(func() { _ = b.Close() })
+		return a, nil
+	})
+	if err != nil {
+		t.Fatalf("expected second same-family IP to succeed, got %v", err)
+	}
+	_ = conn.Close()
 }
 
 func TestOAuthChatGPTFlowDownscopeReplayAndRevocation(t *testing.T) {

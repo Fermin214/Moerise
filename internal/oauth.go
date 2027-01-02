@@ -33,16 +33,17 @@ const (
 	oauthAuthorizePath            = "/oauth/authorize"
 	oauthTokenPath                = "/oauth/token"
 
-	oauthOfflineScope     = "offline_access"
-	oauthCodeTTL          = 5 * time.Minute
-	oauthAccessTokenTTL   = time.Hour
-	oauthRefreshTokenTTL  = 90 * 24 * time.Hour
-	oauthCIMDTimeout      = 5 * time.Second
-	oauthCIMDMaxBytes     = 64 * 1024
-	oauthCIMDCacheMax     = 64
-	oauthCIMDDefaultTTL   = 5 * time.Minute
-	oauthCIMDMaxTTL       = time.Hour
-	oauthTokenMaxBodySize = 16 * 1024
+	oauthOfflineScope       = "offline_access"
+	oauthCodeTTL            = 5 * time.Minute
+	oauthAccessTokenTTL     = time.Hour
+	oauthRefreshTokenTTL    = 90 * 24 * time.Hour
+	oauthCIMDTimeout        = 5 * time.Second
+	oauthHappyEyeballsDelay = 300 * time.Millisecond
+	oauthCIMDMaxBytes       = 64 * 1024
+	oauthCIMDCacheMax       = 64
+	oauthCIMDDefaultTTL     = 5 * time.Minute
+	oauthCIMDMaxTTL         = time.Hour
+	oauthTokenMaxBodySize   = 16 * 1024
 )
 
 var (
@@ -188,18 +189,139 @@ func newCIMDTransport(resolver *net.Resolver) *http.Transport {
 				if !isPublicOAuthIP(ip) {
 					return nil, errors.New("client metadata host resolved to a non-public address")
 				}
-				allowed = append(allowed, ip.Unmap())
-			}
-			var lastErr error
-			for _, ip := range allowed {
-				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if dialErr == nil {
-					return conn, nil
+				ip = ip.Unmap()
+				if !slices.Contains(allowed, ip) {
+					allowed = append(allowed, ip)
 				}
-				lastErr = dialErr
 			}
-			return nil, lastErr
+			return dialOAuthPublicAddrs(ctx, allowed, oauthHappyEyeballsDelay, func(attemptCtx context.Context, ip netip.Addr) (net.Conn, error) {
+				return dialer.DialContext(attemptCtx, network, net.JoinHostPort(ip.String(), port))
+			})
 		},
+	}
+}
+
+func dialOAuthPublicAddrs(
+	ctx context.Context,
+	addrs []netip.Addr,
+	fallbackDelay time.Duration,
+	dialAddr func(context.Context, netip.Addr) (net.Conn, error),
+) (net.Conn, error) {
+	if len(addrs) == 0 {
+		return nil, errors.New("client metadata host resolved no addresses")
+	}
+	primaryIs6 := addrs[0].Is6()
+	var primaries, fallbacks []netip.Addr
+	for _, ip := range addrs {
+		if ip.Is6() == primaryIs6 {
+			primaries = append(primaries, ip)
+		} else {
+			fallbacks = append(fallbacks, ip)
+		}
+	}
+	dialSerial := func(dctx context.Context, list []netip.Addr) (net.Conn, error) {
+		var lastErr error
+		for i, ip := range list {
+			if err := dctx.Err(); err != nil {
+				return nil, err
+			}
+			attemptCtx := dctx
+			var cancel context.CancelFunc
+			if deadline, ok := dctx.Deadline(); ok && len(list)-i > 1 {
+				remaining := time.Until(deadline)
+				if remaining <= 0 {
+					return nil, dctx.Err()
+				}
+				share := remaining / time.Duration(len(list)-i)
+				attemptCtx, cancel = context.WithTimeout(dctx, share)
+			}
+			conn, err := dialAddr(attemptCtx, ip)
+			if cancel != nil {
+				cancel()
+			}
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+			if dctx.Err() != nil {
+				return nil, dctx.Err()
+			}
+		}
+		return nil, lastErr
+	}
+	if len(fallbacks) == 0 {
+		return dialSerial(ctx, primaries)
+	}
+
+	type dialResult struct {
+		primary bool
+		conn    net.Conn
+		err     error
+	}
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan dialResult, 2)
+	var (
+		mu      sync.Mutex
+		claimed bool
+	)
+	start := func(primary bool, list []netip.Addr) {
+		go func() {
+			conn, err := dialSerial(raceCtx, list)
+			if err == nil && conn != nil {
+				mu.Lock()
+				if claimed {
+					mu.Unlock()
+					_ = conn.Close()
+					results <- dialResult{primary: primary, err: context.Canceled}
+					return
+				}
+				claimed = true
+				mu.Unlock()
+			}
+			results <- dialResult{primary: primary, conn: conn, err: err}
+		}()
+	}
+
+	start(true, primaries)
+	timer := time.NewTimer(fallbackDelay)
+	defer timer.Stop()
+
+	select {
+	case res := <-results:
+		if res.conn != nil {
+			return res.conn, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		conn, fbErr := dialSerial(ctx, fallbacks)
+		if fbErr == nil {
+			return conn, nil
+		}
+		if res.err != nil {
+			return nil, res.err
+		}
+		return nil, fbErr
+	case <-timer.C:
+		start(false, fallbacks)
+		var primaryErr, fallbackErr error
+		for range 2 {
+			res := <-results
+			if res.conn != nil {
+				cancel()
+				return res.conn, nil
+			}
+			if res.primary {
+				primaryErr = res.err
+			} else {
+				fallbackErr = res.err
+			}
+		}
+		if primaryErr != nil {
+			return nil, primaryErr
+		}
+		return nil, fallbackErr
 	}
 }
 
