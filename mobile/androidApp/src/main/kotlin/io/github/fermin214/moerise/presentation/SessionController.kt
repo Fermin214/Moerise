@@ -20,8 +20,10 @@ data class SessionUiState(
     val busy: Boolean = false,
     val error: String? = null,
     val setupOrigin: String? = null,
+    val activeCore: CoreClient? = null,
 ) {
     val captureAccount: String? get() = profile?.accountKey?.takeUnless { loading || busy || needsLogin }
+    val localImageAccount: String? get() = captureAccount
 }
 
 class SessionController(
@@ -382,6 +384,7 @@ class SessionController(
         val profile = state.value.profile ?: return false
         return try {
             val active = core ?: client(profile, stamp).also { core = it }
+            if (stamp == generation) mutableState.update { it.copy(activeCore = active) }
             refreshConnection(active, profile, stamp, timeStamp, connectionStamp)
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
@@ -420,7 +423,7 @@ class SessionController(
             mutableState.update { it.copy(profile = if (timeStamp == settingsRevision) refreshed
                 else refreshed.copy(timezone = it.profile?.timezone ?: refreshed.timezone,
                     stargazingEnabled = it.profile?.stargazingEnabled ?: refreshed.stargazingEnabled),
-                connected = true, error = null) }
+                connected = true, error = null, activeCore = active) }
             true
         }
     }

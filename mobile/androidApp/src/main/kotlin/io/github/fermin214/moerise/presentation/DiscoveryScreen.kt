@@ -241,11 +241,13 @@ fun DiscoveryScreen(page: String, mobile: MobileController, strings: Strings,
                     DiscoveryMessage(strings.text("这条笔记已不存在或无法访问。", "This note was deleted or is no longer accessible."))
                 } else {
                     val presentation = rememberNotePresentation(pageNote.content, pageNote.tags)
+                    val activeCore = connection.activeCore ?: mobile.session.core
+                    val localAccount = connection.localImageAccount
                     SelectionContainer {
-                        MarkdownBody(presentation.body, note = pageNote, core = mobile.session.core, tags = presentation.inlineTags,
-                            onTag = onTag, strings = strings)
+                        MarkdownBody(presentation.body, note = pageNote, core = activeCore, accountKey = localAccount,
+                            tags = presentation.inlineTags, onTag = onTag, strings = strings)
                     }
-                    NoteAttachments(pageNote, mobile.session.core, strings)
+                    NoteAttachments(pageNote, activeCore, strings, accountKey = localAccount)
                     FlowRow(metadata.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.weight(1f)) { NoteTags(presentation.tags, plain = true, onTag = onTag.takeIf { !immersive }) }

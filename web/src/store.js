@@ -1,5 +1,6 @@
 import { noteID, validNote } from './routes.js';
 import { serviceDate } from './timeline-time.js';
+import { rankDirectNotes } from './search-rank.js';
 
 const revision = note => note?.revision || 0;
 const increment = (counts, key) => counts.set(key, (counts.get(key) || 0) + 1);
@@ -192,8 +193,8 @@ export function createNoteStore({ request, onChange = () => {}, onConfirmed = ()
         })).sort((left, right) => Number(!!right.note.saving) - Number(!!left.note.saving) || right.instant - left.instant || descending(left.fraction, right.fraction) ||
           descending(left.note.name, right.note.name)).map(entry => entry.note);
       }
-      const term = query.trim().toLowerCase();
-      return ordered.filter(note => (!pinnedOnly || note.pinned) && matchesFilters(note, filters) && (!term || note.content.toLowerCase().includes(term)));
+      const scoped = ordered.filter(note => (!pinnedOnly || note.pinned) && matchesFilters(note, filters));
+      return query.trim() ? rankDirectNotes(query, scoped) : scoped;
     },
     selectTags(state) {
       const counts = new Map();

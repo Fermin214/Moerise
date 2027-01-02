@@ -13,8 +13,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createWebServer } from './fixture-server.mjs';
 
 const editField = '.cm-content';
-const searchMode = (page, mode) => page.locator(`#search-mode label[for="search-mode-${mode}"]`);
-const selectedMode = page => page.locator('#search-mode input:checked').inputValue();
 async function openSearch(page) {
   const field = page.locator('#q');
   if (await field.isHidden()) await page.locator('#search-toggle').click();
@@ -1252,85 +1250,80 @@ test('large tag lists share sidebar scrolling and reveal account controls on upw
   assert.deepEqual(errors, []);
 });
 
-test('browser explicit search modes, relevance pagination, filters, return and model fallback', { timeout: 120_000 }, async t => {
+test('browser single-box direct search, zero-embedding hits, on-demand and auto related notes', { timeout: 120_000 }, async t => {
   const { page, state, errors, url } = await fixture(t);
   await page.goto(url);
   await login(page);
   await page.locator('[data-name="memos/n00"]').waitFor();
   assert.equal(await page.locator('#q').isHidden(), true);
+  assert.equal(await page.locator('#search-mode').count(), 0);
   assert.deepEqual(await page.locator('#q').evaluate(node => {
     const style = getComputedStyle(node);
     return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
   }), ['0px', '0px', '1px', '0px']);
   await page.keyboard.press('Control+k');
-  await searchMode(page, 'keyword').waitFor();
-  assert.equal(await selectedMode(page), 'keyword');
+  await page.locator('#q').waitFor();
   assert.equal(state.requests.some(request => request.path === '/search'), false);
+
+  // 1. Direct match produces immediate results with 0 Embedding /search calls and shows quiet trigger.
+  await page.locator('#q').fill('笔记 4');
+  await page.locator('#notes [data-name="memos/n40"]').waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(state.requests.filter(request => request.path === '/search').length, 0);
+  await page.locator('#related-trigger').waitFor({ state: 'visible' });
+
+  // 2. Clicking trigger (or pressing Enter) loads deduplicated related notes below direct matches.
+  await page.locator('#related-trigger').click();
+  await page.locator('#related-header').waitFor({ state: 'visible' });
+  await page.locator('#related-notes [data-name]').first().waitFor();
+  const relatedNames = await page.locator('#related-notes [data-name]').evaluateAll(nodes => nodes.map(n => n.dataset.name));
+  const directNames = await page.locator('#notes [data-name]').evaluateAll(nodes => nodes.map(n => n.dataset.name));
+  assert.ok(relatedNames.length > 0 && relatedNames.length <= 8);
+  assert.equal(relatedNames.some(name => directNames.includes(name)), false);
+  const explicitSearch = state.requests.findLast(request => request.path === '/search');
+  assert.deepEqual(explicitSearch.body, { query: '笔记 4', mode: 'semantic', tags: [], date: '', state: 'NORMAL', page_size: 20, page_token: '' });
+
+  // 3. Zero direct matches auto-triggers semantic related notes after debounce.
+  const beforeAuto = state.requests.filter(request => request.path === '/search').length;
   await page.locator('#q').fill('园艺联想');
-  await page.keyboard.press('Tab');
-  assert.equal(await page.locator('#search-mode-keyword').evaluate(node => node === document.activeElement), true);
-  assert.equal(await searchMode(page, 'keyword').evaluate(node => getComputedStyle(node).outlineWidth), '2px');
-  await page.keyboard.press('ArrowRight');
-  await page.locator('[data-name="memos/n46"]').waitFor();
-  assert.equal(await selectedMode(page), 'semantic');
-  assert.equal(await page.locator('#search-mode-semantic').evaluate(node => node === document.activeElement), true);
-  await page.keyboard.press('Tab');
-  assert.equal(await page.locator('#search-mode').evaluate(node => node.contains(document.activeElement)), false);
-  assert.equal(await page.locator('#notes [data-name]').first().getAttribute('data-name'), 'memos/n46');
-  const first = state.requests.findLast(request => request.path === '/search');
-  assert.deepEqual(first.body, { query: '园艺联想', mode: 'semantic', tags: [], date: '', state: 'NORMAL', page_size: 20, page_token: '' });
-  await page.locator('#load-more').click();
-  await page.locator('[data-name="memos/n07"]').waitFor();
-  await page.locator('[data-name="memos/n07"] .dlink').click();
-  await page.locator('article.note').waitFor();
-  await page.reload();
-  await page.locator('article.note').waitFor();
-  await page.locator('#back').click();
-  await page.locator('[data-name="memos/n46"]').waitFor();
-  assert.equal(new URL(page.url()).searchParams.get('mode'), 'semantic');
-  assert.equal(await selectedMode(page), 'semantic');
+  await page.locator('#related-notes [data-name="memos/n46"]').waitFor();
+  assert.equal(state.requests.filter(request => request.path === '/search').length, beforeAuto + 1);
+  assert.equal(await page.locator('#empty').isHidden(), true);
+
+  // 4. Filter combination passes tags & date to semantic request.
   await page.locator('#tags button', { hasText: '灵感' }).click();
   await page.locator('#calendar button[aria-label^="2026-10-29"]').click();
   await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29');
-  await page.waitForFunction(() => new URL(location.href).searchParams.get('date') === '2026-10-29' &&
-    document.querySelector('#notes [data-name]') && document.getElementById('notes').getAttribute('aria-busy') === 'false');
+  await page.locator('#related-notes [data-name]').first().waitFor();
   const combined = state.requests.findLast(request => request.path === '/search');
   assert.deepEqual(combined.body.tags, ['灵感']);
   assert.equal(combined.body.date, '2026-10-29');
   assert.equal(combined.body.mode, 'semantic');
+
+  // 5. Explicit error shows inline alert in related section without breaking direct matches.
   state.embeddingFailure = 'INDEX_NOT_READY';
-  await searchMode(page, 'hybrid').click();
-  await page.locator('#capability', { hasText: '语义检索暂不可用' }).waitFor();
-  await searchMode(page, 'semantic').click();
-  await page.locator('#list-error', { hasText: '语义索引尚未就绪' }).waitFor();
-  await searchMode(page, 'keyword').click();
   await page.locator('#q').fill('笔记 4');
+  await page.locator('#notes [data-name="memos/n40"]').waitFor();
   await page.locator('#q').press('Enter');
-  await page.locator('[data-name="memos/n40"]').waitFor();
-  assert.equal(await page.locator('#capability').isHidden(), true);
+  await page.locator('#related-error', { hasText: '语义索引尚未就绪' }).waitFor();
+  assert.equal(await page.locator('#notes [data-name="memos/n40"]').isVisible(), true);
+
+  // 6. Narrow viewport + English locale + archive scope + stale cancellation on route switch.
   await page.setViewportSize({ width: 390, height: 844 });
   if (await page.locator('#q').isHidden()) await page.locator('#search-toggle').click();
-  await searchMode(page, 'hybrid').click();
-  await page.locator('#capability', { hasText: '语义检索暂不可用' }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  const modes = page.getByRole('group', { name: '搜索方式' });
-  assert.equal(await modes.getByRole('radio', { name: '混合' }).isChecked(), true);
-  await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
   await setUILanguage(page, 'en');
-  assert.equal(await page.getByRole('group', { name: 'Search mode' }).getByRole('radio', { name: 'Hybrid' }).isChecked(), true);
-  const segments = await page.locator('#search-mode label').evaluateAll(nodes => nodes.map(node => {
-    const style = getComputedStyle(node);
-    return [node.offsetWidth, node.offsetHeight, style.backgroundColor, style.transitionDuration];
-  }));
-  assert.ok(segments.every(([width, height, , transition]) => width >= 44 && height >= 40 && transition === '0s'));
-  assert.notEqual(segments[0][2], segments[2][2]);
+  await page.locator('#q').fill('笔记 42');
+  await page.locator('#notes [data-name="memos/n42"]').waitFor();
+  assert.equal(await page.locator('#related-trigger').textContent(), 'Show semantically related notes');
   await setUILanguage(page, 'zh-CN');
-  await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
   await screenshot(page, 'search-mobile.png');
+
   state.embeddingFailure = '';
-  await page.goto(`${url}/archived?query=归档&mode=semantic`);
-  await page.locator('[data-name="memos/old"]').waitFor();
+  await page.goto(`${url}/archived?query=不存在直配词`);
+  await page.locator('#related-notes [data-name="memos/old"]').waitFor();
   assert.equal(state.requests.findLast(request => request.path === '/search').body.state, 'ARCHIVED');
+
   state.searchDelay = 250;
   const delayed = page.waitForRequest(request => request.url().endsWith('/search'));
   await openSearch(page);
@@ -1345,7 +1338,7 @@ test('browser explicit search modes, relevance pagination, filters, return and m
   assert.deepEqual(errors, []);
 });
 
-test('empty timelines stay quiet and search hides unavailable modes', async t => {
+test('empty timelines stay quiet and hide related trigger when embeddings are disabled', async t => {
   const { page, state, url } = await fixture(t);
   state.notes.clear();
   state.searchConfigured = false;
@@ -1358,9 +1351,10 @@ test('empty timelines stay quiet and search hides unavailable modes', async t =>
   await page.keyboard.press('/');
   const query = page.locator('#q');
   await query.and(page.locator(':focus')).waitFor();
-  assert.equal(await page.locator('#search-mode').isHidden(), true);
+  assert.equal(await page.locator('#search-mode').count(), 0);
   await query.fill('找不到'); await query.press('Enter');
   await page.locator('#empty').waitFor();
+  assert.equal(await page.locator('#related-trigger').isHidden(), true);
   await query.fill(''); await query.press('Enter'); await query.press('Escape');
   assert.equal(await query.isHidden(), true);
   assert.equal(await page.locator('#empty').isHidden(), true);
@@ -1372,7 +1366,7 @@ test('dismissing search clears text while retaining timeline filters', async t =
   await page.goto(`${url}/?${new URLSearchParams({ query: '笔记 4', ...scope })}`);
   await login(page);
   const field = page.locator('#q'), toggle = page.locator('#search-toggle');
-  const otherNote = page.locator('[data-name="memos/n38"]');
+  const otherNote = page.locator('#notes [data-name="memos/n38"]');
   await page.locator('[data-name="memos/n40"]').waitFor();
   assert.equal(await otherNote.count(), 0);
   await page.locator('nav a[href="/map"]').click();
@@ -1413,69 +1407,32 @@ test('archive uses the timeline inset and retains a screen-reader heading', asyn
   assert.equal(await inset(), homeInset);
 });
 
-test('disabled embeddings clear semantic modes from initial and historical searches', async t => {
+test('disabled embeddings hide related trigger and legacy mode URLs stay clean', async t => {
   const { page, state, url } = await fixture(t);
   const params = { query: '笔记 4', tag: '灵感', date: '2026-10-29' };
-  const keyword = new URLSearchParams(params).toString();
   state.searchConfigured = false;
   await page.goto(`${url}/?${new URLSearchParams({ ...params, mode: 'semantic' })}`);
   await login(page);
-  await page.waitForURL(`${url}/?${keyword}`);
   await page.locator('#notes [data-name="memos/n40"]').waitFor();
   assert.equal(state.requests.some(request => request.path === '/search'), false);
+  assert.equal(await page.locator('#related-trigger').isHidden(), true);
 
   state.searchConfigured = true;
   await page.locator('#search-toggle').click();
   const query = await openSearch(page);
-  await query.fill(params.query);
-  await searchMode(page, 'semantic').click();
-  await page.waitForURL(value => value.searchParams.get('mode') === 'semantic');
-  await page.locator('#notes[aria-busy="false"]').waitFor();
-  await page.locator('nav a[href="/archived"]').click();
-  state.searchConfigured = false;
-  await page.locator('#search-toggle').click();
-  await openSearch(page);
-  await page.locator('#search-mode').waitFor({ state: 'hidden' });
-  const requests = state.requests.filter(request => request.path === '/search').length;
-  await page.goBack();
-  await page.waitForURL(`${url}/?${keyword}`);
   await query.fill('笔记 42');
-  await query.press('Enter');
   await page.locator('#notes [data-name="memos/n42"]').waitFor();
-  assert.deepEqual([...new URL(page.url()).searchParams], [['query', '笔记 42'], ['tag', '灵感'], ['date', '2026-10-29']]);
-  assert.equal(state.requests.filter(request => request.path === '/search').length, requests);
+  assert.equal(state.requests.some(request => request.path === '/search'), false);
+  await page.locator('#related-trigger').waitFor({ state: 'visible' });
+
+  state.searchConfigured = false;
+  const response = page.waitForResponse(value => value.url().endsWith('/search'));
+  await page.locator('#related-trigger').click();
+  assert.equal((await response).status(), 503);
+  await page.locator('#related-trigger').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#notes [data-name="memos/n42"]').isVisible(), true);
+  assert.equal(await page.locator('#list-error').isHidden(), true);
 });
-
-for (const mode of ['semantic', 'hybrid']) {
-  test(`an open search falls back to keywords after embeddings are disabled elsewhere (${mode})`, async t => {
-    const { page, state, url } = await fixture(t);
-    const params = { query: '笔记 4', tag: '灵感', date: '2026-10-29' };
-    await page.goto(`${url}/?${new URLSearchParams({ ...params, mode })}`);
-    await login(page);
-    await page.locator('#capability', { hasText: '搜索结果按相关度排列' }).waitFor();
-    assert.equal(await selectedMode(page), mode);
-    const query = page.locator('#q');
-    assert.equal(await query.isVisible(), true);
-    const start = state.requests.length;
-    state.searchConfigured = false;
-
-    const response = page.waitForResponse(value => value.url().endsWith('/search') &&
-      value.request().postDataJSON().query === '笔记 42');
-    await query.fill('笔记 42');
-    await query.press('Enter');
-    assert.equal((await response).status(), mode === 'semantic' ? 503 : 200);
-    await page.waitForURL(`${url}/?${new URLSearchParams({ ...params, query: '笔记 42' })}`);
-    await page.locator('#notes [data-name="memos/n42"]').waitFor();
-    assert.equal(await page.locator('#search-mode').isHidden(), true);
-    assert.equal(await query.isVisible(), true);
-    assert.equal(await page.locator('#list-error').isHidden(), true);
-    assert.equal(state.requests.slice(start).filter(request => request.path === '/models').length, 0);
-    const searches = state.requests.slice(start).filter(request => request.path === '/search');
-    assert.equal(searches.length, 1);
-    assert.deepEqual(searches[0].body, { query: '笔记 42', mode, tags: ['灵感'], date: '2026-10-29',
-      state: 'NORMAL', page_size: 20, page_token: '' });
-  });
-}
 
 async function clickDesktopServerReturn(page, caption = '‹ 更换服务器') {
   const change = await page.evaluate(() => {
@@ -1783,55 +1740,18 @@ test('the local chooser and offline page render live window controls with their 
   assert.deepEqual(errors, []);
 });
 
-test('filtered hybrid results follow local edits and restart pagination after a replica reset', async t => {
+test('related search results follow local edits and replica deletions', async t => {
   const { page, state, url } = await fixture(t);
-  await page.goto(`${url}/?${new URLSearchParams({ query: '任意联想', mode: 'hybrid', tag: '灵感' })}`);
+  await page.goto(`${url}/?${new URLSearchParams({ query: '任意联想', tag: '灵感' })}`);
   await login(page);
-  await page.locator('#notes[aria-busy="false"] article[data-name="memos/n46"]').waitFor();
-  await menu(page, 'n46', '编辑');
+  await page.locator('#related-notes article[data-name="memos/n46"]').waitFor();
+  await page.locator('#related-notes article[data-name="memos/n46"] button[aria-label="更多操作"]').click();
+  await page.getByRole('menuitem', { name: '编辑' }).click();
   const editor = page.getByRole('dialog', { name: '编辑笔记' });
   await editor.getByRole('textbox').fill('保留正文 #想法');
   await editor.getByRole('button', { name: '保存', exact: true }).click();
-  await page.locator('#notes article[data-name="memos/n46"]').waitFor({ state: 'detached' });
-  await page.locator('#notes article[data-name="memos/n44"]').waitFor();
-
-  const delayed = Promise.withResolvers(), captured = Promise.withResolvers();
-  const isPagination = request => request.url().endsWith('/search') && !!request.postDataJSON().page_token;
-  await page.route('**/api/app/v1/search', async route => {
-    if (!isPagination(route.request())) return route.continue();
-    const response = await route.fetch({ timeout: 10_000 }).catch(async error => {
-      captured.reject(error);
-      await route.abort().catch(() => {});
-    });
-    if (!response) return;
-    captured.resolve();
-    await delayed.promise;
-    await route.fulfill({ response }).catch(() => {});
-  });
-  const restored = { ...state.notes.get('n44'), name: 'memos/restored', content: '恢复后的混合搜索结果',
-    source_hash: 'restored', revision: 1 };
-  const captureTimeout = setTimeout(() => captured.reject(new Error('Timed out capturing the pagination response')), 10_000);
-  try {
-    await Promise.all([
-      page.waitForRequest(isPagination, { timeout: 10_000 }),
-      captured.promise,
-      page.locator('#load-more').evaluate(button => button.click()),
-    ]);
-    state.notes.clear();
-    state.notes.set('restored', restored);
-    state.syncGeneration = 'restored-backup';
-    const [restarted] = await Promise.all([
-      page.waitForRequest(request => request.url().endsWith('/search') && !request.postDataJSON().page_token, { timeout: 10_000 }),
-      page.evaluate(() => window.dispatchEvent(new Event('focus'))),
-    ]);
-    assert.deepEqual(restarted.postDataJSON().tags, ['灵感']);
-    await page.locator('#notes').getByText(restored.content, { exact: true }).waitFor();
-  } finally {
-    clearTimeout(captureTimeout);
-    delayed.resolve();
-  }
-  assert.deepEqual(await page.locator('#notes article').evaluateAll(cards => cards.map(card => card.dataset.name)), ['memos/restored']);
-  assert.equal(await page.locator('#load-more').isHidden(), true);
+  await page.locator('#related-notes article[data-name="memos/n46"]').waitFor({ state: 'detached' });
+  await page.locator('#related-notes article[data-name="memos/n44"]').waitFor();
 });
 
 test('archive tags stay scoped to archive while calendar dates always filter home', async t => {
@@ -1875,7 +1795,7 @@ test('scope switches replace tags locally and home detail preserves source filte
   await page.locator('nav a[href="/"]').click();
   await normal.waitFor();
   assert.equal(await archived.count(), 0);
-  const parameters = new URLSearchParams({ query: '笔记', mode: 'hybrid', tag: '想法', date: '2026-10-29' });
+  const parameters = new URLSearchParams({ query: '笔记', tag: '想法', date: '2026-10-29' });
   await page.goto(`${url}/?${parameters}`);
   await page.locator('#notes .note-colophon .dlink').first().click();
   await page.locator('article.note').waitFor();
@@ -1883,7 +1803,7 @@ test('scope switches replace tags locally and home detail preserves source filte
   await page.waitForURL(value => value.pathname === '/' && value.searchParams.getAll('tag').includes('灵感'));
   const applied = new URL(page.url()).searchParams;
   assert.deepEqual(applied.getAll('tag'), ['想法', '灵感']);
-  for (const key of ['query', 'mode', 'date']) assert.equal(applied.get(key), parameters.get(key));
+  for (const key of ['query', 'date']) assert.equal(applied.get(key), parameters.get(key));
 });
 
 test('timeline colophons align with full touch targets below both tagged and untagged bodies', async t => {
@@ -2068,6 +1988,10 @@ test('note images share the left edge of body text and file attachments', async 
   assert.equal(page.context().pages().length, 1);
   await page.keyboard.press('Escape');
   await gallery.waitFor({ state: 'detached' });
+  await page.evaluate(() => new Promise(resolve => {
+    const req = indexedDB.deleteDatabase('moerise.image-cache.v1');
+    req.onsuccess = req.onerror = req.onblocked = () => resolve();
+  }));
   await page.route('**/api/app/v1/notes/n02/attachments/portrait/content', route =>
     route.fulfill({ contentType: 'image/png', body: 'invalid image' }));
   await page.reload();
@@ -2153,10 +2077,10 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
 
   await page.getByRole('button', { name: '搜索笔记', exact: true }).tap();
   assert.equal(await search.evaluate(node => node === document.activeElement), true);
-  await search.fill('笔记 4'); await search.press('Enter');
+  await search.fill('笔记 4');
   await page.locator('[data-name="memos/n40"]').waitFor();
-  await searchMode(page, 'hybrid').click();
-  await page.locator('[data-name="memos/n46"]').waitFor();
+  await search.press('Enter');
+  await page.locator('#related-notes [data-name]').first().waitFor();
   await screenshot(page, 'search-touch.png');
   await toggle.tap();
   await drawer.waitFor({ state: 'visible' });
@@ -2168,15 +2092,9 @@ test('mobile navigation, touch gestures, search and rotation preserve drafts and
   await page.waitForURL(value => !value.searchParams.has('query'));
   await page.locator('#search-toggle').tap();
   assert.equal(await search.inputValue(), '');
-  assert.equal(await selectedMode(page), 'hybrid');
-  await search.fill('笔记 4'); await search.press('Enter');
+  await search.fill('笔记 4');
   await page.waitForURL(value => value.searchParams.get('query') === '笔记 4');
-  await search.evaluate(node => {
-    node.value = '';
-    node.dispatchEvent(new Event('input', { bubbles: true }));
-    document.getElementById('navigation-toggle').click();
-  });
-  await page.waitForTimeout(300);
+  await page.locator('#navigation-toggle').click();
   assert.equal(new URL(page.url()).searchParams.get('query'), '笔记 4');
   assert.equal(await drawer.isVisible(), true);
   await drawer.getByRole('button', { name: '关闭导航' }).tap();
@@ -2670,7 +2588,7 @@ test('timeline keeps full images outside the fold and preserves their layout dur
     else assert.equal(await savedExpand.isVisible(), false);
     const savedImages = saved.locator('.attachment-list img');
     for (let i = 0; i < count; i++) {
-      assert.match(await savedImages.nth(i).getAttribute('src'), new RegExp(`/upload-${i}/content$`));
+      assert.match(await savedImages.nth(i).getAttribute('data-source-url'), new RegExp(`/upload-${i}/content$`));
       assert.deepEqual(await savedImages.nth(i).evaluate(size), sizes[i]);
     }
     assert.equal(await imageTop(savedImages.first()), pendingImageTop);
@@ -3154,7 +3072,7 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   assert.equal(await page.locator('a[download="document.pdf"]').count(), 1);
   const nativeLink = page.locator('.note-content a', { hasText: '资料' });
   assert.equal(await nativeLink.getAttribute('href'), '/api/app/v1/notes/n02/attachments/doc/content');
-  assert.equal(await page.locator('.note-content img').getAttribute('src'), '/api/app/v1/notes/n02/attachments/pic/content');
+  assert.equal(await page.locator('.note-content img').getAttribute('data-source-url'), '/api/app/v1/notes/n02/attachments/pic/content');
   const downloaded = page.waitForEvent('download');
   await nativeLink.click();
   assert.equal((await downloaded).url(), `${url}/api/app/v1/notes/n02/attachments/doc/content`);
@@ -3325,7 +3243,7 @@ test('late list and upload responses cannot restore private data or overwrite a 
       mode: 'semantic', semantic: { used: true, reason: '' } } }).catch(() => {});
   });
   await (await openSearch(page)).fill('slow');
-  await searchMode(page, 'semantic').click();
+  await page.locator('#q').press('Enter');
   await hasRequest;
   await page.locator('a[href="/archived"]').click();
   await page.locator('[data-name="memos/old"]').waitFor();
@@ -3955,7 +3873,7 @@ test('quiet success clears the read warning and a manual join reports the shared
   } finally { release.resolve(); }
 });
 
-test('a silent generation reset reruns ranked search without counting another search', async t => {
+test('direct search stays local on silent generation reset without extra semantic requests', async t => {
   const { page, state, url } = await fixture(t);
   state.telemetry = true;
   await page.clock.install();
@@ -3966,21 +3884,18 @@ test('a silent generation reset reruns ranked search without counting another se
   await page.goto(url); await login(page);
   await page.locator('#notes [data-name="memos/n00"]').waitFor();
   await page.waitForFunction(() => !!JSON.parse(localStorage.getItem('moerise.aggregate.v1'))?.owner);
-  const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('moerise.aggregate.v1')).rows
-    .filter(row => row.operation === 'search_hybrid').reduce((total, row) => total + row.count, 0));
+  const semanticCount = () => state.requests.filter(request => request.path === '/search').length;
   await (await openSearch(page)).fill('跨代检索');
-  await searchMode(page, 'hybrid').click();
-  await page.locator('#notes[aria-busy="false"] [data-name="memos/n46"]').waitFor();
-  assert.equal(await count(), 1);
+  await page.locator('#q').press('Enter');
+  await page.locator('#related-notes [data-name="memos/n46"]').waitFor();
+  assert.equal(semanticCount(), 1);
   await page.mouse.click(5, 5);
   const expected = { ...state.notes.get('n46'), content: '跨代后的结果', source_hash: 'reset' };
   state.notes.set('n46', expected);
   state.syncGeneration = 'silent-backup';
-  const search = page.waitForRequest(request => request.url().endsWith('/search') && request.postDataJSON().mode === 'hybrid');
   await page.clock.fastForward(30_100);
-  await search;
-  await page.locator('#notes[aria-busy="false"]').getByText(expected.content, { exact: true }).waitFor();
-  assert.equal(await count(), 1);
+  await page.locator('#related-notes').getByText(expected.content, { exact: true }).waitFor();
+  assert.equal(semanticCount(), 1);
 });
 
 test('referenced attachment rejection keeps the draft editable so its body can be corrected and saved', { timeout: 60_000 }, async t => {
@@ -4250,11 +4165,11 @@ test('English fallback, live language switching and stored preference preserve o
   await page.route('**/api/app/v1/search', route => route.fulfill({ status: 503, json: {
     error: { code: 'INDEX_NOT_READY', message: '敏感诊断 must not appear' },
   } }));
-  await (await openSearch(page)).fill('test'); await searchMode(page, 'semantic').click();
-  await page.locator('#list-error').filter({ hasText: 'The semantic index is not ready' }).waitFor();
-  assert.doesNotMatch(await page.locator('#list-error').textContent(), /敏感诊断/);
+  await (await openSearch(page)).fill('test'); await page.locator('#q').press('Enter');
+  await page.locator('#related-error').filter({ hasText: 'The semantic index is not ready' }).waitFor();
+  assert.doesNotMatch(await page.locator('#related-error').textContent(), /敏感诊断/);
   await setUILanguage(page, 'zh-CN');
-  assert.match(await page.locator('#list-error').textContent(), /语义索引尚未就绪/);
+  assert.match(await page.locator('#related-error').textContent(), /语义索引尚未就绪/);
   page.once('dialog', prompt => prompt.accept());
   await page.reload(); await page.locator('#workspace').waitFor({ state: 'visible' });
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
@@ -4604,29 +4519,42 @@ test('cached notes paint during session confirmation and survive an offline cold
   assert.equal(await cold.locator('#notes article').count(), 0);
 });
 
-for (const mode of ['semantic', 'hybrid']) {
-  test(`cached keyword preview preserves the pending ${mode} search`, async t => {
-    const { page, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });
-    await page.goto(url); await login(page);
-    await waitForNoteCache(page, 'populated');
-    const gate = Promise.withResolvers();
-    t.after(gate.resolve);
-    await page.route('**/api/app/v1/session', async route => {
-      await gate.promise;
-      await route.continue().catch(() => {});
-    }, { times: 1 });
-    const target = `${url}/?${new URLSearchParams({ query: '笔记 0：', mode })}`;
-    await page.goto(target);
-    await page.locator('article[data-name="memos/n00"]').waitFor();
-    assert.equal(page.url(), target);
-    assert.equal(state.requests.some(request => request.path === '/search'), false);
-    const search = page.waitForRequest(request => request.url().endsWith('/search'));
-    gate.resolve();
-    assert.equal((await search).postDataJSON().mode, mode);
-    await page.locator('article[data-name="memos/n46"]').waitFor();
-    assert.equal(page.url(), target);
-  });
-}
+test('cached direct search avoids auto semantic while zero-hit query resumes semantic after session confirms', async t => {
+  const { page, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });
+  await page.goto(url); await login(page);
+  await waitForNoteCache(page, 'populated');
+
+  // Direct hit from cache: 0 automatic /search requests even after /session confirms.
+  const directGate = Promise.withResolvers();
+  t.after(directGate.resolve);
+  await page.route('**/api/app/v1/session', async route => {
+    await directGate.promise;
+    await route.continue().catch(() => {});
+  }, { times: 1 });
+  const directTarget = `${url}/?${new URLSearchParams({ query: '笔记 0：' })}`;
+  await page.goto(directTarget);
+  await page.locator('article[data-name="memos/n00"]').waitFor();
+  assert.equal(page.url(), directTarget);
+  directGate.resolve();
+  await page.locator('#related-trigger').waitFor({ state: 'visible' });
+  assert.equal(state.requests.some(request => request.path === '/search'), false);
+
+  // Zero direct hit: auto-triggers semantic /search once session confirms.
+  const zeroGate = Promise.withResolvers();
+  t.after(zeroGate.resolve);
+  await page.route('**/api/app/v1/session', async route => {
+    await zeroGate.promise;
+    await route.continue().catch(() => {});
+  }, { times: 1 });
+  const zeroTarget = `${url}/?${new URLSearchParams({ query: '任意联想' })}`;
+  await page.goto(zeroTarget);
+  assert.equal(state.requests.some(request => request.path === '/search'), false);
+  const search = page.waitForRequest(request => request.url().endsWith('/search'));
+  zeroGate.resolve();
+  assert.equal((await search).postDataJSON().mode, 'semantic');
+  await page.locator('#related-notes article[data-name="memos/n46"]').waitFor();
+  assert.equal(page.url(), zeroTarget);
+});
 
 test('a session 401 removes confirmed notes across tabs and rejects a late replica response', { timeout: 30_000 }, async t => {
   const { page, context, state, url } = await fixture(t, 'zh-CN', { cacheSession: true });

@@ -3,7 +3,7 @@ import { el, button, icon } from './dom.js';
 import { attachmentURL, rasterImage } from './routes.js';
 import { renderMarkdown } from './markdown.js';
 import { bindMenu } from './menus.js';
-import { prepareImage } from './media.js';
+import { prepareImage, attachCachedImage } from './media.js';
 import { snackbar } from './snackbar.js';
 import { showGallery } from './gallery.js';
 
@@ -19,12 +19,12 @@ function bindImageGallery(link, gallery, item) {
 function renderAttachments(note, body, foldImages = false) {
   const gallery = (note.attachments || []).flatMap(item => {
     const url = attachmentURL(note, item);
-    return url && rasterImage(item.type) ? [{ url, name: item.filename }] : [];
+    return url && rasterImage(item.type) ? [{ url, name: item.filename, attachmentName: item.name || '' }] : [];
   });
   const byURL = new Map(gallery.map(item => [item.url, item]));
   const referenced = new Set();
   for (const image of body.querySelectorAll('img')) {
-    const item = byURL.get(image.getAttribute('src'));
+    const item = byURL.get(image.dataset.sourceUrl || image.getAttribute('src'));
     if (!item) continue;
     referenced.add(item.url);
     const enclosingLink = image.closest('a[href]');
@@ -57,16 +57,15 @@ function renderAttachments(note, body, foldImages = false) {
     if (rasterImage(item.type)) {
       bindImageGallery(link, gallery, byURL.get(url));
       const image = el('img');
-      image.src = url; setAttr(image, 'alt', item.filename || l("图片"));
-      prepareImage(image, `${note.source_hash}:${url}`);
-      image.addEventListener('error', () => {
+      setAttr(image, 'alt', item.filename || l("图片"));
+      attachCachedImage(image, item.name || '', url, () => {
         image.remove(); link.className = 'attachment'; setText(link, l("{0}，打开原图", { 0: item.filename || l("图片") }));
         const grid = link.closest('.attachment-grid');
         if (grid) {
           box.append(link);
           if (!grid.childElementCount) grid.remove();
         }
-      }, { once: true });
+      });
       link.append(image);
     } else {
       link.download = item.filename || 'attachment';
@@ -158,9 +157,12 @@ const bodyObserver = new ResizeObserver(entries => {
   }
 });
 
-export function observeFoldedBodies(list) {
+export function observeFoldedBodies(...lists) {
   bodyObserver.disconnect();
-  for (const body of list.querySelectorAll('.note-fold-content')) bodyObserver.observe(body);
+  for (const list of lists) {
+    if (!list) continue;
+    for (const body of list.querySelectorAll('.note-fold-content')) bodyObserver.observe(body);
+  }
 }
 
 function foldBody(card, body, expandedNotes, showClippedImages) {
@@ -195,7 +197,7 @@ function foldBody(card, body, expandedNotes, showClippedImages) {
           const top = image.offsetTop;
           if (top + image.offsetHeight <= limit) continue;
           limit = Math.min(limit, top);
-          hidden.add(image.getAttribute('src'));
+          hidden.add(image.dataset.sourceUrl || image.getAttribute('src'));
         }
       }
       preview.style.setProperty('--fold-cut', `${limit}px`);

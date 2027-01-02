@@ -170,8 +170,6 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
     val filtered = query.filtered
     val rankedSearch = query.text.isNotBlank() && query.mode != "keyword"
     val showKeptFilter = page == "home" && !filtered && home.pinnedCount > 0
-    var searchRefreshing by remember(account, page, filtered) { mutableStateOf(false) }
-    LaunchedEffect(search.loading) { if (!search.loading) searchRefreshing = false }
     val timeline = if (page == "archive") archive else home
     val timelineController = if (page == "archive") mobile.archive else mobile.timeline
     val timelineScroll = if (page == "archive") archiveScroll else homeScroll
@@ -326,7 +324,16 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
         if (homeScroll.layoutInfo.visibleItemsInfo.none { it.key == targetKey }) homeScroll.scrollToItem(index)
         targetPositioned = true
     }
-    LaunchedEffect(query.text, query.mode) { if (searchOpen) { delay(250); if (searchOpen) showFilter(query) } }
+    val activeCore = connection.activeCore ?: session.core
+    val localImageAccount = connection.localImageAccount
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(localImageAccount, home.notes.take(40).map { it.name }) {
+        val acct = localImageAccount ?: return@LaunchedEffect
+        val candidates = home.notes.take(40)
+        if (candidates.isNotEmpty()) ProtectedImageCache.preheatCachedOnly(appContext, acct, candidates)
+    }
+    LaunchedEffect(connection.connected) { mobile.search.onConnectionChanged(connection.connected) }
+    LaunchedEffect(query.text) { if (searchOpen) showFilter(query) }
     LaunchedEffect(drawerVisible, account) { if (drawerVisible) mobile.recoverConnection() }
     LaunchedEffect(drawerVisible, account, connection.connected, connection.needsLogin, connection.profile?.stargazingEnabled) {
         if (drawerVisible) mobile.prefetchWalk()
@@ -357,7 +364,10 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
             LocalWebSearchOpen provides searchOpen, LocalWebSearchPanel provides {
             if (searchOpen) Box(Modifier.motionEnter("search", distance = -8f)) {
                 WebSearchPanel(query, strings, onChange = mobile.search::change,
-                    onClose = ::closeSearch, onSubmit = { showFilter(query) })
+                    onClose = ::closeSearch, onSubmit = {
+                        showFilter(query)
+                        if (query.text.isNotBlank()) mobile.search.requestRelated(explicit = true)
+                    })
             }
         }) {
             val sidebarScroll = remember(account, sidebarTagState) { ScrollState(0) }
@@ -409,9 +419,9 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                             WebToolbar(strings, onMenu = ::openDrawer, onSearch = ::toggleSearch,
                                 syncStatus = sync.status, onSync = { if (sync.status == SyncStatus.SIGN_IN) navigate("connect") else mobile.synchronize() },
                                 onCompose = openComposer, composerEcho = echoVisible)
-                            PullToRefreshBox(isRefreshing = if (filtered) searchRefreshing else timeline.refreshing || manualSync,
+                            PullToRefreshBox(isRefreshing = if (filtered) search.refreshing else timeline.refreshing || manualSync,
                                 onRefresh = {
-                                    if (filtered) { searchRefreshing = true; mobile.search.search() }
+                                    if (filtered) mobile.search.refresh()
                                     else mobile.synchronize()
                                 },
                                 modifier = Modifier.weight(1f).fillMaxWidth().timelineFocusExit(leaveWriting),
@@ -465,7 +475,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             today = serviceDay,
                                             first = index == 0,
                                             strings = strings,
-                                            core = session.core,
+                                            core = activeCore,
+                                            accountKey = localImageAccount,
                                             onTag = { showFilter(query.copy(tags = query.tags + it)) },
                                             onOpenLocal = { local ->
                                                 mobile.openDraft(local.id, onComposer = {
@@ -530,8 +541,84 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                                             PaperSecondaryButton(strings.text("加载更多", "Load more"),
                                                 onClick = { if (filtered) mobile.search.search(true) else timelineController.more() },
                                                 enabled = canLoadMore)
-                                        } else if (entries.isEmpty() && (if (filtered) search.responseMode != null else timeline.fresh)) {
+                                        } else if (entries.isEmpty() && (if (filtered) search.responseMode != null && !search.relatedLoading && search.relatedNotes.isEmpty() else timeline.fresh)) {
                                             Text(strings.text("没有匹配的笔记", "No matching notes"), color = MoeriseColors.Muted)
+                                        }
+                                    }
+                                    if (filtered && query.text.isNotBlank() && query.mode == "keyword") {
+                                        val showTrigger = entries.isNotEmpty() && !search.relatedLoading && !search.relatedDone &&
+                                            search.semanticAvailable && connection.connected
+                                        if (showTrigger) {
+                                            item(key = "related_trigger") {
+                                                TextButton(
+                                                    onClick = { mobile.search.requestRelated(explicit = true) },
+                                                    modifier = Modifier.testTag("related_search_trigger"),
+                                                ) {
+                                                    Text(strings.text("查看语义相关随笔", "Show semantically related notes"), color = MoeriseColors.Muted)
+                                                }
+                                            }
+                                        }
+                                        if (search.relatedNotes.isNotEmpty()) {
+                                            item(key = "related_header") {
+                                                Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp)) {
+                                                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 1.dp, color = MoeriseColors.Line)
+                                                    Text(
+                                                        strings.text("相关随笔", "Related notes"),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MoeriseColors.Muted,
+                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp).testTag("related_search_header"),
+                                                    )
+                                                }
+                                            }
+                                            itemsIndexed(search.relatedNotes, key = { _, note -> "related:${note.name}" }) { relIndex, relatedNote ->
+                                                TimelineNoteCard(
+                                                    entry = TimelineEntry.Remote(relatedNote, key = "related:${relatedNote.name}"),
+                                                    timezone = connection.profile!!.timezone,
+                                                    today = serviceDay,
+                                                    first = relIndex == 0,
+                                                    strings = strings,
+                                                    core = activeCore,
+                                                    accountKey = localImageAccount,
+                                                    onTag = { showFilter(query.copy(tags = query.tags + it)) },
+                                                    onOpenLocal = {},
+                                                    onEdit = { mobile.editNote(it) },
+                                                    onToggleTask = mobile::toggleNoteTask,
+                                                    onState = { mobile.changeNoteState(it) },
+                                                    onPin = if (search.hasReplicaVersion(relatedNote)) mobile::togglePinned else null,
+                                                    onDelete = { mobile.deleteNote(it) },
+                                                    onWalk = { startWalk(it) },
+                                                    online = connection.connected,
+                                                )
+                                            }
+                                        }
+                                        val relError = search.relatedError
+                                        if (search.relatedLoading) {
+                                            item(key = "related_loading") {
+                                                Text(
+                                                    strings.text("正在查找相关随笔…", "Finding related notes…"),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MoeriseColors.Muted,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                                )
+                                            }
+                                        } else if (relError != null && search.relatedRequested) {
+                                            item(key = "related_error") {
+                                                Text(
+                                                    searchError(relError, strings),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                                )
+                                            }
+                                        } else if (search.relatedDone && search.relatedRequested && search.relatedNotes.isEmpty() && entries.isNotEmpty()) {
+                                            item(key = "related_empty") {
+                                                Text(
+                                                    strings.text("没有找到更多相关随笔。", "No additional related notes found."),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MoeriseColors.Muted,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }

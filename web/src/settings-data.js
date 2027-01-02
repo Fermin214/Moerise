@@ -36,19 +36,25 @@ export function createDataModal(title, options, onDismiss = () => {}) {
     setText(error, errorMessage(err)); error.hidden = false;
   }
   const request = (path, config = {}) => options.sessionRequest(path, { ...config, controller });
-  function firstPage(path, render) {
-    if (options.firstPages.has(path)) render(options.firstPages.get(path));
+  let readGen = 0;
+  function invalidateReads() { readGen++; }
+  function firstPage(path, render, { onFresh } = {}) {
+    if (options.firstPages.has(path)) render(options.firstPages.get(path), { cached: true });
     else setText(status, l("正在加载…"));
-    return reloadPage(path, render);
+    return reloadPage(path, render, { onFresh });
   }
-  async function reloadPage(path, render) {
+  async function reloadPage(path, render, { onFresh } = {}) {
+    const gen = ++readGen;
     const data = await request(path);
     controller.signal.throwIfAborted();
+    if (gen !== readGen) return data;
     options.firstPages.set(path, data);
-    render(data);
+    onFresh?.(data);
+    render(data, { cached: false });
+    return data;
   }
   const close = button(l("关闭"), 'secondary', () => modal.close());
-  return { modal, body, status, error, fail, request, close, controller, firstPage, reloadPage };
+  return { modal, body, status, error, fail, request, close, controller, firstPage, reloadPage, invalidateReads };
 }
 
 function passwordField(id, name, title, autocomplete) {
@@ -253,28 +259,36 @@ export function openDataDialog(options) {
 }
 
 export function openTrashDialog(options) {
-  const { modal, body, status, error, fail, request, close, firstPage, reloadPage } = createDataModal(l("回收站"), options);
+  const { modal, body, status, error, fail, close, firstPage, reloadPage, invalidateReads } = createDataModal(l("回收站"), options);
   modal.dialog.classList.add('settings-list-dialog');
   const items = el('div', 'paper-form-stack settings-list-scroll');
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
   let changing = false;
+  let trashValidated = false;
   actions.append(close);
   body.append(items, actions);
-  function render(result) {
+  function render(result, { cached = false } = {}) {
+    if (!cached) trashValidated = true;
     items.replaceChildren();
     clear.hidden = !result.notes.length;
+    clear.disabled = !trashValidated || changing;
     setText(status, result.notes.length ? l("{0} 条", { 0: result.notes.length }) : l("回收站为空。"));
     async function change(path, method) {
       if (changing) return;
       changing = true;
+      clear.disabled = true;
+      invalidateReads();
       error.hidden = true;
       try {
         await options.sessionRequest(path, { method });
         if (method === 'POST') options.onDataChanged();
         await reloadPage('/trash', render);
       }
-      catch (err) { fail(err); }
-      finally { changing = false; }
+      catch (err) {
+        fail(err);
+        if (!trashValidated) reloadPage('/trash', render).catch(() => {});
+      }
+      finally { changing = false; clear.disabled = !trashValidated || changing; }
     }
     for (const note of result.notes) {
       const path = '/trash/' + encodeURIComponent(note.name.split('/').at(-1));
@@ -288,13 +302,19 @@ export function openTrashDialog(options) {
       line.append(el('span', '', note.content.trim().split('\n')[0].slice(0, 100) || l("附件笔记")), controls);
       items.append(line);
     }
-    clear.onclick = () => createConfirmModal({
-      parent: modal.dialog, title: l("清空回收站？"), cancelLabel: l("取消"), confirmLabel: l("永久删除"),
-      onConfirm: () => change('/trash', 'DELETE'),
-    }).show();
+    clear.onclick = () => {
+      if (!trashValidated || changing) return;
+      createConfirmModal({
+        parent: modal.dialog, title: l("清空回收站？"), cancelLabel: l("取消"), confirmLabel: l("永久删除"),
+        onConfirm: () => {
+          if (!trashValidated || changing) return;
+          return change('/trash', 'DELETE');
+        },
+      }).show();
+    };
   }
   const clear = el('button', 'danger', l("清空回收站")); clear.type = 'button'; clear.hidden = true;
   actions.prepend(clear);
-  modal.show(); firstPage('/trash', render).catch(fail);
+  modal.show(); firstPage('/trash', render).catch(err => { clear.disabled = true; fail(err); });
   return modal;
 }

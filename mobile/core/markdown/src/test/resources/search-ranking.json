@@ -1,0 +1,254 @@
+{
+  "cases": [
+    {
+      "name": "exact_title_beats_longer_title_and_newer_body",
+      "query": "提问",
+      "notes": [
+        {
+          "name": "memos/newer-body",
+          "content": "日常记录\n今天复盘了一下提问的艺术，提问提问提问。",
+          "tags": ["开发"],
+          "create_time": "2027-01-02T10:00:00Z"
+        },
+        {
+          "name": "memos/socratic",
+          "content": "苏格拉底式提问\n用反问引导思考。",
+          "tags": ["Prompt"],
+          "create_time": "2027-01-02T09:00:00Z"
+        },
+        {
+          "name": "memos/exact-prompt",
+          "content": "提问\n不要默认我提出的问题定义就是正确的。",
+          "tags": ["Prompt"],
+          "create_time": "2026-12-01T08:00:00Z"
+        },
+        {
+          "name": "memos/heading-prompt",
+          "content": "\n# 提问\n另一个更早的纯标题版本。",
+          "tags": ["Prompt"],
+          "create_time": "2026-11-01T08:00:00Z"
+        }
+      ],
+      "expected": [
+        "memos/exact-prompt",
+        "memos/heading-prompt",
+        "memos/socratic",
+        "memos/newer-body"
+      ]
+    },
+    {
+      "name": "title_match_pos_and_unicode_codepoint_length",
+      "query": "提问",
+      "notes": [
+        {
+          "name": "memos/emoji-prefix-longer",
+          "content": "😀提问技巧大全\n正文",
+          "tags": [],
+          "create_time": "2027-01-02T10:00:00Z"
+        },
+        {
+          "name": "memos/cjk-prefix-shorter",
+          "content": "甲提问法\n正文",
+          "tags": [],
+          "create_time": "2027-01-01T10:00:00Z"
+        },
+        {
+          "name": "memos/emoji-prefix-same-len-newer",
+          "content": "😀提问法\n正文",
+          "tags": [],
+          "create_time": "2027-01-02T11:00:00Z"
+        },
+        {
+          "name": "memos/start-pos-zero",
+          "content": "提问模板\n正文",
+          "tags": [],
+          "create_time": "2026-01-01T10:00:00Z"
+        }
+      ],
+      "expected": [
+        "memos/start-pos-zero",
+        "memos/emoji-prefix-same-len-newer",
+        "memos/cjk-prefix-shorter",
+        "memos/emoji-prefix-longer"
+      ]
+    },
+    {
+      "name": "exact_tag_beats_body_substring_and_ignores_unrelated",
+      "query": "GTA6",
+      "notes": [
+        {
+          "name": "memos/unrelated",
+          "content": "今天去健身房练了腿。",
+          "tags": ["生活"],
+          "create_time": "2027-01-02T12:00:00Z"
+        },
+        {
+          "name": "memos/body-hit",
+          "content": "游玩随笔\n今天打开 gta6 逛了半天地图。",
+          "tags": ["游戏"],
+          "create_time": "2027-01-02T11:00:00Z"
+        },
+        {
+          "name": "memos/tag-hit",
+          "content": "停车间距很窄时，Jason 会侧身挤出去。",
+          "tags": ["游戏", "GTA6"],
+          "create_time": "2027-01-02T10:00:00Z"
+        },
+        {
+          "name": "memos/title-hit",
+          "content": "## GTA6 通关感想\n整体节奏很好。",
+          "tags": ["游戏", "GTA6"],
+          "create_time": "2027-01-01T10:00:00Z"
+        }
+      ],
+      "expected": [
+        "memos/title-hit",
+        "memos/tag-hit",
+        "memos/body-hit"
+      ]
+    },
+    {
+      "name": "long_chinese_natural_language_returns_zero_direct_hits",
+      "query": "我是不是越来越不会玩开放世界了",
+      "notes": [
+        {
+          "name": "memos/bus",
+          "content": "感觉我还是不会去硬挤公交车或者地铁啊。",
+          "tags": ["生活"],
+          "create_time": "2027-01-02T10:00:00Z"
+        },
+        {
+          "name": "memos/world",
+          "content": "对世界来说，我的存在根本无关紧要，是不是想太多了。",
+          "tags": ["想法"],
+          "create_time": "2027-01-02T09:00:00Z"
+        },
+        {
+          "name": "memos/imagination",
+          "content": "感觉我玩游戏的想象力在丧失，玩 GTA6 的时候我好像陷入了某种思维怪圈。",
+          "tags": ["游戏", "GTA6"],
+          "create_time": "2027-01-02T08:00:00Z"
+        }
+      ],
+      "expected": []
+    },
+    {
+      "name": "long_chinese_with_question_mark_returns_zero_direct_hits",
+      "query": "我是不是越来越不会玩开放世界了？",
+      "notes": [
+        {
+          "name": "memos/bus",
+          "content": "不会去硬挤公交车。",
+          "tags": [],
+          "create_time": "2027-01-02T10:00:00Z"
+        }
+      ],
+      "expected": []
+    },
+    {
+      "name": "multi_token_strict_and_with_tags_and_fullwidth_spaces",
+      "query": "GTA6　想象力",
+      "notes": [
+        {
+          "name": "memos/only-gta",
+          "content": "GTA6 的地图细节很多。",
+          "tags": ["GTA6"],
+          "create_time": "2027-01-02T12:00:00Z"
+        },
+        {
+          "name": "memos/only-imagination",
+          "content": "写作需要想象力。",
+          "tags": ["写作"],
+          "create_time": "2027-01-02T11:00:00Z"
+        },
+        {
+          "name": "memos/both-body",
+          "content": "记录一下\n感觉玩游戏的想象力在丧失，玩 GTA6 陷入了思维怪圈。",
+          "tags": ["游戏"],
+          "create_time": "2027-01-02T10:00:00Z"
+        },
+        {
+          "name": "memos/both-title-tag",
+          "content": "想象力枯竭复盘\n今天推主线推累了。",
+          "tags": ["GTA6", "游戏"],
+          "create_time": "2027-01-01T10:00:00Z"
+        }
+      ],
+      "expected": [
+        "memos/both-title-tag",
+        "memos/both-body"
+      ]
+    },
+    {
+      "name": "english_substring_and_case_insensitivity",
+      "query": "Playwright",
+      "notes": [
+        {
+          "name": "memos/playwright-note",
+          "content": "Codex 居然不会用 PlaywrightTest 检查界面。",
+          "tags": ["开发"],
+          "create_time": "2027-01-02T10:00:00Z"
+        },
+        {
+          "name": "memos/other-note",
+          "content": "影之刃零的人物评价。",
+          "tags": ["游戏"],
+          "create_time": "2027-01-02T11:00:00Z"
+        }
+      ],
+      "expected": [
+        "memos/playwright-note"
+      ]
+    },
+    {
+      "name": "same_second_nanosecond_and_name_tiebreak",
+      "query": "日志",
+      "notes": [
+        {
+          "name": "memos/a",
+          "content": "日志\n第一条",
+          "tags": [],
+          "create_time": "2027-01-02T10:00:00.1Z"
+        },
+        {
+          "name": "memos/b",
+          "content": "日志\n第二条",
+          "tags": [],
+          "create_time": "2027-01-02T10:00:00.100000000Z"
+        },
+        {
+          "name": "memos/c",
+          "content": "日志\n第三条",
+          "tags": [],
+          "create_time": "2027-01-02T10:00:00.2Z"
+        }
+      ],
+      "expected": [
+        "memos/c",
+        "memos/b",
+        "memos/a"
+      ]
+    },
+    {
+      "name": "hash_prefix_tag_does_not_strip_as_heading",
+      "query": "#游戏",
+      "notes": [
+        {
+          "name": "memos/tag-line",
+          "content": "#游戏\n今天玩了两小时。",
+          "tags": ["游戏"],
+          "create_time": "2027-01-02T10:00:00Z"
+        },
+        {
+          "name": "memos/heading-line",
+          "content": "# 游戏\n今天玩了两小时。",
+          "tags": [],
+          "create_time": "2027-01-02T11:00:00Z"
+        }
+      ],
+      "expected": [
+        "memos/tag-line"
+      ]
+    }
+  ]
+}

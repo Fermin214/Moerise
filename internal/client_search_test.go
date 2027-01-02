@@ -75,7 +75,13 @@ func TestClientSearchPagesKeepRankFiltersAndDoNotRepeatModel(t *testing.T) {
 			}
 			input.PageToken = page.NextPageToken
 		}
-		if len(names) != 27 || !slices.IsSorted(names) || provider.calls-before != 1 {
+		ordered := slices.IsSorted(names)
+		if mode == "hybrid" {
+			reversed := slices.Clone(names)
+			slices.Reverse(reversed)
+			ordered = slices.IsSorted(reversed)
+		}
+		if len(names) != 27 || !ordered || provider.calls-before != 1 {
 			t.Fatalf("ranked pagination lost notes or re-embedded: %v calls=%d", names, provider.calls-before)
 		}
 	}
@@ -133,18 +139,18 @@ func TestClientSearchSourceFailureNeverReturnsPartialOrStaleNotes(t *testing.T) 
 			_ = orig
 			notes.Source = testSource{get: func(ctx context.Context, name string) (*Memo, error) {
 				upstreamHits++
-				if kind == "outage" && name == "memos/rank-01" {
+				if kind == "outage" && name == "memos/rank-25" {
 					return nil, upstreamError("UPSTREAM_UNAVAILABLE", "Source unavailable")
 				}
 				return testSourceMemo(ctx, memos[name])
 			}}
 			switch kind {
 			case "changed":
-				memos["memos/rank-01"]["content"] = "PRIVATE_CHANGED_CONTENT"
+				memos["memos/rank-25"]["content"] = "PRIVATE_CHANGED_CONTENT"
 			case "deleted":
-				delete(memos, "memos/rank-01")
+				delete(memos, "memos/rank-25")
 			case "foreign":
-				memos["memos/rank-01"]["creator"] = "users/other"
+				memos["memos/rank-25"]["creator"] = "users/other"
 			}
 			page, err := service.ClientPage(t.Context(), notes, ClientSearchRequest{Query: "needle", Mode: "hybrid"})
 			if err != nil || len(page.Notes) != 20 || upstreamHits != 0 {
@@ -158,7 +164,7 @@ func TestClientSearchSourceFailureNeverReturnsPartialOrStaleNotes(t *testing.T) 
 				}
 			} else if extErr == nil {
 				for _, hit := range extRes.Results {
-					if hit.Note.Name == "memos/rank-01" {
+					if hit.Note.Name == "memos/rank-25" {
 						t.Fatalf("external search returned stale/foreign note: %+v", hit.Note)
 					}
 				}

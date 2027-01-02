@@ -1,13 +1,14 @@
 import { l, setText, setAttr, resolveText, locale, monthLabel, weekdays, initI18n, localize } from './i18n.js';
 import { Draft, readAttachments, readDraft, readPendingCreates, rejectedDraft, restorePendingCreate, updatePendingCreates, withComposerDraft, writeComposerDraft, writeDraft } from './draft.js';
 import { errorMessage as errorText } from './errors.js';
-import { pages, notePath, filters, enhancedSearch, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage, attachmentURL } from './routes.js';
+import { pages, notePath, filters, timelineURL, safeFrom, detailURL, noteID, validNote, rasterImage, attachmentURL } from './routes.js';
 import { el, button } from './dom.js';
 import { observeFoldedBodies, renderNoteCard, renderReadingCard } from './notes.js';
 import { bindAttachmentDrop, createMarkdownEditor } from './editor.js';
 import { createTimeline } from './timeline.js';
 import { createNoteStore } from './store.js';
 import { cachedIdentity, createNoteCache, snapshotKey } from './note-cache.js';
+import { createImageCache } from './image-cache.js';
 import { createClient, validIdentity, sessionOwner } from './client.js';
 import { closeMenus } from './menus.js';
 import { bindSearchInput } from './search-input.js';
@@ -15,7 +16,7 @@ import { createLeaveGuard } from './leave-guard.js';
 import { createModal } from './modal.js';
 import { passwordVisibility } from './forms.js';
 import { createRouter } from './router.js';
-import { carryImageSize, clearMedia, exportImageSizes, hydrateImageSizes, onImageSize, withEagerImages } from './media.js';
+import { bindImageCache, carryImageSize, clearMedia, exportImageSizes, hydrateImageSizes, onImageSize, withEagerImages } from './media.js';
 import { flipTaskAtOffset, markdownTags } from './markdown.js';
 import { initShell } from './shell.js';
 import { connectPrivacy, disconnectPrivacy, diagnose, resultOf, usage } from './privacy.js';
@@ -117,12 +118,17 @@ let settingsPage = null, sessionSettings = null;
 let settingsAccount = null;
 let mapPage = null, mapView = null, mapSnapshot = null;
 let mapReplicaRevision = 0, mapSnapshotRevision = -1;
-let settingsModule, mapModule, warmController, cancelWarmIdle;
+let settingsModule, mapModule, discoveryModule, warmController, cancelWarmIdle;
 let discoveryPage = null, discovery = null;
 let sessionPhase = 'checking', sessionProbe, sessionExpiryTimer, cachedDrafts;
 const sessionOnline = () => sessionPhase === 'online';
 let oauthController = null;
+const imageCache = createImageCache({
+  onUnauthorized: () => expire({ code: 'SESSION_UNAUTHORIZED' }),
+});
+bindImageCache(imageCache);
 const noteCache = createNoteCache(signedOut => {
+  imageCache.invalidate();
   if (isOAuthPage) {
     client.cancel();
     oauthController?.handleSignOut(signedOut);
@@ -141,8 +147,7 @@ let capabilitiesRequest;
 let searchModels, embeddingAvailable = null;
 function setEmbeddingAvailability(available) {
   embeddingAvailable = available;
-  $('search-mode').hidden = available !== true;
-  if (useAvailableSearchMode() && timeline?.enhanced) reopenTimeline();
+  timeline?.semanticAvailabilityChanged?.();
 }
 function updateSearchModes() {
   if (!identity || !sessionOnline()) return;
@@ -151,8 +156,24 @@ function updateSearchModes() {
     if (searchModels !== pending) return;
     searchModels = null;
     const embedding = models?.embedding;
-    if (embedding?.enabled === false || embedding?.configured === false) setEmbeddingAvailability(false);
-    else if (embedding?.enabled === true && embedding.configured === true) setEmbeddingAvailability(true);
+    if (embedding?.enabled === false || embedding?.configured === false) {
+      setEmbeddingAvailability(false);
+      return;
+    }
+    if (embedding?.enabled === true && embedding.configured === true) {
+      const status = models?.index_status;
+      if (typeof status === 'string') {
+        setEmbeddingAvailability(status === 'ready');
+        return;
+      }
+      const idx = models?.vector_index;
+      if (idx && typeof idx.ready === 'boolean') {
+        setEmbeddingAvailability(idx.ready);
+        return;
+      }
+      const unavailable = idx && !idx.active_generation && (idx.state === 'waiting' || idx.state === 'unavailable');
+      setEmbeddingAvailability(!unavailable);
+    }
   });
   searchModels = pending;
   return pending;
@@ -167,7 +188,22 @@ function readCapabilities(timeout) {
   }
   return capabilitiesRequest;
 }
-const searchInput = bindSearchInput($('q'), query => sidebarFilter({ query }));
+const searchInput = bindSearchInput($('q'), {
+  onInput: query => sidebarFilter({ query }),
+  onSubmit: async query => {
+    const current = sourceTimeline();
+    if (query !== current.values.query || !isTimeline()) {
+      await navigate(timelineURL(current.path, { ...current.values, query }));
+    }
+    const submittedTimeline = timeline;
+    if (query.trim() && submittedTimeline) {
+      if (embeddingAvailable === null && sessionOnline()) await updateSearchModes();
+      if (timeline === submittedTimeline && sourceTimeline().values.query === query) {
+        submittedTimeline.requestRelated?.({ explicit: true });
+      }
+    }
+  },
+});
 const discoveryCard = (note, className, bottomTags = true, showOpenButton = true) => renderReadingCard(note, {
   className, formatTime, formatDate, openNote, bottomTags, showOpenButton,
   onTag: tag => navigate(timelineURL('/', { tags: [tag] })),
@@ -218,7 +254,6 @@ function invalidate() {
   capabilitiesRequest = null;
   searchModels = null;
   embeddingAvailable = null;
-  $('search-mode').hidden = true;
   clearTimeout(focusSyncTimer); stopForegroundSync(); backgroundSync = null; store = null;
   manualSync = false;
   cancelAnimationFrame(replicaIdleFrame); replicaIdleFrame = null;
@@ -292,7 +327,8 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   setSessionPhase('checking');
   $('auth').hidden = probing;
   $('retry-session').hidden = true;
-  for (const id of ['notes', 'tags', 'filters', 'calendar', 'create-failures']) $(id).replaceChildren();
+  for (const id of ['notes', 'related-notes', 'tags', 'filters', 'calendar', 'create-failures']) $(id).replaceChildren();
+  $('related-search').hidden = true;
   composerEditor.setValue('');
   for (const id of ['q', 'attachment-input', 'username', 'password']) $(id).value = '';
   for (const update of authEyes) update(true);
@@ -302,7 +338,6 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
   $('calendar-today').hidden = true;
   $('calendar').classList.remove('ym');
   cardObserver.disconnect(); observeFoldedBodies($('notes')); noteSizes.clear(); expandedNotes.clear(); measuredCards.clear(); clearMedia();
-  $('search-mode-keyword').checked = true;
   viewports.clear();
   discovery?.clear();
   discovery = null;
@@ -335,7 +370,10 @@ function authControls({ busy = false, login = true, setup = false } = {}) {
   monitorLoginAutofill();
 }
 function expire(err, resume = true, clearCache = true) {
-  if (clearCache) noteCache.invalidate();
+  if (clearCache) {
+    noteCache.invalidate();
+    imageCache.invalidate();
+  }
   disconnectPrivacy(true);
   leaveGuard.cancel(); router.cancel();
   invalidate(); hidePrivate({ resume }); authControls();
@@ -410,21 +448,6 @@ function formatDate(value) {
   };
 }
 const isTimeline = () => location.pathname === '/' || location.pathname === '/archived';
-function useAvailableSearchMode() {
-  if (!sessionOnline() || embeddingAvailable !== false) return false;
-  $('search-mode-keyword').checked = true;
-  lastTimeline.values.mode = 'keyword';
-  const { path, values } = sourceTimeline();
-  if (values.mode === 'keyword') return false;
-  const target = timelineURL(path, { ...values, mode: 'keyword' });
-  if (isTimeline()) router.replaceURL(target + location.hash);
-  else if (notePath.test(location.pathname)) {
-    const search = new URLSearchParams(location.search);
-    search.set('from', target);
-    router.replaceURL(`${location.pathname}?${search}${location.hash}`);
-  }
-  return isTimeline();
-}
 function sourceTimeline() {
   const detail = notePath.test(location.pathname);
   const source = detail ? safeFrom(new URLSearchParams(location.search).get('from')) : router.url;
@@ -512,11 +535,25 @@ function watchSessionExpiry() {
   if (remaining <= 0) expire({ code: 'SESSION_UNAUTHORIZED' });
   else if (remaining > 0) sessionExpiryTimer = setTimeout(watchSessionExpiry, Math.min(remaining, 2_147_483_647));
 }
+let lastPrunedAttachmentKey = '';
 function saveNoteSnapshot() {
   if (!sessionOnline() || !identity || !store) return;
   const current = store;
   noteCache.schedule(identity, () => {
     const snapshot = current.snapshot();
+    if (snapshot && imageCache.active) {
+      const valid = new Set();
+      for (const note of snapshot.notes) {
+        for (const item of note.attachments || []) {
+          if (item?.name && rasterImage(item.type)) valid.add(item.name);
+        }
+      }
+      const pruneKey = [...valid].sort().join('\0');
+      if (pruneKey !== lastPrunedAttachmentKey) {
+        lastPrunedAttachmentKey = pruneKey;
+        imageCache.pruneMissing(valid).catch(() => {});
+      }
+    }
     return snapshot ? { ...snapshot, imageSizes: exportImageSizes() } : null;
   });
 }
@@ -562,8 +599,31 @@ async function loadSessionDraft(session) {
   composerEditor.setValue(draft.content);
   updateComposer(); renderCreateFailures();
 }
+function firstScreenImageNames(notes) {
+  const ordered = (notes || [])
+    .filter(note => !note.state || note.state === 'NORMAL')
+    .slice()
+    .sort((a, b) => Date.parse(b.create_time || '') - Date.parse(a.create_time || ''));
+  const names = [];
+  for (const note of ordered) {
+    for (const item of note.attachments || []) {
+      if (item?.name && rasterImage(item.type)) names.push(item.name);
+      if (names.length >= 6) return names;
+    }
+  }
+  return names;
+}
+function preheatFirstScreenBounded(notes, budgetMs = 80) {
+  const names = firstScreenImageNames(notes);
+  if (!names.length) return Promise.resolve();
+  return Promise.race([
+    imageCache.preheat(names),
+    new Promise(resolve => setTimeout(resolve, budgetMs)),
+  ]);
+}
 function openWorkspace(session, snapshot) {
   identity = session;
+  imageCache.configure(snapshotKey(location.origin, session), noteCache.epoch(), !session.desktop_local);
   hydrateImageSizes(snapshot?.imageSizes);
   store = createNoteStore({ request: sessionRequest, onChange: replicaChanged, onConfirmed: saveNoteSnapshot, snapshot });
   updateStargazing();
@@ -583,7 +643,7 @@ async function enter(value, restored = false, snapshot = null) {
   let sameOwner = identity && sessionOwner(identity) === sessionOwner(session);
   const cachedKey = noteCache.key();
   if ((identity && !sameOwner) || (cachedKey && cachedKey !== key)) {
-    const clearing = noteCache.invalidate();
+    const clearing = Promise.all([noteCache.invalidate(), imageCache.invalidate()]);
     invalidate(); hidePrivate({ probing: true });
     sameOwner = false;
     const opening = epoch;
@@ -591,7 +651,14 @@ async function enter(value, restored = false, snapshot = null) {
     stale(opening);
   }
   noteCache.signedIn();
+  lastPrunedAttachmentKey = '';
+  imageCache.configure(key, noteCache.epoch(), !session.desktop_local);
+  imageCache.setOnline(true);
   const generation = epoch;
+  if (snapshot?.key === key && !sameOwner) {
+    await preheatFirstScreenBounded(snapshot.notes);
+    stale(generation);
+  }
   await (sameOwner ? cachedDrafts : loadSessionDraft(session));
   stale(generation);
   const reconnecting = sameOwner && !sessionOnline();
@@ -602,8 +669,9 @@ async function enter(value, restored = false, snapshot = null) {
     refreshIdentity(session);
     if (reconnecting) {
       if (mapPage) mapPage.reconnect();
-      else if (isTimeline() && !timeline?.enhanced && enhancedSearch(sourceTimeline().values)) opened = reopenTimeline();
       else if (!settingsPage && !discoveryPage && !isTimeline() && !notePath.test(location.pathname)) opened = showRoute();
+      if (isTimeline() && sourceTimeline().values.query.trim() && embeddingAvailable === null) updateSearchModes();
+      timeline?.semanticAvailabilityChanged?.();
     }
     showError($('save-error'), null); showError($('list-error'), null);
   } else {
@@ -634,8 +702,9 @@ function connectionFailure(error) { return ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].
 function offline() {
   if (!identity) return;
   setSessionPhase('offline');
+  imageCache.setOnline(false);
   watchSessionExpiry();
-  if (isTimeline() && timeline?.enhanced) reopenTimeline();
+  timeline?.semanticAvailabilityChanged?.();
 }
 function reconnect() {
   if (!identity || sessionOnline() || sessionProbe) return;
@@ -664,11 +733,15 @@ async function restore() {
     return;
   }
   const probe = sessionProbe = request('/session', { timeout: 8_000 });
+  imageCache.setOnline(false);
   let confirmed = false;
-  const cache = noteCache.read().then(snapshot => {
+  const cache = noteCache.read().then(async snapshot => {
     if (!snapshot || generation !== epoch) return null;
     if (!confirmed) {
       const session = cachedIdentity(snapshot);
+      imageCache.configure(snapshot.key, snapshot.cacheEpoch, true);
+      await preheatFirstScreenBounded(snapshot.notes);
+      if (generation !== epoch || confirmed) return snapshot;
       cachedDrafts = loadSessionDraft(session).catch(() => {});
       openWorkspace(session, snapshot).catch(() => {});
       watchSessionExpiry();
@@ -778,7 +851,10 @@ async function logout({ localOnly = false } = {}) {
   if (authBusy) return;
   const token = localOnly ? null : logoutCSRF || identity?.csrf_token;
   if (!token && !identity) return;
-  const clearing = identity && noteCache.invalidate({ signedOut: !token || !!noteCache.key() });
+  const clearing = identity && Promise.all([
+    noteCache.invalidate({ signedOut: !token || !!noteCache.key() }),
+    imageCache.invalidate(),
+  ]);
   setLogoutCSRF(token);
   disconnectPrivacy(true);
   history.replaceState({ ...history.state, mapView: null }, '');
@@ -1082,7 +1158,7 @@ function renderList(items, entering) {
       cardObserver.observe(card);
     });
   }
-  observeFoldedBodies(list);
+  observeFoldedBodies(list, $('related-notes'));
   if (positions) {
     moveFrom(list.children, positions);
     const created = [...list.children].find(node => node.dataset.name === entering);
@@ -1092,7 +1168,7 @@ function renderList(items, entering) {
   }
 }
 function visibleNoteCard(name) {
-  return [...$('notes').children].find(node => node.dataset.name === name);
+  return [...$('notes').children, ...$('related-notes').children].find(node => node.dataset.name === name);
 }
 function taskWritable(name) {
   return sessionOnline() && !backgroundSync && !editors.has(name) && !pendingWrites.has(name) && !failures.has(name) &&
@@ -1106,7 +1182,7 @@ function refreshTaskControls(card) {
 }
 window.addEventListener('storage', event => {
   if (event.key === null || event.key.startsWith('moerise.draft:')) {
-    for (const card of $('notes').children) refreshTaskControls(card);
+    for (const card of [...$('notes').children, ...$('related-notes').children]) refreshTaskControls(card);
   }
 });
 function toggleNoteTask(name, offset) {
@@ -1498,28 +1574,46 @@ function getDiscovery(module) {
     },
     discoveryCard, startFromNote, expire, onModelsChanged: () => discoveryPage?.updateModels() });
 }
-async function reopenTimeline() {
-  const generation = epoch, sequence = viewSequence;
-  if (sessionOnline() && sourceTimeline().values.mode !== 'keyword' && (embeddingAvailable === null || searchModels)) {
-    await updateSearchModes();
-    if (generation !== epoch || sequence !== viewSequence) return;
+function renderRelatedList(items) {
+  const list = $('related-notes');
+  if (!items.length) {
+    list.replaceChildren();
+    return;
   }
-  useAvailableSearchMode();
+  const existing = new Map([...list.children].map(node => [node.dataset.name, node]));
+  const names = new Set(items.map(note => note.name));
+  for (const [name, node] of existing) if (!names.has(name)) node.remove();
+  let cursor = list.firstElementChild;
+  for (const note of items) {
+    const previous = existing.get(note.name);
+    const node = previous?.dataset.sourceHash === note.source_hash && previous.dataset.state === note.state
+      ? previous : renderNote(note, false);
+    if (node === previous) refreshTaskControls(node);
+    if (node !== cursor) list.insertBefore(node, cursor);
+    if (previous && previous !== node) previous.remove();
+    cursor = node.nextElementSibling;
+  }
+  observeFoldedBodies($('notes'), list);
+}
+async function reopenTimeline() {
   const values = filters(location.search);
-  if (!sessionOnline()) values.mode = 'keyword';
   timeline?.remember();
   timeline?.destroy();
   showError($('list-error'), null); $('list-retry').hidden = true;
   const viewport = viewports.get(router.key) || history.state?.viewport || {};
   viewports.delete(router.key); viewports.set(router.key, viewport);
   if (viewports.size > 12) viewports.delete(viewports.keys().next().value);
-  timeline = createTimeline({ store, values, viewport, sessionRequest, timezone: () => identity.timezone,
-    render: renderList, showError, handleFailure, waitForReplicaIdle, keptFilter,
+  timeline = createTimeline({
+    store, values, viewport, sessionRequest, timezone: () => identity.timezone,
+    render: renderList, renderRelatedNotes: renderRelatedList, showError, handleFailure, keptFilter,
+    canSemantic: () => sessionOnline() && embeddingAvailable === true,
+    isSyncing: () => !!backgroundSync,
     onEmbeddingDisabled() {
       searchModels = null;
       setEmbeddingAvailability(false);
     },
   });
+  if (values.query.trim() && embeddingAvailable === null && sessionOnline()) updateSearchModes();
   return timeline.open();
 }
 function cancelRoutePreheat() {
@@ -1530,9 +1624,10 @@ function cancelRoutePreheat() {
 function scheduleRoutePreheat() {
   if (!identity || !sessionOnline() || document.hidden || !navigator.onLine || cancelWarmIdle || warmController) return;
   const settings = location.pathname !== '/settings' && !sessionSettings?.hasSnapshot();
+  const needDiscovery = !discoveryModule && location.pathname !== '/review' && location.pathname !== '/walk';
   const map = location.pathname !== '/map' && identity.stargazing_enabled !== false &&
     (!mapSnapshot || mapSnapshotRevision !== mapReplicaRevision);
-  if (!settings && !map) return;
+  if (!settings && !map && !needDiscovery) return;
   const generation = epoch, sequence = viewSequence;
   const run = async () => {
     cancelWarmIdle = null;
@@ -1543,6 +1638,9 @@ function scheduleRoutePreheat() {
       settings && (async () => {
         settingsModule ||= await import('./settings.js');
         if (!owner.signal.aborted) await getSettings(settingsModule).preheat(owner);
+      })(),
+      needDiscovery && (async () => {
+        discoveryModule ||= await import('./discovery.js');
       })(),
       map && (async () => {
         mapModule ||= await import('./map.js');
@@ -1604,10 +1702,8 @@ async function mountRoute({ focus = false } = {}) {
   $('view-title').classList.toggle('sr', quietTitle);
   if (quietTitle) { setText($('view-title'), title); $('view-title').hidden = false; }
   if (focus) $('main').focus({ preventScroll: true });
-  useAvailableSearchMode();
   if ($('q').value !== sourceTimeline().values.query) $('q').value = sourceTimeline().values.query;
   if ($('q').value.trim() && (!shell.isCompact() || focus)) shell.openSearch({ focus: false });
-  $(`search-mode-${sourceTimeline().values.mode}`).checked = true;
   lastTimeline = sourceTimeline();
   if (sidebarDate()) { month = sidebarDate().slice(0, 7); calendarMode = 'day'; }
   document.querySelectorAll('[data-route]').forEach(link => {
@@ -1629,7 +1725,8 @@ async function mountRoute({ focus = false } = {}) {
     setText($('view-title'), title);
   } else if (location.pathname === '/review' || location.pathname === '/walk') {
     window.scrollTo(0, 0);
-    const module = await routeModule(() => import('./discovery.js'), generation, sequence);
+    const module = discoveryModule || await routeModule(() => import('./discovery.js'), generation, sequence);
+    if (module) discoveryModule = module;
     if (!module) return;
     discoveryPage = getDiscovery(module).createPage(location.pathname === '/review' ? 'review' : 'walk', {
       key: router.key, seedName: new URLSearchParams(location.search).get('name'),
@@ -1719,7 +1816,7 @@ function getSettings(module) {
         discovery?.settingsChanged();
         searchModels = null;
         setEmbeddingAvailability(data.settings.embedding.enabled === false ? false : null);
-        if (embeddingAvailable === false || !$('search-panel').hidden) updateSearchModes();
+        updateSearchModes();
       }
       if (before.timezone !== data.settings.timezone) {
         refreshServiceDay(true);
@@ -1749,7 +1846,7 @@ function syncReplica({ silent = false, immediate = false } = {}) {
     if (current !== store) return false;
     transfer('success');
     recordSync();
-    if (!timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
+    if (isTimeline() || notePath.test(location.pathname)) {
       showError($('list-error'), null); $('list-retry').hidden = true;
     }
     for (const [name, operation] of pendingWrites) {
@@ -1762,7 +1859,7 @@ function syncReplica({ silent = false, immediate = false } = {}) {
     if (current !== store) return false;
     if (operation.reportResult) transfer(resultOf(error));
     if (error.status === 401) handleFailure($('list-error'), error);
-    else if (operation.reportResult && !timeline?.enhanced && (isTimeline() || notePath.test(location.pathname))) {
+    else if (operation.reportResult && (isTimeline() || notePath.test(location.pathname))) {
       handleFailure($('list-error'), error);
       setText($('list-retry'), l("重试")); $('list-retry').hidden = false;
       $('notes').setAttribute('aria-busy', 'false');
@@ -1771,10 +1868,11 @@ function syncReplica({ silent = false, immediate = false } = {}) {
   }).finally(() => {
     if (backgroundSync !== operation) return;
     backgroundSync = null;
-    for (const card of $('notes').children) refreshTaskControls(card);
+    for (const card of [...$('notes').children, ...$('related-notes').children]) refreshTaskControls(card);
+    timeline?.semanticAvailabilityChanged?.();
   });
   backgroundSync = operation;
-  for (const card of $('notes').children) refreshTaskControls(card);
+  for (const card of [...$('notes').children, ...$('related-notes').children]) refreshTaskControls(card);
   return operation.promise;
 }
 function publishReplicaNow(operation) {
@@ -2068,7 +2166,7 @@ async function sendCreates() {
         const attachment = attachments.get(name);
         if (!attachment) continue;
         const preview = task.previews?.[position]?.preview;
-        if (preview) carryImageSize(preview, `${note.source_hash}:${attachmentURL(note, attachment)}`);
+        if (preview) carryImageSize(preview, attachment.name || attachmentURL(note, attachment));
         ordered[position] = attachment;
         attachments.delete(name);
       }
@@ -2095,10 +2193,6 @@ async function sendCreates() {
     }
   }
 }
-$('search-mode').addEventListener('change', event => {
-  searchInput.cancel();
-  sidebarFilter({ mode: event.target.value });
-});
 $('calendar-title').addEventListener('click', toggleCalendarMode);
 $('calendar-today').addEventListener('click', jumpToCurrentMonth);
 $('month-prev').addEventListener('click', () => changeMonth(-1));
@@ -2106,7 +2200,6 @@ $('month-next').addEventListener('click', () => changeMonth(1));
 $('load-more').addEventListener('click', () => timeline?.loadMore());
 $('list-retry').addEventListener('click', () => {
   if (moduleReload) location.reload();
-  else if (timeline?.enhanced) timeline.retry();
   else synchronize();
 });
 $('back').addEventListener('click', () => {

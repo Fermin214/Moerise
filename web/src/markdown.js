@@ -1,6 +1,6 @@
 import { MarkdownIt } from './md-vendor.js';
 import { attachmentURL, rasterImage } from './routes.js';
-import { prepareImage } from './media.js';
+import { attachCachedImage } from './media.js';
 
 export { walkSummaryBody } from './walk-summary.js';
 
@@ -19,7 +19,7 @@ function attachmentLinks(note) {
   for (const item of note?.attachments || []) {
     const url = attachmentURL(note, item);
     if (!url) continue;
-    const target = { url, image: rasterImage(item.type), key: `${note.source_hash}:${url}` };
+    const target = { url, image: rasterImage(item.type), key: `${note.source_hash}:${url}`, attachmentName: item.name || '' };
     names.set(item.name, target);
     urls.set(url, target);
   }
@@ -295,8 +295,9 @@ export function renderMarkdown(text, note, { onTag, renderedTags = new Set(), on
         const src = token.attrGet('src'), target = linkTarget(src, attachments);
         if (target?.image) {
           const image = document.createElement('img');
-          image.src = target.url; image.alt = token.content;
-          prepareImage(image, target.key); node.append(image);
+          image.alt = token.content;
+          attachCachedImage(image, target.attachmentName || '', target.url, null, target.key);
+          node.append(image);
         } else node.append(document.createTextNode(`![${token.content}](${src})`));
       } else if (token.type === 'link_open') {
         const href = token.attrGet('href'), target = linkTarget(href, attachments);

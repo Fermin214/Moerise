@@ -98,8 +98,8 @@ fun SearchStatus(state: SearchState, strings: Strings) {
 
 fun searchError(code: String, strings: Strings): String = when (code) {
     "INVALID_ARGUMENT" -> strings.text("搜索条件无效，请检查搜索词和日期。", "Invalid search filters. Check your query and date.")
-    "SEARCH_QUERY_REQUIRED" -> strings.text("语义和混合检索需要填写搜索词。", "Enter a query for semantic or hybrid search.")
-    "EMBEDDING_DISABLED", "EMBEDDING_UNAVAILABLE", "VECTOR_NOT_READY" -> strings.text("语义检索不可用，可改用关键词搜索。", "Semantic search unavailable. Use keyword search.")
+    "EMBEDDING_DISABLED", "EMBEDDING_UNAVAILABLE", "INDEX_NOT_READY", "VECTOR_NOT_READY" ->
+        strings.text("语义检索暂不可用。", "Semantic search is unavailable.")
     "INVALID_PAGE_TOKEN", "SOURCE_CHANGED" -> strings.text("搜索结果已变化，请重新搜索。", "Results changed. Search again.")
     else -> connectionError(code, strings)
 }

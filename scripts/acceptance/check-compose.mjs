@@ -181,7 +181,7 @@ try {
       const models = page.waitForResponse(response => response.url().endsWith('/api/app/v1/models') && response.ok());
       await searchToggle.click();
       assert.equal((await (await models).json()).embedding.enabled, false);
-      await page.getByRole('group', { name: '搜索方式' }).waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('#related-trigger').isHidden(), true);
       await query.fill('本地真源');
       await query.press('Enter');
       await page.waitForURL(url => url.searchParams.get('query') === '本地真源');

@@ -91,7 +91,7 @@ class MobileController(
     val archive = TimelineController(repository, { session.core }, scope, "ARCHIVED", ::accountVisible)
     val filterReads = FilterReads(repository, { session.state.value.profile?.accountKey?.takeIf(::accountVisible) },
         { session.state.value.profile?.timezone ?: "UTC" }, scope)
-    val search = SearchController({ session.core }, { session.state.value.profile?.accountKey?.takeIf(::accountVisible) }, scope, filterReads, privacy, repository) {
+    val search = SearchController({ session.core }, { session.state.value.profile?.accountKey?.takeIf(::accountVisible) }, scope, filterReads, privacy, repository, online = { session.state.value.connected }) {
         session.state.value.profile?.timezone ?: "UTC"
     }
     val sidebar = SearchController({ session.core }, { session.state.value.profile?.accountKey }, scope, filterReads, repository = repository) {
@@ -116,6 +116,7 @@ class MobileController(
         ::settingsChanged, { notice(it) }, onSnapshot = { snapshot ->
             val enabled = snapshot["settings"]?.jsonObject?.get("embedding")?.jsonObject?.get("enabled")?.jsonPrimitive?.boolean
             if (enabled != walk.state.value.embeddingEnabled) walk.configurationChanged(enabled)
+            if (enabled != null) search.setSemanticAvailable(enabled)
         }, repository = repository)
     private var settingsLists: Pair<String, SettingsLists>? = null
     internal fun settingsLists(): SettingsLists? {
@@ -156,8 +157,11 @@ class MobileController(
             refreshTimelines()
         }
         if (zoneChanged || previous["review"] != current["review"]) review.clear()
-        if (embeddingChanged) walk.configurationChanged(current["embedding"]?.jsonObject?.get("enabled")?.jsonPrimitive?.boolean)
-        else walk.invalidatePrefetch()
+        if (embeddingChanged) {
+            val embEnabled = current["embedding"]?.jsonObject?.get("enabled")?.jsonPrimitive?.boolean
+            walk.configurationChanged(embEnabled)
+            if (embEnabled != null) search.setSemanticAvailable(embEnabled)
+        } else walk.invalidatePrefetch()
         if ((zoneChanged || embeddingChanged) && search.state.value.query != SearchQuery()) search.search()
         if (zoneChanged || starsChanged || embeddingChanged) updateDiscovery()
     }
