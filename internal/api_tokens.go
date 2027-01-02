@@ -1,6 +1,7 @@
 package moerise
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -19,6 +21,7 @@ type machineAccess struct {
 	ID, Name string
 	Scopes   []string
 	Dynamic  bool
+	OAuth    bool
 }
 
 type machineAccessKey struct{}
@@ -42,6 +45,8 @@ func invalidBearer() error {
 type apiToken struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name"`
+	Kind       string   `json:"kind,omitempty"`
+	ClientHost string   `json:"client_host,omitempty"`
 	Scopes     []string `json:"scopes"`
 	CreatedAt  string   `json:"created_at"`
 	LastUsedAt *string  `json:"last_used_at"`
@@ -89,6 +94,10 @@ func (s *Store) createAPIToken(ctx context.Context, input createAPITokenRequest)
 }
 
 func (s *Store) listAPITokens(ctx context.Context) (apiTokenList, error) {
+	return s.listAPITokensAt(ctx, time.Now().UTC())
+}
+
+func (s *Store) listAPITokensAt(ctx context.Context, now time.Time) (apiTokenList, error) {
 	result := apiTokenList{Tokens: []apiToken{}}
 	rows, err := s.state.QueryContext(ctx, `SELECT id,name,scopes_json,created_at,last_used_at,revoked_at
 		FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC,id DESC`)
@@ -105,9 +114,46 @@ func (s *Store) listAPITokens(ctx context.Context) (apiTokenList, error) {
 		if err := json.Unmarshal(scopes, &token.Scopes); err != nil {
 			return result, err
 		}
+		token.Kind = "token"
 		result.Tokens = append(result.Tokens, token)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
+	nowUnix := now.Unix()
+	grantRows, err := s.state.QueryContext(ctx, `SELECT g.id,g.client_name,g.client_host,g.scopes_json,g.created_at,g.last_used_at,g.revoked_at
+		FROM oauth_grants g
+		WHERE g.revoked_at IS NULL AND (
+			EXISTS(SELECT 1 FROM oauth_tokens t WHERE t.grant_id=g.id AND t.expires_at>?) OR
+			EXISTS(SELECT 1 FROM oauth_refresh_tokens r WHERE r.grant_id=g.id AND r.rotated_at IS NULL AND r.expires_at>?)
+		)
+		ORDER BY g.created_at DESC,g.id DESC`, nowUnix, nowUnix)
+	if err != nil {
+		return result, err
+	}
+	defer grantRows.Close()
+	for grantRows.Next() {
+		var token apiToken
+		var scopes []byte
+		if err := grantRows.Scan(&token.ID, &token.Name, &token.ClientHost, &scopes, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt); err != nil {
+			return result, err
+		}
+		if err := json.Unmarshal(scopes, &token.Scopes); err != nil {
+			return result, err
+		}
+		token.Kind = "oauth"
+		result.Tokens = append(result.Tokens, token)
+	}
+	if err := grantRows.Err(); err != nil {
+		return result, err
+	}
+	slices.SortFunc(result.Tokens, func(a, b apiToken) int {
+		if c := cmp.Compare(b.CreatedAt, a.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return result, nil
 }
 
 func (s *Store) authenticateDynamic(ctx context.Context, hash string) (machineAccess, error) {
@@ -134,15 +180,41 @@ func (s *Store) hasDynamicTokens(ctx context.Context) (bool, error) {
 func (s *Store) revokeAPIToken(ctx context.Context, id string) error {
 	s.noteMu.Lock()
 	defer s.noteMu.Unlock()
-	result, err := s.state.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=coalesce(revoked_at,?) WHERE id=?`, nowText(), id)
+	stamp := nowText()
+	var revoked bool
+	err := transactionContext(ctx, s.state, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=coalesce(revoked_at,?) WHERE id=?`, stamp, id)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			revoked = true
+			return nil
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE id=?)`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		}
+		if _, err := s.revokeOAuthGrantInTx(ctx, tx, id, stamp); err != nil {
+			return err
+		}
+		revoked = true
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	count, err := result.RowsAffected()
-	if err == nil && count == 0 {
+	if !revoked {
 		return failure("NOT_FOUND", "Token was not found", 404, false)
 	}
-	return err
+	return nil
 }
 
 func (s *Store) checkMachineWriter(ctx context.Context, access machineAccess) error {
@@ -150,7 +222,12 @@ func (s *Store) checkMachineWriter(ctx context.Context, access machineAccess) er
 		return nil
 	}
 	var active bool
-	err := s.state.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_tokens WHERE id=? AND revoked_at IS NULL)`, access.ID).Scan(&active)
+	var err error
+	if access.OAuth {
+		err = s.state.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE id=? AND revoked_at IS NULL)`, access.ID).Scan(&active)
+	} else {
+		err = s.state.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_tokens WHERE id=? AND revoked_at IS NULL)`, access.ID).Scan(&active)
+	}
 	if err == nil && !active {
 		return invalidBearer()
 	}
@@ -162,7 +239,7 @@ func (a *ClientAPI) apiTokensRoute(w http.ResponseWriter, r *http.Request) (any,
 	const base = "/api/app/v1/ai/tokens"
 	switch {
 	case path == base && r.Method == http.MethodGet:
-		result, err := store.listAPITokens(r.Context())
+		result, err := store.listAPITokensAt(r.Context(), a.app.oauth.now())
 		return result, 200, err
 	case path == base && r.Method == http.MethodPost:
 		var input createAPITokenRequest

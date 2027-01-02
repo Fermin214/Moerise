@@ -267,6 +267,16 @@ func resetRestoredState(db *sql.DB, full bool) error {
 	if hasTokens {
 		query += `UPDATE api_tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE revoked_at IS NULL;` + "\n"
 	}
+	var hasOAuth bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_grants')`).Scan(&hasOAuth); err != nil {
+		return err
+	}
+	if hasOAuth {
+		query += `DELETE FROM oauth_codes;
+		DELETE FROM oauth_tokens;
+		DELETE FROM oauth_refresh_tokens;
+		UPDATE oauth_grants SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE revoked_at IS NULL;` + "\n"
+	}
 	if full {
 		var compact bool
 		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_logs')`).Scan(&compact); err != nil {

@@ -210,7 +210,7 @@ class ScopeTest(unittest.TestCase):
         main = workflow("workflows/main-smoke.yml")
         self.assertEqual(main["jobs"]["macos"]["uses"], "./.github/workflows/macos-release.yml")
         package = workflow("workflows/macos-release.yml")["jobs"]["package"]
-        self.assertEqual(package["runs-on"], "macos-15")
+        self.assertEqual(package["runs-on"], "macos-26")
         self.assertEqual(package["steps"][-1]["with"]["name"], "macos-cli")
         for step in package["steps"]:
             if "uses" in step:

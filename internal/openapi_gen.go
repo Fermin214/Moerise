@@ -200,6 +200,10 @@ func buildOpenAPISchemas() map[string]json.RawMessage {
 		"APITokenList":              schemaFrom[apiTokenList](),
 		"CreateAPIToken":            schemaFrom[createAPITokenRequest](),
 		"CreatedAPIToken":           schemaFrom[createdAPIToken](),
+		"OAuthInspectRequest":       schemaFrom[oauthInspectInput](),
+		"OAuthInspectResponse":      schemaFrom[oauthInspectResponse](),
+		"OAuthAuthorizeRequest":     schemaFrom[oauthAuthorizeInput](),
+		"OAuthAuthorizeResponse":    schemaFrom[oauthAuthorizeResponse](),
 		"NoteRevisionList":          schemaFrom[noteRevisionList](),
 		"RollbackNotesRequest":      schemaFrom[rollbackNotesRequest](),
 		"RollbackNotesResult":       schemaFrom[rollbackNotesResult](),
@@ -406,6 +410,39 @@ func buildOpenAPISpec() []byte {
 		{"POST", "/api/app/v1/import/commit", "client_import_commit", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("200", "#/components/schemas/ClientImportSummary", "401", "403", "404", "413", "415", "422", "500", "503")},
 		{"POST", "/api/app/v1/import/cancel", "client_import_cancel", appSec, appWrite, "#/components/schemas/ClientImportFinish", stdResponses("204", "", "401", "403", "404", "415", "422", "500", "503")},
 		{"GET", "/api/app/v1/trash", "client_trash", appSec, nil, "", stdResponses("200", "#/components/schemas/ClientTrashPage", "401", "403", "404", "500", "503")},
+		{"GET", "/.well-known/oauth-protected-resource/mcp", "oauth_protected_resource_mcp", publicSec, nil, "", map[string]any{
+			"200": schemaResp("OK", "application/json", map[string]any{"type": "object"}),
+			"404": descResp("OAuth unavailable"),
+		}},
+		{"GET", "/.well-known/oauth-authorization-server", "oauth_authorization_server", publicSec, nil, "", map[string]any{
+			"200": schemaResp("OK", "application/json", map[string]any{"type": "object"}),
+			"404": descResp("OAuth unavailable"),
+		}},
+		{"POST", "/oauth/token", "oauth_token", publicSec, nil, "oauth-token-form", map[string]any{
+			"200": schemaResp("OK", "application/json", map[string]any{
+				"type":     "object",
+				"required": []string{"access_token", "token_type", "expires_in"},
+				"properties": map[string]any{
+					"access_token":  map[string]any{"type": "string"},
+					"token_type":    map[string]any{"type": "string"},
+					"expires_in":    map[string]any{"type": "integer"},
+					"refresh_token": map[string]any{"type": "string"},
+					"scope":         map[string]any{"type": "string"},
+				},
+			}),
+			"400": schemaResp("OAuth protocol error", "application/json", map[string]any{
+				"type":     "object",
+				"required": []string{"error"},
+				"properties": map[string]any{
+					"error":             map[string]any{"type": "string"},
+					"error_description": map[string]any{"type": "string"},
+				},
+			}),
+			"401": descResp("Client authentication rejected"),
+			"404": descResp("OAuth unavailable"),
+		}},
+		{"POST", "/api/app/v1/oauth/inspect", "client_oauth_inspect", appSec, appWrite, "#/components/schemas/OAuthInspectRequest", stdResponses("200", "#/components/schemas/OAuthInspectResponse", "401", "403", "404", "415", "422", "500", "503")},
+		{"POST", "/api/app/v1/oauth/authorize", "client_oauth_authorize", appSec, appWrite, "#/components/schemas/OAuthAuthorizeRequest", stdResponses("200", "#/components/schemas/OAuthAuthorizeResponse", "401", "403", "404", "415", "422", "500", "503")},
 		{"GET", "/api/app/v1/ai/tokens", "client_ai_tokens", appSec, nil, "", stdResponses("200", "#/components/schemas/APITokenList", "401", "403", "404", "500", "503")},
 		{"POST", "/api/app/v1/ai/tokens", "client_ai_create_token", appSec, appWrite, "#/components/schemas/CreateAPIToken", stdResponses("201", "#/components/schemas/CreatedAPIToken", "401", "403", "404", "415", "422", "500", "503")},
 		{"DELETE", "/api/app/v1/ai/tokens/{token_id}", "client_ai_delete_token", appSec, append([]openAPIParam{pathParam("token_id")}, appWrite...), "", stdResponses("204", "", "401", "403", "404", "500", "503")},
@@ -518,6 +555,22 @@ func buildOpenAPISpec() []byte {
 					"file": map[string]any{"type": "string", "format": "binary"},
 				}}
 				media = "multipart/form-data"
+			} else if op.RequestRef == "oauth-token-form" {
+				schema = map[string]any{
+					"type":     "object",
+					"required": []string{"grant_type", "client_id"},
+					"properties": map[string]any{
+						"grant_type":    map[string]any{"type": "string", "enum": []string{"authorization_code", "refresh_token"}},
+						"client_id":     map[string]any{"type": "string"},
+						"code":          map[string]any{"type": "string"},
+						"code_verifier": map[string]any{"type": "string"},
+						"redirect_uri":  map[string]any{"type": "string"},
+						"resource":      map[string]any{"type": "string"},
+						"refresh_token": map[string]any{"type": "string"},
+						"scope":         map[string]any{"type": "string"},
+					},
+				}
+				media = "application/x-www-form-urlencoded"
 			} else if op.RequestRef == "object" {
 				schema = map[string]any{"type": "object"}
 			} else {

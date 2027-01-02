@@ -50,6 +50,9 @@ const messages = {
   EMBEDDING_RATE_LIMITED: 'Embedding 请求过于频繁，请稍后重试。',
   SEARCH_RESOURCE_LIMIT: '搜索超出资源预算，请缩小范围后重试。',
   SEARCH_SOURCE_CHANGED: '搜索来源已变化，请刷新搜索结果。',
+  INVALID_CLIENT: '应用身份信息无效或不受支持。',
+  INVALID_SCOPE: '请求的权限不受支持。',
+  INVALID_TARGET: '请求的资源地址与当前服务不匹配。',
 };
 
 export function errorText(err) {

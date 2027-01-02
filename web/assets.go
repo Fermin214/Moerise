@@ -34,14 +34,16 @@ func Handler(directory string, next http.Handler) http.Handler {
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		path := r.URL.Path
 		if strings.HasPrefix(path, "/api/") || path == "/mcp" || strings.HasPrefix(path, "/hooks/") ||
-			strings.HasPrefix(path, "/health/") || path == "/docs" || path == "/openapi.json" || strings.HasPrefix(path, "/telemetry/") {
+			strings.HasPrefix(path, "/health/") || path == "/docs" || path == "/openapi.json" || strings.HasPrefix(path, "/telemetry/") ||
+			path == "/.well-known/oauth-protected-resource/mcp" || path == "/.well-known/oauth-authorization-server" ||
+			path == "/oauth/token" {
 			next.ServeHTTP(w, r)
 			return
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		name := strings.TrimPrefix(path, "/")
 		switch path {
-		case "/", "/archived", "/review", "/walk", "/map", "/settings":
+		case "/", "/archived", "/review", "/walk", "/map", "/settings", "/oauth/authorize":
 			name = "index.html"
 		default:
 			if notePage.MatchString(path) {
@@ -91,6 +93,14 @@ func Handler(directory string, next http.Handler) http.Handler {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		if name == "index.html" || name == "sw.js" {
+			if path == "/oauth/authorize" {
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.WriteHeader(http.StatusOK)
+				if r.Method == http.MethodGet {
+					_, _ = w.Write(body)
+				}
+				return
+			}
 			cache := "no-cache"
 			if name == "sw.js" {
 				cache = "private, no-store, no-cache, must-revalidate"

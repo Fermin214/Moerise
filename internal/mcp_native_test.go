@@ -601,7 +601,7 @@ func TestNativeAIManagementSession(t *testing.T) {
 		t.Fatalf("revoke: %d %s", got.Code, got.Body)
 	}
 	if got := externalCall(api, "POST", "/mcp", token.Token, ""); got.Code != 404 {
-		t.Fatalf("last token revoked: %d", got.Code)
+		t.Fatalf("last token revoked on HTTP local origin: %d", got.Code)
 	}
 }
 

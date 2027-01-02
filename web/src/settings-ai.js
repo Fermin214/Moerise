@@ -39,14 +39,22 @@ export function openTokensDialog(options) {
     items.replaceChildren();
     setText(status, tokens.length ? '' : l("暂无访问令牌。"));
     for (const token of tokens) {
-      const metadata = [
-        () => token.scopes.filter(scope => scopes[scope]).map(scope => scopes[scope]()).join(' · '),
+      const isOAuth = token.kind === 'oauth';
+      const scopeSummary = () => token.scopes.filter(scope => scopes[scope]).map(scope => scopes[scope]()).join(' · ');
+      const metadata = isOAuth ? [
+        () => [token.client_host ? `OAuth · ${token.client_host}` : 'OAuth', scopeSummary()].filter(Boolean).join(' · '),
+        l("授权于：{0}", { 0: () => when(token.created_at) }),
+        token.last_used_at ? l("最近使用：{0}", { 0: () => when(token.last_used_at) }) : l("尚未使用"),
+      ] : [
+        scopeSummary,
         token.last_used_at ? l("最近使用：{0}", { 0: () => when(token.last_used_at) }) : l("尚未使用"),
       ];
-      const remove = button(l("删除"), danger, () => createConfirmModal({
-        parent: modal.dialog, title: l("删除这个令牌？"),
-        message: l("删除后，使用此令牌的客户端将立即失去访问权限。"),
-        cancelLabel: l("取消"), confirmLabel: l("删除"),
+      const actionLabel = isOAuth ? l("撤销") : l("删除");
+      const remove = button(actionLabel, danger, () => createConfirmModal({
+        parent: modal.dialog,
+        title: isOAuth ? l("撤销这条授权？") : l("删除这个令牌？"),
+        message: isOAuth ? l("撤销后，该连接将立即失去访问权限。") : l("删除后，使用此令牌的客户端将立即失去访问权限。"),
+        cancelLabel: l("取消"), confirmLabel: actionLabel,
         onConfirm: async () => {
           if (pending) return;
           pending = true; remove.disabled = true; error.hidden = true;

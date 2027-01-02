@@ -29,6 +29,7 @@ import { createComposerAttachments } from './composer-attachments.js';
 import { closeGallery } from './gallery.js';
 
 const $ = id => document.getElementById(id);
+const isOAuthPage = location.pathname === '/oauth/authorize';
 const authEyes = ['password', 'setup-token', 'setup-password'].map(id => passwordVisibility($(id)));
 const logoutKey = 'moerise.logout-pending';
 let logoutCSRF = null;
@@ -120,7 +121,13 @@ let settingsModule, mapModule, warmController, cancelWarmIdle;
 let discoveryPage = null, discovery = null;
 let sessionPhase = 'checking', sessionProbe, sessionExpiryTimer, cachedDrafts;
 const sessionOnline = () => sessionPhase === 'online';
+let oauthController = null;
 const noteCache = createNoteCache(signedOut => {
+  if (isOAuthPage) {
+    client.cancel();
+    oauthController?.handleSignOut(signedOut);
+    return;
+  }
   expire(signedOut ? null : { code: 'SESSION_UNAUTHORIZED' }, true, false);
 });
 const client = createClient({
@@ -280,7 +287,8 @@ function hidePrivate({ resume = false, probing = false, discard = false } = {}) 
       task.status = 'failed'; task.error = { code: 'NOTE_SAVE_UNCONFIRMED' };
     }
   } else discardedDraft = clearDrafts({ discard });
-  $('app').hidden = $('workspace').hidden = true;
+  $('app').hidden = $('workspace').hidden = $('oauth-consent').hidden = true;
+  $('oauth-consent').replaceChildren();
   setSessionPhase('checking');
   $('auth').hidden = probing;
   $('retry-session').hidden = true;
@@ -715,7 +723,7 @@ async function restore() {
     $('offline-reconnect').disabled = !!sessionProbe;
   }
 }
-$('setup-form').addEventListener('submit', async event => {
+if (!isOAuthPage) $('setup-form').addEventListener('submit', async event => {
   event.preventDefault();
   if (authBusy) return;
   const body = Object.fromEntries(new FormData(event.currentTarget));
@@ -749,7 +757,7 @@ $('login-form').addEventListener('change', updateLoginButton);
 $('login-form').addEventListener('keydown', event => {
   if (event.key === 'Enter') updateLoginButton();
 });
-$('login-form').addEventListener('submit', async event => {
+if (!isOAuthPage) $('login-form').addEventListener('submit', async event => {
   event.preventDefault();
   if (authBusy || logoutCSRF || !loginReady()) return;
   const generation = invalidate();
@@ -2094,42 +2102,44 @@ $('back').addEventListener('click', () => {
   else navigate(safeFrom(new URLSearchParams(location.search).get('from')));
 });
 $('retry-logout').addEventListener('click', logout);
-$('retry-session').addEventListener('click', restore);
-document.addEventListener('click', event => {
-  const link = event.target.closest('a[data-route]');
-  if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) {
-    event.preventDefault();
-    if (identity) {
-      const url = new URL(link.href), isDetail = notePath.test(url.pathname);
-      navigate(url.pathname + url.search, { returnKey: isDetail ? router.key : null });
+if (!isOAuthPage) {
+  $('retry-session').addEventListener('click', restore);
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[data-route]');
+    if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) {
+      event.preventDefault();
+      if (identity) {
+        const url = new URL(link.href), isDetail = notePath.test(url.pathname);
+        navigate(url.pathname + url.search, { returnKey: isDetail ? router.key : null });
+      }
     }
-  }
-});
-$('navigation-dialog').addEventListener('close', closeMenus);
-for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout', event => {
-  if (host.contains(event.relatedTarget)) return;
-  const commit = sidebarCommits.get(host);
-  sidebarCommits.delete(host);
-  commit?.();
-});
-window.addEventListener('pagehide', () => { noteCache.flush(); clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
-window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
-window.addEventListener('focus', syncOnFocus);
-window.addEventListener('moerisedownloadstart', () => snackbar(l("已开始下载")));
-window.addEventListener('online', () => { reconnect(); scheduleRoutePreheat(); });
-window.addEventListener('offline', () => {
-  if (sessionOnline()) setSessionPhase('checking');
-  reconnect();
-});
-$('offline-reconnect').addEventListener('click', reconnect);
-$('offline-logout').addEventListener('click', () => logout({ localOnly: true }));
-document.addEventListener('focusout', releaseReplicaWhenIdle);
-document.addEventListener('close', releaseReplicaWhenIdle, true);
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopForegroundSync();
-  else { startForegroundSync(); releaseReplicaWhenIdle(); scheduleRoutePreheat(); }
-  syncOnFocus();
-});
+  });
+  $('navigation-dialog').addEventListener('close', closeMenus);
+  for (const host of [$('tags'), $('calendar')]) host.addEventListener('focusout', event => {
+    if (host.contains(event.relatedTarget)) return;
+    const commit = sidebarCommits.get(host);
+    sidebarCommits.delete(host);
+    commit?.();
+  });
+  window.addEventListener('pagehide', () => { noteCache.flush(); clearInterval(loginAutofillTimer); disconnectPrivacy(); invalidate(); hidePrivate(); });
+  window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
+  window.addEventListener('focus', syncOnFocus);
+  window.addEventListener('moerisedownloadstart', () => snackbar(l("已开始下载")));
+  window.addEventListener('online', () => { reconnect(); scheduleRoutePreheat(); });
+  window.addEventListener('offline', () => {
+    if (sessionOnline()) setSessionPhase('checking');
+    reconnect();
+  });
+  $('offline-reconnect').addEventListener('click', reconnect);
+  $('offline-logout').addEventListener('click', () => logout({ localOnly: true }));
+  document.addEventListener('focusout', releaseReplicaWhenIdle);
+  document.addEventListener('close', releaseReplicaWhenIdle, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopForegroundSync();
+    else { startForegroundSync(); releaseReplicaWhenIdle(); scheduleRoutePreheat(); }
+    syncOnFocus();
+  });
+}
 document.addEventListener('visibilitychange', monitorLoginAutofill);
 initTheme();
 const authLanguage = createPaperPicker([['zh-CN', '简体中文'], ['en', 'English']]);
@@ -2138,7 +2148,31 @@ authLanguage.dataset.language = '';
 setAttr(authLanguage, 'aria-label', l("语言"));
 $('auth-language').replaceWith(authLanguage);
 initI18n();
-restore();
+if (isOAuthPage) {
+  import('./oauth.js').then(({ startOAuthAuthorize }) => {
+    oauthController = startOAuthAuthorize({
+      $,
+      request,
+      authControls,
+      showError,
+      loginReady,
+      updateLoginButton,
+      readCapabilities,
+      setOAuthSession: value => { identity = value; },
+      isSignedOut: () => noteCache.signedOut(),
+      markSignedIn: () => noteCache.signedIn(),
+      hasPendingLogout: () => Boolean(logoutCSRF),
+      runPendingLogout: () => { authBusy = false; return logout(); },
+    });
+  }).catch(err => {
+    $('auth').hidden = false;
+    authControls({ login: false });
+    showError($('auth-error'), { code: 'WEB_MODULE_UNAVAILABLE' });
+    diagnose(err);
+  });
+} else {
+  restore();
+}
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(error => {
     console.warn('Moerise service worker registration failed', error);

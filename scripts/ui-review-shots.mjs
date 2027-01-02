@@ -9,7 +9,81 @@ const output = new URL('../.local/tmp/ui-review/', import.meta.url);
 const desktop = new URL('../cmd/moerise-desktop/', import.meta.url);
 const cleanups = [];
 await mkdir(output, { recursive: true });
-if (process.argv.includes('--lan')) {
+if (process.argv.includes('--oauth')) {
+  try {
+    const { page, state, url, errors } = await settingsFixture({ after: action => cleanups.push(action) }, {
+      viewport: { width: 1200, height: 920 },
+    });
+    const shot = async name => {
+      await page.evaluate(() => document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(resolve))));
+      await page.screenshot({ path: fileURLToPath(new URL(`${name}.png`, output)), animations: 'disabled' });
+    };
+    state.oauthInspect = {
+      client_id: 'https://chatgpt.com/oauth/client.json',
+      client_name: 'ChatGPT',
+      client_host: 'chatgpt.com',
+      redirect_host: 'chatgpt.com',
+      requested_scopes: ['notes:read', 'notes:create'],
+      default_scopes: ['notes:read'],
+      available_scopes: ['notes:read', 'reviews:read', 'notes:create', 'notes:organize', 'notes:edit'],
+      offline_access: true,
+    };
+    state.tokens = [
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'ChatGPT',
+        kind: 'oauth',
+        client_host: 'chatgpt.com',
+        scopes: ['notes:read', 'reviews:read'],
+        created_at: '2027-01-01T10:00:00Z',
+        last_used_at: '2027-01-01T12:00:00Z',
+        revoked_at: null,
+      },
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        name: 'Codex CLI',
+        kind: 'token',
+        scopes: ['notes:read'],
+        created_at: '2027-01-01T09:00:00Z',
+        last_used_at: null,
+        revoked_at: null,
+      },
+    ];
+    await page.emulateMedia({ colorScheme: 'light' });
+    await loginSettings(page, url);
+    await page.getByText('高级设置').click();
+    await page.getByRole('button', { name: /访问令牌/ }).click();
+    await page.getByRole('dialog', { name: '访问令牌' }).getByText('ChatGPT', { exact: true }).waitFor();
+    await shot('oauth-01-tokens-light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await shot('oauth-02-tokens-dark');
+
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.goto(`${url}/oauth/authorize?response_type=code&client_id=https%3A%2F%2Fchatgpt.com%2Foauth%2Fclient.json`);
+    await page.getByRole('heading', { name: '授权应用访问', level: 2 }).waitFor();
+    await shot('oauth-03-consent-light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await shot('oauth-04-consent-dark');
+
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setUILanguage(page, 'en');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
+    await shot('oauth-05-consent-en-narrow');
+
+    state.oauthInspect = () => ({ error: 'INVALID_CLIENT', status: 422 });
+    await page.setViewportSize({ width: 1200, height: 920 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await setUILanguage(page, 'zh-CN');
+    await page.goto(`${url}/oauth/authorize?response_type=code&client_id=bad`);
+    await page.getByRole('heading', { name: '无法完成授权', level: 2 }).waitFor();
+    await shot('oauth-06-error-light');
+    if (errors.length) throw new Error(errors.join('\n'));
+    console.log(fileURLToPath(output));
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup();
+  }
+} else if (process.argv.includes('--lan')) {
   try {
     const { page, state, url, errors } = await settingsFixture({ after: action => cleanups.push(action) }, {
       viewport: { width: 1200, height: 920 },

@@ -29,6 +29,7 @@ type App struct {
 	Notifications *NotificationService
 	Vector        *VectorIndexService
 	Notes         *NoteService
+	oauth         *oauthService
 	localSessions *localSessions
 	desktopLocal  bool
 	desktopLAN    *desktopLAN
@@ -42,7 +43,7 @@ type App struct {
 func newApp(settings Settings, store *Store, source Source) *App {
 	settings = productSettings(store.Settings).apply(settings)
 	a := &App{startup: startupConfig{Web: settings.Web, Memos: settings.Memos, AccessTokens: settings.AccessTokens},
-		Store: store, Source: source}
+		Store: store, Source: source, oauth: newOAuthService()}
 	store.runtimeMu = &a.runtimeMu
 	store.embedding = newEmbeddingGeneration(0)
 	a.Notes = NewNoteService(settings, store, source)

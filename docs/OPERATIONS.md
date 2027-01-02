@@ -21,7 +21,7 @@ Moerise 配置分三层：
 | `MOERISE_WEB_ENABLED` | `web.enabled` | Compose 为 `true`；Core 默认 `false` | 启用内嵌 Web 与本人会话接口 |
 | `MOERISE_PUBLIC_ORIGIN` | `web.public_origin` | Web 启用时必填 | 浏览器访问的完整 origin（协议 + 主机名 + 端口） |
 | `MOERISE_EXTRA_ORIGINS` | `web.extra_origins` | `[]` | 本人会话与客户端同步的额外 HTTPS origin（逗号分隔，最多 4 个不同主机名） |
-| `MOERISE_ACCESS_TOKEN` | `access_tokens` | 可选 | 静态外部访问令牌（无静态或活跃动态令牌时关闭 `/api/ext/v1` 与 `/mcp`） |
+| `MOERISE_ACCESS_TOKEN` | `access_tokens` | 可选 | 静态外部访问令牌（无静态或活跃手动动态令牌时关闭 `/api/ext/v1`；启用 Web、配置 HTTPS 公开源且本地账号已配置密码就绪后 `/mcp` 自动支持内置 OAuth 2.1） |
 | `MOERISE_TIMEZONE` | `timezone` | `Asia/Hong_Kong` | IANA 时区，用于回顾计划与时间线显示 |
 | `MOERISE_STARGAZING_ENABLED` | `stargazing.enabled` | `true` | 初始化折枝开关，已保存设置优先 |
 | `MOERISE_TELEMETRY_FORWARDING` | `telemetry_forwarding` | `true` | 是否允许转发用户同意分享的匿名汇总计数（重启生效） |
