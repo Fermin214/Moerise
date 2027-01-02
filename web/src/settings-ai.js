@@ -1,5 +1,5 @@
-import { button, el } from './dom.js';
-import { l, locale, setAttr, setText } from './i18n.js';
+import { button, el, icon } from './dom.js';
+import { l, locale, resolveText, setAttr, setText } from './i18n.js';
 import { createConfirmModal, createModal } from './modal.js';
 import { createDataModal } from './settings-data.js';
 
@@ -146,48 +146,148 @@ export function openRevisionsDialog(options) {
   const detail = el('div', 'settings-ai-list');
   const items = el('div', 'settings-ai-list');
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
-  let revisions = [], next = 0, pending = false, rollbackStatus = '';
+  let revisions = [], next = 0, pending = false, rollbackStatus = '', loadGen = 0, paging = false;
+  const expanded = new Set();
+  const summaries = new Map();
   const more = button(l("加载更多"), 'secondary', () => load(next).catch(fail)); more.hidden = true;
   scroll.append(detail, items);
   actions.append(more, close); body.append(scroll, actions);
-  function showPage(page, before = 0) {
-    revisions = before ? [...revisions, ...page.revisions] : page.revisions;
+  const batchKey = (actorId, batchId) => JSON.stringify([actorId, batchId]);
+  function mergeSummaries(page, reset) {
+    if (reset) {
+      summaries.clear();
+      for (const summary of page.batches || []) {
+        summaries.set(batchKey(summary.actor_id, summary.batch_id), summary);
+      }
+      return false;
+    }
+    let drifted = false;
+    for (const summary of page.batches || []) {
+      const key = batchKey(summary.actor_id, summary.batch_id);
+      const existing = summaries.get(key);
+      if (existing) {
+        if (existing.latest_id !== summary.latest_id) drifted = true;
+      } else {
+        summaries.set(key, summary);
+      }
+    }
+    return drifted;
+  }
+  function showPage(page, before = 0, gen = loadGen) {
+    if (gen !== loadGen) return;
+    if (!before && paging) return;
+    const drifted = mergeSummaries(page, !before);
+    if (drifted) {
+      error.hidden = false;
+      setText(error, l("该批次已有新增修改，已刷新列表，请确认后再回滚。"));
+      void load(0).catch(fail);
+      return;
+    }
+    revisions = before ? [...revisions, ...page.revisions.filter(item => !revisions.some(row => row.id === item.id))] : page.revisions;
     next = page.next_before || 0; more.hidden = !next;
     render();
     setText(status, rollbackStatus || (revisions.length ? '' : l("暂无 AI 修改。")));
   }
   async function load(before = 0) {
+    const gen = ++loadGen;
+    if (before) paging = true;
+    else paging = false;
     more.disabled = true;
     try {
-      if (before) showPage(await request(`/ai/revisions?before=${before}`), before);
-      else await reloadPage('/ai/revisions', page => showPage(page));
-    } finally { more.disabled = false; }
+      if (before) showPage(await request(`/ai/revisions?before=${before}`), before, gen);
+      else await reloadPage('/ai/revisions', page => showPage(page, 0, gen));
+    } finally {
+      if (gen === loadGen) {
+        paging = false;
+        more.disabled = false;
+      }
+    }
   }
   function render() {
+    const activeFocusKey = items.contains(document.activeElement) ? document.activeElement.dataset.focusKey : '';
     const groups = new Map(), latest = new Map();
     items.replaceChildren();
     for (const item of revisions) {
       if (!item.rolled_back_at && !latest.has(item.name)) latest.set(item.name, item.id);
-      const key = item.batch_id ? JSON.stringify([item.actor_id, item.batch_id]) : item.id;
+      const key = item.batch_id ? batchKey(item.actor_id, item.batch_id) : item.id;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(item);
     }
-    for (const group of groups.values()) {
+    let batchIndex = 0;
+    for (const [key, group] of groups.entries()) {
       const first = group[0], section = el('section', 'settings-ai-batch');
       if (first.batch_id) {
-        const controls = group.some(item => !item.rolled_back_at) ? [button(l("整批回滚"), ghost, () => rollback({
-          actor_id: first.actor_id, batch_id: first.batch_id, known_revision_ids: group.map(row => row.id),
-        }))] : [];
-        section.append(book(first.actor_name, [l("批次：{0}", { 0: first.batch_id })], ...controls));
-      }
-      for (const item of group) {
-        const metadata = [() => [...(first.batch_id ? [] : [item.actor_name]), operations[item.operation](), when(item.created_at)].join(' · ')];
-        if (item.reason) metadata.push(item.reason);
-        if (item.rolled_back_at) metadata.push(l("已回滚"));
-        const controls = latest.get(item.name) === item.id ? [button(l("回滚"), ghost, () => rollback({ revision_id: item.id }))] : [];
-        section.append(book(item.title || item.name, metadata, ...controls));
+        const summary = summaries.get(key);
+        const total = summary ? summary.total : group.length;
+        const active = summary ? summary.active : group.filter(item => !item.rolled_back_at).length;
+        const noteCount = summary ? summary.note_count : new Set(group.map(item => item.name)).size;
+        const batchReason = summary ? (summary.reason || '') : '';
+        const isOpen = expanded.has(key);
+        const panelId = `settings-ai-batch-panel-${++batchIndex}`;
+        const header = el('div', 'settings-ai-row settings-ai-batch-header');
+        const toggle = button('', 'settings-ai-batch-toggle', () => {
+          if (expanded.has(key)) expanded.delete(key);
+          else expanded.add(key);
+          const open = expanded.has(key);
+          toggle.setAttribute('aria-expanded', String(open));
+          list.hidden = !open;
+        });
+        toggle.dataset.focusKey = `toggle:${key}`;
+        toggle.setAttribute('aria-expanded', String(isOpen));
+        toggle.setAttribute('aria-controls', panelId);
+        const chevron = icon('M6 9l6 6 6-6');
+        const detailBox = el('div', 'settings-ai-detail');
+        detailBox.append(el('div', '', first.actor_name));
+        const countLabel = () => {
+          if (!summary) return resolveText(l("已加载 {0} 条", { 0: group.length }));
+          return total > noteCount
+            ? resolveText(l("涉及 {0} 篇（{1} 条修改）", { 0: noteCount, 1: total }))
+            : resolveText(l("涉及 {0} 篇", { 0: noteCount }));
+        };
+        const metaParts = [() => [countLabel(), when(first.created_at), active === 0 ? resolveText(l("已回滚")) : ''].filter(Boolean).join(' · ')];
+        if (batchReason) metaParts.push(batchReason);
+        if (summary && group.length < total) metaParts.push(l("已加载 {0}/{1} 条", { 0: group.length, 1: total }));
+        for (const meta of metaParts) detailBox.append(el('div', 'sub', meta));
+        toggle.append(chevron, detailBox);
+        header.append(toggle);
+        if (active > 0) {
+          const payload = {
+            actor_id: first.actor_id,
+            batch_id: first.batch_id,
+            known_revision_ids: group.slice(0, 1000).map(row => row.id),
+          };
+          if (summary?.latest_id > 0) payload.expected_latest_id = summary.latest_id;
+          const batchRollback = button(l("整批回滚"), ghost, () => rollback(payload));
+          batchRollback.dataset.focusKey = `rollback:${key}`;
+          setAttr(batchRollback, 'aria-label', l("整批回滚 {0}（涉及 {1} 篇）", { 0: first.actor_name, 1: noteCount }));
+          header.append(batchRollback);
+        }
+        section.append(header);
+        const list = el('div', 'settings-ai-batch-items');
+        list.id = panelId;
+        list.hidden = !isOpen;
+        for (const item of group) {
+          const metadata = [() => [operations[item.operation](), when(item.created_at)].join(' · ')];
+          if (item.reason && item.reason !== batchReason) metadata.push(item.reason);
+          if (item.rolled_back_at) metadata.push(l("已回滚"));
+          const controls = latest.get(item.name) === item.id ? [button(l("回滚"), ghost, () => rollback({ revision_id: item.id }))] : [];
+          list.append(book(item.title || item.name, metadata, ...controls));
+        }
+        section.append(list);
+      } else {
+        for (const item of group) {
+          const metadata = [() => [item.actor_name, operations[item.operation](), when(item.created_at)].join(' · ')];
+          if (item.reason) metadata.push(item.reason);
+          if (item.rolled_back_at) metadata.push(l("已回滚"));
+          const controls = latest.get(item.name) === item.id ? [button(l("回滚"), ghost, () => rollback({ revision_id: item.id }))] : [];
+          section.append(book(item.title || item.name, metadata, ...controls));
+        }
       }
       items.append(section);
+    }
+    if (activeFocusKey) {
+      const restored = [...items.querySelectorAll('[data-focus-key]')].find(node => node.dataset.focusKey === activeFocusKey);
+      restored?.focus({ preventScroll: true });
     }
   }
   async function rollback(input) {
@@ -196,7 +296,34 @@ export function openRevisionsDialog(options) {
     try {
       const result = await options.sessionRequest('/ai/revisions/rollback', { method: 'POST', body: input });
       const { rolled_back: done, skipped_deleted: deleted, skipped_modified: modified } = result;
-      if (done.length) options.onDataChanged();
+      if (done.length) {
+        const boundaries = new Map();
+        for (const entry of done) {
+          const prev = boundaries.get(entry.name);
+          boundaries.set(entry.name, prev === undefined ? entry.id : Math.min(prev, entry.id));
+        }
+        const stamp = new Date().toISOString();
+        const rolledCounts = new Map();
+        revisions = revisions.map(item => {
+          if (!item.rolled_back_at && boundaries.has(item.name) && item.id >= boundaries.get(item.name)) {
+            if (item.batch_id) {
+              const key = batchKey(item.actor_id, item.batch_id);
+              rolledCounts.set(key, (rolledCounts.get(key) || 0) + 1);
+            }
+            return { ...item, rolled_back_at: stamp };
+          }
+          return item;
+        });
+        for (const [key, summary] of summaries.entries()) {
+          if (input.batch_id && key === batchKey(input.actor_id, input.batch_id) && !modified.length) {
+            summaries.set(key, { ...summary, active: 0 });
+          } else if (rolledCounts.has(key)) {
+            summaries.set(key, { ...summary, active: Math.max(0, summary.active - rolledCounts.get(key)) });
+          }
+        }
+        options.firstPages?.delete('/ai/revisions');
+        options.onDataChanged();
+      }
       if (controller.signal.aborted) return;
       rollbackStatus = l("已回滚 {0} 条，已删除 {1} 条，有冲突 {2} 条。", { 0: done.length, 1: deleted.length, 2: modified.length });
       setText(status, rollbackStatus);
@@ -208,16 +335,27 @@ export function openRevisionsDialog(options) {
         for (const item of entries) list.append(el('li', '', names.get(item.id) || item.name || `#${item.id}`));
         detail.append(el('p', 'sub', title), list);
       }
-      if (modified.length) detail.append(button(l("覆盖冲突"), 'danger settings-conflict-action', () => createConfirmModal({
-        parent: modal.dialog, title: l("覆盖笔记之后的修改？"),
-        cancelLabel: l("取消"), confirmLabel: l("覆盖冲突"),
-        onConfirm: () => rollback({ ...input, force_conflicts: true,
-          confirmed_conflicts: modified.map(({ id, source_hash }) => ({ id, source_hash })) }),
-      }).show()));
+      if (modified.length) {
+        const { expected_latest_id: _ignored, ...baseInput } = input;
+        detail.append(button(l("覆盖冲突"), 'danger settings-conflict-action', () => createConfirmModal({
+          parent: modal.dialog, title: l("覆盖笔记之后的修改？"),
+          cancelLabel: l("取消"), confirmLabel: l("覆盖冲突"),
+          onConfirm: () => rollback({ ...baseInput, force_conflicts: true,
+            confirmed_conflicts: modified.map(({ id, source_hash }) => ({ id, source_hash })) }),
+        }).show()));
+      }
+      render();
       await load();
-    } catch (err) { fail(err); }
-    finally { pending = false; }
+    } catch (err) {
+      if (err?.code === 'BATCH_CHANGED') {
+        error.hidden = false;
+        setText(error, l("该批次已有新增修改，已刷新列表，请确认后再回滚。"));
+        await load().catch(fail);
+      } else fail(err);
+    } finally { pending = false; }
   }
-  modal.show(); firstPage('/ai/revisions', page => showPage(page)).catch(fail);
+  modal.show();
+  const initialGen = ++loadGen;
+  firstPage('/ai/revisions', page => showPage(page, 0, initialGen)).catch(fail);
   return modal;
 }

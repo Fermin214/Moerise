@@ -1,5 +1,6 @@
 package io.github.fermin214.moerise.presentation
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -39,8 +40,8 @@ fun WebSidebar(
     onMonth: (String) -> Unit, onDate: (String) -> Unit, onTag: (String) -> Unit,
     selectedTags: Set<String> = emptySet(), selectedDate: String = "",
     today: String = "", stargazingEnabled: Boolean = true,
+    scroll: ScrollState = rememberScrollState(),
 ) {
-    val scroll = rememberScrollState()
     Column(Modifier.fillMaxHeight().safeDrawingPadding().padding(12.dp)) {
         Row(Modifier.fillMaxWidth().height(44.dp).padding(start = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -64,7 +65,7 @@ fun WebSidebar(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(strings.text("标签", "Tags"), fontSize = 13.sp, color = MoeriseColors.Muted,
                         modifier = Modifier.padding(start = 10.dp))
-                    filters.tags.sortedWith(compareByDescending<TagCount> { it.tag in selectedTags }.thenByDescending { it.count }).forEach { tag ->
+                    filters.tags.sortedWith(compareByDescending<TagCount> { it.count }.thenBy { it.tag }).forEach { tag ->
                         val active = tag.tag in selectedTags
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                             .background(if (active) MoeriseColors.SelectedWash else Color.Transparent)

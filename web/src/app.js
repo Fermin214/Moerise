@@ -854,7 +854,17 @@ function renderTags(items, selectedTags) {
   const host = $('tags');
   const selected = new Set(selectedTags);
   const matches = items.filter(item => typeof item?.tag === 'string' && Number.isInteger(item.count) && item.count >= 0)
-    .sort((a, b) => Number(selected.has(b.tag)) - Number(selected.has(a.tag)) || b.count - a.count || a.tag.localeCompare(b.tag));
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  const existing = [...host.children];
+  if (matches.length && existing.length === matches.length &&
+      matches.every((item, index) => existing[index].dataset.tag === item.tag && existing[index].dataset.count === String(item.count))) {
+    for (let index = 0; index < matches.length; index++) {
+      const on = selected.has(matches[index].tag);
+      existing[index].classList.toggle('on', on);
+      existing[index].setAttribute('aria-pressed', String(on));
+    }
+    return;
+  }
   const fragment = document.createDocumentFragment();
   for (const item of matches) {
     const on = selected.has(item.tag);
@@ -863,6 +873,8 @@ function renderTags(items, selectedTags) {
       const tags = values.tags.includes(item.tag) ? values.tags.filter(tag => tag !== item.tag) : [...values.tags, item.tag];
       navigate(timelineURL(path, { ...values, query: isTimeline() ? $('q').value : values.query, tags }));
     });
+    link.dataset.tag = item.tag;
+    link.dataset.count = String(item.count);
     link.setAttribute('aria-pressed', String(on)); link.title = item.tag;
     link.append(el('span', '', item.tag), el('em', '', String(item.count)));
     fragment.append(link);

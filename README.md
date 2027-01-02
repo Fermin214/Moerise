@@ -86,7 +86,7 @@ docker compose up -d --build moerise
 
 从发布页下载对应平台的压缩包，解压后按运行指南启动 Core。macOS 的 Apple 芯片选 `darwin_arm64`，Intel 芯片选 `darwin_amd64`。[启动步骤](docs/OPERATIONS.md#3-linux-与-macos-命令行)
 
-在「设置 → 通用」可以导入 Moerise ZIP、Memos ZIP、flomo HTML 或含图片的 flomo ZIP，以及标准 Markdown ZIP。
+在「设置 → 账号与数据」可以导入 Moerise ZIP、Memos ZIP、flomo HTML 或含图片的 flomo ZIP，以及标准 Markdown ZIP。
 
 ---
 

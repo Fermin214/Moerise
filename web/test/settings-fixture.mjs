@@ -184,9 +184,24 @@ export async function settingsFixture(t, { language = 'zh-CN', mobile = false, r
       }
       json({ redirect_to: 'https://chatgpt.com/connector_platform_oauth_redirect?code=test-code&state=st1&iss=http%3A%2F%2F127.0.0.1' }); return;
     }
-    if (path === '/api/app/v1/ai/revisions') { json({ revisions: state.revisions, next_before: 0 }); return; }
+    if (path === '/api/app/v1/ai/revisions') { json({ revisions: state.revisions, batches: state.revisionBatches || [], next_before: 0 }); return; }
     if (path === '/api/app/v1/ai/revisions/rollback') {
-      const { revision_id: id } = JSON.parse(raw);
+      const body = JSON.parse(raw);
+      if (state.rollbackFail) {
+        const code = state.rollbackFail; state.rollbackFail = null;
+        error(code, code === 'BATCH_CHANGED' ? 409 : 422); return;
+      }
+      state.rollbacks = [...(state.rollbacks || []), body];
+      if (body.batch_id) {
+        const targets = state.revisions.filter(item => item.actor_id === body.actor_id && item.batch_id === body.batch_id && !item.rolled_back_at);
+        const now = new Date().toISOString();
+        for (const revision of targets) revision.rolled_back_at = now;
+        for (const summary of state.revisionBatches || []) {
+          if (summary.actor_id === body.actor_id && summary.batch_id === body.batch_id) summary.active = 0;
+        }
+        json({ rolled_back: targets.map(r => ({ id: r.id, name: r.name })), skipped_deleted: [], skipped_modified: [] }); return;
+      }
+      const { revision_id: id } = body;
       const revision = state.revisions.find(item => item.id === id);
       if (revision.operation === 'create') state.notes = state.notes.filter(note => note.name !== revision.name);
       else {

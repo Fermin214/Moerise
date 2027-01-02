@@ -54,7 +54,6 @@ fun SettingsScreen(
     val client = mobile.session.core
     val lists = mobile.settingsLists()
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var advanced by rememberSaveable { mutableStateOf(false) }
     var editor by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
     var dataDialog by remember { mutableStateOf<String?>(null) }
@@ -72,15 +71,12 @@ fun SettingsScreen(
         scroll.scrollTo(0)
     }
     LaunchedEffect(lists, tab, connection.connected) {
-        if (tab == 0 && connection.connected) lists?.prewarm()
+        if (!connection.connected) return@LaunchedEffect
+        if (tab == 1) lists?.prewarmAI()
+        else if (tab == 3) lists?.prewarmData()
     }
     LaunchedEffect(state.status) {
         if (state.status in setOf("SETTINGS_SAVED", "SETTINGS_UNCHANGED")) editor = null
-    }
-    val indexStatus = state.models.settingsText("index_status")
-    val indexError = state.checkErrors["models"]
-    LaunchedEffect(indexStatus, indexError, state.conflict) {
-        if (indexStatus in setOf("building", "unavailable") || indexError != null || state.conflict) advanced = true
     }
     DisposableEffect(controller) { onDispose { controller.leave() } }
 
@@ -88,23 +84,21 @@ fun SettingsScreen(
         WebToolbar(strings, onMenu = onMenu, onSearch = onSearch, title = strings.text("设置", "Settings"))
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).imePadding().testTag("settings_scroll")) {
             Column(
-                Modifier.align(Alignment.TopCenter).widthIn(max = 992.dp).fillMaxWidth()
+                Modifier.align(Alignment.TopCenter).widthIn(max = 680.dp).fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
                 WebTabs(
                     listOf(
-                        strings.text("通用", "General"),
+                        strings.text("常规", "General"),
+                        strings.text("连接与 AI", "Connections & AI"),
                         strings.text("回顾与推送", "Review & delivery"),
-                        strings.text("隐私", "Privacy"),
+                        strings.text("账号与数据", "Account & data"),
                     ),
                     tab, { if (!state.busy) tab = it }, tagPrefix = "settings_tab", enabled = !state.busy,
                 )
                 Spacer(Modifier.height(14.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(28.dp)) {
                     if (tab == 0) {
-                        val profile = connection.profile
-                        val canPair = profile?.lanFingerprint != null
-                        val pairingError = canPair && connection.error == "LAN_CONNECTION_FAILED"
                         SettingsSection(strings.text("界面", "Interface")) {
                             SettingsSelect(
                                 theme.name,
@@ -133,6 +127,54 @@ fun SettingsScreen(
                                 HorizontalDivider(color = MoeriseColors.Line)
                                 SettingsCheckbox(controller, state, "stargazing.enabled",
                                     strings.text("显示折枝", "Show Bough"), atomic = true)
+                                HorizontalDivider(color = MoeriseColors.Line)
+                                SettingsTimezone(controller, state, strings)
+                            }
+                        }
+                    }
+                    if (tab == 1) {
+                        SettingsSection(strings.text("AI 与外部访问", "AI & external access")) {
+                            SettingsBookRow(strings.text("访问令牌", "Access tokens"), "", { dataDialog = "ai-tokens" },
+                                Modifier.testTag("settings_ai_tokens"))
+                            HorizontalDivider(color = MoeriseColors.Line)
+                            SettingsBookRow(strings.text("AI 修改记录", "AI changes"), "", { dataDialog = "ai-revisions" },
+                                Modifier.testTag("settings_ai_revisions"))
+                        }
+                        SettingsSection(strings.text("语义搜索", "Semantic search")) {
+                            SettingsBookRow(strings.text("向量模型", "Embedding model"),
+                                if (state.values["embedding.enabled"] == "true") state.values["embedding.model"].orEmpty()
+                                else strings.text("已关闭", "Disabled"), { edit("embedding") },
+                                Modifier.testTag("settings_embedding"), enabled = state.ready && !state.conflict)
+                            SettingsIndexStatus(state, strings)
+                        }
+                    }
+                    if (tab == 2 && state.snapshot != null) SettingsReview(controller, state, strings, ::edit)
+                    if (tab == 3) {
+                        val profile = connection.profile
+                        val canPair = profile?.lanFingerprint != null
+                        val pairingError = canPair && connection.error == "LAN_CONNECTION_FAILED"
+                        profile?.let { activeProfile ->
+                            SettingsSection(strings.text("账号与连接", "Account & connection")) {
+                                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp),
+                                    verticalArrangement = Arrangement.Center) {
+                                    Text(activeProfile.displayName.trim().ifBlank { activeProfile.userName.removePrefix("users/") },
+                                        style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
+                                    SettingsHint(activeProfile.origin)
+                                }
+                                HorizontalDivider(color = MoeriseColors.Line)
+                                SettingsBookRow(strings.text("修改密码", "Change password"), "", { dataDialog = "password" },
+                                    Modifier.testTag("settings_password"))
+                                if (canPair) {
+                                    HorizontalDivider(color = MoeriseColors.Line)
+                                    SettingsBookRow(strings.text("重新配对电脑", "Pair with a computer again"), activeProfile.origin,
+                                        onPairAgain, Modifier.testTag("settings_pair_again"))
+                                    if (pairingError) SettingsMessage(connectionError("LAN_CONNECTION_FAILED", strings), error = true)
+                                }
+                                HorizontalDivider(color = MoeriseColors.Line)
+                                TextButton(mobile::askLogout, Modifier.align(Alignment.End).heightIn(min = 44.dp).testTag("account_logout"),
+                                    colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger), contentPadding = PaddingValues(0.dp)) {
+                                    Text(strings.text("退出登录", "Sign out"), style = MaterialTheme.typography.bodyMedium)
+                                }
                             }
                         }
                         SettingsSection(strings.text("数据", "Data")) {
@@ -141,30 +183,6 @@ fun SettingsScreen(
                             HorizontalDivider(color = MoeriseColors.Line)
                             SettingsBookRow(strings.text("导入与导出", "Import and export"), "", { dataDialog = "transfer" },
                                 Modifier.testTag("settings_transfer"))
-                            if (pairingError) {
-                                HorizontalDivider(color = MoeriseColors.Line)
-                                SettingsBookRow(strings.text("重新配对电脑", "Pair with a computer again"), profile?.origin.orEmpty(),
-                                    onPairAgain, Modifier.testTag("settings_pair_again"))
-                                SettingsMessage(connectionError("LAN_CONNECTION_FAILED", strings), error = true)
-                            }
-                        }
-                        SettingsIndexStatus(state, strings)
-                        SettingsDisclosure(strings.text("高级设置", "Advanced settings"), advanced, { advanced = !advanced },
-                            strings, "settings_advanced") {
-                            SettingsBookRow(strings.text("向量模型", "Embedding model"),
-                                if (state.values["embedding.enabled"] == "true") state.values["embedding.model"].orEmpty()
-                                else strings.text("已关闭", "Disabled"), { edit("embedding") },
-                                Modifier.testTag("settings_embedding"), enabled = state.ready && !state.conflict)
-                            HorizontalDivider(color = MoeriseColors.Line)
-                            SettingsBookRow(strings.text("访问令牌", "Access tokens"), "", { dataDialog = "ai-tokens" },
-                                Modifier.testTag("settings_ai_tokens"))
-                            HorizontalDivider(color = MoeriseColors.Line)
-                            SettingsBookRow(strings.text("AI 修改记录", "AI changes"), "", { dataDialog = "ai-revisions" },
-                                Modifier.testTag("settings_ai_revisions"))
-                            if (state.snapshot != null) {
-                                HorizontalDivider(color = MoeriseColors.Line)
-                                SettingsTimezone(controller, state, strings)
-                            }
                             HorizontalDivider(color = MoeriseColors.Line)
                             val lastSync = sync.lastSyncAt?.let { displayServiceTime(java.time.Instant.ofEpochMilli(it).toString(),
                                 profile?.timezone ?: "UTC") }
@@ -176,16 +194,12 @@ fun SettingsScreen(
                                     Text(strings.text("立即同步", "Sync now"), style = MaterialTheme.typography.bodySmall)
                                 }
                             }
-                            if (canPair && !pairingError) {
-                                HorizontalDivider(color = MoeriseColors.Line)
-                                SettingsBookRow(strings.text("重新配对电脑", "Pair with a computer again"), profile?.origin.orEmpty(),
-                                    onPairAgain, Modifier.testTag("settings_pair_again"))
-                            }
+                        }
+                        SettingsSection(strings.text("隐私", "Privacy")) {
+                            PrivacySettings(mobile.privacy, strings)
                         }
                     }
-                    if (tab == 1 && state.snapshot != null) SettingsReview(controller, state, strings, ::edit)
-                    if (tab == 2) PrivacySettings(mobile.privacy, strings)
-                    if (tab != 2 && editor == null) {
+                    if (tab != 3 && editor == null) {
                         val reload = !state.loading && (state.snapshot == null || state.conflict || !state.ready && state.error != null)
                         if (state.loading || state.error != null || reload) Column {
                             if (state.loading) SettingsHint(strings.text("正在加载设置…", "Loading settings…"))
@@ -193,24 +207,6 @@ fun SettingsScreen(
                             if (reload) PaperSecondaryButton(strings.text("重新加载设置", "Reload settings"),
                                 if (state.snapshot == null) controller::load else controller::reload,
                                 modifier = Modifier.testTag("settings_reload"), enabled = !state.busy)
-                        }
-                    }
-                    if (tab == 0) connection.profile?.let { profile ->
-                        SettingsSection(strings.text("账号", "Account")) {
-                            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp),
-                                verticalArrangement = Arrangement.Center) {
-                                Text(profile.displayName.trim().ifBlank { profile.userName.removePrefix("users/") },
-                                    style = MaterialTheme.typography.bodyMedium, color = MoeriseColors.Ink)
-                                SettingsHint(profile.origin)
-                            }
-                            HorizontalDivider(color = MoeriseColors.Line)
-                            SettingsBookRow(strings.text("修改密码", "Change password"), "", { dataDialog = "password" },
-                                Modifier.testTag("settings_password"))
-                            HorizontalDivider(color = MoeriseColors.Line)
-                            TextButton(mobile::askLogout, Modifier.align(Alignment.End).heightIn(min = 44.dp).testTag("account_logout"),
-                                colors = ButtonDefaults.textButtonColors(contentColor = MoeriseColors.Danger), contentPadding = PaddingValues(0.dp)) {
-                                Text(strings.text("退出登录", "Sign out"), style = MaterialTheme.typography.bodyMedium)
-                            }
                         }
                     }
                 }
@@ -890,6 +886,8 @@ private fun JsonObject?.settingsText(key: String): String? = (this?.get(key) as?
 private fun JsonObject?.settingsBoolean(key: String): Boolean = (this?.get(key) as? JsonPrimitive)?.booleanOrNull == true
 
 internal fun settingsMessage(code: String, strings: Strings): String = when (code) {
+    "BATCH_CHANGED" -> strings.text("该批次已有新增修改，已刷新列表，请确认后再回滚。",
+        "This batch has newer changes. The list was refreshed—review before rolling back.")
     "SETTINGS_CONFLICT" -> strings.text(
         "设置已在其他页面更新。重新加载后再编辑。",
         "Settings changed in another page. Reload to continue editing.",

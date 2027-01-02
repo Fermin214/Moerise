@@ -224,7 +224,7 @@ test('settings tokens dialog shows and revokes OAuth grants alongside manual tok
     },
   ];
   await loginSettings(page, url);
-  await page.getByText('高级设置').click();
+  await page.locator('#settings-tab-ai').click();
   await page.getByRole('button', { name: /访问令牌/ }).click();
   const dialog = page.getByRole('dialog', { name: '访问令牌' });
   await dialog.getByText('ChatGPT', { exact: true }).waitFor();

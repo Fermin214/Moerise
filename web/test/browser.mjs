@@ -1137,7 +1137,29 @@ test('large tag lists share sidebar scrolling and reveal account controls on upw
   await page.locator('#tags button', { hasText: '分类-179' }).click();
   await page.waitForURL('**/?tag=*');
   await page.locator('#tags button[aria-pressed="true"]').waitFor({ state: 'attached' });
-  assert.match(await page.locator('#tags button').first().innerText(), /分类-179/);
+  assert.match(await page.locator('#tags button').first().innerText(), /想法/);
+  assert.equal(await page.locator('#tags button', { hasText: '分类-179' }).getAttribute('aria-pressed'), 'true');
+  // In-place DOM & focus stability across multi-select
+  const tag178 = page.locator('#tags button', { hasText: '分类-178' });
+  const beforePos = await tag178.evaluate(node => {
+    window.__tag178Node = node;
+    return { top: node.getBoundingClientRect().top, scroll: document.querySelector('.sidebar-body').scrollTop };
+  });
+  await tag178.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#tags button[data-tag="分类-178"]')?.getAttribute('aria-pressed') === 'true');
+  const afterPos = await tag178.evaluate(node => ({
+    sameNode: node === window.__tag178Node,
+    focused: document.activeElement === node,
+    top: node.getBoundingClientRect().top,
+    scroll: document.querySelector('.sidebar-body').scrollTop,
+  }));
+  assert.equal(afterPos.sameNode, true);
+  assert.equal(afterPos.focused, true);
+  assert.ok(Math.abs(afterPos.top - beforePos.top) <= 1);
+  assert.equal(afterPos.scroll, beforePos.scroll);
+  await tag178.click();
+  await page.waitForFunction(() => document.querySelector('#tags button[data-tag="分类-178"]')?.getAttribute('aria-pressed') === 'false');
   const body = page.locator('.sidebar-body');
   const accountVisible = hidden => page.waitForFunction(hidden => {
     const side = document.getElementById('sidebar'), account = document.getElementById('account');
@@ -2333,6 +2355,7 @@ test('a create committed before reload replays the stored key and preserves the 
   assert.equal(await editorValue(input), '第二条尚在输入');
   assert.equal(await protectedByGuard(), true);
   await page.locator('#account-settings').click();
+  await page.locator('#settings-tab-account').click();
   await page.locator('#logout').click();
   await page.getByRole('button', { name: '继续编辑' }).click();
   await page.locator('nav a[href="/"]').click();
@@ -3062,7 +3085,9 @@ test('search composition, menu keyboard, route focus and refresh protection pres
   const reload = page.reload({ timeout: 1500 }).catch(() => {});
   await rejected; await reload;
   assert.equal(await editorValue(page.locator('#content')), '刷新保护正文');
-  await page.locator('#account-settings').click(); await page.locator('#logout').click();
+  await page.locator('#account-settings').click();
+  await page.locator('#settings-tab-account').click();
+  await page.locator('#logout').click();
   await page.getByRole('button', { name: '继续编辑', exact: true }).click();
   assert.equal(state.session, true);
   assert.equal(await editorValue(page.locator('#content')), '刷新保护正文');
@@ -3267,6 +3292,7 @@ test('browser timeline management, attachment retries, history, conflicts and pr
   await page.locator('#attachment-input').setInputFiles({ name: 'private.txt', mimeType: 'text/plain', buffer: Buffer.from('private') });
   await page.locator('#navigation-toggle').click();
   await page.locator('#account-settings').click();
+  await page.locator('#settings-tab-account').click();
   await page.locator('#logout').click();
   await page.getByRole('button', { name: '放弃修改', exact: true }).click();
   await page.locator('#login-form').waitFor({ state: 'visible' });
@@ -3320,6 +3346,7 @@ test('late list and upload responses cannot restore private data or overwrite a 
   await page.locator('#save').click();
   await uploadStarted;
   await page.locator('#account-settings').click();
+  await page.locator('#settings-tab-account').click();
   await page.locator('#logout').click();
   await page.getByRole('button', { name: '放弃修改', exact: true }).click();
   await page.locator('#login-form').waitFor({ state: 'visible' });
@@ -3831,6 +3858,7 @@ test('idle replica checks wait thirty seconds and stop for writing, visibility a
   state.syncError = null;
 
   await page.locator('#account-settings').click();
+  await page.locator('#settings-tab-account').click();
   await page.locator('#logout').click();
   await page.locator('#login-form').waitFor();
   await withoutSync();
@@ -3898,7 +3926,7 @@ test('quiet success clears the read warning and a manual join reports the shared
   await status.waitFor({ state: 'hidden' });
   await page.locator('#list-error').waitFor({ state: 'hidden' });
   await page.locator('#account-settings').click();
-  await page.locator('#settings-panel-general > details > summary').click();
+  await page.locator('#settings-tab-account').click();
   const trigger = page.getByRole('button', { name: '立即同步' });
   await trigger.waitFor();
 

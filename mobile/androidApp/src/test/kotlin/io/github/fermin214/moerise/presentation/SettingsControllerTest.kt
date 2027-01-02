@@ -332,16 +332,16 @@ class SettingsControllerTest {
             assertEquals(0, modelsCalls.get())
             assertEquals(0, historyCalls.get())
 
-            withContext(dispatcher) { controller.selectTab(1) }
+            withContext(dispatcher) { controller.selectTab(2) }
             withTimeout(10_000) { controller.state.first { it.deliveries != null } }
             assertEquals(1, historyCalls.get())
 
-            val modelsBeforePrivacy = modelsCalls.get()
-            val historyBeforePrivacy = historyCalls.get()
-            withContext(dispatcher) { controller.selectTab(2) }
+            val modelsBeforeAccount = modelsCalls.get()
+            val historyBeforeAccount = historyCalls.get()
+            withContext(dispatcher) { controller.selectTab(3) }
             delay(50)
-            assertEquals(modelsBeforePrivacy, modelsCalls.get())
-            assertEquals(historyBeforePrivacy, historyCalls.get())
+            assertEquals(modelsBeforeAccount, modelsCalls.get())
+            assertEquals(historyBeforeAccount, historyCalls.get())
 
         } finally {
             scope.cancel()
@@ -399,6 +399,7 @@ class SettingsControllerTest {
         }
         try {
             controller.load()
+            controller.selectTab(1)
             scheduler.runCurrent()
             assertTrue(controller.state.value.ready)
             tick(10_000)
@@ -408,8 +409,8 @@ class SettingsControllerTest {
             controller.reload()
             scheduler.runCurrent()
             assertEquals("ready", currentStatus())
-            controller.selectTab(2)
-            controller.selectTab(0)
+            controller.selectTab(3)
+            controller.selectTab(1)
             tick(10_000)
             assertEquals(1, modelReads)
 
@@ -417,6 +418,7 @@ class SettingsControllerTest {
             assertNull(currentStatus())
             indexStatus = "unavailable"
             controller.load()
+            controller.selectTab(1)
             scheduler.runCurrent()
             assertEquals("unavailable", currentStatus())
             assertEquals(2, modelReads)
@@ -431,6 +433,14 @@ class SettingsControllerTest {
             indexStatus = "building"
             tick()
             assertEquals("building", currentStatus())
+
+            // Background pauses polling without losing state; foreground resumes polling
+            controller.foreground(false)
+            val readsWhileBg = modelReads
+            tick(15_000)
+            assertEquals(readsWhileBg, modelReads)
+            controller.foreground(true)
+            scheduler.runCurrent()
 
             indexStatus = "unavailable"
             tick()
@@ -447,15 +457,16 @@ class SettingsControllerTest {
             assertEquals("ready", currentStatus())
             assertNull(controller.state.value.checkErrors["models"])
             tick(10_000)
-            assertEquals(7, modelReads)
+            val readsAfterReady = modelReads
 
             indexStatus = "disabled"
             controller.load()
+            controller.selectTab(1)
             awaitStatus("disabled")
-            controller.selectTab(2)
-            controller.selectTab(0)
+            controller.selectTab(3)
+            controller.selectTab(1)
             tick(10_000)
-            assertEquals(8, modelReads)
+            assertEquals(readsAfterReady + 1, modelReads)
         } finally {
             controller.clear()
             core.close()

@@ -136,6 +136,81 @@ func (s *Store) readNativeNote(ctx context.Context, name string) (*storedNote, e
 	return &notes[0], nil
 }
 
+type nativeCompactRow struct {
+	Note            storedNote
+	AttachmentCount int
+}
+
+func (s *Store) readNativeNotesByNames(ctx context.Context, names []string, compact bool) (map[string]nativeCompactRow, error) {
+	result := make(map[string]nativeCompactRow, len(names))
+	if len(names) == 0 {
+		return result, nil
+	}
+	tx, err := s.state.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
+	placeholders := strings.Repeat("?,", len(names))
+	placeholders = placeholders[:len(placeholders)-1]
+	nameArgs := make([]any, 0, len(names))
+	for _, name := range names {
+		nameArgs = append(nameArgs, name)
+	}
+	notes, err := readStoredNotes(ctx, tx, instance, author, "name IN ("+placeholders+")", nameArgs)
+	if err != nil {
+		return nil, err
+	}
+	for _, note := range notes {
+		result[note.Name] = nativeCompactRow{Note: note}
+	}
+	if len(result) == 0 {
+		return result, nil
+	}
+	attachArgs := append([]any{instance, author}, nameArgs...)
+	if compact {
+		rows, err := tx.QueryContext(ctx, `SELECT memo_name, COUNT(*) FROM note_attachments
+			WHERE instance_id=? AND user_name=? AND memo_name IN (`+placeholders+`) GROUP BY memo_name`, attachArgs...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var memoName string
+			var count int
+			if err := rows.Scan(&memoName, &count); err != nil {
+				return nil, err
+			}
+			if row, ok := result[memoName]; ok {
+				row.AttachmentCount = count
+				result[memoName] = row
+			}
+		}
+		return result, rows.Err()
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT memo_name,name,filename,media_type,size_bytes,sha256,storage_key,create_time
+		FROM note_attachments WHERE instance_id=? AND user_name=? AND memo_name IN (`+placeholders+`) ORDER BY create_time,name`, attachArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var parent string
+		var file storedAttachment
+		if err := rows.Scan(&parent, &file.Name, &file.Filename, &file.MediaType, &file.Size,
+			&file.SHA256, &file.Key, &file.CreatedAt); err != nil {
+			return nil, err
+		}
+		if row, ok := result[parent]; ok {
+			row.Note.Files = append(row.Note.Files, file)
+			row.AttachmentCount = len(row.Note.Files)
+			result[parent] = row
+		}
+	}
+	return result, rows.Err()
+}
+
 func (s *Store) writeNativeNote(ctx context.Context, tx *sql.Tx, note *storedNote) error {
 	instance, author := s.Settings.Memos.InstanceID, s.Settings.Memos.User
 	note.Revision++

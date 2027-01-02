@@ -77,12 +77,15 @@ export function createLANSettings({ row, toggle, request, signal }) {
     picker.value = next.origin ? new URL(next.origin).hostname : '';
   }
 
-  async function showPairing({ renew = false, extra = false } = {}) {
+  let active = false, activeGen = 0, clock = null, poll = null, pendingRefresh = false;
+  async function showPairing({ renew = false, extra = false, gen = activeGen } = {}) {
     if (renew) clearLANPairing();
-    if (!state.origin) return;
+    if (!state?.origin || !active || gen !== activeGen || signal.aborted) return;
     const { pairingQRCode } = await import('./lan-qr.js');
+    if (!active || gen !== activeGen || signal.aborted) return;
     if (!cachedPairing || Date.parse(cachedPairing.payload.expires_at) <= Date.now()) {
       const payload = await request(pairingPath, { method: 'POST' });
+      if (signal.aborted) return;
       const origin = `https://${payload.lan_ips[0]}:${payload.port}`;
       const next = await request(statusPath);
       if (signal.aborted) return;
@@ -91,7 +94,7 @@ export function createLANSettings({ row, toggle, request, signal }) {
       pairingExpiry = setTimeout(clearLANPairing, Date.parse(payload.expires_at) - Date.now());
       applyStatus(next);
     }
-    if (cachedPairing && !signal.aborted) {
+    if (cachedPairing && active && gen === activeGen && !signal.aborted) {
       showedCode = true;
       qr.replaceChildren(pairingQRCode(cachedPairing.payload.qr_payload, resolveText(l("手机配对二维码"))));
     }
@@ -110,7 +113,13 @@ export function createLANSettings({ row, toggle, request, signal }) {
       }
     } finally {
       busy = false;
-      if (!signal.aborted) paint();
+      if (!signal.aborted) {
+        paint();
+        if (pendingRefresh && active) {
+          pendingRefresh = false;
+          refreshStatus(activeGen);
+        }
+      }
     }
   }
 
@@ -189,27 +198,53 @@ export function createLANSettings({ row, toggle, request, signal }) {
   row(section, l("允许局域网手机连接"), toggle);
   section.append(details, error);
   paint();
-  void run(async () => {
-    applyStatus(await request(statusPath));
-    if (!state.paired) await showPairing();
-  });
-  const clock = setInterval(paint, 1000);
-  const poll = setInterval(async () => {
-    if (busy || !state?.enabled) return;
-    const previous = state;
-    try {
+  function refreshStatus(gen) {
+    if (busy) {
+      pendingRefresh = true;
+      return;
+    }
+    void run(async () => {
       const next = await request(statusPath);
-      if (!busy && state === previous && !signal.aborted) {
-        applyStatus(next);
-        paint();
-        if (next.origin && next.origin !== previous.origin && !next.paired) void run(showPairing);
-      }
-    } catch {}
-  }, 5000);
+      if (!active || gen !== activeGen || signal.aborted) return;
+      applyStatus(next);
+      if (state?.enabled && !state.paired) await showPairing({ gen });
+    });
+  }
+  function stopTimers() {
+    if (clock) { clearInterval(clock); clock = null; }
+    if (poll) { clearInterval(poll); poll = null; }
+  }
+  section.setActive = nextActive => {
+    const on = !!nextActive && !signal.aborted;
+    if (on === active) return;
+    active = on;
+    activeGen++;
+    if (!active) {
+      pendingRefresh = false;
+      stopTimers();
+      return;
+    }
+    const gen = activeGen;
+    paint();
+    refreshStatus(gen);
+    clock = setInterval(paint, 1000);
+    poll = setInterval(async () => {
+      if (!active || gen !== activeGen || busy || !state?.enabled) return;
+      const previous = state;
+      try {
+        const next = await request(statusPath);
+        if (active && gen === activeGen && !busy && state === previous && !signal.aborted) {
+          applyStatus(next);
+          paint();
+          if (next.origin && next.origin !== previous.origin && !next.paired) void run(() => showPairing({ gen }));
+        }
+      } catch {}
+    }, 5000);
+  };
   signal.addEventListener('abort', () => {
+    active = false;
     if (additional) clearLANPairing();
-    clearInterval(clock);
-    clearInterval(poll);
+    stopTimers();
     dialog?.destroy();
   }, { once: true });
   return section;

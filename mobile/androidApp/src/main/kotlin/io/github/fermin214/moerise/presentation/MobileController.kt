@@ -266,6 +266,7 @@ class MobileController(
         if (value && !inForeground) refreshTimelines()
         foregroundState.value = value
         privacy.foreground(value)
+        settings.foreground(value)
         prefetchAllowed.value = value && (visiblePage == null || visiblePage == "home")
         sync.foreground(value)
         if (!value) { search.leave(); walk.invalidatePrefetch(); prefetchBough(false) }
