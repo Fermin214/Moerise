@@ -316,3 +316,382 @@ func (s *NoteService) ListIndexed(ctx context.Context, args NoteList) (NotePage,
 	}
 	return result, nil
 }
+
+type mcpListNote struct {
+	InstanceID      string            `json:"instance_id,omitempty"`
+	Name            string            `json:"name"`
+	Creator         string            `json:"creator,omitempty"`
+	State           string            `json:"state"`
+	Pinned          bool              `json:"pinned"`
+	Visibility      string            `json:"visibility,omitempty"`
+	Content         *string           `json:"content,omitempty"`
+	Preview         *string           `json:"preview,omitempty"`
+	ContentLength   *int              `json:"content_length,omitempty"`
+	Truncated       *bool             `json:"truncated,omitempty"`
+	Tags            []string          `json:"tags"`
+	Attachments     *[]map[string]any `json:"attachments,omitempty"`
+	AttachmentCount *int              `json:"attachment_count,omitempty"`
+	CreateTime      string            `json:"create_time"`
+	UpdateTime      string            `json:"update_time"`
+	SourceHash      string            `json:"source_hash"`
+	Revision        int64             `json:"revision,omitempty"`
+	URL             string            `json:"url,omitempty"`
+}
+
+type mcpListPage struct {
+	Notes         []mcpListNote `json:"notes"`
+	NextPageToken string        `json:"next_page_token"`
+}
+
+func fullMCPNote(note Note) mcpListNote {
+	content := note.Content
+	attachments := note.Attachments
+	if attachments == nil {
+		attachments = []map[string]any{}
+	}
+	tags := note.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	return mcpListNote{
+		InstanceID:  note.InstanceID,
+		Name:        note.Name,
+		Creator:     note.Creator,
+		State:       note.State,
+		Pinned:      note.Pinned,
+		Visibility:  note.Visibility,
+		Content:     &content,
+		Tags:        tags,
+		Attachments: &attachments,
+		CreateTime:  note.CreateTime,
+		UpdateTime:  note.UpdateTime,
+		SourceHash:  note.SourceHash,
+		Revision:    note.Revision,
+		URL:         note.URL,
+	}
+}
+
+func compactMCPPreview(content string) (string, int, bool) {
+	total := utf8.RuneCountInString(content)
+	trimmed := strings.TrimSpace(content)
+	var out strings.Builder
+	blank := false
+	for _, line := range strings.Split(trimmed, "\n") {
+		if strings.TrimSpace(line) == "" {
+			if blank {
+				continue
+			}
+			blank = true
+		} else {
+			blank = false
+		}
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(strings.TrimRight(line, " \t\r"))
+	}
+	clean := out.String()
+	const maxRunes = 160
+	runes := []rune(clean)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]), total, true
+	}
+	return clean, total, false
+}
+
+func compactMCPNote(memo Memo, attachmentCount int) mcpListNote {
+	preview, length, truncated := compactMCPPreview(memo.Content)
+	tags := memo.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	return mcpListNote{
+		Name:            memo.Name,
+		State:           memo.State,
+		Pinned:          memo.Pinned,
+		Preview:         &preview,
+		ContentLength:   &length,
+		Truncated:       &truncated,
+		Tags:            tags,
+		AttachmentCount: &attachmentCount,
+		CreateTime:      memo.CreateTime,
+		UpdateTime:      memo.UpdateTime,
+		SourceHash:      memo.SourceHash,
+		Revision:        memo.Revision,
+	}
+}
+
+func (s *NoteService) ListMCPTags(ctx context.Context, args listTagsArgs) (MCPTagSummary, error) {
+	state, err := machineListNoteState(args.State, args.IncludeArchived)
+	if err != nil {
+		return MCPTagSummary{}, err
+	}
+	limit := 200
+	if args.Limit != nil {
+		if *args.Limit < 1 || *args.Limit > 1000 {
+			return MCPTagSummary{}, failure("INVALID_ARGUMENT", "Invalid tag limit", 422, false)
+		}
+		limit = *args.Limit
+	}
+	if err := s.Verify(ctx); err != nil {
+		return MCPTagSummary{}, err
+	}
+	result, err := s.Store.TagSummary(ctx, state, limit)
+	if err != nil {
+		return MCPTagSummary{}, err
+	}
+	if err := s.Verify(ctx); err != nil {
+		return MCPTagSummary{}, err
+	}
+	return result, nil
+}
+
+func parseMCPDateBound(value string) (*time.Time, error) {
+	if value == "" {
+		return nil, nil
+	}
+	day, err := time.Parse(time.DateOnly, value)
+	if err != nil || day.Year() < 1 || day.Format(time.DateOnly) != value {
+		return nil, failure("INVALID_ARGUMENT", "Invalid date filter; expected YYYY-MM-DD UTC", 422, false)
+	}
+	utc := day.UTC()
+	return &utc, nil
+}
+
+func normalizeMCPFilterTags(input []string) ([]string, error) {
+	if len(input) > 20 {
+		return nil, failure("INVALID_ARGUMENT", "Invalid tag filter", 422, false)
+	}
+	tags := slices.Clone(input)
+	for _, tag := range tags {
+		if tag == "" || !utf8.ValidString(tag) || len(tag) > 400 || utf8.RuneCountInString(tag) > 100 {
+			return nil, failure("INVALID_ARGUMENT", "Invalid tag filter", 422, false)
+		}
+	}
+	slices.Sort(tags)
+	tags = slices.Compact(tags)
+	if len(tags) == 0 {
+		return nil, nil
+	}
+	return tags, nil
+}
+
+func hasEffectiveTag(tags []string) bool {
+	for _, tag := range tags {
+		if tag != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesMCPFilter(memo Memo, state string, filter MCPListFilter) bool {
+	if state == "ALL" {
+		if memo.State != "NORMAL" && memo.State != "ARCHIVED" {
+			return false
+		}
+	} else if memo.State != state {
+		return false
+	}
+	if filter.Untagged && hasEffectiveTag(memo.Tags) {
+		return false
+	}
+	for _, tag := range filter.Tags {
+		if !slices.Contains(memo.Tags, tag) {
+			return false
+		}
+	}
+	if filter.CreatedFrom != nil || filter.CreatedUntil != nil {
+		created, err := time.Parse(time.RFC3339Nano, memo.CreateTime)
+		if err != nil {
+			return false
+		}
+		if filter.CreatedFrom != nil && created.Before(*filter.CreatedFrom) {
+			return false
+		}
+		if filter.CreatedUntil != nil && !created.Before(*filter.CreatedUntil) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *NoteService) encodeMCPCursorV2(state, binding, view string, after []string) string {
+	return s.signCursor([]any{2, s.cursorContext(), state, binding, view, after})
+}
+
+func (s *NoteService) decodeMCPCursorV2(token, state, binding, view string) ([]string, error) {
+	invalid := failure("INVALID_PAGE_TOKEN", "Page token is invalid or expired", 422, false)
+	var parts []json.RawMessage
+	if s.readCursor(token, &parts) != nil || len(parts) != 6 {
+		return nil, invalid
+	}
+	var version int
+	var context, after []string
+	var boundState, boundFilter, boundView string
+	if json.Unmarshal(parts[0], &version) != nil || json.Unmarshal(parts[1], &context) != nil ||
+		json.Unmarshal(parts[2], &boundState) != nil || json.Unmarshal(parts[3], &boundFilter) != nil ||
+		json.Unmarshal(parts[4], &boundView) != nil || json.Unmarshal(parts[5], &after) != nil ||
+		version != 2 || !slices.Equal(context, s.cursorContext()) || boundState != state ||
+		boundFilter != binding || boundView != view || len(after) != 2 {
+		return nil, invalid
+	}
+	if _, err := time.Parse(time.RFC3339Nano, after[0]); err != nil {
+		return nil, invalid
+	}
+	return after, nil
+}
+
+func (s *NoteService) ListMCP(ctx context.Context, args listMemosArgs) (mcpListPage, error) {
+	result := mcpListPage{Notes: []mcpListNote{}}
+	state, err := machineListNoteState(args.State, args.IncludeArchived)
+	if err != nil {
+		return result, err
+	}
+	pageSize := 20
+	if args.PageSize != nil {
+		if *args.PageSize < 1 || *args.PageSize > 100 {
+			return result, failure("INVALID_ARGUMENT", "Invalid page size", 422, false)
+		}
+		pageSize = *args.PageSize
+	}
+	view := args.View
+	if view == "" {
+		view = "full"
+	}
+	if view != "full" && view != "compact" {
+		return result, failure("INVALID_ARGUMENT", "view must be full or compact", 422, false)
+	}
+	tags, err := normalizeMCPFilterTags(args.Tags)
+	if err != nil {
+		return result, err
+	}
+	if args.Untagged && len(tags) > 0 {
+		return result, failure("INVALID_ARGUMENT", "untagged cannot be combined with tags", 422, false)
+	}
+	from, err := parseMCPDateBound(args.From)
+	if err != nil {
+		return result, err
+	}
+	until, err := parseMCPDateBound(args.Until)
+	if err != nil {
+		return result, err
+	}
+	if from != nil && until != nil && !from.Before(*until) {
+		return result, failure("INVALID_ARGUMENT", "from must be before until", 422, false)
+	}
+	filter := MCPListFilter{Tags: tags, Untagged: args.Untagged, CreatedFrom: from, CreatedUntil: until}
+	filtered := len(tags) > 0 || args.Untagged || from != nil || until != nil
+	useV1Cursor := !filtered && view == "full"
+	native, isNative := s.Source.(nativeSource)
+	if useV1Cursor && !isNative {
+		page, err := s.ListIndexed(ctx, NoteList{State: state, PageSize: pageSize, PageToken: args.PageToken})
+		if err != nil {
+			return result, err
+		}
+		result.NextPageToken = page.NextPageToken
+		for _, note := range page.Notes {
+			result.Notes = append(result.Notes, fullMCPNote(note))
+		}
+		return result, nil
+	}
+	binding := hashBytes(canonicalJSON([]any{tags, args.Untagged, args.From, args.Until}))
+	var cursor []string
+	if args.PageToken != "" {
+		if useV1Cursor {
+			cursor, err = s.decodeCursor(args.PageToken, state)
+		} else {
+			cursor, err = s.decodeMCPCursorV2(args.PageToken, state, binding, view)
+		}
+		if err != nil {
+			return result, err
+		}
+	}
+	if err := s.Verify(ctx); err != nil {
+		return result, err
+	}
+	compact := view == "compact"
+	const maxRounds = 8
+	var lastConsumed []string
+	hasMore := false
+	for round := 0; round < maxRounds && len(result.Notes) < pageSize; round++ {
+		need := pageSize - len(result.Notes)
+		candidates, revBefore, err := s.Store.PageKeysFiltered(ctx, state, filter, need+1, cursor)
+		if err != nil {
+			return mcpListPage{}, err
+		}
+		hasExtra := len(candidates) > need
+		batch := candidates[:min(need, len(candidates))]
+		if len(batch) == 0 {
+			hasMore = false
+			break
+		}
+		var nativeRows map[string]nativeCompactRow
+		if isNative {
+			names := make([]string, len(batch))
+			for i, item := range batch {
+				names[i] = item.Name
+			}
+			nativeRows, err = native.store.readNativeNotesByNames(ctx, names, compact)
+			if err != nil {
+				return mcpListPage{}, err
+			}
+			if revAfter, err := s.Store.projectionRevision(ctx); err == nil && revAfter != revBefore && round == 0 && len(result.Notes) == 0 {
+				continue
+			}
+		}
+		roundHasMore := hasExtra
+		for index, cand := range batch {
+			lastConsumed = []string{cand.UpdateTime, cand.Name}
+			var fresh *Memo
+			attachCount := 0
+			if isNative {
+				if row, ok := nativeRows[cand.Name]; ok {
+					memo := row.Note.memo()
+					fresh = &memo
+					attachCount = row.AttachmentCount
+				}
+			} else {
+				fresh, err = s.fresh(ctx, cand.Name)
+				if err != nil {
+					return mcpListPage{}, err
+				}
+				if fresh != nil {
+					attachCount = len(fresh.Attachments)
+				}
+			}
+			if fresh == nil || !matchesMCPFilter(*fresh, state, filter) {
+				continue
+			}
+			if compact {
+				result.Notes = append(result.Notes, compactMCPNote(*fresh, attachCount))
+			} else {
+				result.Notes = append(result.Notes, fullMCPNote(fresh.Note(s.Settings)))
+			}
+			if len(result.Notes) == pageSize {
+				roundHasMore = index < len(batch)-1 || hasExtra
+				break
+			}
+		}
+		hasMore = roundHasMore
+		if len(result.Notes) < pageSize && hasExtra {
+			cursor = lastConsumed
+			continue
+		}
+		break
+	}
+	if len(result.Notes) == 0 && hasMore {
+		return mcpListPage{}, failure("SOURCE_CHANGED", "Notes changed while scanning this page; retry", 503, true)
+	}
+	if hasMore && lastConsumed != nil {
+		if useV1Cursor {
+			result.NextPageToken = s.encodeCursor(state, lastConsumed)
+		} else {
+			result.NextPageToken = s.encodeMCPCursorV2(state, binding, view, lastConsumed)
+		}
+	}
+	if err := s.Verify(ctx); err != nil {
+		return mcpListPage{}, err
+	}
+	return result, nil
+}

@@ -53,25 +53,44 @@ type noteRevision struct {
 	RolledBackAt string `json:"rolled_back_at,omitempty"`
 }
 
+type noteRevisionBatchSummary struct {
+	ActorID   string `json:"actor_id"`
+	BatchID   string `json:"batch_id"`
+	Total     int    `json:"total"`
+	Active    int    `json:"active"`
+	NoteCount int    `json:"note_count"`
+	LatestID  int64  `json:"latest_id"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 type noteRevisionList struct {
-	Revisions  []noteRevision `json:"revisions"`
-	NextBefore int64          `json:"next_before,omitempty"`
+	Revisions  []noteRevision             `json:"revisions"`
+	Batches    []noteRevisionBatchSummary `json:"batches,omitempty"`
+	NextBefore int64                      `json:"next_before,omitempty"`
 }
 
 func (s *Store) listNoteRevisions(ctx context.Context, before int64) (noteRevisionList, error) {
 	result := noteRevisionList{Revisions: []noteRevision{}}
-	rows, err := s.state.QueryContext(ctx, `SELECT id,memo_name,actor_id,actor_name,coalesce(batch_id,''),op_kind,
+	tx, err := s.state.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id,memo_name,actor_id,actor_name,coalesce(batch_id,''),op_kind,
 		coalesce(reason,''),substr(after_content,1,120),created_at,coalesce(rolled_back_at,'')
 		FROM note_revisions WHERE instance_id=? AND user_name=? AND actor_kind='mcp' AND (?=0 OR id<?)
 		ORDER BY id DESC LIMIT 51`, s.Settings.Memos.InstanceID, s.Settings.Memos.User, before, before)
 	if err != nil {
 		return result, err
 	}
-	defer rows.Close()
+	type batchKey struct{ actorID, batchID string }
+	var batchOrder []batchKey
+	seenBatches := map[batchKey]bool{}
 	for rows.Next() {
 		var item noteRevision
 		if err := rows.Scan(&item.ID, &item.Name, &item.ActorID, &item.ActorName, &item.BatchID, &item.Operation,
 			&item.Reason, &item.Title, &item.CreatedAt, &item.RolledBackAt); err != nil {
+			rows.Close()
 			return result, err
 		}
 		if len(result.Revisions) == 50 {
@@ -80,14 +99,51 @@ func (s *Store) listNoteRevisions(ctx context.Context, before int64) (noteRevisi
 		}
 		item.Title = strings.SplitN(strings.TrimSpace(item.Title), "\n", 2)[0]
 		result.Revisions = append(result.Revisions, item)
+		if item.BatchID != "" {
+			key := batchKey{item.ActorID, item.BatchID}
+			if !seenBatches[key] {
+				seenBatches[key] = true
+				batchOrder = append(batchOrder, key)
+			}
+		}
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return result, err
+	}
+	if err := rows.Close(); err != nil {
+		return result, err
+	}
+	for _, key := range batchOrder {
+		var summary noteRevisionBatchSummary
+		var distinctReasons int
+		var singleReason string
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),
+			COALESCE(SUM(CASE WHEN rolled_back_at IS NULL THEN 1 ELSE 0 END), 0),
+			COUNT(DISTINCT memo_name),
+			COALESCE(MAX(id), 0),
+			COUNT(DISTINCT coalesce(reason, '')),
+			COALESCE(MIN(coalesce(reason, '')), '')
+			FROM note_revisions
+			WHERE instance_id=? AND user_name=? AND actor_kind='mcp' AND actor_id=? AND batch_id=?`,
+			s.Settings.Memos.InstanceID, s.Settings.Memos.User, key.actorID, key.batchID).Scan(
+			&summary.Total, &summary.Active, &summary.NoteCount, &summary.LatestID, &distinctReasons, &singleReason); err != nil {
+			return result, err
+		}
+		summary.ActorID, summary.BatchID = key.actorID, key.batchID
+		if distinctReasons == 1 && singleReason != "" {
+			summary.Reason = singleReason
+		}
+		result.Batches = append(result.Batches, summary)
+	}
+	return result, nil
 }
 
 type rollbackNotesRequest struct {
 	RevisionID         int64              `json:"revision_id,omitempty"`
 	ActorID            string             `json:"actor_id,omitempty"`
 	BatchID            string             `json:"batch_id,omitempty"`
+	ExpectedLatestID   int64              `json:"expected_latest_id,omitempty"`
 	KnownIDs           []int64            `json:"known_revision_ids,omitempty"`
 	ForceConflicts     bool               `json:"force_conflicts,omitempty"`
 	ConfirmedConflicts []rollbackConflict `json:"confirmed_conflicts,omitempty"`
@@ -170,7 +226,8 @@ func (s *Store) rollbackSnapshots(ctx context.Context, tx *sql.Tx, input rollbac
 
 func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (rollbackNotesResult, error) {
 	result := rollbackNotesResult{RolledBack: []rollbackNoteResult{}, SkippedDeleted: []rollbackNoteResult{}, SkippedModified: []rollbackNoteResult{}}
-	if input.RevisionID < 0 || (input.RevisionID > 0 && (input.ActorID != "" || input.BatchID != "" || len(input.KnownIDs) != 0)) ||
+	if input.RevisionID < 0 || input.ExpectedLatestID < 0 ||
+		(input.RevisionID > 0 && (input.ActorID != "" || input.BatchID != "" || input.ExpectedLatestID > 0 || len(input.KnownIDs) != 0)) ||
 		(input.RevisionID == 0 && (input.ActorID == "" || len(input.ActorID) > 80 || !idempotencyPattern.MatchString(input.BatchID))) || len(input.KnownIDs) > 1000 {
 		return result, failure("INVALID_ARGUMENT", "Select one revision or one actor and batch", 422, false)
 	}
@@ -192,6 +249,17 @@ func (s *Store) rollbackNotes(ctx context.Context, input rollbackNotesRequest) (
 	}
 	changed := map[string]rollbackNoteState{}
 	err := transactionContext(ctx, s.state, func(tx *sql.Tx) error {
+		if input.RevisionID == 0 && input.ExpectedLatestID > 0 && !input.ForceConflicts {
+			var latestID int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM note_revisions
+				WHERE instance_id=? AND user_name=? AND actor_kind='mcp' AND actor_id=? AND batch_id=?`,
+				s.Settings.Memos.InstanceID, s.Settings.Memos.User, input.ActorID, input.BatchID).Scan(&latestID); err != nil {
+				return err
+			}
+			if latestID != input.ExpectedLatestID {
+				return failure("BATCH_CHANGED", "Batch changed since it was loaded; reload and try again", 409, false)
+			}
+		}
 		snapshots, err := s.rollbackSnapshots(ctx, tx, input)
 		if err != nil {
 			return err
@@ -306,7 +374,7 @@ func (a *ClientAPI) noteRevisionsRoute(w http.ResponseWriter, r *http.Request) (
 		return result, 200, err
 	case r.URL.Path == "/api/app/v1/ai/revisions/rollback" && r.Method == http.MethodPost:
 		var input rollbackNotesRequest
-		if err := readClientJSON(w, r, 1<<20, []string{"revision_id", "actor_id", "batch_id", "known_revision_ids", "force_conflicts", "confirmed_conflicts"}, &input); err != nil {
+		if err := readClientJSON(w, r, 1<<20, []string{"revision_id", "actor_id", "batch_id", "expected_latest_id", "known_revision_ids", "force_conflicts", "confirmed_conflicts"}, &input); err != nil {
 			return nil, 0, err
 		}
 		result, err := a.app.Store.rollbackNotes(r.Context(), input)

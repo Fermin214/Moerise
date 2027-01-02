@@ -107,7 +107,7 @@ func mcpUnknownTool(t *testing.T, api *API, token, name string) {
 
 func TestMCPReadOnlyDiscoveryAndDirectCalls(t *testing.T) {
 	api, _ := mcpReadFixture(t)
-	noteTools := []string{"get_memo", "list_memos", "semantic_search", "get_related_memos", "semantic_walk", "note_timeline", "topic_brief", "related_clues"}
+	noteTools := []string{"get_memo", "list_memos", "list_tags", "semantic_search", "get_related_memos", "semantic_walk", "note_timeline", "topic_brief", "related_clues"}
 	reviewTools := []string{"get_review_batch", "read_daily_review"}
 	for _, test := range []struct {
 		token string

@@ -427,13 +427,17 @@ internal fun Modifier.paperFieldUnderline(focused: Boolean): Modifier {
 fun WebTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier,
     tagPrefix: String? = null, enabled: Boolean = true) {
     val focus = remember(labels.size) { List(labels.size) { FocusRequester() } }
+    val bringIntoViews = remember(labels.size) { List(labels.size) { BringIntoViewRequester() } }
     val scope = rememberCoroutineScope()
     val input = LocalInputModeManager.current
     val accent = MoeriseColors.Accent
+    LaunchedEffect(selected, labels) {
+        if (selected in bringIntoViews.indices) bringIntoViews[selected].bringIntoView()
+    }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             labels.forEachIndexed { index, label ->
-                val bringIntoView = remember { BringIntoViewRequester() }
+                val bringIntoView = bringIntoViews[index]
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 Box(

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -359,6 +360,7 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                     onClose = ::closeSearch, onSubmit = { showFilter(query) })
             }
         }) {
+            val sidebarScroll = remember(account, sidebarTagState) { ScrollState(0) }
             NavigationDrawer(
                 drawer, account != null && !clearing && !writing && conflictKey == null && logout == null && page != "connect", strings,
                 onDragStart = ::beginDrawer,
@@ -380,7 +382,8 @@ fun MoeriseApp(mobile: MobileController, onFirstScreenReady: () -> Unit = {}, on
                         },
                         selectedTags = if (page in setOf("home", "archive") && query.state == sidebarTagState) query.tags else emptySet(),
                         selectedDate = if (page == "home") query.date else "", today = serviceDay,
-                        stargazingEnabled = connection.profile?.stargazingEnabled != false)
+                        stargazingEnabled = connection.profile?.stargazingEnabled != false,
+                        scroll = sidebarScroll)
                 }
             ) {
                 Surface(Modifier.fillMaxSize().platformTestTags(), color = MoeriseColors.Paper) {

@@ -11,14 +11,14 @@ const tab = (page, id) => page.locator(`#settings-tab-${id}`).click();
 const settingsField = (page, path) => page.locator(`[name="${path}"]:not([type="hidden"])`);
 const timezoneRow = page => page.locator('#settings-timezone');
 const accountRow = page => page.locator('#settings-account-names');
-const disclosure = (page, panel = 'general') => page.locator(`#settings-panel-${panel} > details`);
-async function expand(page, panel) {
+const disclosure = (page, panel = 'review') => page.locator(`#settings-panel-${panel} > details`);
+async function expand(page, panel = 'review') {
   const details = disclosure(page, panel);
   await details.locator('summary').waitFor();
   if (await details.getAttribute('open') === null) await details.locator('summary').click();
 }
 async function chooseTimezone(page, zone, key = false) {
-  await expand(page);
+  await tab(page, 'general');
   await timezoneRow(page).click();
   const picker = page.getByRole('dialog', { name: '时区' });
   const search = picker.getByRole('searchbox');
@@ -29,6 +29,8 @@ async function chooseTimezone(page, zone, key = false) {
 async function edit(page, title) {
   const entry = page.locator('button.settings-entry').filter({ hasText: title });
   await entry.waitFor({ state: 'attached' });
+  const panelId = await entry.evaluate(node => node.closest('[role="tabpanel"]')?.id?.replace('settings-panel-', '') || '');
+  if (panelId) await tab(page, panelId);
   const summary = entry.locator('xpath=ancestor::details[not(@open)]/summary');
   if (await summary.count()) await summary.click();
   await entry.click();
@@ -132,14 +134,10 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
     }), ['rgb(252, 251, 248)', 'rgb(31, 30, 28)', '1px']);
   }
   const timezone = timezoneRow(page);
-  assert.equal(await disclosure(page).getAttribute('open'), null);
-  assert.equal(await timezone.isVisible(), false);
-  for (const label of ['界面', '外观', '语言', '显示折枝', '数据', '回收站', '导入与导出', '账号', '显示名称', '修改密码']) {
+  assert.deepEqual(await tabs(page).getByRole('tab').allTextContents(), ['常规', '连接与 AI', '回顾与推送', '账号与数据']);
+  assert.equal(await page.locator('#settings-panel-general > details').count(), 0);
+  for (const label of ['界面', '外观', '语言', '显示折枝', '时区']) {
     await page.locator('#settings-panel-general').getByText(label, { exact: true }).waitFor();
-  }
-  await expand(page);
-  for (const label of ['向量模型', '访问令牌', 'AI 修改记录', '时区', '立即同步']) {
-    await disclosure(page).getByText(label, { exact: true }).waitFor();
   }
   await timezone.waitFor();
   const choiceStyles = await page.locator('#settings-language, #settings-theme, #settings-timezone .sub').evaluateAll(nodes =>
@@ -149,19 +147,26 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
     }));
   assert.deepEqual(choiceStyles, Array(3).fill(choiceStyles[0]));
   assert.equal(choiceStyles[0][1], '13px');
-  assert.equal(await page.getByRole('button', { name: '手机连接指引' }).count(), 0);
-  for (const control of [timezone, page.locator('#settings-account #logout'), page.getByRole('button', { name: '立即同步' })]) {
-    assert.equal(await control.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
-  }
   assert.equal(await page.locator('#settings-panel-general').evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
-  const logout = page.locator('#settings-account #logout');
-  assert.equal(await logout.evaluate(node => node.parentElement.querySelector('#settings-account-names > span').textContent === '显示名称' &&
-    node.getBoundingClientRect().right - parseFloat(getComputedStyle(node).paddingRight) === node.parentElement.getBoundingClientRect().right), true);
+  await tab(page, 'ai');
+  for (const label of ['AI 与外部访问', '访问令牌', 'AI 修改记录', '语义搜索', '向量模型']) {
+    await page.locator('#settings-panel-ai').getByText(label, { exact: true }).waitFor();
+  }
   const model = page.locator('#settings-embedding-status');
-  assert.deepEqual(await tabs(page).getByRole('tab').allTextContents(), ['通用', '回顾与推送', '隐私']);
   assert.equal(await model.innerText(), 'qwen3.7-text-embedding');
   assert.equal(await model.evaluate(node => node.scrollWidth === node.clientWidth &&
     getComputedStyle(node).whiteSpace === 'nowrap'), true);
+  await tab(page, 'account');
+  for (const label of ['账号与连接', '显示名称', '修改密码', '数据', '回收站', '导入与导出', '立即同步', '隐私']) {
+    await page.locator('#settings-panel-account').getByText(label, { exact: true }).waitFor();
+  }
+  assert.equal(await page.getByRole('button', { name: '手机连接指引' }).count(), 0);
+  for (const control of [page.locator('#settings-account #logout'), page.getByRole('button', { name: '立即同步' })]) {
+    assert.equal(await control.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
+  }
+  const logout = page.locator('#settings-account #logout');
+  assert.equal(await logout.evaluate(node => node.parentElement.querySelector('#settings-account-names > span').textContent === '显示名称' &&
+    node.getBoundingClientRect().right - parseFloat(getComputedStyle(node).paddingRight) === node.parentElement.getBoundingClientRect().right), true);
   await edit(page, '向量模型');
   await assertSecondaryAction(dialog(page).getByRole('button', { name: '关闭' }));
   const input = dialog(page).getByLabel('模型名称');
@@ -179,6 +184,7 @@ test('settings uses frameless book rows and keeps secondary dialog controls', as
   await apiKey.fill('');
   assert.equal(await showKey.count(), 0);
   await dialog(page).getByRole('button', { name: '关闭' }).click();
+  await tab(page, 'general');
   await page.getByLabel('显示折枝', { exact: true }).waitFor();
   assert.equal(await page.locator('#settings-rebuild-map').count(), 0);
 });
@@ -235,6 +241,7 @@ test('desktop account can change names and set its first access password without
   await account.evaluate(button => button.click());
   assert.equal(await dialog(page).count(), 0);
   settingsRead.resolve(); state.hold = null;
+  await tab(page, 'account');
   await account.click();
   const displayName = dialog(page).getByLabel('显示名称', { exact: true });
   const signInName = dialog(page).getByLabel('登录名', { exact: true });
@@ -386,7 +393,8 @@ test('an incomplete successful settings response keeps logout and settings recov
   await page.locator('#settings-account').getByText('设置测试').waitFor();
   assert.equal(await page.locator('#logout').isVisible(), true);
   await page.getByRole('button', { name: '重新加载设置' }).click();
-  await page.locator('#settings-panel-general #logout').click();
+  await tab(page, 'account');
+  await page.locator('#settings-panel-account #logout').click();
   await page.locator('#login-form').waitFor();
   assert.equal(state.sessions.size, 0);
   assert.deepEqual(errors, []);
@@ -424,6 +432,7 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
   const { page, state, url } = await fixture(t);
   state.account.username = 'owner';
   await login(page, url);
+  await tab(page, 'account');
   const displayName = accountRow(page);
   await displayName.getByText('设置测试', { exact: true }).waitFor();
   state.account.user.display_name = '纸上设置';
@@ -432,6 +441,7 @@ test('atomic saves advance versions, restore CSRF and keep daily settings in the
   await chooseTimezone(page, 'UTC');
   await confirmation(page, '设置已保存。');
   assert.equal(await page.locator('#account-name').textContent(), '纸上设置');
+  await tab(page, 'account');
   assert.equal(await displayName.locator('.sub').textContent(), '纸上设置');
   await displayName.click();
   assert.equal(await dialog(page).getByLabel('登录名', { exact: true }).inputValue(), 'renamed-owner');
@@ -472,13 +482,13 @@ test('disabled embeddings skip settings polling after session preheat and tab ch
   const { page, state, url } = await fixture(t);
   await page.clock.install();
   await login(page, url);
-  await expand(page);
+  await tab(page, 'ai');
   await page.locator('#settings-embedding-status').getByText('已关闭').waitFor();
-  await tab(page, 'privacy'); await tab(page, 'general');
+  await tab(page, 'account'); await tab(page, 'ai');
   await page.clock.fastForward(10_001);
   assert.equal(state.modelReads, 1);
   assert.equal(await page.locator('#settings-index-status').isVisible(), false);
-  assert.equal(await page.locator('#settings-panel-general progress').isVisible(), false);
+  assert.equal(await page.locator('#settings-panel-ai progress').isVisible(), false);
   const recheck = page.waitForResponse('**/api/app/v1/models');
   await page.locator('nav a[href="/walk"]').click();
   await page.getByText('请在设置中启用 Embedding，再开始漫步。').waitFor();
@@ -502,17 +512,17 @@ test('index status stays silent until needed and stops reading after recovery', 
   state.holdModels = gate.promise;
   t.after(() => gate.resolve());
   await page.clock.install();
-  await login(page, url); await disclosure(page).waitFor();
+  await login(page, url);
+  await tab(page, 'ai');
   const status = page.locator('#settings-index-status');
-  const progress = page.locator('#settings-panel-general progress');
+  const progress = page.locator('#settings-panel-ai progress');
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
-  assert.equal(await disclosure(page).getAttribute('open'), null);
   const initial = page.waitForResponse('**/api/app/v1/models');
   gate.resolve();
   await (await initial).finished();
   await page.clock.fastForward(10_001);
-  await tab(page, 'privacy'); await tab(page, 'general');
+  await tab(page, 'account'); await tab(page, 'ai');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   const readyReads = state.modelReads;
   await page.clock.fastForward(10_001);
@@ -520,11 +530,10 @@ test('index status stays silent until needed and stops reading after recovery', 
   assert.equal(await status.isVisible(), false);
   assert.equal(await progress.isVisible(), false);
 
-  const reopenSettings = async () => { await page.reload(); await disclosure(page).waitFor(); };
+  const reopenSettings = async () => { await page.reload(); await tab(page, 'ai'); };
   state.index = 'waiting';
   await reopenSettings();
   await status.filter({ hasText: '等待同步或构建' }).waitFor();
-  assert.equal(await disclosure(page).getAttribute('open'), '');
   assert.equal(await progress.isVisible(), false);
 
   state.index = 'building';
@@ -532,18 +541,10 @@ test('index status stays silent until needed and stops reading after recovery', 
   await status.filter({ hasText: '构建中，4/12 个片段' }).waitFor();
   assert.equal(await progress.isVisible(), true);
   assert.equal(await progress.getAttribute('value'), '4');
-  await disclosure(page).locator('summary').click();
-  assert.equal(await disclosure(page).getAttribute('open'), null);
-  assert.equal(await status.isVisible(), true);
-  assert.equal(await progress.isVisible(), true);
 
   state.index = 'unavailable';
   await page.clock.fastForward(5000);
   await status.filter({ hasText: '构建失败' }).waitFor();
-  assert.equal(await disclosure(page).getAttribute('open'), '');
-  await disclosure(page).locator('summary').click();
-  assert.equal(await disclosure(page).getAttribute('open'), null);
-  assert.equal(await status.isVisible(), true);
   assert.equal(await progress.isVisible(), true);
   const unavailableReads = state.modelReads;
   await page.clock.fastForward(15_001);
@@ -554,9 +555,6 @@ test('index status stays silent until needed and stops reading after recovery', 
   await reopenSettings();
   await (await failed).finished();
   await status.waitFor();
-  assert.equal(await disclosure(page).getAttribute('open'), '');
-  await disclosure(page).locator('summary').click();
-  assert.equal(await disclosure(page).getAttribute('open'), null);
   assert.equal(await status.isVisible(), true);
   assert.doesNotMatch(await status.textContent(), /构建失败/);
 
@@ -564,7 +562,6 @@ test('index status stays silent until needed and stops reading after recovery', 
   state.index = 'ready';
   await reopenSettings();
   await status.waitFor({ state: 'hidden' });
-  assert.equal(await disclosure(page).getAttribute('open'), null);
   assert.equal(await status.textContent(), '');
   assert.equal(await progress.isVisible(), false);
   const recoveredReads = state.modelReads;
@@ -601,6 +598,7 @@ test('reopening settings reads index failures at the same settings version', asy
   state.index = 'waiting';
   await page.clock.install();
   await login(page, url);
+  await tab(page, 'ai');
   const status = page.locator('#settings-index-status');
   await status.filter({ hasText: '等待同步或构建' }).waitFor();
   state.index = 'ready';
@@ -610,13 +608,14 @@ test('reopening settings reads index failures at the same settings version', asy
   await page.locator('nav a[href="/"]').click();
   await page.locator('#settings-page').waitFor({ state: 'detached' });
   state.index = 'unavailable';
-  const reentry = page.waitForResponse('**/api/app/v1/models');
   await page.locator('#account-settings').click();
+  const reentry = page.waitForResponse('**/api/app/v1/models');
+  await tab(page, 'ai');
   const models = await (await reentry).json();
   assert.equal(models.version, version);
   assert.equal(models.index_status, 'unavailable');
   await status.filter({ hasText: '构建失败' }).waitFor();
-  assert.equal(await page.locator('#settings-panel-general progress').isVisible(), true);
+  assert.equal(await page.locator('#settings-panel-ai progress').isVisible(), true);
 });
 
 test('embedding tests a frozen candidate, preserves an edited draft and disables with a cleared key', async t => {
@@ -733,6 +732,7 @@ test('Embedding connection results belong to the saved settings version', async 
   Object.assign(state.value.settings.embedding, { enabled: true, base_url: 'https://embedding.example/v1' });
   state.index = 'waiting';
   await login(page, url);
+  await tab(page, 'ai');
   await page.locator('#settings-index-status').filter({ hasText: '等待同步或构建' }).waitFor();
   await edit(page, '向量模型');
   const editor = dialog(page);
@@ -967,7 +967,7 @@ test('local language and privacy stay local and diagnostics can still be edited 
   assert.equal(await welcomeSwitch.evaluate(capsule), true);
   await page.keyboard.press('Escape');
   await selectPaperOption(page.locator('#settings-language'), 'en');
-  await tabs(page).getByRole('tab', { name: 'Privacy' }).click();
+  await tabs(page).getByRole('tab', { name: 'Account & Data' }).click();
   const sharing = page.getByRole('switch', { name: 'Share usage and error statistics' });
   assert.equal(await sharing.isChecked(), false);
   assert.equal(await sharing.evaluate(capsule), true);
@@ -996,7 +996,7 @@ test('diagnostics identify the desktop shell and show recent request errors whil
   const { page, state, url } = await fixture(t, { language: 'en' });
   state.telemetry = true;
   await login(page, url);
-  await tab(page, 'privacy');
+  await tab(page, 'account');
   const preview = page.getByRole('dialog', { name: 'Diagnostic summary' });
   async function diagnosticText() {
     await page.getByRole('button', { name: 'View diagnostic summary' }).click();
@@ -1022,7 +1022,7 @@ test('diagnostics identify the desktop shell and show recent request errors whil
   const telemetry = page.waitForResponse(response => response.url().endsWith('/telemetry') && response.status() === 204);
   await page.locator('#settings-stargazing-enabled').uncheck();
   await page.locator('#settings-page [role="alert"]:visible').waitFor();
-  await tab(page, 'privacy');
+  await tab(page, 'account');
   const summary = await diagnosticText();
   assert.match(summary, new RegExp(`\\nTime: [^\\n]+\\nOperation: Server request\\nResult: Failed\\nError code: CORE_UNAVAILABLE\\nRequest ID: ${requestId}$`));
   await telemetry;
@@ -1204,7 +1204,6 @@ test('time zone search rejects Local before writing, permits IANA aliases, and k
   const { page, state, url } = await fixture(t);
   state.value.settings.timezone = 'Etc/GMT+5';
   await login(page, url);
-  await expand(page);
   await timezoneRow(page).getByText('Etc/GMT+5').waitFor();
   await chooseTimezone(page, 'UTC');
   await timezoneRow(page).getByText('UTC', { exact: true }).waitFor();
@@ -1231,8 +1230,8 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   await login(page, url, '/'); await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   state.notesFail = 503;
   await page.locator('#account-settings').click();
-  await expand(page);
-  const sync = page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' });
+  await tab(page, 'account');
+  const sync = page.locator('#settings-panel-account').getByRole('button', { name: '立即同步' });
   await sync.click();
   await page.locator('#sync-status[data-sync="failure"]').waitFor();
   state.notesFail = null;
@@ -1245,7 +1244,7 @@ test('manual refresh waits for a successful notes read and safely handles naviga
   release(); state.holdNotes = null;
   await page.locator('#notes[aria-busy="false"]').waitFor({ state: 'attached' });
   await page.locator('#account-settings').click();
-  await expand(page);
+  await tab(page, 'account');
   state.notesFail = 401;
   await sync.click();
   await page.locator('#login-form').waitFor();
@@ -1367,8 +1366,8 @@ test('settings sync updates the shared replica for offline history return', asyn
   await card.getByText('Old archived content').waitFor();
   await page.locator('#account-settings').click();
   state.notes = [{ ...note, content: 'Refreshed archived content', source_hash: 'next-hash' }];
-  await expand(page);
-  await page.locator('#settings-panel-general').getByRole('button', { name: '立即同步' }).click();
+  await tab(page, 'account');
+  await page.locator('#settings-panel-account').getByRole('button', { name: '立即同步' }).click();
   await confirmation(page, '已从 Core 刷新笔记。');
   assert.ok(state.notesReads.at(-1).cursor);
   await page.context().setOffline(true);
@@ -1385,10 +1384,10 @@ test('settings and list dialogs display their previous data while validating aga
   state.revisions.push({ id: 1, name: 'memos/edited', title: '已读修改', actor_name: '客户端',
     operation: 'edit', created_at: '2026-11-24T01:02:03Z' });
   await login(page, url);
-  await expand(page);
-  for (const [name, text, endpoint] of [
-    ['访问令牌', '已读令牌', '/ai/tokens'], ['AI 修改记录', '已读修改', '/ai/revisions'], ['回收站', '已读回收项目', '/trash'],
+  for (const [panel, name, text, endpoint] of [
+    ['ai', '访问令牌', '已读令牌', '/ai/tokens'], ['ai', 'AI 修改记录', '已读修改', '/ai/revisions'], ['account', '回收站', '已读回收项目', '/trash'],
   ]) {
+    await tab(page, panel);
     const dialog = page.getByRole('dialog', { name });
     const entry = page.getByRole('button', { name, exact: true });
     await entry.click(); await dialog.getByText(text, { exact: true }).waitFor();
@@ -1409,7 +1408,6 @@ test('settings and list dialogs display their previous data while validating aga
   state.value.settings.timezone = 'UTC'; state.value.version++;
   state.hold = validation.promise;
   await page.locator('#account-settings').click();
-  await expand(page);
   await timezoneRow(page).getByText('Asia/Hong_Kong').waitFor();
   assert.equal(await timezoneRow(page).isEnabled(), true);
   validation.resolve();
@@ -1526,6 +1524,7 @@ test('import keeps committing after the dialog closes and updates the replica', 
   t.after(() => gate.resolve());
   state.importGate = gate.promise;
   await login(page, url);
+  await tab(page, 'account');
   await page.getByRole('button', { name: '导入与导出' }).click();
   const dialog = page.getByRole('dialog', { name: '导入与导出' });
   await dialog.locator('input[type="file"]').setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture') });
@@ -1585,8 +1584,8 @@ test('settings text actions have symmetric real hover bounds across dialogs', as
   state.trash = [{ name: 'memos/trash', content: '回收站里的笔记' }];
   await login(page, url);
   const close = () => dialog(page).getByRole('button', { name: '关闭', exact: true }).click();
+  await tab(page, 'account');
   await assertSymmetricHover(page.locator('#logout'));
-  await expand(page);
   await assertSymmetricHover(page.getByRole('button', { name: '立即同步' }));
   await edit(page, '访问令牌');
   await assertSymmetricHover(dialog(page).getByRole('button', { name: '删除', exact: true }));
@@ -1658,22 +1657,21 @@ test('the desktop bridge renders four controls and sends changes through the act
   await update(remote);
   assert.deepEqual(
     await page.locator('#settings-panel-general > .settings-data-group > h3').allTextContents(),
-    ['界面', '桌面应用', '数据', '账号'],
+    ['界面', '桌面应用'],
   );
   assert.deepEqual(
-    await page.locator('#settings-panel-general').evaluate(panel =>
-      [...panel.children].filter(node => node.matches('.settings-data-group, details.settings-advanced'))
-        .map(node => node.querySelector(':scope > h3, :scope > summary')?.textContent?.trim()),
-    ),
-    ['界面', '桌面应用', '数据', '高级设置', '账号'],
+    await page.locator('#settings-panel-account > .settings-data-group > h3, #settings-panel-account > #settings-account > h3').allTextContents(),
+    ['账号与连接', '数据', '隐私'],
   );
-  const mode = group.getByRole('combobox', { name: '使用方式' });
   const action = group.getByRole('combobox', { name: '关闭窗口时' });
   const shortcut = group.getByRole('switch', { name: '全局快捷键 Ctrl+Alt+M' });
   const directory = group.getByRole('button', { name: '打开数据目录' });
+  await tab(page, 'account');
+  const mode = page.locator('#settings-account').getByRole('combobox', { name: '使用方式' });
   assert.equal(await mode.textContent(), 'notes.example.org');
   await selectPaperOption(mode, 'local');
   await selectPaperOption(mode, 'remote');
+  await tab(page, 'general');
   await selectPaperOption(action, 'tray');
   await shortcut.uncheck();
   await directory.click();
@@ -1689,9 +1687,10 @@ test('the desktop bridge renders four controls and sends changes through the act
   assert.equal(await action.textContent(), '最小化到托盘');
   assert.equal(await shortcut.isChecked(), false);
   await update({ ...remote, mode: 'local', closeAction: 'quit' });
-  assert.equal(await mode.textContent(), '本机使用');
   assert.equal(await action.textContent(), '直接退出');
   assert.equal(await shortcut.isChecked(), true);
+  await tab(page, 'account');
+  assert.equal(await mode.textContent(), '本机使用');
 });
 
 test('idle route preheat paints settings and Bough while fresh reads are held', async t => {
@@ -1754,6 +1753,7 @@ test('cached settings stay editable and accept a newer version before polling mo
     const stargazing = settingsField(page, 'stargazing.enabled');
     assert.equal(await stargazing.isEnabled(), true);
     assert.equal(await stargazing.isChecked(), true);
+    await tab(page, 'ai');
   } finally {
     state.hold = null;
     gate.resolve();
@@ -1761,6 +1761,7 @@ test('cached settings stay editable and accept a newer version before polling mo
   await index;
   await page.getByText('语义索引构建中', { exact: false }).waitFor();
   assert.deepEqual(order, ['settings', 'models']);
+  await tab(page, 'general');
   assert.equal(await settingsField(page, 'stargazing.enabled').isChecked(), false);
   assert.equal(await page.getByRole('button', { name: '重新加载设置' }).isVisible(), false);
 });
@@ -1811,9 +1812,29 @@ test('Windows phone sync preserves live codes and collapses after each pairing',
   await login(page, url);
   await injectDesktopChrome(page, false);
   await page.evaluate(() => window.__moeriseDesktopState({ mode: 'local', closeAction: '', shortcutEnabled: true, version: '0.7.0' }));
+  // Staying on general tab does NOT activate LAN pairing or issue pairing codes prematurely
+  assert.equal(state.pairingCount, 0);
+  // Leaving account tab while LAN status GET is in-flight must NOT trigger pairing code creation
+  state.lan.enabled = true;
+  const slowLan = Promise.withResolvers();
+  t.after(() => slowLan.resolve());
+  await page.route('**/api/app/v1/desktop/lan', async route => {
+    if (route.request().method() === 'GET') await slowLan.promise;
+    await route.continue();
+  }, { times: 1 });
+  const lanGet = page.waitForRequest(req => req.url().endsWith('/api/app/v1/desktop/lan') && req.method() === 'GET');
+  await tab(page, 'account');
+  await lanGet;
+  await tab(page, 'general');
+  slowLan.resolve();
+  await page.waitForTimeout(50);
+  assert.equal(state.pairingCount, 0);
+  state.lan.enabled = false;
   assert.equal(await page.locator('#settings-desktop-update').evaluate(version =>
-    version.parentElement.matches('.settings-desktop') && version.previousElementSibling.textContent.includes('打开数据目录') &&
-    version.parentElement.nextElementSibling.matches('.settings-lan')), true);
+    version.parentElement.matches('.settings-desktop') && version.previousElementSibling.textContent.includes('打开数据目录')), true);
+  await tab(page, 'account');
+  assert.equal(await page.locator('#settings-account').evaluate(account =>
+    account.nextElementSibling.matches('.settings-lan')), true);
   const toggle = page.getByRole('switch', { name: '允许局域网手机连接' });
   await toggle.waitFor();
   assert.equal(await toggle.isChecked(), false);
@@ -1841,6 +1862,7 @@ test('Windows phone sync preserves live codes and collapses after each pairing',
     await page.locator('nav a[href="/"]').click();
     await toggle.waitFor({ state: 'detached' });
     await page.locator('#account-settings').click();
+    await tab(page, 'account');
   };
   await page.clock.fastForward(6_000);
   await revisit();
@@ -1894,5 +1916,41 @@ test('Windows phone sync preserves live codes and collapses after each pairing',
   await toggle.uncheck();
   await refresh.waitFor({ state: 'hidden' });
   assert.equal(state.lan.enabled, false);
+  assert.deepEqual(errors, []);
+});
+
+test('AI revisions collapse batches by default, expand in place and guard batch rollback with expected_latest_id', async t => {
+  const { page, state, url, errors } = await fixture(t);
+  state.revisions = [
+    { id: 12, name: 'memos/b', title: '第二篇随笔', operation: 'organize', reason: '统一游戏标签',
+      actor_id: 'oauth-1', actor_name: 'ChatGPT', batch_id: 'batch-games', created_at: '2027-01-02T05:00:00Z' },
+    { id: 11, name: 'memos/a', title: '第一篇随笔', operation: 'organize', reason: '统一游戏标签',
+      actor_id: 'oauth-1', actor_name: 'ChatGPT', batch_id: 'batch-games', created_at: '2027-01-02T05:00:00Z' },
+  ];
+  state.revisionBatches = [
+    { actor_id: 'oauth-1', batch_id: 'batch-games', total: 2, active: 2, note_count: 2, latest_id: 12, reason: '统一游戏标签' },
+  ];
+  await login(page, url);
+  await edit(page, 'AI 修改记录');
+  const modal = page.getByRole('dialog', { name: 'AI 修改记录' });
+  const toggle = modal.locator('.settings-ai-batch-toggle');
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  await toggle.getByText(/涉及 2 篇/).waitFor();
+  await toggle.getByText('统一游戏标签').waitFor();
+  assert.equal(await modal.getByText('第一篇随笔').isVisible(), false);
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(await modal.getByText('第一篇随笔').isVisible(), true);
+  // 409 BATCH_CHANGED shows error and refreshes list while preserving expanded state
+  state.rollbackFail = 'BATCH_CHANGED';
+  await modal.getByRole('button', { name: /整批回滚/ }).click();
+  await modal.getByText('该批次已有新增修改，已刷新列表，请确认后再回滚。').waitFor();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  // Retry succeeds and sends expected_latest_id
+  await modal.getByRole('button', { name: /整批回滚/ }).click();
+  await modal.getByText('已回滚 2 条，已删除 0 条，有冲突 0 条。').waitFor();
+  assert.equal(state.rollbacks.at(-1).expected_latest_id, 12);
+  assert.equal(await modal.getByRole('button', { name: /整批回滚/ }).count(), 0);
   assert.deepEqual(errors, []);
 });

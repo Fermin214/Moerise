@@ -2336,14 +2336,13 @@ class AndroidUiRegressionTest {
             val reload = compose.onNodeWithTag("settings_reload")
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("settings_reload").fetchSemanticsNodes().size == 1 }
             reload.performScrollTo().assertIsDisplayed()
-            val advanced = compose.onNodeWithTag("settings_advanced").performScrollTo()
-            compose.onNodeWithTag("settings_sync").assertDoesNotExist()
-            advanced.performClick()
+            compose.onNodeWithTag("settings_tab_3").performScrollTo().performClick()
             compose.onNodeWithTag("settings_sync").performScrollTo().assertIsDisplayed()
             val logout = compose.onNodeWithTag("account_logout").performScrollTo().assertIsDisplayed()
             val logoutBounds = logout.getUnclippedBoundsInRoot()
             assertTrue(logoutBounds.height >= 44.dp)
             assertTrue(logoutBounds.width < 150.dp)
+            compose.onNodeWithTag("settings_tab_0").performScrollTo().performClick()
             compose.runOnIdle { mobile.walk.configurationChanged(false) }
             settingsAvailable.set(true)
             reload.performScrollTo().performClick()
@@ -2362,6 +2361,7 @@ class AndroidUiRegressionTest {
                 assertEquals(LightMoerisePalette.ScrollPaper, Color(pixels.getPixel(pixels.width / 2, 2)))
             }
             compose.onNodeWithText("Show Bough").assertIsDisplayed()
+            compose.onNodeWithTag("settings_tab_1").performScrollTo().performClick()
             val model = compose.onNodeWithText("qwen3.7-text-embedding", useUnmergedTree = true).performScrollTo()
             val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             model.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -2485,7 +2485,7 @@ class AndroidUiRegressionTest {
             compose.runOnUiThread { host.get().setContent { MoeriseTheme { SettingsScreen(mobile, strings, {}, {}) } } }
             waitForMainCondition("settings load") { mobile.settings.state.value.snapshot != null }
             compose.onNodeWithTag("settings_embedding").assertDoesNotExist()
-            compose.onNodeWithTag("settings_advanced").performScrollTo().performClick()
+            compose.onNodeWithTag("settings_tab_1").performScrollTo().performClick()
             compose.onNodeWithTag("settings_embedding").performScrollTo().performClick()
             val check = compose.onNodeWithTag("settings_embedding_check")
             val checkText = compose.onNodeWithText("Check Embedding connection", useUnmergedTree = true)
@@ -2530,7 +2530,7 @@ class AndroidUiRegressionTest {
             secret.assertIsEnabled()
             assertEquals(SecretEdit(), mobile.settings.state.value.secrets["embedding_api_key"])
             compose.onNodeWithText("Close").performClick()
-            compose.onNodeWithTag("settings_tab_1").performScrollTo().performClick()
+            compose.onNodeWithTag("settings_tab_2").performScrollTo().performClick()
             val channels = compose.onNodeWithTag("settings_channels")
             channels.assert(stateDescriptionIs("Closed"))
             compose.onNodeWithTag("settings_channel_kind").assertDoesNotExist()
@@ -3418,6 +3418,8 @@ class AndroidUiRegressionTest {
             compose.runOnIdle { target.value = "ai-revisions" }
             compose.onNodeWithTag("settings_data_loading").assertDoesNotExist()
             compose.onAllNodesWithTag("ai_batch_header").assertCountEquals(1)
+            compose.onAllNodesWithText("Roll back").assertCountEquals(0)
+            compose.onNodeWithTag("ai_batch_toggle").performClick()
             compose.onAllNodesWithText("Roll back").assertCountEquals(1)
             compose.onNodeWithText("Roll back batch").performClick()
             val overwrite = compose.onNodeWithTag("ai_overwrite_conflicts")
@@ -4284,6 +4286,7 @@ class AndroidUiRegressionTest {
                 if (destination == "settings") {
                     waitForTag("settings_reload")
                     assertFalse(session.state.value.connected)
+                    compose.onNodeWithTag("settings_tab_3").performScrollTo().performClick()
                     compose.onNodeWithTag("account_logout").performScrollTo().assertIsEnabled().performClick()
                     waitForTag("logout_confirm")
                     compose.onNodeWithText("Cancel").performClick()
@@ -4466,6 +4469,54 @@ class AndroidUiRegressionTest {
             database.close()
             folder.deleteRecursively()
         }
+    }
+
+    @Test
+    fun sidebarTagsKeepOrderAndScrollPositionAcrossDrawerReopen() {
+        createHost()
+        val tags = (0 until 60).map { index -> TagCount("tag-${index.toString().padStart(2, '0')}", 100 - index) }
+        val filters = SearchState(tags = tags)
+        val drawerVisible = mutableStateOf(true)
+        val selected = mutableStateOf(emptySet<String>())
+        compose.runOnUiThread {
+            host.get().setContent {
+                MoeriseTheme {
+                    val hoistedScroll = remember { ScrollState(0) }
+                    if (drawerVisible.value) {
+                        WebSidebar(
+                            page = "home",
+                            strings = strings,
+                            userName = "owner",
+                            filters = filters,
+                            month = "2027-01",
+                            onClose = { drawerVisible.value = false },
+                            onNavigate = {},
+                            onMonth = {},
+                            onDate = {},
+                            onTag = { tag ->
+                                selected.value = if (tag in selected.value) selected.value - tag else selected.value + tag
+                                drawerVisible.value = false
+                            },
+                            selectedTags = selected.value,
+                            scroll = hoistedScroll,
+                        )
+                    }
+                }
+            }
+        }
+        val target = compose.onNodeWithText("tag-50")
+        target.performScrollTo()
+        val topBefore = target.getUnclippedBoundsInRoot().top
+        target.performClick()
+        compose.waitForIdle()
+        assertEquals(setOf("tag-50"), selected.value)
+        assertFalse(drawerVisible.value)
+        compose.runOnIdle { drawerVisible.value = true }
+        compose.waitForIdle()
+        val topAfter = compose.onNodeWithText("tag-50").assertIsDisplayed().getUnclippedBoundsInRoot().top
+        assertEquals(topBefore, topAfter)
+        compose.onNodeWithText("tag-49").assertIsDisplayed().performClick()
+        assertEquals(setOf("tag-50", "tag-49"), selected.value)
     }
 
     private class AdjustableClock(private val now: AtomicReference<Instant>, private val zone: ZoneId = ZoneOffset.UTC) : Clock() {

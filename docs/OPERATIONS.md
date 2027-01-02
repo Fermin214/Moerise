@@ -58,7 +58,7 @@ docker compose up -d --build moerise
 - 容器使用只读根文件系统，自定义编排需为非 root 用户挂载可写 `/tmp`（权限 `1777`）供 SQLite 临时文件使用。
 - 打开 `http://localhost:3000`，使用 `MOERISE_SETUP_TOKEN`（未设置时通过 `docker compose cp moerise:/data/state/.setup-token - | tar -xO` 读取）认领实例并设置登录名和密码；也可停服执行 `docker compose run --rm --no-deps moerise init-account --username <登录名>`。
 - 改密可在设置页操作或停服运行 `docker compose run --rm --no-deps moerise reset-password`（自动化支持 `--password-stdin`），改密后各端需重新登录。
-- 「设置 → 通用」支持导入 Moerise ZIP、Memos ZIP、flomo HTML 或含图片的 flomo ZIP，以及标准 Markdown ZIP。数据导出和 30 天回收站也在此处。
+- 「设置 → 账号与数据」支持导入 Moerise ZIP、Memos ZIP、flomo HTML 或含图片的 flomo ZIP，以及标准 Markdown ZIP。数据导出和 30 天回收站也在此处。
 
 ### 2. HTTPS、多入口与健康检查
 

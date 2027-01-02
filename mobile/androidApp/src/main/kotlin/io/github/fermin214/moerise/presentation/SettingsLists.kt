@@ -40,6 +40,10 @@ internal class SettingsLists(val client: CoreClient) {
 
     suspend fun prewarm() = refresh(listOf(tokens, revisions, trash))
 
+    suspend fun prewarmAI() = refresh(listOf(tokens, revisions))
+
+    suspend fun prewarmData() = refresh(listOf(trash))
+
     suspend fun refreshNotes() = refresh(listOf(revisions, trash))
 
 

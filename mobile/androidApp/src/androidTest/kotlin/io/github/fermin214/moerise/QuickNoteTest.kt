@@ -185,7 +185,7 @@ class QuickNoteTest {
         }
         compose.onNodeWithTag("note_card_$target").assertIsDisplayed()
         compose.navigate("settings")
-        if (!compose.hasTag("settings_sync")) compose.clickTag("settings_advanced")
+        compose.clickTag("settings_tab_3")
         compose.clickTag("settings_sync")
         waitTimeline("手动同步开始", CORE_REQUEST_TIMEOUT_MILLIS + 5_000) { mobile.sync.state.value.status == SyncStatus.SYNCING }
         waitTimeline("同步完成与两页笔记", 2 * CORE_REQUEST_TIMEOUT_MILLIS + 5_000) { state ->
@@ -280,7 +280,7 @@ class QuickNoteTest {
             compose.onNodeWithTag("open_search").assertDoesNotExist()
         }
         compose.navigate("settings")
-        for (index in 0..2) compose.clickTag("settings_tab_$index")
+        for (index in 0..3) compose.clickTag("settings_tab_$index")
         compose.onNodeWithTag("privacy_share").performScrollTo().assertIsOff()
         compose.waitUntil(20_000) { compose.model().mobile.privacy.state.value.allowed == false }
         compose.onNodeWithTag("privacy_share").assertIsNotEnabled()

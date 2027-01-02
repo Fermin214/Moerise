@@ -222,6 +222,7 @@ try {
       assert.equal(await page.locator('#notes form').count(), 0);
       await editor.getByRole('button', { name: '取消' }).click();
       await page.goto(origin + '/settings');
+      await page.locator('#settings-tab-account').click();
       await page.getByRole('button', { name: '导入与导出' }).click();
       const download = page.waitForEvent('download');
       await page.getByRole('link', { name: '导出 ZIP' }).click();
@@ -262,6 +263,7 @@ try {
       await selectPaperOption(appearance, 'dark');
       assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
       await selectPaperOption(appearance, 'auto');
+      await page.locator('#settings-tab-account').click();
       await page.getByRole('button', { name: '回收站' }).click();
       const trash = page.getByRole('dialog', { name: '回收站' });
       const restore = trash.locator('.settings-trash-row').filter({ hasText: '导入后编辑' }).getByRole('button', { name: '恢复' });
@@ -288,7 +290,7 @@ try {
       page.off('request', trackReads);
       await page.locator('#account-settings').press('Enter');
       await page.waitForURL(url => url.pathname === '/settings');
-      await page.locator('#settings-panel-general > details:not([open]) > summary').click();
+      await page.locator('#settings-tab-ai').click();
       await page.getByRole('button', { name: '访问令牌' }).click();
       await page.getByRole('button', { name: '创建令牌' }).click();
       const form = page.getByRole('dialog', { name: '创建令牌' });
@@ -307,8 +309,9 @@ try {
       const aiNote = await mcp(aiToken, 'create_note', { idempotency_key: 'compose-ai', content: 'AI 验收笔记', batch_id: 'browser' });
       await tokens.getByRole('button', { name: '关闭' }).click();
       await page.getByRole('button', { name: 'AI 修改记录' }).click();
+      await page.locator('.settings-ai-batch-toggle').first().click();
       await page.getByText('AI 验收笔记', { exact: true }).last().waitFor();
-      await page.getByRole('button', { name: '整批回滚' }).click();
+      await page.getByRole('button', { name: /整批回滚/ }).click();
       await page.getByText('已回滚 1 条，已删除 0 条，有冲突 0 条。').waitFor();
       assert.ok((await api('GET', '/api/app/v1/trash')).notes.some(note => note.name === aiNote.name));
       const revisions = page.getByRole('dialog', { name: 'AI 修改记录' });

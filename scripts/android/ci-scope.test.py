@@ -64,7 +64,6 @@ class ScopeTest(unittest.TestCase):
             "docs/FEATURES.md": [],
             "docs/WINDOWS.md": ["go"],
             "docs/android/INSTALL.md": [],
-            "docs/android/RELEASE-CHECKLIST.md": [],
             "docs/android/THIRD_PARTY_NOTICES.md": ["android"],
             "docs/android/licenses/dependency.txt": ["android"],
             "mobile/androidApp/src/main/Product.kt": ["android"],

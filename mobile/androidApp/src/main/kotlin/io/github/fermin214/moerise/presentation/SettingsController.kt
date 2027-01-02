@@ -25,6 +25,7 @@ class SettingsController(
     private val mutable = MutableStateFlow(SettingsUiState())
     val state = mutable.asStateFlow()
     private var visible = false
+    private var inForeground = true
     private var generation = 0L
     private var owner: String? = null
     private var client: CoreClient? = null
@@ -494,19 +495,34 @@ class SettingsController(
         job.start()
     }
 
+    fun foreground(value: Boolean) {
+        if (inForeground == value) return
+        inForeground = value
+        if (!value) {
+            polling?.cancel()
+            polling = null
+        } else {
+            val active = client
+            val key = owner
+            if (visible && active != null && key != null && state.value.ready && !state.value.conflict && !state.value.busy) {
+                poll(generation, active, key)
+            }
+        }
+    }
+
     private fun poll(stamp: Long, active: CoreClient, key: String) {
         polling?.cancel()
         polling = null
-        if (settingsTab !in 0..1) return
+        if (!inForeground || settingsTab !in 1..2) return
         val tab = settingsTab
-        if (tab == 0) {
+        if (tab == 1) {
             val snapshot = state.value.snapshot ?: return
             if ((SettingsForm.original(snapshot, "embedding.enabled") as? JsonPrimitive)?.booleanOrNull != true) return
             state.value.models?.let { if (!retryIndexStatus(it)) return }
         }
         polling = scope.launch(start = CoroutineStart.LAZY) {
             while (owns(stamp, active, key) && !state.value.conflict) {
-                if (tab == 1) {
+                if (tab == 2) {
                     try {
                         val version = state.value.snapshot?.let { SettingsForm.version(it, positive = false) } ?: return@launch
                         val response = read(active.api(HttpMethod.Get, "/settings"))

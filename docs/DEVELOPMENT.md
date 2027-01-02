@@ -133,5 +133,4 @@ scripts/android/release.sh --sign
 - **主干构建（`Main CI`）**：合并至 `main` 后并行产出 Linux `amd64`/`arm64` 安装包与镜像摘要、Windows `amd64` 压缩包（`windows-amd64`）与正式签名 Android APK（`android-release`，自动核对与旧正式版同签名且 `versionCode` 递增）。
 - **正式发布（`Publish release`）**：
   1. 先通过 PR 对齐版本号：`internal/config.go`、`web/package.json`（及锁文件）、`compose.yaml`、`.env.example`、`mobile/androidApp/build.gradle.kts`（`versionName` 与递增 `versionCode`）。
-  2. 用发布提交对应成功 `Main CI` 的正式签名 APK 完成[发版前真机检查](android/RELEASE-CHECKLIST.md)。
-  3. 在 GitHub Actions 运行 `Publish release`，填入同一 `Main CI` 运行 ID，复用已验证产物发布 `v<版本>`（支持 `both`、`core-web`、`android` 模式）。
+  2. 在 GitHub Actions 运行 `Publish release`，填入对应成功 `Main CI` 的运行 ID，复用已验证产物发布 `v<版本>`（支持 `both`、`core-web`、`android` 模式）。

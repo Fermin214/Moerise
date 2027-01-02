@@ -45,17 +45,27 @@ func testAPIToken(t *testing.T, s *Store, name string, scopes ...string) created
 func TestNativeMCPTokenScopesAndRestore(t *testing.T) {
 	api, settings, static := nativeMCPFixture(t, "sync:read")
 	ctx := t.Context()
-	for i, scope := range []string{"notes:create", "notes:organize", "notes:edit"} {
-		name := []string{"create_note", "organize_note", "edit_note"}[i]
-		credential := testAPIToken(t, api.Store, name, scope)
+	for _, check := range []struct {
+		scope string
+		want  map[string][2]bool // name -> {destructive, idempotent}
+	}{
+		{"notes:create", map[string][2]bool{"create_note": {false, true}}},
+		{"notes:organize", map[string][2]bool{"organize_note": {true, false}, "batch_organize_notes": {true, true}}},
+		{"notes:edit", map[string][2]bool{"edit_note": {true, false}}},
+	} {
+		credential := testAPIToken(t, api.Store, check.scope, check.scope)
 		tools := callMCP(t, api, credential.Token, "tools/list", map[string]any{})["result"].(map[string]any)["tools"].([]any)
-		if len(tools) != 1 {
-			t.Fatalf("unexpected tools: %v", tools)
+		if len(tools) != len(check.want) {
+			t.Fatalf("unexpected tools for %s: %v", check.scope, tools)
 		}
-		tool := tools[0].(map[string]any)
-		hints := tool["annotations"].(map[string]any)
-		if tool["name"] != name || hints["readOnlyHint"] != false || hints["destructiveHint"] != (i != 0) || hints["idempotentHint"] != (i == 0) {
-			t.Fatalf("wrong write tool: %v", tool)
+		for _, raw := range tools {
+			tool := raw.(map[string]any)
+			name := tool["name"].(string)
+			expected, ok := check.want[name]
+			hints := tool["annotations"].(map[string]any)
+			if !ok || hints["readOnlyHint"] != false || hints["destructiveHint"] != expected[0] || hints["idempotentHint"] != expected[1] {
+				t.Fatalf("wrong write tool for %s: %v", check.scope, tool)
+			}
 		}
 		for _, denied := range []string{"get_memo", "delete_note", "purge_note", "clear_trash", "rollback_notes"} {
 			mcpUnknownTool(t, api, credential.Token, denied)
@@ -667,5 +677,345 @@ func TestNativeMCPThinkingReads(t *testing.T) {
 	page = mcpReadResult(t, api, token, "list_memos", map[string]any{"include_archived": true})
 	if len(page["notes"].([]any)) != 5 {
 		t.Fatalf("archive-inclusive list: %v", page)
+	}
+}
+
+func TestNativeMCPListTagsAndFilteredListMemos(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:create", "notes:organize", "notes:read")
+	longBody := strings.Repeat("长笔记内容", 60) + "\n\n\n尾部主题 #开发 #C++"
+	seeds := []struct {
+		key, date, content string
+		archive            bool
+	}{
+		{"n1", "2025-01-05", "游戏体验记录 #游戏 #GTA6", false},
+		{"n2", "2025-01-10", "纯随笔没有标签", false},
+		{"n3", "2025-02-01", longBody, false},
+		{"n4", "2025-02-15", "又一条游戏笔记 #游戏", false},
+		{"n5", "2025-03-01", "已归档笔记 #归档标签", true},
+	}
+	names := map[string]string{}
+	for _, seed := range seeds {
+		created := mcpReadResult(t, api, token, "create_note", map[string]any{
+			"idempotency_key": seed.key, "create_time": seed.date + "T08:00:00Z", "content": seed.content})
+		names[seed.key] = created["name"].(string)
+		if seed.archive {
+			mcpReadResult(t, api, token, "organize_note", map[string]any{
+				"name": created["name"], "source_hash": created["source_hash"], "state": "ARCHIVED"})
+		}
+	}
+	// list_tags default (NORMAL)
+	tags := mcpReadResult(t, api, token, "list_tags", map[string]any{})
+	if tags["total_notes"] != float64(4) || tags["untagged_notes"] != float64(1) || tags["total_tags"] != float64(4) {
+		t.Fatalf("unexpected tag summary: %v", tags)
+	}
+	tagItems := tags["tags"].([]any)
+	if len(tagItems) != 4 || tagItems[0].(map[string]any)["tag"] != "游戏" || tagItems[0].(map[string]any)["count"] != float64(2) {
+		t.Fatalf("expected top tag 游戏(2), got: %v", tagItems)
+	}
+	// list_tags with limit & include_archived
+	limited := mcpReadResult(t, api, token, "list_tags", map[string]any{"include_archived": true, "limit": 2})
+	if limited["total_notes"] != float64(5) || limited["total_tags"] != float64(5) || len(limited["tags"].([]any)) != 2 {
+		t.Fatalf("unexpected limited tag summary: %v", limited)
+	}
+	// list_memos filter by C++ tag (non-tagPattern) and compact view
+	cppPage := mcpReadResult(t, api, token, "list_memos", map[string]any{"tags": []string{"C++"}, "view": "compact"})
+	cppNotes := cppPage["notes"].([]any)
+	if len(cppNotes) != 1 {
+		t.Fatalf("expected 1 C++ note, got: %v", cppPage)
+	}
+	compact := cppNotes[0].(map[string]any)
+	if compact["name"] != names["n3"] || compact["content"] != nil || compact["truncated"] != true ||
+		compact["attachment_count"] != float64(0) || len([]rune(compact["preview"].(string))) != 160 {
+		t.Fatalf("unexpected compact note: %v", compact)
+	}
+	// list_memos untagged
+	untaggedPage := mcpReadResult(t, api, token, "list_memos", map[string]any{"untagged": true, "view": "compact"})
+	if got := untaggedPage["notes"].([]any); len(got) != 1 || got[0].(map[string]any)["name"] != names["n2"] {
+		t.Fatalf("unexpected untagged page: %v", untaggedPage)
+	}
+	// list_memos date filter + pagination + cursor mismatch guard
+	page1 := mcpReadResult(t, api, token, "list_memos", map[string]any{
+		"from": "2025-01-01", "until": "2025-02-10", "page_size": 2, "view": "compact"})
+	tok := page1["next_page_token"].(string)
+	if len(page1["notes"].([]any)) != 2 || tok == "" {
+		t.Fatalf("expected 2 notes with cursor: %v", page1)
+	}
+	mcpReadError(t, api, token, "list_memos", map[string]any{
+		"from": "2025-01-01", "until": "2025-02-10", "page_size": 2, "view": "full", "page_token": tok}, "INVALID_PAGE_TOKEN")
+	mcpReadError(t, api, token, "list_memos", map[string]any{"tags": []string{"游戏"}, "untagged": true}, "INVALID_ARGUMENT")
+	page2 := mcpReadResult(t, api, token, "list_memos", map[string]any{
+		"from": "2025-01-01", "until": "2025-02-10", "page_size": 2, "view": "compact", "page_token": tok})
+	if len(page2["notes"].([]any)) != 1 || page2["next_page_token"] != "" {
+		t.Fatalf("expected final page of 1 note: %v", page2)
+	}
+}
+
+func TestNativeMCPBatchOrganizeIdempotencyAndRevisionSummaries(t *testing.T) {
+	api, _, token := nativeMCPFixture(t, "notes:create", "notes:organize", "notes:read")
+	// Seed 133 notes, paginate via list_tags + list_memos(compact), then organize 45 in a single batch call (47 tags added)
+	created := make([]map[string]any, 0, 133)
+	for i := 0; i < 133; i++ {
+		note := mcpReadResult(t, api, token, "create_note", map[string]any{
+			"idempotency_key": fmt.Sprintf("seed-%03d", i),
+			"content":         fmt.Sprintf("随笔内容 %03d", i),
+		})
+		created = append(created, note)
+	}
+	tagMap := mcpReadResult(t, api, token, "list_tags", map[string]any{})
+	if tagMap["total_notes"] != float64(133) || tagMap["untagged_notes"] != float64(133) {
+		t.Fatalf("unexpected initial tag summary: %v", tagMap)
+	}
+	scanned := []map[string]any{}
+	var pageToken string
+	for {
+		args := map[string]any{"untagged": true, "view": "compact", "page_size": 100}
+		if pageToken != "" {
+			args["page_token"] = pageToken
+		}
+		page := mcpReadResult(t, api, token, "list_memos", args)
+		for _, raw := range page["notes"].([]any) {
+			scanned = append(scanned, raw.(map[string]any))
+		}
+		pageToken = page["next_page_token"].(string)
+		if pageToken == "" {
+			break
+		}
+	}
+	if len(scanned) != 133 {
+		t.Fatalf("expected 133 compact scanned notes, got %d", len(scanned))
+	}
+	ops := make([]map[string]any, 0, 45)
+	for i := 0; i < 45; i++ {
+		addTags := []string{"游戏"}
+		if i < 2 {
+			addTags = []string{"游戏", "GTA6"}
+		}
+		ops = append(ops, map[string]any{
+			"name":        created[i]["name"],
+			"source_hash": created[i]["source_hash"],
+			"add_tags":    addTags,
+		})
+	}
+	batch := mcpReadResult(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-games-01",
+		"reason":          "统一游戏相关标签",
+		"operations":      ops,
+	})
+	batchID := batch["batch_id"].(string)
+	if batchID == "" || batch["total"] != float64(45) || batch["succeeded"] != float64(45) ||
+		batch["changed"] != float64(45) || batch["failed"] != float64(0) {
+		t.Fatalf("unexpected batch result: %v", batch)
+	}
+	// Exact idempotent replay returns identical response without extra revisions
+	replay := mcpReadResult(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-games-01",
+		"reason":          "统一游戏相关标签",
+		"operations":      ops,
+	})
+	if replay["batch_id"] != batchID || replay["changed"] != float64(45) {
+		t.Fatalf("unexpected replay: %v", replay)
+	}
+	// Same key + different arguments -> IDEMPOTENCY_CONFLICT
+	mcpReadError(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-games-01",
+		"reason":          "不同理由",
+		"operations":      ops,
+	}, "IDEMPOTENCY_CONFLICT")
+	// Partial failure + no-op + all-failed replay
+	partial := mcpReadResult(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-partial-01",
+		"batch_id":        "custom-batch-2",
+		"reason":          "混合批量测试",
+		"operations": []map[string]any{
+			// no-op (already has 游戏)
+			{"name": created[0]["name"], "source_hash": batch["results"].([]any)[0].(map[string]any)["source_hash"], "add_tags": []string{"游戏"}},
+			// real change
+			{"name": created[50]["name"], "source_hash": created[50]["source_hash"], "add_tags": []string{"开发"}},
+			// wrong hash
+			{"name": created[51]["name"], "source_hash": strings.Repeat("0", 64), "add_tags": []string{"开发"}},
+			// missing note
+			{"name": "memos/missing-note", "source_hash": strings.Repeat("1", 64), "add_tags": []string{"开发"}},
+			// invalid (no action)
+			{"name": created[52]["name"], "source_hash": created[52]["source_hash"]},
+		},
+	})
+	if partial["total"] != float64(5) || partial["succeeded"] != float64(2) || partial["changed"] != float64(1) || partial["failed"] != float64(3) {
+		t.Fatalf("unexpected partial batch result: %v", partial)
+	}
+	// All-failed batch is still recorded in ledger and replayed identically
+	allFailOps := []map[string]any{{"name": created[60]["name"], "source_hash": strings.Repeat("9", 64), "add_tags": []string{"想法"}}}
+	allFail1 := mcpReadResult(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-allfail-01", "operations": allFailOps})
+	allFail2 := mcpReadResult(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-allfail-01", "operations": allFailOps})
+	if allFail1["failed"] != float64(1) || allFail1["batch_id"] != allFail2["batch_id"] {
+		t.Fatalf("all-fail batch replay mismatch: %v vs %v", allFail1, allFail2)
+	}
+	// Duplicate name & >50 rejected at request level
+	mcpReadError(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-dup",
+		"operations": []map[string]any{
+			{"name": created[70]["name"], "source_hash": created[70]["source_hash"], "add_tags": []string{"想法"}},
+			{"name": created[70]["name"], "source_hash": created[70]["source_hash"], "add_tags": []string{"灵感"}},
+		},
+	}, "INVALID_ARGUMENT")
+	tooMany := make([]map[string]any, 51)
+	for i := 0; i < 51; i++ {
+		tooMany[i] = map[string]any{"name": created[i]["name"], "source_hash": created[i]["source_hash"], "add_tags": []string{"超限"}}
+	}
+	mcpReadError(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-51", "operations": tooMany}, "INVALID_ARGUMENT")
+
+	// List revisions (>50 total revisions -> tests single-connection tx safety + batch summaries!)
+	list, err := api.Store.listNoteRevisions(t.Context(), 0)
+	if err != nil {
+		t.Fatalf("listNoteRevisions failed: %v", err)
+	}
+	if len(list.Revisions) != 50 || list.NextBefore == 0 {
+		t.Fatalf("expected full page of 50 revisions with cursor, got len=%d next=%d", len(list.Revisions), list.NextBefore)
+	}
+	var foundGamesBatch *noteRevisionBatchSummary
+	for i := range list.Batches {
+		if list.Batches[i].BatchID == batchID {
+			foundGamesBatch = &list.Batches[i]
+		}
+	}
+	if foundGamesBatch == nil || foundGamesBatch.Total != 45 || foundGamesBatch.Active != 45 ||
+		foundGamesBatch.NoteCount != 45 || foundGamesBatch.Reason != "统一游戏相关标签" {
+		t.Fatalf("unexpected games batch summary: %+v (all=%+v)", foundGamesBatch, list.Batches)
+	}
+
+	// ExpectedLatestID guard: appending another write to the same batch triggers 409 BATCH_CHANGED
+	mcpReadResult(t, api, token, "organize_note", map[string]any{
+		"name": created[80]["name"], "source_hash": created[80]["source_hash"],
+		"add_tags": []string{"游戏"}, "batch_id": batchID, "reason": "追加一条",
+	})
+	_, err = api.Store.rollbackNotes(t.Context(), rollbackNotesRequest{
+		ActorID: foundGamesBatch.ActorID, BatchID: batchID, ExpectedLatestID: foundGamesBatch.LatestID,
+	})
+	var svcErr *ServiceError
+	if !errors.As(err, &svcErr) || svcErr.Code != "BATCH_CHANGED" || svcErr.Status != 409 {
+		t.Fatalf("expected 409 BATCH_CHANGED, got: %v", err)
+	}
+	// Reload and rollback with fresh latest_id succeeds for all 46 revisions
+	list2, err := api.Store.listNoteRevisions(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updatedGamesBatch *noteRevisionBatchSummary
+	for i := range list2.Batches {
+		if list2.Batches[i].BatchID == batchID {
+			updatedGamesBatch = &list2.Batches[i]
+		}
+	}
+	if updatedGamesBatch == nil || updatedGamesBatch.Total != 46 || updatedGamesBatch.Reason != "" {
+		t.Fatalf("expected updated batch total=46 with mixed reason empty, got: %+v", updatedGamesBatch)
+	}
+	rb, err := api.Store.rollbackNotes(t.Context(), rollbackNotesRequest{
+		ActorID: updatedGamesBatch.ActorID, BatchID: batchID, ExpectedLatestID: updatedGamesBatch.LatestID,
+	})
+	if err != nil || len(rb.RolledBack) != 46 {
+		t.Fatalf("expected 46 rolled back, got: %+v err=%v", rb, err)
+	}
+
+	// Persistence error inside batch transaction rolls back the entire batch atomically
+	if _, err := api.Store.state.Exec(`CREATE TRIGGER reject_batch_revision BEFORE INSERT ON note_revisions
+		WHEN NEW.batch_id = 'fail-tx-batch' BEGIN SELECT RAISE(ABORT, 'revision failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	defer api.Store.state.Exec(`DROP TRIGGER IF EXISTS reject_batch_revision`)
+	mcpReadError(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-tx-fail",
+		"batch_id":        "fail-tx-batch",
+		"operations": []map[string]any{
+			{"name": created[90]["name"], "source_hash": created[90]["source_hash"], "add_tags": []string{"原子性"}},
+			{"name": created[91]["name"], "source_hash": created[91]["source_hash"], "add_tags": []string{"原子性"}},
+		},
+	}, "INTERNAL")
+	check90 := mcpReadResult(t, api, token, "get_memo", map[string]any{"name": created[90]["name"]})
+	if check90["source_hash"] != created[90]["source_hash"] {
+		t.Fatalf("failed batch transaction mutated note: %v", check90)
+	}
+
+	// ExpectedLatestID rejects permanently deleted latest revision (latestID < expected)
+	delBatch := mcpReadResult(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-del-check",
+		"batch_id":        "del-check-batch",
+		"operations": []map[string]any{
+			{"name": created[92]["name"], "source_hash": created[92]["source_hash"], "add_tags": []string{"删检"}},
+			{"name": created[93]["name"], "source_hash": created[93]["source_hash"], "add_tags": []string{"删检"}},
+		},
+	})
+	if delBatch["changed"] != float64(2) {
+		t.Fatalf("unexpected delBatch: %v", delBatch)
+	}
+	delList, err := api.Store.listNoteRevisions(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delSummary *noteRevisionBatchSummary
+	for i := range delList.Batches {
+		if delList.Batches[i].BatchID == "del-check-batch" {
+			delSummary = &delList.Batches[i]
+		}
+	}
+	if delSummary == nil || delSummary.Total != 2 {
+		t.Fatalf("missing del-check-batch summary: %+v", delList.Batches)
+	}
+	if _, err := api.Store.state.Exec(`DELETE FROM notes WHERE name=?`, created[93]["name"]); err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.Store.rollbackNotes(t.Context(), rollbackNotesRequest{
+		ActorID: delSummary.ActorID, BatchID: "del-check-batch", ExpectedLatestID: delSummary.LatestID,
+	})
+	if !errors.As(err, &svcErr) || svcErr.Code != "BATCH_CHANGED" || svcErr.Status != 409 {
+		t.Fatalf("expected 409 BATCH_CHANGED after latest revision deletion, got: %v", err)
+	}
+
+	// Literal tag value round-trip (#项目 vs 项目) + empty-string tag untagged consistency
+	if _, err := api.Store.state.Exec(`UPDATE notes SET tags_json='["#项目"]' WHERE name=?`, created[95]["name"]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Store.state.Exec(`UPDATE notes SET tags_json='[""]' WHERE name=?`, created[96]["name"]); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Store.rebuildNativeProjection(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	literalPage := mcpReadResult(t, api, token, "list_memos", map[string]any{"tags": []string{"#项目"}, "view": "compact"})
+	if got := literalPage["notes"].([]any); len(got) != 1 || got[0].(map[string]any)["name"] != created[95]["name"] {
+		t.Fatalf("literal #项目 tag filter failed: %v", literalPage)
+	}
+
+	// Index publish failure after state commit -> INDEX_NOT_READY -> rebuild -> idempotent replay without duplicate revision
+	if _, err := api.Store.index.Exec(`CREATE TRIGGER reject_index_publish BEFORE INSERT ON memos
+		WHEN NEW.name = '` + created[97]["name"].(string) + `' BEGIN SELECT RAISE(ABORT, 'index disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	replayOps := []map[string]any{{"name": created[97]["name"], "source_hash": created[97]["source_hash"], "add_tags": []string{"故障重放"}}}
+	mcpReadError(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-index-fail-01", "batch_id": "index-fail-batch", "operations": replayOps,
+	}, "INTERNAL")
+	if !api.Store.projectionDirty.Load() {
+		t.Fatal("expected projectionDirty after index publish failure")
+	}
+	if got := externalCall(api, "POST", "/mcp", token, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`); got.Code != 503 || !strings.Contains(got.Body.String(), "INDEX_NOT_READY") {
+		t.Fatalf("expected 503 INDEX_NOT_READY while dirty, got: %d %s", got.Code, got.Body)
+	}
+	if _, err := api.Store.index.Exec(`DROP TRIGGER reject_index_publish`); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Store.rebuildNativeProjection(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	replayedAfterRecovery := mcpReadResult(t, api, token, "batch_organize_notes", map[string]any{
+		"idempotency_key": "batch-index-fail-01", "batch_id": "index-fail-batch", "operations": replayOps,
+	})
+	if replayedAfterRecovery["changed"] != float64(1) || replayedAfterRecovery["batch_id"] != "index-fail-batch" {
+		t.Fatalf("unexpected post-recovery replay: %v", replayedAfterRecovery)
+	}
+	var revCount int
+	if err := api.Store.state.QueryRow(`SELECT COUNT(*) FROM note_revisions WHERE batch_id='index-fail-batch'`).Scan(&revCount); err != nil || revCount != 1 {
+		t.Fatalf("expected exactly 1 revision after post-recovery replay, got %d err=%v", revCount, err)
 	}
 }

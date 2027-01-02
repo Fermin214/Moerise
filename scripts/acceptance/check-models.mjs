@@ -172,14 +172,12 @@ try {
   const field = path => page.locator(`[name="${path}"]:not([type="hidden"])`);
   const settingPage = async () => {
     await page.goto(`${url}/settings`);
-    await page.locator('#settings-tab-general').click();
+    await page.locator('#settings-tab-ai').click();
   };
   const editor = page.locator('dialog.settings-edit');
-  const advancedSettings = page.locator('#settings-panel-general > details');
   const embeddingStatus = page.locator('#settings-embedding-status');
   const openAdvanced = async () => {
-    await advancedSettings.locator('summary').waitFor();
-    if (await advancedSettings.getAttribute('open') === null) await advancedSettings.locator('summary').click();
+    await page.locator('#settings-tab-ai').click();
   };
   const edit = async (advanced = false) => {
     await openAdvanced();
@@ -205,8 +203,6 @@ try {
     await page.goto(`${url}/settings`); await page.locator('#username').fill(username); await page.locator('#password').fill(password);
     await page.locator('#login').click();
     await page.getByRole('button', { name: '进入 Moerise', exact: true }).click();
-    await page.locator('#settings-tab-general').click();
-    assert.equal(await advancedSettings.getAttribute('open'), null);
     await openAdvanced();
     await embeddingStatus.filter({ hasText: '已关闭' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
@@ -231,11 +227,8 @@ try {
     await settingPage();
     const indexStatus = page.locator('#settings-index-status').filter({ hasText: '构建失败' });
     await indexStatus.waitFor();
-    assert.equal(await advancedSettings.getAttribute('open'), '');
-    await advancedSettings.locator('summary').click();
-    assert.equal(await advancedSettings.getAttribute('open'), null);
     assert.equal(await indexStatus.isVisible(), true);
-    assert.equal(await page.locator('#settings-panel-general progress').isVisible(), true);
+    assert.equal(await page.locator('#settings-panel-ai progress').isVisible(), true);
     fixture.failure = 401;
     await edit();
     await page.getByRole('button', { name: '检查 Embedding 连接', exact: true }).click();
@@ -321,11 +314,10 @@ try {
     const browserModels = await response.json();
     assert.equal(browserModels.version, after.version);
     assert.equal(browserModels.index_status, 'ready');
-    assert.equal(await advancedSettings.getAttribute('open'), null);
     await openAdvanced();
     await embeddingStatus.filter({ hasText: 'embedding-b' }).waitFor();
     await page.locator('#settings-index-status').waitFor({ state: 'hidden' });
-    await page.locator('#settings-panel-general progress').waitFor({ state: 'hidden' });
+    await page.locator('#settings-panel-ai progress').waitFor({ state: 'hidden' });
     await page.screenshot({ path: resolve(root, 'models-desktop.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -345,7 +337,9 @@ try {
     await api('DELETE', '/session', undefined, 204); await api('GET', '/models', undefined, 401);
     await page.locator('#navigation-toggle').click();
     await page.locator('#account-settings').click();
-    await page.locator('#settings-tab-general').click(); await page.locator('#logout').click();
+    const accountTab = page.locator('#settings-tab-account');
+    if (await accountTab.isVisible().catch(() => false)) await accountTab.click();
+    await page.locator('#logout').click();
     await page.locator('#login-form').waitFor({ state: 'visible' });
   });
   success = true;

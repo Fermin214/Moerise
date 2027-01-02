@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -625,6 +626,138 @@ func (s *Store) RefreshContext(ctx context.Context, name string, memo *Memo) err
 func (s *Store) advanceProjection(tx *sql.Tx) error {
 	_, err := tx.Exec("UPDATE projection_meta SET revision = revision + 1 WHERE instance_id = ?", s.Settings.Memos.InstanceID)
 	return err
+}
+
+type MCPListFilter struct {
+	Tags         []string
+	Untagged     bool
+	CreatedFrom  *time.Time
+	CreatedUntil *time.Time
+}
+
+type indexNoteKey struct {
+	Name       string
+	UpdateTime string
+}
+
+type MCPTagSummary struct {
+	TotalNotes    int        `json:"total_notes"`
+	UntaggedNotes int        `json:"untagged_notes"`
+	TotalTags     int        `json:"total_tags"`
+	Tags          []TagCount `json:"tags"`
+}
+
+func (s *Store) projectionRevision(ctx context.Context) (int64, error) {
+	var revision int64
+	err := s.indexReader().QueryRowContext(ctx, `SELECT revision FROM projection_meta WHERE instance_id = ?`,
+		s.Settings.Memos.InstanceID).Scan(&revision)
+	return revision, err
+}
+
+func (s *Store) TagSummary(ctx context.Context, state string, limit int) (MCPTagSummary, error) {
+	result := MCPTagSummary{Tags: []TagCount{}}
+	tx, err := s.indexReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback()
+	where := "m.instance_id = ? AND m.user_name = ?"
+	args := []any{s.Settings.Memos.InstanceID, s.Settings.Memos.User}
+	if state == "ALL" {
+		where += " AND m.state IN ('NORMAL','ARCHIVED')"
+	} else {
+		where += " AND m.state = ?"
+		args = append(args, state)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),
+		COALESCE(SUM(CASE WHEN NOT EXISTS (
+			SELECT 1 FROM memo_tags mt WHERE mt.instance_id = m.instance_id AND mt.user_name = m.user_name AND mt.memo_name = m.name
+		) THEN 1 ELSE 0 END), 0)
+		FROM memos m WHERE `+where, args...).Scan(&result.TotalNotes, &result.UntaggedNotes); err != nil {
+		return result, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT mt.tag)
+		FROM memo_tags mt
+		JOIN memos m ON m.instance_id = mt.instance_id AND m.user_name = mt.user_name AND m.name = mt.memo_name
+		WHERE `+where, args...).Scan(&result.TotalTags); err != nil {
+		return result, err
+	}
+	tagArgs := append(slices.Clone(args), limit)
+	rows, err := tx.QueryContext(ctx, `SELECT mt.tag, COUNT(*) AS cnt
+		FROM memo_tags mt
+		JOIN memos m ON m.instance_id = mt.instance_id AND m.user_name = mt.user_name AND m.name = mt.memo_name
+		WHERE `+where+`
+		GROUP BY mt.tag ORDER BY cnt DESC, mt.tag ASC LIMIT ?`, tagArgs...)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item TagCount
+		if err := rows.Scan(&item.Tag, &item.Count); err != nil {
+			return result, err
+		}
+		result.Tags = append(result.Tags, item)
+	}
+	return result, rows.Err()
+}
+
+func (s *Store) PageKeysFiltered(ctx context.Context, state string, filter MCPListFilter, size int, cursor []string) ([]indexNoteKey, int64, error) {
+	tx, err := s.indexReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	var revision int64
+	if err := tx.QueryRowContext(ctx, `SELECT revision FROM projection_meta WHERE instance_id = ?`,
+		s.Settings.Memos.InstanceID).Scan(&revision); err != nil {
+		return nil, 0, err
+	}
+	where := "m.instance_id = ? AND m.user_name = ?"
+	args := []any{s.Settings.Memos.InstanceID, s.Settings.Memos.User}
+	if state == "ALL" {
+		where += " AND m.state IN ('NORMAL','ARCHIVED')"
+	} else {
+		where += " AND m.state = ?"
+		args = append(args, state)
+	}
+	if filter.Untagged {
+		where += " AND NOT EXISTS (SELECT 1 FROM memo_tags mt WHERE mt.instance_id = m.instance_id AND mt.user_name = m.user_name AND mt.memo_name = m.name)"
+	}
+	for _, tag := range filter.Tags {
+		where += " AND EXISTS (SELECT 1 FROM memo_tags mt WHERE mt.instance_id = m.instance_id AND mt.user_name = m.user_name AND mt.memo_name = m.name AND mt.tag = ?)"
+		args = append(args, tag)
+	}
+	for _, bound := range []struct {
+		value *time.Time
+		op    string
+	}{{filter.CreatedFrom, ">="}, {filter.CreatedUntil, "<"}} {
+		if bound.value == nil {
+			continue
+		}
+		where += " AND (julianday(substr(m.create_time, 1, 19)), CAST(substr(m.create_time, 21, 6) AS INTEGER)) " + bound.op + " (julianday(?), ?)"
+		args = append(args, bound.value.UTC().Truncate(time.Second).Format(time.RFC3339),
+			(bound.value.Nanosecond()+999)/1000)
+	}
+	if len(cursor) == 2 {
+		where += " AND (m.update_time, m.name) < (?, ?)"
+		args = append(args, cursor[0], cursor[1])
+	}
+	args = append(args, size)
+	rows, err := tx.QueryContext(ctx, "SELECT m.name, m.update_time FROM memos m WHERE "+where+" ORDER BY m.update_time DESC, m.name DESC LIMIT ?", args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	result := []indexNoteKey{}
+	for rows.Next() {
+		var key indexNoteKey
+		if err := rows.Scan(&key.Name, &key.UpdateTime); err != nil {
+			return nil, 0, err
+		}
+		result = append(result, key)
+	}
+	return result, revision, rows.Err()
 }
 
 func (s *Store) Page(state string, size int, cursor []string) ([]Memo, error) {

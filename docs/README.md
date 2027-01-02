@@ -12,5 +12,5 @@
 | 接口与 MCP | [API v1 规范](API-V1.md) | `/api/app/v1`、只读 `/api/ext/v1`、分级 `/mcp`（客户端接入见 [Moerise Skill](../skills/moerise/SKILL.md)） |
 | 架构与源码 | [架构与源码导览](ARCHITECTURE.md) | 双库设计、认证幂等、目录结构与改动检查表 |
 | 开发与发布 | [开发、测试与发布](DEVELOPMENT.md) | Go/Web/Android 构建、集成测试、性能测量与发布（验收脚本见 [scripts/README.md](../scripts/README.md)） |
-| Android 发行 | [发版前真机检查](android/RELEASE-CHECKLIST.md) | 正式签名包验收清单与[第三方许可](android/THIRD_PARTY_NOTICES.md) |
+| Android 许可 | [第三方许可](android/THIRD_PARTY_NOTICES.md) | Android 依赖的开源许可声明与依赖清单 |
 | 路线图 | [路线图](ROADMAP.md) | 已交付能力与后续规划 |

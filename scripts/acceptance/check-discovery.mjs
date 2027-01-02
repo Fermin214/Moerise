@@ -296,7 +296,10 @@ try {
     await api('DELETE', '/session', undefined, 204);
     await request(url, '/api/app/v1/reviews/daily', { headers: { Cookie: oldCookie } }, 401);
     await page.locator('#navigation-toggle').click();
-    await page.locator('#account-settings').click(); await page.locator('#logout').click();
+    await page.locator('#account-settings').click();
+    const accountTab = page.locator('#settings-tab-account');
+    if (await accountTab.isVisible().catch(() => false)) await accountTab.click();
+    await page.locator('#logout').click();
     await page.locator('#login-form').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#discovery-page').count(), 0);
   });

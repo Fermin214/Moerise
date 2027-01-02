@@ -51,7 +51,7 @@ if (process.argv.includes('--oauth')) {
     ];
     await page.emulateMedia({ colorScheme: 'light' });
     await loginSettings(page, url);
-    await page.getByText('高级设置').click();
+    await page.locator('#settings-tab-ai').click();
     await page.getByRole('button', { name: /访问令牌/ }).click();
     await page.getByRole('dialog', { name: '访问令牌' }).getByText('ChatGPT', { exact: true }).waitFor();
     await shot('oauth-01-tokens-light');
@@ -98,6 +98,7 @@ if (process.argv.includes('--oauth')) {
     await loginSettings(page, url);
     await injectDesktopChrome(page, false);
     await page.evaluate(() => window.__moeriseDesktopState({ mode: 'local', closeAction: '', shortcutEnabled: true, version: '0.7.0' }));
+    await page.locator('#settings-tab-account').click();
     const toggle = page.getByRole('switch', { name: '允许局域网手机连接' });
     await toggle.scrollIntoViewIfNeeded();
     await shot('lan-01-off-light');
@@ -435,12 +436,14 @@ if (process.argv.includes('--oauth')) {
   await popupShot(theme, '09-appearance');
   await popupShot(page.locator('#settings-language'), '10-settings-language');
   await popupShot(page.locator('#settings-desktop-close'), '11-desktop-close-picker');
+  await selectTab('account');
   await popupShot(page.locator('#settings-desktop-mode'), '11b-desktop-mode-picker');
   await page.locator('#view-title').click();
   await hoverShot(page.locator('#logout'), '12-sign-out-hover');
-  await settings.locator('details > summary').click();
-  await hoverShot(settings.getByRole('button', { name: '立即同步' }), '13-sync-hover');
-  await settings.getByRole('button', { name: /向量模型/ }).click();
+  await hoverShot(page.locator('#settings-panel-account').getByRole('button', { name: '立即同步' }), '13-sync-hover');
+  await selectTab('ai');
+  await shot('13b-settings-ai-desktop');
+  await page.locator('#settings-panel-ai').getByRole('button', { name: /向量模型/ }).click();
   const edit = page.getByRole('dialog', { name: '向量模型' });
   const editorBounds = await edit.boundingBox();
   if (editorBounds.y < 8 || editorBounds.y + editorBounds.height > page.viewportSize().height - 8) {
@@ -459,8 +462,10 @@ if (process.argv.includes('--oauth')) {
       await setUILanguage(page, 'en');
     }
     const [tokens, remove, removeTitle, trash, purge, empty, emptyTitle, cancel, close] = labels;
+    await selectTab('general');
     await shot(`14a-general-${suffix}`);
-    await settings.getByRole('button', { name: tokens, exact: true }).click();
+    await selectTab('ai');
+    await page.locator('#settings-panel-ai').getByRole('button', { name: tokens, exact: true }).click();
     const tokenList = page.getByRole('dialog', { name: tokens, exact: true });
     const removeToken = tokenList.getByRole('button', { name: remove, exact: true });
     await hoverShot(removeToken, `14b-tokens-${suffix}`);
@@ -468,7 +473,8 @@ if (process.argv.includes('--oauth')) {
     await shot(`14c-token-confirm-${suffix}`);
     await page.getByRole('dialog', { name: removeTitle }).getByRole('button', { name: cancel }).click();
     await tokenList.getByRole('button', { name: close, exact: true }).click();
-    await settings.getByRole('button', { name: trash, exact: true }).click();
+    await selectTab('account');
+    await page.locator('#settings-panel-account').getByRole('button', { name: trash, exact: true }).click();
     const trashList = page.getByRole('dialog', { name: trash, exact: true });
     await hoverShot(trashList.getByRole('button', { name: purge, exact: true }), `14d-trash-${suffix}`);
     await trashList.getByRole('button', { name: empty, exact: true }).click();
@@ -526,15 +532,15 @@ if (process.argv.includes('--oauth')) {
   if (await channelSummary.evaluate(node => node.parentElement.open)) await channelSummary.scrollIntoViewIfNeeded();
   else await channelSummary.click();
   await shot('16e-review-channels-light');
-  await selectTab('privacy');
-  await shot('17-privacy-light');
+  await selectTab('account');
+  await shot('17-account-data-light');
   await page.getByRole('button', { name: '查看诊断摘要' }).click();
   await shot('17a-diagnostics-desktop-light');
   await page.getByRole('dialog', { name: '诊断摘要' }).getByRole('button', { name: '关闭', exact: true }).click();
   await selectTab('general');
   await selectPaperOption(theme, 'dark');
-  await selectTab('privacy');
-  await shot('18-privacy-dark');
+  await selectTab('account');
+  await shot('18-account-data-dark');
   await setUILanguage(page, 'en');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'View diagnostic summary' }).click();

@@ -165,14 +165,18 @@ test('oauth authorize handles cross-tab signout, CSRF_REJECTED recovery, and BFC
   assert.equal(inspectCount, 1);
 
   // 1. CSRF_REJECTED refreshes session + re-inspects consent (does NOT auto-re-submit Allow).
+  const reinspectAfterCsrf = page.waitForResponse(r => r.url().includes('/api/app/v1/oauth/inspect') && r.status() === 200);
   await page.getByRole('button', { name: '同意授权' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('#oauth-consent h2').length === 1);
+  await reinspectAfterCsrf;
+  await page.getByRole('heading', { name: '授权应用访问', level: 2 }).waitFor();
   assert.equal(inspectCount, 2);
   assert.equal(authAttempts, 1);
 
   // 2. BFCache pageshow re-runs session + inspect cleanly.
+  const reinspectAfterPageshow = page.waitForResponse(r => r.url().includes('/api/app/v1/oauth/inspect') && r.status() === 200);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
-  await page.waitForFunction(() => document.querySelectorAll('#oauth-consent h2').length === 1);
+  await reinspectAfterPageshow;
+  await page.getByRole('heading', { name: '授权应用访问', level: 2 }).waitFor();
   assert.equal(inspectCount, 3);
 
   // 3. Cross-tab logout hides #oauth-consent and shows ONLY #login-form (never both at once).
@@ -224,7 +228,7 @@ test('settings tokens dialog shows and revokes OAuth grants alongside manual tok
     },
   ];
   await loginSettings(page, url);
-  await page.getByText('高级设置').click();
+  await page.locator('#settings-tab-ai').click();
   await page.getByRole('button', { name: /访问令牌/ }).click();
   const dialog = page.getByRole('dialog', { name: '访问令牌' });
   await dialog.getByText('ChatGPT', { exact: true }).waitFor();

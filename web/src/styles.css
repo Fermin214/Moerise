@@ -327,9 +327,10 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
   html[data-desktop-frameless="1"] .map-reader { inset-block-start:auto; }
 }
 .attachment-list .dlink { font-size:var(--t4); }
+.main[data-page="settings"] > .feed { max-width:calc(40rem + var(--page-gutter)*2); }
 .settings-page,.settings-form { display:flex; flex-direction:column; gap:14px; min-width:0; }
 .settings-tabs { display:flex; flex:none; gap:18px; overflow-x:auto; max-width:100%; border-bottom:1px solid var(--line); scrollbar-width:thin; }
-.settings-tabs .tab { position:relative; flex:none; height:44px; padding:0; color:var(--muted); }
+.settings-tabs .tab { position:relative; flex:none; min-height:44px; height:auto; padding:8px 0; color:var(--muted); }
 .settings-tabs .tab.on { color:var(--ink); background:transparent; box-shadow:none; }
 .settings-tabs [aria-selected="true"]::after { content:""; position:absolute; inset:auto 0 0; border-bottom:2px solid var(--accent); }
 .settings-card.card { --card-radius:0; --card-surface:transparent; --card-padding:0; }
@@ -443,6 +444,13 @@ html[data-desktop-frameless="1"] .map-reader { inset-block-start:36px; }
 .settings-token-row .settings-ai-detail > :first-child { display:flex; align-items:center; min-block-size:40px; }
 .settings-token-row button,.settings-trash-row button { white-space:nowrap; }
 .settings-ai-batch + .settings-ai-batch { border-block-start:1px solid var(--line); margin-block-start:8px; }
+.settings-ai-batch-header { flex-wrap:nowrap; align-items:flex-start; }
+.settings-ai-batch-toggle { display:flex; align-items:flex-start; gap:8px; flex:1; min-inline-size:0; min-block-size:44px; padding:4px 6px 4px 0; border:0; border-radius:8px; background:transparent; color:var(--ink); text-align:start; font:inherit; cursor:pointer; }
+.settings-ai-batch-toggle:is(:hover,:focus-visible) { background:var(--hover); }
+.settings-ai-batch-toggle > .i { width:16px; height:16px; margin-block-start:3px; color:var(--muted); transition:transform var(--motion-tactile-duration) var(--motion-tactile-easing); }
+.settings-ai-batch-toggle[aria-expanded="true"] > .i { transform:rotate(180deg); }
+.settings-ai-batch-items { padding-inline-start:24px; border-block-start:1px solid var(--line); }
+.settings-ai-batch-items > .settings-ai-row:first-child { border-block-start:0; }
 .settings-conflict-action { display:block; margin-block-start:8px; margin-inline-start:auto; }
 .settings-trash-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .settings-trash-row > span { flex:1; min-width:0; overflow-wrap:anywhere; }

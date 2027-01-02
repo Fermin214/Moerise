@@ -109,7 +109,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 
 ## 二、外部开放接口 (`/api/ext/v1`)
 
-外部 REST 接口使用 `Authorization: Bearer <令牌>`，支持配置中的静态令牌，以及本人在 Web「通用 → 高级设置」或 Android「通用 → 数据与 AI」创建的动态令牌。没有静态令牌且没有有效手动动态令牌时，`/api/ext/v1` 返回 `404`；启用后未认证或提交仅限 MCP 的 OAuth 令牌返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
+外部 REST 接口使用 `Authorization: Bearer <令牌>`，支持配置中的静态令牌，以及本人在「设置 → 连接与 AI → 访问令牌」创建的动态令牌。没有静态令牌且没有有效手动动态令牌时，`/api/ext/v1` 返回 `404`；启用后未认证或提交仅限 MCP 的 OAuth 令牌返回 `401`。REST 只允许下表操作，已认证的非白名单请求返回 `403`。
 
 | 方法 | 路径 | 所需 Scope | 功能说明 |
 | --- | --- | --- | --- |
@@ -141,7 +141,8 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 - **暴露的 MCP 工具**：
   - `semantic_search`：多模式检索笔记，要求 `notes:read`。
   - `get_memo`：通过 `name`（如 `memos/abc123`）获取笔记，要求 `notes:read`。
-  - `list_memos`：分页列出笔记，要求 `notes:read`。默认列出 `NORMAL`；单传 `state: "ARCHIVED"` 只列归档，`include_archived: true` 列出全部状态。显式设置 `state: "ALL"` 时也须传 `include_archived: true`。
+  - `list_tags`：统计标签频次（按数量降序、名称升序）、总笔记数与无标签笔记数，支持 `state`、`include_archived` 与 `limit`（默认 200，范围 1–1000），要求 `notes:read`。
+  - `list_memos`：分页列出笔记，要求 `notes:read`。默认列出 `NORMAL`；单传 `state: "ARCHIVED"` 只列归档，`include_archived: true` 列出全部状态；显式设置 `state: "ALL"` 时也须传 `include_archived: true`。可选按 `tags`（最多 20 个）、`untagged: true`（与 `tags` 互斥）、`from` / `until`（`YYYY-MM-DD` UTC）筛选，以及 `view: "compact"` 轻量预览（返回 `preview`、`content_length`、`truncated` 与 `attachment_count`）；筛选或 `compact` 游标绑定参数，无筛选 `full` 模式与 REST 游标互通。
   - `get_related_memos`：查找相关笔记，要求 `notes:read`。
   - `semantic_walk`：随机开始或沿语义候选前进，要求 `notes:read`。
   - `note_timeline`：按 `query` 检索并均分时间区间，取每桶排名最高的一条笔记。可选 `from`（含）、`until`（不含，均为 UTC 日期）、`buckets`（默认 6，范围 1–12）。未指定的边界取全部命中的最早或最晚创建时间；空桶返回 `sample: null`。
@@ -151,6 +152,7 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
   - `read_daily_review`：读取已生成的当日回顾，要求 `reviews:read`。
   - `create_note`（`notes:create`）：用 `content` 与 `idempotency_key` 创建笔记，可选历史 `create_time`（RFC 3339）。同一令牌与键的重试使用相同参数，不重复创建。
   - `organize_note`（`notes:organize`）：用 `name`、`source_hash` 指定笔记，只允许调整 `state`（`NORMAL` / `ARCHIVED`）、`add_tags`、`remove_tags`。只移除代码和链接之外完全匹配的独立标签；新增去重标签放入末尾标签行。
+  - `batch_organize_notes`（`notes:organize`）：单次批量整理 1–50 篇不重复笔记，须提供 `idempotency_key`（同键同参原样重放，同键异参返回 MCP 业务错误 `IDEMPOTENCY_CONFLICT`），可选 `batch_id`（留空自动生成）与 `reason`。每条独立校验 `source_hash`，写入前业务失败隔离记入 `failures` 不影响同批其余条；状态库持久化/快照错误整批回滚。状态库提交后发布索引，若索引发布失败则标记索引待重建并返回错误，恢复索引后以原 `idempotency_key` 重试可直接取回原回执而不重复写入。返回 `batch_id`、`total`、`succeeded`、`changed`、`failed`、`results` 与 `failures`。
   - `edit_note`（`notes:edit`）：用 `name`、`source_hash` 和 `content` 替换正文，不改附件或归档状态。
 
 写工具返回笔记资源名、状态、时间、`source_hash` 与 `revision`。创建和编辑共享 16 MiB 的 MCP HTTP JSON 请求上限。可用 `batch_id` 将同一令牌的多笔操作归为一批，用 `reason` 为修改记录补充说明。每次写入与修订快照同事务提交。MCP 与外部 REST 都不提供永久删除、清空回收站或回滚。
@@ -166,8 +168,8 @@ Moerise 服务端提供两组 RESTful API 以及一个 Model Context Protocol (M
 | `DELETE` | `/ai/tokens/{token_id}` | 删除手动动态令牌或撤销对应 OAuth 授权，客户端立即失去访问权限。 |
 | `POST` | `/oauth/inspect` | 校验 `/oauth/authorize` 原始查询参数与 CIMD 客户端元数据，返回授权确认页所需信息。 |
 | `POST` | `/oauth/authorize` | 提交本人授权决定（`allow` / `deny`）与所选 MCP 权限，返回带 `iss` 参数的回调跳转地址。 |
-| `GET` | `/ai/revisions` | 按新增倒序列出 AI 修改，支持 `before` 游标。 |
-| `POST` | `/ai/revisions/rollback` | 用 `revision_id` 回滚一条，或 `actor_id` + `batch_id` 倒序回滚一批。 |
+| `GET` | `/ai/revisions` | 按新增倒序列出 AI 修改，支持 `before` 游标，并附带页内各批次的摘要统计（`batches`：总修订数、有效数、去重篇数、最新修订 ID 与统一理由）。 |
+| `POST` | `/ai/revisions/rollback` | 用 `revision_id` 回滚一条，或 `actor_id` + `batch_id` 倒序回滚一批；非强制整批回滚可附带 `expected_latest_id` 校验批次范围未被追加或删改（变化时返回 `409 BATCH_CHANGED`）。 |
 
 回滚创建会将笔记移入回收站，其他修订恢复写前快照。成功回滚后，同一笔记从目标修订起的所有较新 AI 修订一并标记已回滚。结果按 `rolled_back`、`skipped_deleted` 和 `skipped_modified` 列出请求中实际应用的修订与仍需处理的项目。`rolled_back` 中的 `id` 标识修订记录，`revision` 是该笔记在整批回滚后的最终版本。批量请求可附上界面已知的 `known_revision_ids`，用于识别查看记录后被永久删除的项目。覆盖后续修改须显式传入 `force_conflicts: true`，并在 `confirmed_conflicts` 中提交用户已确认的 `{id, source_hash}`（取自 `skipped_modified`）。强制重试只处理确认清单里的修订，校验笔记在请求开始时仍是确认的版本，再按历史哈希衔接同一笔记的连续修订。
 

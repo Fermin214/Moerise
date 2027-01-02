@@ -160,7 +160,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   confirmDiscard = () => Promise.resolve(true), sync = async () => {}, lastSync = () => null,
   getIdentity, onNotesChanged = () => {}, onPasswordChanged = () => {}, onAccountChanged = () => {} }) {
   let root, snapshot, lifecycle, editor, pageError, reload, timer, poll, unbindPrivacy, form, indexText, indexProgress, history, account, timezonePicker;
-  let dataDialog, advancedSettings, historySection;
+  let dataDialog, lanSection, historySection;
   const firstPages = new Map();
   let modelsVersion, modelsStatus;
   const modelsReadFailed = Symbol();
@@ -233,7 +233,8 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   }
 
   const indexUpdating = () => ['waiting', 'building'].includes(modelsStatus);
-  const retryIndexStatus = () => modelsStatus === modelsReadFailed || indexUpdating();
+  const retryIndexStatus = () => modelsStatus === modelsReadFailed || modelsStatus === 'unavailable' || indexUpdating();
+  const syncLANActive = () => lanSection?.setActive?.(!!form && currentTab === 'account' && !document.hidden);
 
   function commit(intent, { target, valid, node = pageError, saved = () => {}, lock = () => {}, deferred = false } = {}) {
     const page = lifecycle;
@@ -309,6 +310,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     if (focus) tab.focus({ preventScroll: true });
     tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (previous !== id) stopPoll();
+    syncLANActive();
     refresh();
   }
 
@@ -803,8 +805,8 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
   }
 
   async function refresh() {
-    if (!form || !verified || validating || pending || reloading || conflict || poll || document.hidden || currentTab === 'privacy') return;
-    const readModels = currentTab === 'general';
+    if (!form || !verified || validating || pending || reloading || conflict || poll || document.hidden || currentTab === 'general' || currentTab === 'account') return;
+    const readModels = currentTab === 'ai';
     if (readModels && (!snapshot.settings.embedding.enabled ||
         modelsVersion === snapshot.version && !retryIndexStatus())) return;
     clearTimeout(timer);
@@ -822,7 +824,6 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
           building: l("语义索引构建中"), unavailable: l("语义索引构建失败，等待重试") };
         const generation = data.vector_index?.building;
         const showProgress = generation && ['building', 'unavailable'].includes(modelsStatus);
-        advancedSettings.open = true;
         indexText.hidden = false;
         indexProgress.hidden = !showProgress;
         if (showProgress) {
@@ -851,13 +852,12 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
         modelsVersion = snapshot.version;
         modelsStatus = modelsReadFailed;
         hideIndexStatus();
-        advancedSettings.open = true;
       }
       failure(readModels ? indexText : pageError, err);
     } finally {
       if (poll === request) {
         poll = null; request.abort();
-        if (!conflict && !document.hidden && (delivering || currentTab === 'general' && indexUpdating())) {
+        if (!conflict && !document.hidden && (delivering || currentTab === 'ai' && indexUpdating())) {
           timer = setTimeout(refresh, 5000);
         }
       }
@@ -898,16 +898,14 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     };
   }
 
-  function mountDesktopSettings(anchor) {
-    let group, mode, closeAction, shortcut, state, updateVersion;
-    const refreshDesktop = () => {
+  function mountDesktopWorkspace() {
+    let mode, state;
+    const refreshMode = () => {
       const desktop = window.__moeriseDesktop;
       const next = desktop?.getState();
-      if (!next) return;
+      if (!next || !account) return;
       state = next;
-      if (!group) {
-        group = el('section', 'settings-data-group settings-desktop');
-        group.append(el('h3', '', l("桌面应用")));
+      if (!mode) {
         mode = createPaperPicker([
           ['local', l("本机使用")], ['remote', l("连接服务器")],
         ], { display: () => state.mode === 'local' ? l("本机使用") : new URL(state.remoteOrigin).hostname,
@@ -918,27 +916,47 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
           },
         });
         mode.id = 'settings-desktop-mode';
+        const heading = account.querySelector('h3');
+        const modeRow = row(account, l("使用方式"), mode);
+        if (heading) heading.after(modeRow);
+      }
+      mode.value = state.mode;
+    };
+    window.addEventListener('moerisedesktopstate', refreshMode, { signal: lifecycle.signal });
+    refreshMode();
+  }
+
+  function mountDesktopSettings(generalAnchor, accountAnchor) {
+    let group, closeAction, shortcut, state, updateVersion;
+    const refreshDesktop = () => {
+      const desktop = window.__moeriseDesktop;
+      const next = desktop?.getState();
+      if (!next) return;
+      state = next;
+      if (!group) {
+        group = el('section', 'settings-data-group settings-desktop');
+        group.append(el('h3', '', l("桌面应用")));
         closeAction = createPaperPicker([['', l("每次询问")], ['tray', l("最小化到托盘")], ['quit', l("直接退出")]]);
         closeAction.id = 'settings-desktop-close';
         closeAction.addEventListener('change', () => desktop.setCloseAction(closeAction.value));
         shortcut = switchInput('settings-desktop-shortcut', state.shortcutEnabled);
         shortcut.addEventListener('change', () => desktop.setShortcut(shortcut.checked));
-        row(group, l("使用方式"), mode);
         row(group, l("关闭窗口时"), closeAction);
         row(group, l("全局快捷键 Ctrl+Alt+M"), shortcut);
         entryRow(group, l("打开数据目录"), () => desktop.openDataDir());
-        anchor.after(group);
-        if (state.mode === 'local' && getIdentity()?.desktop_local === true) {
+        generalAnchor.after(group);
+        if (state.mode === 'local' && getIdentity()?.desktop_local === true && !lanSection) {
           const owner = lifecycle;
-          group.after(createLANSettings({ row, toggle: switchInput('settings-lan-switch', false),
-            request: (path, options) => requestWhile(owner, path, options), signal: owner.signal }));
+          lanSection = createLANSettings({ row, toggle: switchInput('settings-lan-switch', false),
+            request: (path, options) => requestWhile(owner, path, options), signal: owner.signal });
+          accountAnchor.after(lanSection);
+          syncLANActive();
         }
       }
       if (state.version) {
         updateVersion ||= desktopVersionRow(group, desktop);
         updateVersion(state);
       }
-      mode.value = state.mode;
       closeAction.value = state.closeAction;
       shortcut.checked = state.shortcutEnabled;
     };
@@ -948,6 +966,8 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
 
   function render() {
     unbindPrivacy?.();
+    lanSection?.setActive?.(false);
+    lanSection = null;
     tabs = new Map(); panels = new Map(); summaries = new Map();
     form = el('div', 'settings-form'); setAttr(form, 'aria-label', l("产品设置"));
     const tablist = el('div', 'settings-tabs');
@@ -972,7 +992,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     reload = button(l("重新加载设置"), 'secondary', reloadSettings); reload.hidden = true;
     form.append(pageError, reload);
 
-    const general = section('general', l("通用"));
+    const general = section('general', l("常规"));
     const interfaceGroup = el('section', 'settings-data-group settings-interface');
     interfaceGroup.append(el('h3', '', l("界面")));
     const language = createPaperPicker([['auto', l("跟随浏览器")], ['zh-CN', '简体中文'], ['en', 'English']]);
@@ -987,37 +1007,25 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
     stargazing.name = 'stargazing.enabled';
     stargazing.addEventListener('change', () => commit({ draft: { stargazing: { enabled: stargazing.checked } } }));
     row(interfaceGroup, l("显示折枝"), stargazing);
+    const timezone = summary(interfaceGroup, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
+    const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
     general.append(interfaceGroup);
-    mountDesktopSettings(interfaceGroup);
 
-    const data = el('section', 'settings-data-group settings-data');
-    data.append(el('h3', '', l("数据")));
-    summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
-    summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
-    general.append(data);
-
-    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
-    indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
-    general.append(indexText, indexProgress);
-    advancedSettings = disclosure(general, l("高级设置"));
-    const embeddingStatus = summary(advancedSettings, l("向量模型"), () => snapshot.settings.embedding.enabled ?
+    const ai = section('ai', l("连接与 AI"));
+    const aiAccess = el('section', 'settings-data-group settings-ai-access');
+    aiAccess.append(el('h3', '', l("AI 与外部访问")));
+    summary(aiAccess, l("访问令牌"), () => '', () => openData(openTokensDialog));
+    summary(aiAccess, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
+    const semanticGroup = el('section', 'settings-data-group settings-semantic');
+    semanticGroup.append(el('h3', '', l("语义搜索")));
+    const embeddingStatus = summary(semanticGroup, l("向量模型"), () => snapshot.settings.embedding.enabled ?
       snapshot.settings.embedding.model || l("已启用，已配置") : l("已关闭"), editEmbedding);
     embeddingStatus.id = 'settings-embedding-status';
-    summary(advancedSettings, l("访问令牌"), () => '', () => openData(openTokensDialog));
-    summary(advancedSettings, l("AI 修改记录"), () => '', () => openData(openRevisionsDialog));
-    const timezone = summary(advancedSettings, l("时区"), () => snapshot.settings.timezone, () => chooseTimezone(timezoneEntry));
-    const timezoneEntry = timezone.closest('button'); timezoneEntry.id = 'settings-timezone';
-    const syncButton = button(l("立即同步"), 'ghost settings-text-action settings-sync', async () => {
-      const page = lifecycle;
-      syncButton.disabled = true;
-      try { await sync(); } finally {
-        if (!page.signal.aborted) syncButton.disabled = false;
-      }
-    });
-    const synced = statusAction(advancedSettings, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
-    summaries.set(synced, () => lastSync() ? new Date(lastSync()).toLocaleString() : l("尚未同步"));
-    window.addEventListener('moerisesync', () => { if (synced.isConnected) setText(synced, summaries.get(synced)()); }, { signal: lifecycle.signal });
-    general.append(account);
+    indexText = el('p', 'sub'); indexText.id = 'settings-index-status'; indexText.hidden = true; indexText.setAttribute('role', 'status');
+    indexProgress = el('progress'); indexProgress.hidden = true; setAttr(indexProgress, 'aria-label', l("语义索引进度"));
+    semanticGroup.append(indexText, indexProgress);
+    ai.append(aiAccess, semanticGroup);
+
     const review = section('review', l("回顾与推送"));
     summary(review, l("每日回顾"), () => l("{0} 条", { 0: snapshot.settings.review.count }), editReview);
     const enabled = switchInput('settings-notifications-enabled', snapshot.settings.notifications.enabled);
@@ -1081,7 +1089,28 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       clearChannelGuidance();
       commit({ draft });
     });
-    unbindPrivacy = privacySettings(section('privacy', l("隐私")), entryRow);
+
+    const accountPanel = section('account', l("账号与数据"));
+    accountPanel.append(account);
+    const data = el('section', 'settings-data-group settings-data');
+    data.append(el('h3', '', l("数据")));
+    summary(data, l("回收站"), () => '', () => openData(openTrashDialog));
+    summary(data, l("导入与导出"), () => '', () => openData(openDataDialog));
+    const syncButton = button(l("立即同步"), 'ghost settings-text-action settings-sync', async () => {
+      const page = lifecycle;
+      syncButton.disabled = true;
+      try { await sync(); } finally {
+        if (!page.signal.aborted) syncButton.disabled = false;
+      }
+    });
+    const synced = statusAction(data, l("上次同步"), l("尚未同步"), syncButton).querySelector('.sub');
+    summaries.set(synced, () => lastSync() ? new Date(lastSync()).toLocaleString() : l("尚未同步"));
+    window.addEventListener('moerisesync', () => { if (synced.isConnected) setText(synced, summaries.get(synced)()); }, { signal: lifecycle.signal });
+    const privacyGroup = el('section', 'settings-data-group settings-privacy');
+    privacyGroup.append(el('h3', '', l("隐私")));
+    unbindPrivacy = privacySettings(privacyGroup, entryRow);
+    accountPanel.append(data, privacyGroup);
+    mountDesktopSettings(interfaceGroup, account);
 
     refreshView = () => {
       const value = snapshot.settings, kind = pendingDestination?.kind ?? value.channel.kind;
@@ -1220,7 +1249,7 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
       account = accountSection;
       account.classList.add('settings-account');
       const signOut = account.querySelector('#logout');
-      account.replaceChildren(el('h3', '', l("账号")));
+      account.replaceChildren(el('h3', '', l("账号与连接")));
       entryRow(account, l("显示名称"), () => openData(openAccountDialog)).id = 'settings-account-names';
       entryRow(account, passwordAction(), () => openData(openPasswordDialog)).id = 'settings-password';
       if (getIdentity().desktop_local === true) {
@@ -1228,19 +1257,25 @@ export function createSettingsPage({ sessionRequest, changePassword, handleFailu
           openMobileGuide(options, () => openData(openPasswordDialog))));
       }
       account.append(signOut);
+      mountDesktopWorkspace();
       updateAccount();
       root.append(account); container.append(root);
       if (snapshot) render();
-      document.addEventListener('visibilitychange', () => document.hidden ? stopPoll() : refresh(), { signal: lifecycle.signal });
+      document.addEventListener('visibilitychange', () => {
+        syncLANActive();
+        if (document.hidden) stopPoll();
+        else refresh();
+      }, { signal: lifecycle.signal });
       if (pending) await queue;
       if (!owner.signal.aborted) return verified ? revalidate(owner) : reloadSettings();
     },
     destroy() {
       lifecycle?.abort(); reloading = null; stopPoll(); editor?.modal.destroy(); timezonePicker?.destroy(); unbindPrivacy?.();
+      lanSection?.setActive?.(false);
       resetIndexStatus();
       dataDialog?.destroy();
       root?.remove(); root = form = pageError = reload = history = indexText = indexProgress = unbindPrivacy = account = null;
-      advancedSettings = historySection = null;
+      lanSection = historySection = null;
       tabs.clear(); panels.clear(); summaries.clear();
       refreshView = () => {};
     },
