@@ -30,4 +30,4 @@ Moerise 是单用户自托管笔记系统。`internal/` 是按业务前缀组织
 | 检索语料与脚本守护 | `go test -tags=integration ./tests -run '^TestSearchQualityCorpus$'`、`node --test scripts/lib/*.test.mjs scripts/android/fixture-policy.test.mjs`、`python3 -B -m unittest discover -s scripts/release -p 'test_*.py'` |
 | CI 范围与门禁 | `python3 -B scripts/android/ci-scope.test.py`、`bash .agents/skills/moerise-ci/inspect.sh workflow main` |
 
-原生/Memos 迁移集成测试、Docker Compose 联合验收与 Android 真机检查入口见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 与 [docs/android/RELEASE-CHECKLIST.md](docs/android/RELEASE-CHECKLIST.md)。
+原生/Memos 迁移集成测试与 Docker Compose 联合验收入口见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
