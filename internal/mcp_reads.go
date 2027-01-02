@@ -52,6 +52,7 @@ func (s *SearchService) topicEvidence(ctx context.Context, args topicArgs, from,
 		return request, nil, err
 	}
 	matched := map[string]topicEvidence{}
+	var semantic []searchCandidate
 	if request.Mode != "keyword" {
 		matrix, query, status, err := s.semanticQuery(ctx, request.Query)
 		if err != nil {
@@ -77,30 +78,45 @@ func (s *SearchService) topicEvidence(ctx context.Context, args topicArgs, from,
 					best[candidate.name] = candidate
 				}
 			}
-			semantic := make([]searchCandidate, 0, len(best))
+			semantic = make([]searchCandidate, 0, len(best))
 			for _, candidate := range best {
 				semantic = append(semantic, candidate)
 			}
 			sortSearchCandidates(semantic)
-			for rank, item := range semantic {
-				matched[item.name] = topicEvidence{name: item.name, hash: item.sourceHash, score: 1 / float64(61+rank), semantic: item}
-			}
 		} else if request.Mode == "semantic" {
 			return request, nil, failure(status.Reason, "Semantic search unavailable: "+status.Reason, 503, status.Reason != "EMBEDDING_DISABLED")
 		}
 	}
+	var direct []directRankedNote
 	if request.Mode != "semantic" {
-		notes, err := s.Store.searchKeywordNotesPage(ctx, request, -1, 0)
+		direct, err = s.Store.directMatchedNotes(ctx, request)
 		if err != nil {
 			return request, nil, err
 		}
-		for rank, item := range notes {
-			entry := matched[item.Name]
-			if entry.hash != item.Hash {
-				entry = topicEvidence{name: item.Name, hash: item.Hash}
+	}
+	if len(direct) == 0 {
+		for _, item := range semantic {
+			matched[item.name] = topicEvidence{name: item.name, hash: item.sourceHash, score: clampUnit(item.score), semantic: item}
+		}
+	} else {
+		for rank, item := range direct {
+			matched[item.name] = topicEvidence{
+				name:  item.name,
+				hash:  item.sourceHash,
+				score: directTierBaseScore(item.rank.tier) + 1.0/float64(10+rank),
 			}
-			entry.score += 1 / float64(61+rank)
-			matched[item.Name] = entry
+		}
+		for _, item := range semantic {
+			sim := clampUnit(item.score)
+			if entry, ok := matched[item.name]; ok {
+				if entry.hash == item.sourceHash {
+					entry.score += 1.5 * sim
+					entry.semantic = item
+					matched[item.name] = entry
+				}
+			} else {
+				matched[item.name] = topicEvidence{name: item.name, hash: item.sourceHash, score: sim, semantic: item}
+			}
 		}
 	}
 	notes, err := s.currentTopicNotes(ctx, request, matched)
@@ -172,23 +188,34 @@ func (s *SearchService) currentTopicNotes(ctx context.Context, request SearchReq
 }
 
 func (s *SearchService) topicSample(ctx context.Context, request SearchRequest, item topicEvidence) (*SearchHit, error) {
-	const sampleChunks = 100
-	var keywords, tags, semantic []searchCandidate
+	var direct []directRankedNote
+	var semantic []searchCandidate
 	if item.semantic.name != "" {
 		semantic = []searchCandidate{item.semantic}
 	}
+	query := prepareDirectSearchQuery(request.Query)
 	if request.Mode != "semantic" {
-		var err error
-		keywords, err = s.Store.noteLexicalCandidates(ctx, request, false, sampleChunks, item.name)
+		memo, err := s.Store.GetMemoLocal(ctx, item.name)
 		if err != nil {
 			return nil, err
 		}
-		tags, err = s.Store.noteLexicalCandidates(ctx, request, true, sampleChunks, item.name)
-		if err != nil {
-			return nil, err
+		if memo != nil && memo.SourceHash == item.hash {
+			if rank := scoreDirectNote(query, memo.Content, memo.Tags); rank.matched {
+				sec, nsec := parseSearchTimeOrder(memo.CreateTime)
+				direct = []directRankedNote{{
+					name:       memo.Name,
+					sourceHash: memo.SourceHash,
+					createTime: memo.CreateTime,
+					content:    memo.Content,
+					tags:       memo.Tags,
+					rank:       rank,
+					instant:    sec,
+					nanos:      nsec,
+				}}
+			}
 		}
 	}
-	candidates := slices.DeleteFunc(fuseSearch(keywords, tags, semantic), func(candidate searchCandidate) bool { return candidate.sourceHash != item.hash })
+	candidates := slices.DeleteFunc(fuseQuerySearch(query, direct, semantic), func(candidate searchCandidate) bool { return candidate.sourceHash != item.hash })
 	if len(candidates) == 0 {
 		candidates = []searchCandidate{{name: item.name, sourceHash: item.hash}}
 	}

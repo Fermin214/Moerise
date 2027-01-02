@@ -2,6 +2,7 @@ package io.github.fermin214.moerise.presentation
 
 import io.github.fermin214.moerise.data.*
 import io.github.fermin214.moerise.domain.Note
+import io.github.fermin214.moerise.markdown.NoteSearchRanker
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -30,14 +31,21 @@ data class SearchQuery(
         (state == "ALL" || state == note.state) && tags.all { it in note.tags } &&
             (date.isEmpty() || displayServiceTime(note.createTime, timezone).take(10) == date)
 
-    internal fun matchesKeyword(note: Note): Boolean = note.content.contains(text.trim(), ignoreCase = true)
+    internal fun matchesKeyword(note: Note): Boolean = NoteSearchRanker.matches(text, note.content, note.tags)
 }
 
 data class SearchState(
     val query: SearchQuery = SearchQuery(), val notes: List<Note> = emptyList(), val next: String = "",
+    val directNames: Set<String> = emptySet(),
+    val relatedNotes: List<Note> = emptyList(),
+    val relatedLoading: Boolean = false,
+    val relatedRequested: Boolean = false,
+    val relatedDone: Boolean = false,
+    val relatedError: String? = null,
+    val semanticAvailable: Boolean = true,
     val tags: List<TagCount> = emptyList(), val calendar: CalendarPage? = null,
     val calendarSummary: CalendarSummary = CalendarSummary(),
-    val loading: Boolean = false, val filtersLoading: Boolean = false, val error: String? = null,
+    val loading: Boolean = false, val refreshing: Boolean = false, val filtersLoading: Boolean = false, val error: String? = null,
     val filtersError: String? = null, val responseMode: String? = null, val semantic: SearchSemantic? = null,
     val tab: Int = 0, val month: String? = null,
     val localDrafts: List<DraftEntity> = emptyList(),
@@ -51,19 +59,26 @@ class SearchController(
     private val reads: FilterReads? = null,
     private val privacy: PrivacyController? = null,
     private val repository: (suspend () -> NoteRepository)? = null,
+    private val online: () -> Boolean = { true },
     private val timezone: () -> String = { "UTC" },
 ) {
     private val mutable = MutableStateFlow(SearchState())
     val state = mutable.asStateFlow()
     private var generation = 0L
+    private var queryGeneration = 0L
+    private var relatedGeneration = 0L
     private var filterGeneration = 0L
     private var request: Job? = null
+    private var relatedJob: Job? = null
+    private var autoRelatedJob: Job? = null
     private var refreshPending = false
     private var loadedPages = 0
     private var visibleCards = emptyList<String>()
     private var indexedHits = emptySet<String>()
     private var rankedNotes = emptyList<Note>()
     private var rankedOverlay = emptyMap<String, Note?>()
+    private var relatedSources = emptyList<Note>()
+    private var relatedIndexedHits = emptySet<String>()
     private var editedAnchor: String? = null
     private var filters: Job? = null
     private val cursors = mutableSetOf<String>()
@@ -76,9 +91,52 @@ class SearchController(
         indexedHits = emptySet()
         rankedNotes = emptyList()
         rankedOverlay = emptyMap()
+        relatedSources = emptyList()
+        relatedIndexedHits = emptySet()
         editedAnchor = null
-        ++generation; ++filterGeneration; request?.cancel(); filters?.cancel()
+        ++generation; ++queryGeneration; ++relatedGeneration; ++filterGeneration
+        request?.cancel(); filters?.cancel(); relatedJob?.cancel(); autoRelatedJob?.cancel()
         mutable.value = SearchState()
+    }
+
+    fun setSemanticAvailable(available: Boolean) {
+        if (mutable.value.semanticAvailable == available) return
+        if (!available) {
+            ++relatedGeneration
+            autoRelatedJob?.cancel()
+            relatedJob?.cancel()
+        }
+        mutable.update {
+            it.copy(
+                semanticAvailable = available,
+                relatedLoading = if (available) it.relatedLoading else false,
+                relatedDone = if (available) false else it.relatedDone,
+                relatedError = if (available) null else it.relatedError,
+            )
+        }
+        if (available && state.value.query.text.isNotBlank() && state.value.directNames.isEmpty()) {
+            search()
+        }
+    }
+
+    fun onConnectionChanged(connected: Boolean) {
+        if (!connected) {
+            ++relatedGeneration
+            autoRelatedJob?.cancel()
+            relatedJob?.cancel()
+            mutable.update { it.copy(relatedLoading = false) }
+        } else if (state.value.query.text.isNotBlank()) {
+            if (!state.value.semanticAvailable) {
+                mutable.update { it.copy(semanticAvailable = true, relatedDone = false, relatedError = null) }
+            }
+            if (state.value.directNames.isEmpty() && !state.value.relatedDone) {
+                search()
+            }
+        }
+    }
+
+    fun refresh() {
+        search(append = false, manualRefresh = true)
     }
 
     fun change(query: SearchQuery) {
@@ -89,19 +147,28 @@ class SearchController(
         indexedHits = emptySet()
         rankedNotes = emptyList()
         rankedOverlay = emptyMap()
+        relatedSources = emptyList()
+        relatedIndexedHits = emptySet()
         editedAnchor = null
-        ++generation; request?.cancel()
+        ++generation; ++queryGeneration; ++relatedGeneration
+        request?.cancel(); relatedJob?.cancel(); autoRelatedJob?.cancel()
         val stateChanged = query.state != state.value.query.state
         if (stateChanged) {
             ++filterGeneration; filters?.cancel()
             mutable.update { it.copy(tags = emptyList(), filtersLoading = false, filtersError = null) }
         }
-        val keepLocalList = !stateChanged && query.text.isBlank() && state.value.query.text.isBlank()
+        val keepLocalList = !stateChanged && query.mode == "keyword" && state.value.query.mode == "keyword"
         mutable.update {
             it.copy(
                 query = query,
                 notes = if (keepLocalList) it.notes else emptyList(),
                 localDrafts = if (keepLocalList) it.localDrafts else emptyList(),
+                directNames = if (keepLocalList) it.directNames else emptySet(),
+                relatedNotes = emptyList(),
+                relatedLoading = false,
+                relatedRequested = false,
+                relatedDone = false,
+                relatedError = null,
                 replicaHashes = emptyMap(),
                 next = "",
                 loading = false,
@@ -157,6 +224,23 @@ class SearchController(
             mutable.update { it.copy(notes = rows, replicaHashes = replica.notes.mapValues { row -> row.value.sourceHash },
                 next = if (refresh) "" else it.next) }
             if (!refresh) return
+        } else if (relatedSources.isNotEmpty()) {
+            val stamp = generation
+            val source = relatedSources
+            val replica = readReplica(key, source)
+            if (key != account() || stamp != generation) return
+            val candidates = source.filterNot { it.name == deletedName && it.name !in replica.notes }
+            relatedSources = candidates
+            val projected = withReplica(query, candidates, replica, relatedIndexedHits)
+                .filterNot { it.name in state.value.directNames }
+                .take(8)
+            relatedIndexedHits = relatedIndexedHits + replica.notes.keys
+            mutable.update {
+                it.copy(
+                    relatedNotes = projected,
+                    replicaHashes = it.replicaHashes + replica.notes.mapValues { row -> row.value.sourceHash },
+                )
+            }
         }
         ++generation
         request?.cancel()
@@ -182,7 +266,121 @@ class SearchController(
         }
     }
 
-    fun search(append: Boolean = false) {
+    fun requestRelated(explicit: Boolean = true) {
+        val key = account() ?: return
+        val query = state.value.query
+        if (query.text.isBlank() || query.mode != "keyword") return
+        autoRelatedJob?.cancel()
+        if (explicit && !state.value.relatedRequested) {
+            mutable.update { it.copy(relatedRequested = true) }
+        }
+        val active = core()
+        if (active == null || !online() || !state.value.semanticAvailable) {
+            if (explicit) {
+                mutable.update {
+                    it.copy(
+                        relatedRequested = true,
+                        relatedLoading = false,
+                        relatedError = if (!it.semanticAvailable) "EMBEDDING_DISABLED" else "NETWORK_ERROR",
+                    )
+                }
+            }
+            return
+        }
+        if (relatedJob?.isActive == true) return
+        if (state.value.relatedDone && state.value.relatedError == null) return
+        val qGen = queryGeneration
+        val relGen = ++relatedGeneration
+        val pendingLocal = request
+        val started = epochMillis()
+        mutable.update {
+            it.copy(
+                relatedLoading = true,
+                relatedRequested = it.relatedRequested || explicit,
+                relatedError = null,
+            )
+        }
+        relatedJob = scope.launch {
+            try {
+                if (pendingLocal?.isActive == true) pendingLocal.join()
+                if (qGen != queryGeneration || relGen != relatedGeneration || key != account()) return@launch
+                val collected = mutableListOf<Note>()
+                val seen = mutableSetOf<String>()
+                var cursor = ""
+                var latestReplica = SearchReplica(emptyMap(), emptyMap())
+                for (attempt in 0 until 2) {
+                    val body = buildJsonObject {
+                        put("query", query.text); put("mode", "semantic"); put("state", query.state)
+                        put("tags", JsonArray(query.tags.sorted().map(::JsonPrimitive)))
+                        put("date", query.date); put("page_size", 20); put("page_token", cursor)
+                    }.toString()
+                    val response = active.api(HttpMethod.Post, "/search", body)
+                    val page = withContext(Dispatchers.Default) { CoreJson.decodeFromString<SearchPage>(response) }
+                    if (qGen != queryGeneration || relGen != relatedGeneration || key != account()) return@launch
+                    require(page.notes.all { it.instanceId == key.split('\u0000')[1] &&
+                        Regex("^memos/[A-Za-z0-9_-]+$").matches(it.name) && it.sourceHash.isNotBlank() &&
+                        it.state in setOf("NORMAL", "ARCHIVED") && (query.state == "ALL" || it.state == query.state)
+                    }) { "ACCOUNT_CHANGED" }
+                    for (note in page.notes) {
+                        if (seen.add(note.name)) collected.add(note)
+                    }
+                    latestReplica = readReplica(key, collected)
+                    if (qGen != queryGeneration || relGen != relatedGeneration || key != account()) return@launch
+                    val direct = state.value.directNames
+                    val visibleExtra = withReplica(query, collected, latestReplica, latestReplica.notes.keys)
+                        .count { it.name !in direct }
+                    cursor = page.nextPageToken.takeIf { it.isNotBlank() && it != cursor }.orEmpty()
+                    if (visibleExtra >= 8 || cursor.isEmpty()) break
+                }
+                if (qGen != queryGeneration || relGen != relatedGeneration || key != account()) return@launch
+                relatedSources = collected
+                relatedIndexedHits = latestReplica.notes.keys
+                val direct = state.value.directNames
+                val projected = withReplica(query, collected, latestReplica, relatedIndexedHits)
+                    .filterNot { it.name in direct }
+                    .take(8)
+                mutable.update {
+                    it.copy(
+                        relatedNotes = projected,
+                        relatedLoading = false,
+                        relatedDone = true,
+                        relatedError = null,
+                        replicaHashes = it.replicaHashes + latestReplica.notes.mapValues { row -> row.value.sourceHash },
+                    )
+                }
+                privacy?.record("search_semantic", started = started)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (qGen != queryGeneration || relGen != relatedGeneration || key != account()) return@launch
+                val code = errorCode(error)
+                privacy?.record("search_semantic", usageResult(error), started, error = error)
+                if (code == "EMBEDDING_DISABLED") {
+                    mutable.update {
+                        it.copy(
+                            semanticAvailable = false,
+                            relatedLoading = false,
+                            relatedDone = true,
+                            relatedError = null,
+                        )
+                    }
+                } else {
+                    mutable.update {
+                        it.copy(
+                            relatedLoading = false,
+                            relatedDone = it.relatedRequested,
+                            relatedError = if (it.relatedRequested) code else null,
+                        )
+                    }
+                }
+            } finally {
+                if (relatedGeneration == relGen) {
+                    mutable.update { it.copy(relatedLoading = false) }
+                }
+            }
+        }
+    }
+
+    fun search(append: Boolean = false, manualRefresh: Boolean = false) {
         val key = account() ?: return
         if (state.value.loading) return
         val query = state.value.query
@@ -190,20 +388,29 @@ class SearchController(
         val mutationRefresh = !append && refreshPending
         val pagesToRead = if (mutationRefresh) maxOf(1, loadedPages) else 1
         val stamp = ++generation
+        val qGen = queryGeneration
         request?.cancel()
+        if (!append) autoRelatedJob?.cancel()
         val effectiveMode = if (query.text.isBlank()) "keyword" else query.mode
         val localCandidate = effectiveMode == "keyword"
         val operation = "search_${if (query.text.isBlank()) "keyword" else query.mode}"
         val started = epochMillis()
-        mutable.update { it.copy(loading = !localCandidate || append, error = null) }
+        mutable.update { it.copy(loading = !localCandidate || append, refreshing = manualRefresh, error = null) }
         request = scope.launch {
             try {
                 require(query.mode in setOf("keyword", "semantic", "hybrid")) { "SEARCH_MODE_INVALID" }
                 if (localCandidate) {
                     val repo = requireNotNull(repository).invoke()
                     val offset = if (append) token.removePrefix("local:").toInt() else 0
-                    val (page, drafts) = repo.localSearchSnapshot(key, query, timezone(), 20 * pagesToRead, offset)
+                    val (page, drafts, directNames) = repo.localSearchSnapshot(key, query, timezone(), 20 * pagesToRead, offset)
                     val (rows, hasMore) = page
+                    val synced = repo.isNotesSynced(key)
+                    val reprojRelated = if (!append && relatedSources.isNotEmpty()) {
+                        val rep = readReplica(key, relatedSources)
+                        withReplica(query, relatedSources, rep, relatedIndexedHits)
+                            .filterNot { it.name in directNames }
+                            .take(8)
+                    } else null
                     if (stamp != generation || key != account()) return@launch
                     val next = if (hasMore) "local:${offset + rows.size}" else ""
                     loadedPages = if (append) loadedPages + 1 else maxOf(1, (rows.size + 19) / 20)
@@ -211,16 +418,29 @@ class SearchController(
                     mutable.update {
                         it.copy(
                             notes = (if (append) it.notes + rows else rows).distinctBy { note -> note.name },
+                            directNames = directNames,
                             localDrafts = drafts,
-                            replicaHashes = emptyMap(),
+                            relatedNotes = reprojRelated ?: it.relatedNotes.filterNot { note -> note.name in directNames },
+                            replicaHashes = if (it.relatedNotes.isEmpty() && reprojRelated.isNullOrEmpty()) emptyMap() else it.replicaHashes,
                             next = next,
                             responseMode = "keyword",
                             semantic = SearchSemantic(),
                             loading = false,
+                            refreshing = false,
                             error = null,
                         )
                     }
                     if (!append) privacy?.record(operation, started = started)
+                    if (!append && query.text.isNotBlank() && directNames.isEmpty() && synced && online() &&
+                        state.value.semanticAvailable && core() != null && !state.value.relatedDone && relatedJob?.isActive != true) {
+                        autoRelatedJob?.cancel()
+                        autoRelatedJob = scope.launch {
+                            delay(400)
+                            if (qGen == queryGeneration && key == account() && online() && state.value.directNames.isEmpty()) {
+                                requestRelated(explicit = false)
+                            }
+                        }
+                    }
                     return@launch
                 }
                 val active = core() ?: return@launch
@@ -277,12 +497,14 @@ class SearchController(
                 val first = pages.first()
                 mutable.update { it.copy(notes = rows,
                     replicaHashes = it.replicaHashes.takeIf { append }.orEmpty() + replicaHashes,
-                    next = next, responseMode = first.mode, semantic = first.semantic, loading = false) }
+                    next = next, responseMode = first.mode, semantic = first.semantic, loading = false, refreshing = false) }
                 if (!append) privacy?.record(operation, started = started)
             } catch (error: Exception) {
                 if (!append && key == account()) privacy?.record(operation, usageResult(error), started, error = error)
                 if (error is CancellationException) throw error
-                if (stamp == generation && key == account()) mutable.update { it.copy(loading = false, error = errorCode(error)) }
+                if (stamp == generation && key == account()) mutable.update { it.copy(loading = false, refreshing = false, error = errorCode(error)) }
+            } finally {
+                if (stamp == generation && key == account()) mutable.update { it.copy(refreshing = false) }
             }
         }
     }
@@ -333,8 +555,9 @@ class SearchController(
     }
 
     fun leave() {
-        ++generation; ++filterGeneration; request?.cancel(); filters?.cancel()
-        request = null
-        mutable.update { it.copy(loading = false, filtersLoading = false) }
+        ++generation; ++relatedGeneration; ++filterGeneration
+        request?.cancel(); filters?.cancel(); relatedJob?.cancel(); autoRelatedJob?.cancel()
+        request = null; relatedJob = null; autoRelatedJob = null
+        mutable.update { it.copy(loading = false, refreshing = false, relatedLoading = false, filtersLoading = false) }
     }
 }

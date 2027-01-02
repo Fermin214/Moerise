@@ -219,10 +219,12 @@ private fun TrashDialog(lists: SettingsLists, strings: Strings, onChange: () -> 
     val scope = rememberCoroutineScope()
     val notes by lists.trash.state.collectAsState()
     var busy by remember { mutableStateOf(false) }
+    var validated by remember(lists) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<String?>(null) }
     fun change(name: String, operation: suspend () -> Unit) {
         if (busy) return
+        if (name.isEmpty() && !validated) return
         busy = true
         error = null
         scope.launch {
@@ -239,15 +241,19 @@ private fun TrashDialog(lists: SettingsLists, strings: Strings, onChange: () -> 
         }
     }
     LaunchedEffect(lists) {
-        try { lists.trash.refresh() } catch (failure: Exception) {
+        validated = false
+        try {
+            lists.trash.refresh()
+            validated = true
+        } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             error = errorCode(failure)
         }
     }
     LocalDataListSheet(strings.text("回收站", "Trash"), { if (!busy) close() }, footer = {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            LocalDataListAction(strings.text("清空回收站", "Empty trash"), { confirm = "" },
-                visible = !notes.isNullOrEmpty(), enabled = !busy, danger = true)
+            LocalDataListAction(strings.text("清空回收站", "Empty trash"), { if (validated) confirm = "" },
+                visible = !notes.isNullOrEmpty(), enabled = !busy && validated, danger = true)
             PaperSecondaryButton(strings.text("关闭", "Close"), close, enabled = !busy)
         }
     }) {

@@ -77,6 +77,7 @@ fun TimelineNoteCard(
     today: String = serviceToday(timezone),
     first: Boolean = true,
     onMenuOpen: () -> Unit = {},
+    accountKey: String? = null,
 ) {
     val draft = (entry as? TimelineEntry.Local)?.draft
     val remote = (entry as? TimelineEntry.Remote)?.note
@@ -130,6 +131,7 @@ fun TimelineNoteCard(
         strings = strings,
         modifier = modifier.testTag(if (draft != null) "queued_note_$id" else "note_card_$id"),
         core = core,
+        accountKey = accountKey,
         note = note,
         onTag = onTag,
         onToggleTask = if (note.state != "NORMAL" || hasFailure || busy || pendingAction || taskBusy) null
@@ -188,6 +190,7 @@ private fun NoteCardScaffold(
     strings: Strings,
     modifier: Modifier,
     core: CoreClient?,
+    accountKey: String?,
     note: Note?,
     onTag: ((String) -> Unit)?,
     onToggleTask: ((Int) -> Unit)?,
@@ -206,13 +209,13 @@ private fun NoteCardScaffold(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (presentation.body.isNotBlank()) key(expanded) {
                             SelectionContainer {
-                                MarkdownBody(presentation.body, note = note, core = core,
+                                MarkdownBody(presentation.body, note = note, core = core, accountKey = accountKey,
                                     tags = presentation.inlineTags, onTag = onTag, originalContent = content, strings = strings,
                                     modifier = Modifier.testTag("note_markdown"), selectionHeight = selectionHeight,
                                     sourceLineStarts = presentation.sourceLineStarts, onToggleTask = onToggleTask)
                             }
                         }
-                        NoteAttachments(note, core, strings, stagedAttachments)
+                        NoteAttachments(note, core, strings, stagedAttachments, accountKey = accountKey)
                         NoteTags(presentation.tags, onTag = onTag, plain = true)
                     }
                 },

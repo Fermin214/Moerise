@@ -25,7 +25,7 @@ function book(title, metadata, ...controls) {
 }
 
 export function openTokensDialog(options) {
-  const { modal, body, status, error, fail, close, request, firstPage, reloadPage } = createDataModal(l("访问令牌"), options);
+  const { modal, body, status, error, fail, close, request, firstPage, reloadPage, invalidateReads } = createDataModal(l("访问令牌"), options);
   modal.dialog.classList.add('settings-list-dialog');
   const items = el('div', 'settings-ai-list settings-list-scroll');
   const actions = el('div', 'settings-inline-actions settings-edit-actions');
@@ -57,7 +57,7 @@ export function openTokensDialog(options) {
         cancelLabel: l("取消"), confirmLabel: actionLabel,
         onConfirm: async () => {
           if (pending) return;
-          pending = true; remove.disabled = true; error.hidden = true;
+          pending = true; remove.disabled = true; error.hidden = true; invalidateReads();
           try { await request(`/ai/tokens/${token.id}`, { method: 'DELETE' }); await load(); }
           catch (err) { fail(err); }
           finally { pending = false; remove.disabled = false; }

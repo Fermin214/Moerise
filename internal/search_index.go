@@ -171,55 +171,26 @@ func (s *Store) noteLexicalCandidates(ctx context.Context, request SearchRequest
 }
 
 func (s *Store) searchKeywordNotesPage(ctx context.Context, request SearchRequest, limit, offset int) ([]clientSearchSource, error) {
-	where, baseArgs := searchFilter(s.Settings, request)
-	terms, tagWords := searchKeywordSpec(request)
-	if len(terms) == 0 && len(tagWords) == 0 {
-		return nil, nil
-	}
-	var ctes []string
-	var union []string
-	var args []any
-	if len(terms) > 0 {
-		ftsArgs := append([]any{`"` + strings.Join(terms, `" OR "`) + `"`}, baseArgs...)
-		ctes = append(ctes,
-			`fts_raw AS MATERIALIZED (SELECT m.name AS name, m.source_hash AS source_hash, bm25(search_fts) AS bm FROM search_fts JOIN search_chunks c ON c.id = search_fts.rowid JOIN memos m USING (instance_id, user_name, name) WHERE search_fts MATCH ? AND `+where+`)`,
-			`fts_notes AS (SELECT name, source_hash, MIN(bm) AS best_bm FROM fts_raw GROUP BY name, source_hash)`,
-			`fts_ranked AS (SELECT name, source_hash, 1.0 / (60.0 + ROW_NUMBER() OVER (ORDER BY best_bm, name)) AS score FROM fts_notes)`)
-		union = append(union, `SELECT name, source_hash, score FROM fts_ranked`)
-		args = append(args, ftsArgs...)
-	}
-	if len(tagWords) > 0 {
-		tagConds := make([]string, 0, len(tagWords))
-		tagArgs := append([]any{}, baseArgs...)
-		for _, word := range tagWords {
-			tagConds = append(tagConds, "instr(lower(mt.tag), ?) > 0")
-			tagArgs = append(tagArgs, word)
-		}
-		ctes = append(ctes,
-			`tag_notes AS (SELECT m.name AS name, m.source_hash AS source_hash FROM memos m WHERE `+where+` AND EXISTS (SELECT 1 FROM memo_tags mt WHERE mt.instance_id = m.instance_id AND mt.user_name = m.user_name AND mt.memo_name = m.name AND (`+strings.Join(tagConds, " OR ")+`)))`,
-			`tag_ranked AS (SELECT name, source_hash, 1.0 / (60.0 + ROW_NUMBER() OVER (ORDER BY name)) AS score FROM tag_notes)`)
-		union = append(union, `SELECT name, source_hash, score FROM tag_ranked`)
-		args = append(args, tagArgs...)
-	}
-	ctes = append(ctes, `combined AS (`+strings.Join(union, " UNION ALL ")+`)`)
-	query := `WITH ` + strings.Join(ctes, ", ") + `
-		SELECT name, source_hash FROM (SELECT name, source_hash, SUM(score) AS total_score FROM combined GROUP BY name, source_hash)
-		ORDER BY total_score DESC, name ASC LIMIT ? OFFSET ?`
-	args = append(args, limit, offset)
-	rows, err := s.indexReader().QueryContext(ctx, query, args...)
+	matched, err := s.directMatchedNotes(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	sources := []clientSearchSource{}
-	for rows.Next() {
-		var item clientSearchSource
-		if err := rows.Scan(&item.Name, &item.Hash); err != nil {
-			return nil, err
-		}
-		sources = append(sources, item)
+	if offset < 0 {
+		offset = 0
 	}
-	return sources, rows.Err()
+	if offset >= len(matched) {
+		return []clientSearchSource{}, nil
+	}
+	end := len(matched)
+	if limit >= 0 && offset+limit < end {
+		end = offset + limit
+	}
+	slice := matched[offset:end]
+	sources := make([]clientSearchSource, len(slice))
+	for i, item := range slice {
+		sources[i] = clientSearchSource{Name: item.name, Hash: item.sourceHash}
+	}
+	return sources, nil
 }
 
 func (s *Store) rankedSearchCandidates(ctx context.Context, from, where, order string, args []any) ([]searchCandidate, error) {

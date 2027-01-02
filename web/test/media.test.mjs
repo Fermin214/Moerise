@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { clearMedia, exportImageSizes, hydrateImageSizes, onImageSize, prepareImage, withEagerImages } from '../src/media.js';
+import { createImageCache } from '../src/image-cache.js';
 
 function fakeImage() {
   const listeners = new Map();
@@ -14,6 +15,7 @@ function fakeImage() {
     naturalWidth: 0,
     naturalHeight: 0,
     complete: false,
+    isConnected: true,
     dataset: {},
     style: {
       setProperty: (k, v) => styles.set(k, v),
@@ -52,7 +54,8 @@ test('image sizes hydrate before cold-start render, reserve dimensions, and prio
   assert.equal(first.height, 800);
   assert.equal(first.style.getPropertyValue('--image-width'), '1200px');
   assert.equal(first.style.getPropertyValue('--image-ratio'), 1.5);
-  assert.equal(first.dataset.imageLoading, '1');
+  // Loading placeholder is delayed (120ms) so disk-cached images painting immediately do not flash grey.
+  assert.equal(first.dataset.imageLoading, undefined);
 
   assert.equal(second.fetchPriority, 'high');
   assert.equal(second.loading, '');
@@ -79,4 +82,42 @@ test('image sizes hydrate before cold-start render, reserve dimensions, and prio
   clearMedia();
   onImageSize(null);
   assert.deepEqual(exportImageSizes(), {});
+});
+
+test('image cache triggers onUnauthorized on 401 and discards late response after pruneMissing', async t => {
+  const origFetch = globalThis.fetch;
+  const origCreate = URL.createObjectURL;
+  const origRevoke = URL.revokeObjectURL;
+  let seq = 0;
+  URL.createObjectURL = () => `blob:test/${++seq}`;
+  URL.revokeObjectURL = () => {};
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    URL.createObjectURL = origCreate;
+    URL.revokeObjectURL = origRevoke;
+  });
+
+  // H1: 401 invokes onUnauthorized immediately
+  let unauthorized = 0;
+  const cache = createImageCache({ onUnauthorized: () => { unauthorized++; } });
+  cache.configure('acct-1', 'ep-1', true);
+  globalThis.fetch = async () => new Response('', { status: 401 });
+  await assert.rejects(() => cache.load('attachments/a1', '/api/app/v1/notes/n1/attachments/a1/content'));
+  assert.equal(unauthorized, 1);
+
+  // H2: pruneMissing during an in-flight fetch prevents late response from re-entering memory cache
+  const gate = Promise.withResolvers();
+  globalThis.fetch = async (_url, opts) => {
+    await gate.promise;
+    if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    return new Response(new Uint8Array([1, 2, 3]), {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    });
+  };
+  const pending = cache.load('attachments/deleted', '/api/app/v1/notes/n1/attachments/deleted/content');
+  await cache.pruneMissing(new Set());
+  gate.resolve();
+  await pending.catch(() => null);
+  assert.equal(cache.peekURL('attachments/deleted'), null);
 });

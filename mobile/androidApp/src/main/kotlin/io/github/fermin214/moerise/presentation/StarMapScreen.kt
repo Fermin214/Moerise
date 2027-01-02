@@ -222,9 +222,9 @@ private fun BoughReader(state: StarMapState, core: CoreClient?, strings: Strings
                     if (note != null) {
                         val presentation = rememberNotePresentation(note.content, note.tags)
                         if (presentation.body.isNotBlank()) SelectionContainer {
-                            MarkdownBody(presentation.body, note = note, core = core, tags = presentation.inlineTags, onTag = onTag)
+                            MarkdownBody(presentation.body, note = note, core = core, accountKey = core?.attachmentAccountKey, tags = presentation.inlineTags, onTag = onTag)
                         }
-                        NoteAttachments(note, core, strings)
+                        NoteAttachments(note, core, strings, accountKey = core?.attachmentAccountKey)
                         NoteTags(presentation.tags, onTag = onTag)
                     }
                     if (state.reading) Text(strings.text("正在读取笔记…", "Loading note…"))

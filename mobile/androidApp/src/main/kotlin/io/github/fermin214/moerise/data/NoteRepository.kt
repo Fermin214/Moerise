@@ -617,8 +617,14 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         if (name in overlay) overlay[name] else localNote(key, name)
     }
 
-    internal suspend fun localSearchSnapshot(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int) =
-        withLocalSnapshot { localSearch(key, query, timezone, limit, offset) to queuedNotes(key) }
+    internal suspend fun localSearchSnapshot(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int): Triple<Pair<List<Note>, Boolean>, List<DraftEntity>, Set<String>> {
+        val (candidates, overlay, drafts) = withLocalSnapshot {
+            val (rows, ov) = readLocalSearchScope(key, query, timezone)
+            Triple(rows, ov, queuedNotes(key))
+        }
+        val (page, names) = rankLocalSearchScope(candidates, overlay, query, timezone, limit, offset)
+        return Triple(page, drafts, names)
+    }
 
     internal suspend fun searchReplica(key: String, names: List<String>): SearchReplica = withLocalSnapshot {
         val selected = names.toSet()
@@ -753,7 +759,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         CalendarSummary(months.filterValues { it > 0 }, years.filterValues { it > 0 })
     }
 
-    suspend fun localSearch(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> = withLocalSnapshot {
+    private suspend fun readLocalSearchScope(key: String, query: SearchQuery, timezone: String): Pair<List<NoteEntity>, Map<String, Note?>> {
         val arguments = mutableListOf(key)
         val sql = buildString {
             append("SELECT notes.* FROM notes WHERE accountKey = ?")
@@ -762,7 +768,7 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
                 arguments += query.state
             }
             if (query.date.isNotEmpty()) {
-                val date = runCatching { LocalDate.parse(query.date) }.getOrNull() ?: return@withLocalSnapshot emptyList<Note>() to false
+                val date = runCatching { LocalDate.parse(query.date) }.getOrNull() ?: return emptyList<NoteEntity>() to emptyMap()
                 val zone = ZoneId.of(timezone)
                 append(" AND createTime >= ? AND createTime < ?")
                 arguments += sortableTime(date.atStartOfDay(zone).toInstant().toString())
@@ -777,17 +783,52 @@ class NoteRepository(private val db: LocalDatabase, private val files: Attachmen
         val candidates = db.dao().searchCandidates(RoomRawQuery(sql) { statement ->
             arguments.forEachIndexed { index, value -> statement.bindText(index + 1, value) }
         })
-        val overlay = noteOverlay(key)
-        withContext(Dispatchers.Default) {
-            val text = query.text.trim()
-            val matchingRows = candidates.filter { it.name !in overlay && it.content.contains(text, ignoreCase = true) }
-            if (overlay.isEmpty()) {
-                val page = matchingRows.drop(offset).take(limit + 1)
-                page.take(limit).map { it.toNote() } to (page.size > limit)
-            } else (matchingRows.asSequence().map { it.toNote() } + overlay.values.asSequence().filterNotNull().filter {
-                query.matchesScope(it, timezone) && query.matchesKeyword(it)
-            }).notePage(limit, offset)
+        return candidates to noteOverlay(key)
+    }
+
+    private suspend fun rankLocalSearchScope(
+        candidates: List<NoteEntity>,
+        overlay: Map<String, Note?>,
+        query: SearchQuery,
+        timezone: String,
+        limit: Int,
+        offset: Int,
+    ): Pair<Pair<List<Note>, Boolean>, Set<String>> = withContext(Dispatchers.Default) {
+        val prepared = io.github.fermin214.moerise.markdown.NoteSearchRanker.prepareQuery(query.text)
+        val effective = ArrayList<Note>(candidates.size + overlay.size)
+        for (index in candidates.indices) {
+            if (index % 64 == 0) currentCoroutineContext().ensureActive()
+            val row = candidates[index]
+            if (row.name !in overlay) effective.add(row.toNote())
         }
+        for (note in overlay.values) {
+            if (note != null && query.matchesScope(note, timezone)) effective.add(note)
+        }
+        val ordered: List<Note> = if (prepared.norm.isEmpty()) {
+            if (overlay.isEmpty()) effective
+            else effective.sortedWith { a, b -> compareNoteOrder(a.createTime, a.name, b.createTime, b.name) }
+        } else {
+            val scored = ArrayList<Pair<Note, io.github.fermin214.moerise.markdown.DirectRankKey>>()
+            for (index in effective.indices) {
+                if (index % 64 == 0) currentCoroutineContext().ensureActive()
+                val note = effective[index]
+                val rank = io.github.fermin214.moerise.markdown.NoteSearchRanker.score(prepared, note.content, note.tags)
+                if (rank != null) scored.add(note to rank)
+            }
+            scored.sortWith { (aNote, aRank), (bNote, bRank) ->
+                val cmp = io.github.fermin214.moerise.markdown.NoteSearchRanker.compareKeys(aRank, bRank)
+                if (cmp != 0) cmp else compareNoteOrder(aNote.createTime, aNote.name, bNote.createTime, bNote.name)
+            }
+            scored.map { it.first }
+        }
+        val names = ordered.mapTo(HashSet(ordered.size)) { it.name }
+        val pageSlice = ordered.drop(offset).take(limit + 1)
+        (pageSlice.take(limit) to (pageSlice.size > limit)) to names
+    }
+
+    suspend fun localSearch(key: String, query: SearchQuery, timezone: String, limit: Int, offset: Int): Pair<List<Note>, Boolean> {
+        val (candidates, overlay) = withLocalSnapshot { readLocalSearchScope(key, query, timezone) }
+        return rankLocalSearchScope(candidates, overlay, query, timezone, limit, offset).first
     }
 
     suspend fun readCachedSnapshot(key: String, kind: String): CachedSnapshotEntity? = db.dao().cachedSnapshot(key, kind)

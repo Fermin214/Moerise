@@ -67,6 +67,7 @@ internal class LightboxItem(
     val thumbnail: () -> ImageBitmap?,
     val loadFull: suspend () -> ProtectedImageResult,
     val saveToGallery: suspend () -> Unit,
+    val canSave: Boolean = true,
 )
 
 internal data class GallerySelection(val index: Int, val bitmap: ImageBitmap?)
@@ -78,35 +79,62 @@ private fun stagedLightboxItem(context: Context, file: StagedAttachment) = Light
     saveToGallery = { saveImageToGallery(context, file) },
 )
 
-private fun protectedLightboxItem(context: Context, core: CoreClient, note: Note, item: JsonObject, epoch: Long,
-    strings: Strings) = LightboxItem(
+private fun protectedLightboxItem(context: Context, core: CoreClient?, note: Note, item: JsonObject, epoch: Long,
+    strings: Strings, accountKey: String? = null) = LightboxItem(
     id = item["name"]?.jsonPrimitive?.content ?: item.toString(),
     filename = item["filename"]?.jsonPrimitive?.content ?: strings.text("图片", "Image"),
-    thumbnail = { ProtectedImageCache.peek(core, note, item, epoch) },
-    loadFull = { ProtectedImageCache.load(context, core, note, item, epoch, target = ATTACHMENT_PREVIEW_EDGE) },
-    saveToGallery = { saveImageToGallery(context, note, item, core) },
+    thumbnail = { ProtectedImageCache.peek(core, note, item, epoch, accountKey) },
+    loadFull = {
+        when {
+            core != null -> ProtectedImageCache.load(context, core, note, item, epoch, target = ATTACHMENT_PREVIEW_EDGE)
+            accountKey != null -> ProtectedImageCache.loadCachedOnly(context, accountKey, note, item, epoch, target = ATTACHMENT_PREVIEW_EDGE)
+            else -> ProtectedImageResult.Failed(retryable = true)
+        }
+    },
+    saveToGallery = {
+        val active = requireNotNull(core) { "NETWORK_ERROR" }
+        saveImageToGallery(context, note, item, active)
+    },
+    canSave = core != null,
 )
 
 @Composable
-fun NoteAttachments(note: Note?, core: CoreClient?, strings: Strings, staged: List<StagedAttachment> = emptyList()) {
-    val remote = if (core != null) note?.attachments.orEmpty() else emptyList()
+fun NoteAttachments(
+    note: Note?,
+    core: CoreClient?,
+    strings: Strings,
+    staged: List<StagedAttachment> = emptyList(),
+    accountKey: String? = null,
+) {
+    val effectiveAccount = core?.attachmentAccountKey ?: accountKey
+    val hasRemoteAccess = core != null || effectiveAccount != null
+    val remote = if (hasRemoteAccess) note?.attachments.orEmpty() else emptyList()
     if (remote.isEmpty() && staged.isEmpty()) return
     val (remoteImages, remoteFiles) = remote.partition(JsonObject::isImageAttachment)
     val (localImages, localFiles) = staged.partition { it.type.startsWith("image/") }
     val context = LocalContext.current.applicationContext
     val epoch by ProtectedImageCache.epoch.collectAsState()
-    val gallery = remember(core, note?.instanceId, note?.name, remoteImages, localImages, epoch, strings) {
+    val gallery = remember(effectiveAccount, core != null, note?.instanceId, note?.name, remoteImages, localImages, epoch, strings) {
         buildList {
-            if (note != null && core != null) remoteImages.forEach { add(protectedLightboxItem(context, core, note, it, epoch, strings)) }
+            if (note != null && hasRemoteAccess) remoteImages.forEach { add(protectedLightboxItem(context, core, note, it, epoch, strings, effectiveAccount)) }
             localImages.forEach { add(stagedLightboxItem(context, it)) }
         }
     }
-    var selection by remember(gallery) { mutableStateOf<GallerySelection?>(null) }
+    var selectedId by remember(effectiveAccount, note?.instanceId, note?.name, epoch) { mutableStateOf<String?>(null) }
+    var selectedBitmap by remember(effectiveAccount, note?.instanceId, note?.name, epoch) { mutableStateOf<ImageBitmap?>(null) }
+    val selection = remember(gallery, selectedId, selectedBitmap) {
+        val id = selectedId ?: return@remember null
+        val index = gallery.indexOfFirst { it.id == id }
+        if (index >= 0) GallerySelection(index, selectedBitmap) else null
+    }
     val image: @Composable (Int, Modifier, Boolean) -> Unit = { index, modifier, square ->
-        val onPreview: (ImageBitmap?) -> Unit = { selection = GallerySelection(index, it) }
-        if (index < remoteImages.size && note != null && core != null) {
+        val onPreview: (ImageBitmap?) -> Unit = {
+            selectedId = gallery.getOrNull(index)?.id
+            selectedBitmap = it
+        }
+        if (index < remoteImages.size && note != null && hasRemoteAccess) {
             val item = remoteImages[index]
-            ProtectedAttachmentImage(note, item, core, strings, modifier, square, onPreview = onPreview)
+            ProtectedAttachmentImage(note, item, core, strings, modifier, square, onPreview = onPreview, accountKey = effectiveAccount)
         } else {
             val item = localImages[index - remoteImages.size]
             key(item.id, item.sha256) { StagedAttachmentImage(item, modifier, square, onPreview) }
@@ -129,7 +157,7 @@ fun NoteAttachments(note: Note?, core: CoreClient?, strings: Strings, staged: Li
         if (note != null && core != null) for (item in remoteFiles) key(item["name"]) { OpenAttachmentButton(note, item, core, strings) }
         for (item in localFiles) key(item.id) { AttachmentLabel(item.filename) }
     }
-    selection?.let { ImageGalleryDialog(gallery, it, strings) { selection = null } }
+    selection?.let { ImageGalleryDialog(gallery, it, strings) { selectedId = null; selectedBitmap = null } }
 }
 
 @Composable
@@ -207,9 +235,21 @@ private fun StagedAttachmentImage(item: StagedAttachment, modifier: Modifier, sq
 }
 
 @Composable
-private fun AttachmentPlaceholder(modifier: Modifier, square: Boolean, placement: Modifier = Modifier) {
-    Box(modifier.widthIn(max = 320.dp).fillMaxWidth().then(if (square) Modifier.aspectRatio(1f) else Modifier.height(112.dp))
-        .clip(RoundedCornerShape(8.dp)).background(MoeriseColors.Line).then(placement))
+private fun AttachmentPlaceholder(modifier: Modifier, square: Boolean, placement: Modifier = Modifier, ratio: Float? = null) {
+    val shape = RoundedCornerShape(8.dp)
+    if (square) {
+        Box(modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f)
+            .clip(shape).background(MoeriseColors.Paper).border(0.5.dp, MoeriseColors.ImageBorder, shape).then(placement))
+    } else if (ratio != null && ratio.isFinite() && ratio > 0f) {
+        BoxWithConstraints(modifier.widthIn(max = 320.dp).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
+            val imageWidth = minOf(maxWidth, (220 * ratio).dp)
+            Box(Modifier.width(imageWidth).height((imageWidth / ratio).coerceIn(96.dp, 220.dp))
+                .clip(shape).background(MoeriseColors.Paper).border(0.5.dp, MoeriseColors.ImageBorder, shape).then(placement))
+        }
+    } else {
+        Box(modifier.widthIn(max = 320.dp).fillMaxWidth().height(112.dp)
+            .clip(shape).background(MoeriseColors.Line).then(placement))
+    }
 }
 
 @Composable
@@ -236,20 +276,32 @@ private fun AttachmentThumbnail(bitmap: ImageBitmap, filename: String, modifier:
 }
 
 @Composable
-internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreClient, strings: Strings,
+internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreClient?, strings: Strings,
     modifier: Modifier = Modifier, square: Boolean = false, onRatio: ((Float) -> Unit)? = null,
-    onPreview: ((ImageBitmap?) -> Unit)? = null, compact: Boolean = false) {
+    onPreview: ((ImageBitmap?) -> Unit)? = null, compact: Boolean = false, accountKey: String? = null) {
     val context = LocalContext.current.applicationContext
     val epoch by ProtectedImageCache.epoch.collectAsState()
-    key(epoch, core, note.instanceId, note.name, item["name"], item["content_url"]) {
+    val ratiosVersion by ProtectedImageCache.ratiosVersion.collectAsState()
+    val effectiveAccount = core?.attachmentAccountKey ?: accountKey
+    val canFetchRemote = core != null
+    key(epoch, effectiveAccount, note.instanceId, note.name, item["name"], item["content_url"]) {
         var retry by remember { mutableIntStateOf(0) }
         var visible by remember { mutableStateOf(false) }
-        var result by remember {
-            mutableStateOf<ProtectedImageResult?>(ProtectedImageCache.peek(core, note, item, epoch)?.let { ProtectedImageResult.Loaded(it) })
+        val persistedRatio = remember(epoch, ratiosVersion, effectiveAccount, note.name, item["name"]) {
+            ProtectedImageCache.peekRatio(context, effectiveAccount, note, item, epoch)
         }
-        LaunchedEffect(visible, retry) {
+        var result by remember {
+            mutableStateOf<ProtectedImageResult?>(
+                ProtectedImageCache.peek(core, note, item, epoch, effectiveAccount)?.let { ProtectedImageResult.Loaded(it) }
+            )
+        }
+        LaunchedEffect(visible, retry, canFetchRemote) {
             if (visible && result !is ProtectedImageResult.Loaded) {
-                result = ProtectedImageCache.load(context, core, note, item, epoch)
+                result = when {
+                    core != null -> ProtectedImageCache.load(context, core, note, item, epoch)
+                    effectiveAccount != null -> ProtectedImageCache.loadCachedOnly(context, effectiveAccount, note, item, epoch)
+                    else -> null
+                }
             }
         }
         val shape = RoundedCornerShape(8.dp)
@@ -267,20 +319,20 @@ internal fun ProtectedAttachmentImage(note: Note, item: JsonObject, core: CoreCl
                 Column(Modifier.padding(6.dp)) {
                     Text(filename, Modifier.padding(horizontal = 6.dp), color = MoeriseColors.Muted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-                    if (image.external) OpenAttachmentButton(note, item, core, strings, externalLabel)
+                    if (image.external && core != null) OpenAttachmentButton(note, item, core, strings, externalLabel)
                     if (image.retryable) TextButton(onClick = { result = null; retry++ }) { Text(strings.text("重试", "Retry")) }
                 }
             }
             is ProtectedImageResult.Loaded -> AttachmentThumbnail(image.bitmap, filename, modifier, square, onRatio, preview)
-            null -> AttachmentPlaceholder(modifier, square, Modifier.onGloballyPositioned {
+            null, ProtectedImageResult.CacheMiss -> AttachmentPlaceholder(modifier, square, Modifier.onGloballyPositioned {
                 val bounds = it.boundsInWindow()
                 if (bounds.width > 0 && bounds.height > 0) visible = true
-            })
+            }, ratio = persistedRatio)
         }
         selection?.let { selected ->
             val images = note.attachments.filter(JsonObject::isImageAttachment).ifEmpty { listOf(item) }
-            val gallery = remember(images, strings) {
-                images.map { protectedLightboxItem(context, core, note, it, epoch, strings) }
+            val gallery = remember(images, strings, core != null, effectiveAccount) {
+                images.map { protectedLightboxItem(context, core, note, it, epoch, strings, effectiveAccount) }
             }
             ImageGalleryDialog(gallery, selected, strings) { selection = null }
         }
@@ -301,6 +353,7 @@ internal fun ImageGalleryDialog(items: List<LightboxItem>, selection: GallerySel
         fun save() {
             if (saving) return
             val item = items[pager.currentPage]
+            if (!item.canSave) return
             saving = true
             menu = false
             feedback = null
@@ -316,6 +369,7 @@ internal fun ImageGalleryDialog(items: List<LightboxItem>, selection: GallerySel
             }
         }
         val page = pager.currentPage
+        val currentCanSave = items.getOrNull(page)?.canSave == true
         val transform = remember(page) { ImageTransform() }
         val dismiss by rememberUpdatedState { if (menu) menu = false else close() }
         val openMenu by rememberUpdatedState { if (!saving) { haptic(); menu = true } }
@@ -353,9 +407,11 @@ internal fun ImageGalleryDialog(items: List<LightboxItem>, selection: GallerySel
                 .background(Color.Black.copy(alpha = .45f), CircleShape)) {
                 WebIcon(WebIcon.Close, strings.text("关闭图片", "Close image"), tint = MoeriseColors.OnImageOverlay)
             }
-            IconButton(onClick = ::save, enabled = !saving, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
-                .background(Color.Black.copy(alpha = .45f), CircleShape).testTag("attachment_save")) {
-                WebIcon(WebIcon.Download, saveLabel, tint = MoeriseColors.OnImageOverlay.copy(alpha = if (saving) .55f else 1f))
+            if (currentCanSave) {
+                IconButton(onClick = ::save, enabled = !saving, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                    .background(Color.Black.copy(alpha = .45f), CircleShape).testTag("attachment_save")) {
+                    WebIcon(WebIcon.Download, saveLabel, tint = MoeriseColors.OnImageOverlay.copy(alpha = if (saving) .55f else 1f))
+                }
             }
             if (saving) LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth())
             feedback?.let { success ->
@@ -369,7 +425,7 @@ internal fun ImageGalleryDialog(items: List<LightboxItem>, selection: GallerySel
             if (menu) Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp),
                 color = MoeriseColors.Surface, shape = RoundedCornerShape(12.dp)) {
                 Column(Modifier.fillMaxWidth().padding(4.dp)) {
-                    TextButton(onClick = ::save, enabled = !saving, modifier = Modifier.fillMaxWidth()) { Text(saveLabel) }
+                    if (currentCanSave) TextButton(onClick = ::save, enabled = !saving, modifier = Modifier.fillMaxWidth()) { Text(saveLabel) }
                     TextButton(onClick = { menu = false }, modifier = Modifier.fillMaxWidth()) { Text(strings.text("取消", "Cancel")) }
                 }
             }

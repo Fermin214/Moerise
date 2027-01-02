@@ -22,14 +22,14 @@
 .note-fold-toggle:is(:hover,:active) > span { background:var(--accent-surface); }
 .error { color: var(--danger); overflow-wrap: anywhere; }
 #workspace { gap: 14px; }
-#notes { display:flex; flex-direction:column; gap:14px; }
+#notes, #related-notes { display:flex; flex-direction:column; gap:14px; }
 .main:is([data-page="home"],[data-page="archived"]) { background:var(--scroll-paper); }
-.main:is([data-page="home"],[data-page="archived"]) #notes { gap:0; }
+.main:is([data-page="home"],[data-page="archived"]) :is(#notes,#related-notes) { gap:0; }
 .card { position:relative; background:var(--card-surface,var(--surface)); border:var(--card-outline,0); border-radius:var(--card-radius,var(--radius)); padding:var(--card-padding,12px 16px 16px); }
 .card.note { --card-padding:26px 32px 22px; --card-radius:18px; }
-.main:is([data-page="home"],[data-page="archived"]) #notes > article.card { --card-surface:transparent; --card-radius:0; --card-padding:14px 0 6px; }
-.main:is([data-page="home"],[data-page="archived"]) #notes > article.card:first-child { padding-top:10px; }
-.main:is([data-page="home"],[data-page="archived"]) #notes > * + article.card::before { content:""; position:absolute; inset:0 0 auto; height:1px; background:var(--line); }
+.main:is([data-page="home"],[data-page="archived"]) :is(#notes,#related-notes) > article.card { --card-surface:transparent; --card-radius:0; --card-padding:14px 0 6px; }
+.main:is([data-page="home"],[data-page="archived"]) :is(#notes,#related-notes) > article.card:first-child { padding-top:10px; }
+.main:is([data-page="home"],[data-page="archived"]) :is(#notes,#related-notes) > * + article.card::before { content:""; position:absolute; inset:0 0 auto; height:1px; background:var(--line); }
 #composer { --card-outline:1px solid var(--line); --card-radius:16px; --card-padding:14px 18px 10px; }
 #composer:focus-within { border-color:var(--accent); }
 dialog:is(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.leave-dialog) {
@@ -147,17 +147,12 @@ dialog:where(.settings-edit,.note-edit-dialog,.privacy-dialog,.confirm-dialog,.l
 .main[data-page="settings"] > .feed { max-width:calc(60rem + var(--page-gutter)*2); }
 @keyframes navigation-enter { from { transform:translateX(-100%); } to { transform:translateX(0); } }
 @media (prefers-reduced-motion:reduce) { .navigation-dialog[open] { animation:none; } #account { transition:none; } }
-.search-mode { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; min-inline-size:0; margin:0; padding:0; border:0; }
-.search-mode label { display:grid; place-items:center; min-block-size:36px; border-radius:6px; color:var(--muted); font-size:var(--t4); cursor:pointer; }
-.search-mode label:hover { background:var(--hover); }
-.search-mode input:checked + label { background:var(--selected-wash); color:var(--accent); font-weight:600; }
-@media (max-width:960px), (any-pointer:coarse) { .search-mode label { min-block-size:40px; } }
-@media (prefers-reduced-motion:no-preference) {
-  .search-mode label { transition:background-color var(--motion-tactile-duration) var(--motion-tactile-easing), color var(--motion-tactile-duration) var(--motion-tactile-easing); }
-}
-@media (forced-colors:active) {
-  .search-mode input:checked + label { forced-color-adjust:none; background:Highlight; color:HighlightText; }
-}
+.related-search { display:flex; flex-direction:column; gap:0; margin-top:8px; }
+.related-trigger { align-self:flex-start; color:var(--muted); font-size:var(--t4); margin-top:8px; padding-inline:10px; margin-inline-start:-10px; min-height:36px; border-radius:8px; }
+.related-trigger:hover { color:var(--ink); }
+.related-header { display:flex; align-items:center; padding:24px 0 4px; border-top:1px solid var(--line); }
+.related-title { margin:0; font-size:var(--t4); font-weight:var(--weight-heading); color:var(--muted); }
+.related-status { margin:8px 0 0; }
 .save,.memos-login button:not(.password-toggle):not(.secondary):not(.ghost) {
   display:inline-flex; align-items:center; justify-content:center; gap:8px; border:1px solid transparent; border-radius:8px;
   background:var(--accent); background-clip:padding-box; color:var(--on-accent); font-size:.84375rem; font-weight:500; line-height:1; cursor:pointer; white-space:nowrap;

@@ -1,6 +1,7 @@
 import { button, el } from './dom.js';
 import { l, setAttr } from './i18n.js';
 import { createModal } from './modal.js';
+import { getImageCache } from './media.js';
 
 let activeGallery;
 
@@ -8,15 +9,23 @@ export function closeGallery() { activeGallery?.close(); }
 
 export function showGallery(parent, images, initialIndex, onClose) {
   closeGallery();
+  let turnSeq = 0;
   const modal = createModal({ parent, className: 'leave-dialog image-gallery',
     label: images[initialIndex].name || l("附件"), onClose() {
+      turnSeq++;
       activeGallery = null;
       onClose?.();
     } });
   const image = el('img');
   const failure = el('p', 'gallery-error sub', l("图片暂时无法加载"));
   failure.setAttribute('role', 'status');
-  image.addEventListener('error', () => { image.hidden = true; failure.hidden = false; });
+  image.addEventListener('error', () => {
+    const current = images[index];
+    if (current?.attachmentName && image.src.startsWith('blob:')) {
+      getImageCache()?.evict(current.attachmentName);
+    }
+    image.hidden = true; failure.hidden = false;
+  });
   const bar = el('div', 'bar');
   const actions = el('div', 'gallery-actions');
   const save = el('a', 'ghost', l("保存原图"));
@@ -26,11 +35,32 @@ export function showGallery(parent, images, initialIndex, onClose) {
   let index = initialIndex;
   function turn(delta) {
     index = (index + delta + images.length) % images.length;
+    const seq = ++turnSeq;
     const item = images[index], name = item.name || l("附件");
     failure.hidden = true;
-    image.src = item.url;
-    image.hidden = false;
-    save.href = item.url;
+    const cache = getImageCache();
+    const peeked = item.attachmentName ? cache?.peekURL(item.attachmentName) : null;
+    if (peeked) {
+      image.src = peeked;
+      image.hidden = false;
+      save.href = peeked;
+    } else if (cache?.active && item.attachmentName) {
+      image.removeAttribute('src');
+      image.hidden = false;
+      save.href = item.url;
+      cache.load(item.attachmentName, item.url).then(res => {
+        if (seq !== turnSeq || !res) return;
+        image.src = res.src;
+        save.href = res.src;
+      }).catch(() => {
+        if (seq !== turnSeq) return;
+        image.hidden = true; failure.hidden = false;
+      });
+    } else {
+      image.src = item.url;
+      image.hidden = false;
+      save.href = item.url;
+    }
     save.download = item.name || 'image';
     setAttr(image, 'alt', name);
     setAttr(modal.dialog, 'aria-label', name);

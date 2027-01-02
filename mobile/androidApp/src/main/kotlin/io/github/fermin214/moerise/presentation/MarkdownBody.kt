@@ -189,7 +189,7 @@ private val LocalTaskOffset = compositionLocalOf<(Int) -> Int?> { { null } }
 fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = null, core: CoreClient? = null,
     tags: List<String> = emptyList(), onTag: ((String) -> Unit)? = null, originalContent: String = content,
     strings: Strings = Strings(UiLanguage.SYSTEM), selectionHeight: Int? = null,
-    sourceLineStarts: List<Int>? = null, onToggleTask: ((Int) -> Unit)? = null) {
+    sourceLineStarts: List<Int>? = null, onToggleTask: ((Int) -> Unit)? = null, accountKey: String? = null) {
     val blocksWithLines = remember(content) { splitMarkdownBlocksWithLines(content) }
     val blocks = remember(blocksWithLines) { blocksWithLines.map { it.first } }
     if (blocks.isEmpty()) return
@@ -219,28 +219,33 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
     } }
     val latestNote by rememberUpdatedState(note)
     val latestCore by rememberUpdatedState(core)
+    val effectiveAccount = core?.attachmentAccountKey ?: accountKey
+    val latestAccount by rememberUpdatedState(effectiveAccount)
     val latestStrings by rememberUpdatedState(strings)
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val attachments = note?.attachments.orEmpty()
     val epoch = if (attachments.isNotEmpty()) ProtectedImageCache.epoch.collectAsState().value else 0L
+    val ratiosVersion = if (attachments.isNotEmpty()) ProtectedImageCache.ratiosVersion.collectAsState().value else 0L
     var markdownWidth by remember { mutableIntStateOf(0) }
-    val inlineRatios = remember(core, note?.name, attachments, epoch) { mutableStateMapOf<String, Float>() }
+    val inlineRatios = remember(effectiveAccount, note?.name, attachments, epoch, ratiosVersion) { mutableStateMapOf<String, Float>() }
     val density = LocalDensity.current
     val inlineMaxWidth = with(density) {
         if (markdownWidth == 0) 120.dp else (markdownWidth.toDp() * .8f).coerceIn(1.dp, 220.dp)
     }
     val inlineContent = markdownInlineContent(attachments.associate { item ->
         val id = inlineAttachmentId(item)
-        val ratio = inlineRatios[id]
+        val ratio = inlineRatios[id] ?: note?.let { ProtectedImageCache.peekRatio(context, effectiveAccount, it, item, epoch) }
         val width = if (ratio == null) inlineMaxWidth else minOf(inlineMaxWidth, (220 * ratio).dp)
         val height = if (ratio == null) 148.dp else (width / ratio).coerceIn(96.dp, 220.dp)
         id to InlineTextContent(with(density) { Placeholder(width.toSp(), height.toSp(), PlaceholderVerticalAlign.Bottom) }) { link ->
             val parent = latestNote
             val client = latestCore
+            val account = latestAccount
             val attachment = managedAttachment(parent, link)
-            if (attachment != null && parent != null && client != null) {
+            if (attachment != null && parent != null && (client != null || account != null)) {
                 if (attachment.isImageAttachment()) ProtectedAttachmentImage(parent, attachment, client, latestStrings,
-                    Modifier.widthIn(max = inlineMaxWidth), onRatio = { inlineRatios[id] = it })
-                else OpenAttachmentButton(parent, attachment, client, latestStrings)
+                    Modifier.widthIn(max = inlineMaxWidth), onRatio = { inlineRatios[id] = it }, accountKey = account)
+                else if (client != null) OpenAttachmentButton(parent, attachment, client, latestStrings)
             }
         }
     })
@@ -419,11 +424,12 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                     ?.takeIf { it.type == MarkdownElementTypes.IMAGE }
                 val parent = latestNote
                 val client = latestCore
+                val account = latestAccount
                 val link = image?.findChildOfTypeRecursive(MarkdownElementTypes.LINK_DESTINATION)?.getUnescapedTextInNode(model.content)
                 val item = link?.let { managedAttachment(parent, it) }
-                if (item?.isImageAttachment() == true && parent != null && client != null) {
+                if (item?.isImageAttachment() == true && parent != null && (client != null || account != null)) {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopStart) {
-                        ProtectedAttachmentImage(parent, item, client, latestStrings)
+                        ProtectedAttachmentImage(parent, item, client, latestStrings, accountKey = account)
                     }
                 } else {
                     val style = model.typography.paragraph
@@ -520,16 +526,17 @@ fun MarkdownBody(content: String, modifier: Modifier = Modifier, note: Note? = n
                 }
                 if (rendered == null) {
                     val previous = retainedTail
-                    val images = if (previous != null && core != null && note != null) {
+                    val hasImageAccess = core != null || effectiveAccount != null
+                    val images = if (previous != null && hasImageAccess && note != null) {
                         remember(previous, tail, note?.attachments) { retainedImages(previous, tail, note) }
                     } else emptyList()
                     var offset = 0
-                    if (note != null && core != null) {
+                    if (note != null && hasImageAccess) {
                         for (image in images) {
                             if (image.start > offset) SelectableMarkdownText(AnnotatedString(tail.substring(offset, image.start)), body,
                                 bodyCoordinates, selectionHeight, Modifier.fillMaxWidth(), plainText = true)
                             ProtectedAttachmentImage(note, image.item, core, strings,
-                                Modifier.align(Alignment.Start).widthIn(max = inlineMaxWidth))
+                                Modifier.align(Alignment.Start).widthIn(max = inlineMaxWidth), accountKey = effectiveAccount)
                             offset = image.end
                         }
                     }

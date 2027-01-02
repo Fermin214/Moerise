@@ -218,8 +218,6 @@ class QuickNoteTest {
         compose.onNodeWithTag("open_note_$name").assertDoesNotExist()
         compose.clickTag("search_close")
         search(query)
-        compose.onNode(hasText("关键词") or hasText("Keyword")).performClick()
-        compose.onNode(hasText("混合") or hasText("Hybrid")).performClick()
         compose.onNodeWithTag("search_query").performImeAction()
         compose.waitForCard(query)
         compose.clickTag("search_close")

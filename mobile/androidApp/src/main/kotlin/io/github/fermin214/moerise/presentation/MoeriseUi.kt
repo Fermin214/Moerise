@@ -82,7 +82,6 @@ internal val LocalLeaveWriting = staticCompositionLocalOf<() -> Unit> { {} }
 @Composable
 fun WebSearchPanel(query: SearchQuery, strings: Strings, onChange: (SearchQuery) -> Unit, onClose: () -> Unit, onSubmit: () -> Unit) {
     val focus = remember { FocusRequester() }
-    var modeMenu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -92,7 +91,7 @@ fun WebSearchPanel(query: SearchQuery, strings: Strings, onChange: (SearchQuery)
                 Row(Modifier.padding(horizontal = 11.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     WebIcon(WebIcon.Search, modifier = Modifier.size(16.dp))
-                    BasicTextField(query.text, { onChange(query.copy(text = it)) }, singleLine = true,
+                    BasicTextField(query.text, { onChange(query.copy(text = it, mode = "keyword")) }, singleLine = true,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MoeriseColors.Ink),
                         cursorBrush = SolidColor(MoeriseColors.Accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -110,22 +109,6 @@ fun WebSearchPanel(query: SearchQuery, strings: Strings, onChange: (SearchQuery)
                 }
             }
             LightIconButton(WebIcon.Close, strings.text("收起搜索", "Close search"), onClose, Modifier.testTag("search_close"))
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(strings.text("搜索方式", "Search mode"), style = MaterialTheme.typography.bodySmall,
-                color = MoeriseColors.Muted, modifier = Modifier.weight(1f))
-            Box {
-                TextButton(onClick = { modeMenu = true }) {
-                    Text(when (query.mode) { "semantic" -> strings.text("语义", "Semantic"); "hybrid" -> strings.text("混合", "Hybrid"); else -> strings.text("关键词", "Keyword") })
-                    WebIcon(WebIcon.ChevronRight, modifier = Modifier.size(14.dp))
-                }
-                DropdownMenu(modeMenu, onDismissRequest = { modeMenu = false },
-                    modifier = Modifier.platformTestTags()) {
-                    listOf("keyword" to strings.text("关键词", "Keyword"), "semantic" to strings.text("语义", "Semantic"), "hybrid" to strings.text("混合", "Hybrid")).forEach { (value, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { modeMenu = false; onChange(query.copy(mode = value)) })
-                    }
-                }
-            }
         }
     }
 }

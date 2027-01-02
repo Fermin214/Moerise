@@ -100,7 +100,7 @@ func (s *SearchService) ClientPage(ctx context.Context, notes *NoteService, inpu
 	}
 	if input.Mode == "keyword" {
 		query := strings.TrimSpace(args.Query)
-		if query == "" || len(searchTerms(query, false)) == 0 {
+		if query == "" {
 			args.PageToken = input.PageToken
 			result.NotePage, err = notes.ListLocal(ctx, args)
 			result.Mode, result.Semantic.Reason = "keyword", "KEYWORD_MODE"
@@ -125,11 +125,11 @@ func (s *SearchService) ClientPage(ctx context.Context, notes *NoteService, inpu
 	if err != nil {
 		return result, err
 	}
-	cursor := clientSearchCursor{Kind: "client-search-v1", Context: notes.liveContext(), Filter: binding,
+	cursor := clientSearchCursor{Kind: "client-search-v2", Context: notes.liveContext(), Filter: binding,
 		Expires: time.Now().Add(10 * time.Minute).Unix(), Index: index}
 	if input.PageToken != "" {
 		if notes.readCursorLimit(input.PageToken, &cursor, clientSearchTokenBytes) != nil ||
-			cursor.Kind != "client-search-v1" || !slices.Equal(cursor.Context, notes.liveContext()) ||
+			cursor.Kind != "client-search-v2" || !slices.Equal(cursor.Context, notes.liveContext()) ||
 			cursor.Filter != binding || cursor.Expires <= time.Now().Unix() || cursor.Index != index {
 			return result, failure("INVALID_PAGE_TOKEN", "Search page token is invalid or expired", 422, false)
 		}

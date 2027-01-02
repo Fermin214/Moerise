@@ -493,16 +493,17 @@ func (s *SearchService) rankedCandidates(ctx context.Context, request SearchRequ
 func (s *SearchService) rankedCandidatesLimit(ctx context.Context, request SearchRequest, limit int) ([]searchCandidate, string, SearchSemantic, error) {
 	mode := request.Mode
 	semanticState := SearchSemantic{Reason: "KEYWORD_MODE"}
-	var keywords, tags, semantic []searchCandidate
+	var direct []directRankedNote
+	var semantic []searchCandidate
 	var err error
+	query := prepareDirectSearchQuery(request.Query)
 	if request.Mode != "semantic" {
-		keywords, err = s.Store.lexicalCandidatesWithLimit(ctx, request, false, limit)
+		direct, err = s.Store.directMatchedNotes(ctx, request)
 		if err != nil {
 			return nil, mode, semanticState, err
 		}
-		tags, err = s.Store.lexicalCandidatesWithLimit(ctx, request, true, limit)
-		if err != nil {
-			return nil, mode, semanticState, err
+		if request.Mode == "keyword" && limit > 0 && len(direct) > limit {
+			direct = direct[:limit]
 		}
 	}
 	if request.Mode != "keyword" {
@@ -516,9 +517,22 @@ func (s *SearchService) rankedCandidatesLimit(ctx context.Context, request Searc
 				return nil, mode, semanticState, failure(reason, "Semantic search unavailable: "+reason, 503, reason != "EMBEDDING_DISABLED")
 			}
 			mode = "keyword"
+			if limit > 0 && len(direct) > limit {
+				direct = direct[:limit]
+			}
 		}
 	}
-	return fuseSearch(keywords, tags, semantic), mode, semanticState, nil
+	fused := fuseQuerySearch(query, direct, semantic)
+	if limit > 0 {
+		capLimit := limit
+		if mode == "hybrid" {
+			capLimit = 3 * limit
+		}
+		if len(fused) > capLimit {
+			fused = fused[:capLimit]
+		}
+	}
+	return fused, mode, semanticState, nil
 }
 
 func (s *SearchService) liveSearchMemo(ctx context.Context, name string) (*Memo, error) {

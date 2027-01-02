@@ -9,6 +9,7 @@ import io.github.fermin214.moerise.data.sha256
 import io.github.fermin214.moerise.domain.CoreException
 import io.github.fermin214.moerise.domain.Note
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,28 +21,44 @@ import kotlinx.serialization.json.*
 
 internal sealed interface ProtectedImageResult {
     data class Loaded(val bitmap: ImageBitmap) : ProtectedImageResult
+    data object CacheMiss : ProtectedImageResult
     data class Failed(val retryable: Boolean, val external: Boolean = false) : ProtectedImageResult
 }
 
 internal object ProtectedImageCache {
     private const val diskLimit = 512L * 1024 * 1024
+    private const val dimsFilename = "dims.tsv"
     private val memory = object : LruCache<String, ImageBitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
     }
+    private val ratios = ConcurrentHashMap<String, Float>()
+    private val loadedRatioAccounts = ConcurrentHashMap.newKeySet<String>()
     private val lock = Mutex()
     private val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val decoders = Semaphore(2)
-    private class ImageLoad(val task: Deferred<ProtectedImageResult>, var retain: Boolean, var users: Int = 0)
+    private class ImageLoad(
+        val task: Deferred<ProtectedImageResult>,
+        var retain: Boolean,
+        val allowsNetwork: Boolean,
+        var users: Int = 0,
+    )
     private val loading = mutableMapOf<String, ImageLoad>()
     private val preparedRoots = mutableSetOf<File>()
     private val mutableEpoch = MutableStateFlow(0L)
     val epoch = mutableEpoch.asStateFlow()
+    private val mutableRatiosVersion = MutableStateFlow(0L)
+    val ratiosVersion = mutableRatiosVersion.asStateFlow()
 
     private fun key(account: String, note: Note, item: JsonObject) =
         "$account\u0000${note.name}\u0000${item["name"]?.jsonPrimitive?.content}\u0000${item["content_url"]?.jsonPrimitive?.content}"
 
+    private fun accountDir(root: File, account: String) = File(root, sha256(account.encodeToByteArray()))
+
+    private fun dimsDir(context: Context, account: String) =
+        File(File(context.cacheDir, "image_dims"), sha256(account.encodeToByteArray()))
+
     private fun destination(root: File, account: String, id: String) =
-        File(File(root, sha256(account.encodeToByteArray())), sha256(id.encodeToByteArray()))
+        File(accountDir(root, account), sha256(id.encodeToByteArray()))
 
     private fun prepareRoot(root: File) {
         if (root in preparedRoots) return
@@ -51,8 +68,60 @@ internal object ProtectedImageCache {
         preparedRoots.add(root)
     }
 
-    fun peek(core: CoreClient, note: Note, item: JsonObject, stamp: Long): ImageBitmap? =
-        core.attachmentAccountKey?.let { memory.get("${key(it, note, item)}:$ATTACHMENT_THUMBNAIL_EDGE") }?.takeIf { stamp == epoch.value }
+    private fun ensureRatiosLoaded(context: Context, account: String) {
+        if (account in loadedRatioAccounts) return
+        val parsed = mutableMapOf<String, Float>()
+        runCatching {
+            val file = File(dimsDir(context, account), dimsFilename)
+            if (file.isFile) {
+                file.forEachLine { line ->
+                    val tab = line.indexOf('\t')
+                    if (tab <= 0) return@forEachLine
+                    val hash = line.substring(0, tab)
+                    val ratio = line.substring(tab + 1).toFloatOrNull()
+                    if (ratio != null && ratio.isFinite() && ratio > 0f) {
+                        parsed["$account:$hash"] = ratio
+                    }
+                }
+            }
+        }
+        if (parsed.isNotEmpty()) {
+            ratios.putAll(parsed)
+            mutableRatiosVersion.value++
+        }
+        loadedRatioAccounts.add(account)
+    }
+
+    private fun recordRatio(context: Context, account: String, id: String, bitmap: ImageBitmap) {
+        val h = bitmap.height
+        val w = bitmap.width
+        if (w <= 0 || h <= 0) return
+        val ratio = w.toFloat() / h.toFloat()
+        val hash = sha256(id.encodeToByteArray())
+        val mapKey = "$account:$hash"
+        val prev = ratios.put(mapKey, ratio)
+        if (prev != null && kotlin.math.abs(prev - ratio) < 0.001f) return
+        mutableRatiosVersion.value++
+        runCatching {
+            val dir = dimsDir(context, account)
+            dir.mkdirs()
+            File(dir, dimsFilename).appendText("$hash\t$ratio\n")
+        }
+    }
+
+    fun peek(core: CoreClient?, note: Note, item: JsonObject, stamp: Long, accountKey: String? = null): ImageBitmap? {
+        if (stamp != epoch.value) return null
+        val account = core?.attachmentAccountKey ?: accountKey ?: return null
+        return memory.get("${key(account, note, item)}:$ATTACHMENT_THUMBNAIL_EDGE")
+    }
+
+    fun peekRatio(context: Context, accountKey: String?, note: Note, item: JsonObject, stamp: Long): Float? {
+        if (stamp != epoch.value || accountKey == null) return null
+        val id = key(accountKey, note, item)
+        val cachedBmp = memory.get("$id:$ATTACHMENT_THUMBNAIL_EDGE")
+        if (cachedBmp != null && cachedBmp.height > 0) return cachedBmp.width.toFloat() / cachedBmp.height.toFloat()
+        return ratios["$accountKey:${sha256(id.encodeToByteArray())}"]
+    }
 
     suspend fun openOriginal(context: Context, core: CoreClient, access: CoreClient.AttachmentAccess,
         note: Note, item: JsonObject, stamp: Long) = lock.withLock {
@@ -70,6 +139,10 @@ internal object ProtectedImageCache {
             loading.values.forEach { it.task.cancel() }
             loading.clear()
             memory.evictAll()
+            ratios.clear()
+            loadedRatioAccounts.clear()
+            mutableRatiosVersion.value++
+            check(File(context.cacheDir, "image_dims").deleteRecursively()) { "LOCAL_REMOVE_FAILED" }
             check(File(context.cacheDir, "image_cache").deleteRecursively()) { "LOCAL_REMOVE_FAILED" }
         }
     }
@@ -86,35 +159,102 @@ internal object ProtectedImageCache {
         }
     }
 
-    suspend fun load(context: Context, core: CoreClient, note: Note, item: JsonObject, stamp: Long,
-        retain: Boolean = true, target: Int = ATTACHMENT_THUMBNAIL_EDGE): ProtectedImageResult {
+    suspend fun preheatCachedOnly(
+        context: Context,
+        accountKey: String,
+        notes: List<Note>,
+        maxImages: Int = 6,
+        budgetMs: Long = 150L,
+    ) {
+        val stamp = epoch.value
+        withContext(Dispatchers.IO) {
+            withTimeoutOrNull(budgetMs) {
+                ensureRatiosLoaded(context, accountKey)
+                var count = 0
+                for (note in notes) {
+                    for (item in note.attachments.filter(JsonObject::isImageAttachment)) {
+                        if (count >= maxImages) return@withTimeoutOrNull
+                        currentCoroutineContext().ensureActive()
+                        if (peek(null, note, item, stamp, accountKey) == null) {
+                            count++
+                            runCatching { loadCachedOnly(context, accountKey, note, item, stamp, retain = false) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun loadCachedOnly(
+        context: Context,
+        accountKey: String,
+        note: Note,
+        item: JsonObject,
+        stamp: Long,
+        retain: Boolean = true,
+        target: Int = ATTACHMENT_THUMBNAIL_EDGE,
+    ): ProtectedImageResult = loadInternal(context, accountKey, null, note, item, stamp, allowNetwork = false, retain = retain, target = target)
+
+    suspend fun load(
+        context: Context,
+        core: CoreClient,
+        note: Note,
+        item: JsonObject,
+        stamp: Long,
+        retain: Boolean = true,
+        target: Int = ATTACHMENT_THUMBNAIL_EDGE,
+    ): ProtectedImageResult {
         val account = try { core.attachmentAccount() }
         catch (error: Exception) {
             if (error is CancellationException && (error !is TimeoutCancellationException || !currentCoroutineContext().isActive)) throw error
             return failure(error)
         }
+        return loadInternal(context, account, core, note, item, stamp, allowNetwork = true, retain = retain, target = target)
+    }
+
+    private suspend fun loadInternal(
+        context: Context,
+        account: String,
+        core: CoreClient?,
+        note: Note,
+        item: JsonObject,
+        stamp: Long,
+        allowNetwork: Boolean,
+        retain: Boolean,
+        target: Int,
+    ): ProtectedImageResult {
         if (account.split('\u0000').getOrNull(1) != note.instanceId) return ProtectedImageResult.Failed(false)
         val id = key(account, note, item)
         val loadKey = "$id:$target"
         val pending = lock.withLock {
             checkEpoch(stamp)
             memory.get(loadKey)?.let { return ProtectedImageResult.Loaded(it) }
-            val entry = loading[loadKey] ?: ImageLoad(workers.async(start = CoroutineStart.LAZY) {
-                val job = coroutineContext[Job]
-                try {
-                    fetch(context, core, note, item, account, id, stamp, target)
-                } finally {
-                    withContext(NonCancellable) {
-                        lock.withLock { if (loading[loadKey]?.task === job) loading.remove(loadKey) }
+            val existing = loading[loadKey]
+            val entry = if (existing != null && (!allowNetwork || existing.allowsNetwork)) {
+                existing
+            } else {
+                val created = ImageLoad(workers.async(start = CoroutineStart.LAZY) {
+                    val job = coroutineContext[Job]
+                    try {
+                        fetch(context, core, note, item, account, id, stamp, target, allowNetwork)
+                    } finally {
+                        withContext(NonCancellable) {
+                            lock.withLock { if (loading[loadKey]?.task === job) loading.remove(loadKey) }
+                        }
                     }
-                }
-            }, retain).also { loading[loadKey] = it; it.task.start() }
+                }, retain = retain, allowsNetwork = allowNetwork)
+                loading[loadKey] = created
+                created.task.start()
+                created
+            }
             entry.retain = entry.retain || retain
             entry.users++
             entry
         }
         try {
-            return pending.task.await().also { checkEpoch(stamp, core, account) }
+            return pending.task.await().also {
+                if (core != null) checkEpoch(stamp, core, account) else checkEpoch(stamp)
+            }
         } finally {
             withContext(NonCancellable) {
                 lock.withLock {
@@ -128,14 +268,23 @@ internal object ProtectedImageCache {
         }
     }
 
-    private suspend fun fetch(context: Context, core: CoreClient, note: Note, item: JsonObject, account: String,
-        id: String, stamp: Long, target: Int): ProtectedImageResult = decoders.withPermit {
+    private suspend fun fetch(
+        context: Context,
+        core: CoreClient?,
+        note: Note,
+        item: JsonObject,
+        account: String,
+        id: String,
+        stamp: Long,
+        target: Int,
+        allowNetwork: Boolean,
+    ): ProtectedImageResult = decoders.withPermit {
         val root = File(context.cacheDir, "image_cache")
         val destination = destination(root, account, id)
         var temporary: File? = null
         try {
             val cached = lock.withLock {
-                checkEpoch(stamp, core, account)
+                if (core != null) checkEpoch(stamp, core, account) else checkEpoch(stamp)
                 prepareRoot(root)
                 destination.takeIf { it.isFile && it.length() > 0 }?.also { it.setLastModified(System.currentTimeMillis()) }
             }
@@ -143,6 +292,7 @@ internal object ProtectedImageCache {
                 if (error is CancellationException) throw error
                 null
             } } ?: run {
+                if (!allowNetwork || core == null) return@withPermit ProtectedImageResult.CacheMiss
                 val staged = lock.withLock {
                     checkEpoch(stamp, core, account)
                     destination.parentFile?.mkdirs()
@@ -164,7 +314,8 @@ internal object ProtectedImageCache {
             }
             lock.withLock {
                 currentCoroutineContext().ensureActive()
-                checkEpoch(stamp, core, account)
+                if (core != null) checkEpoch(stamp, core, account) else checkEpoch(stamp)
+                recordRatio(context, account, id, bitmap)
                 if (target == ATTACHMENT_THUMBNAIL_EDGE) memory.put("$id:$target", bitmap)
             }
             ProtectedImageResult.Loaded(bitmap)
@@ -180,23 +331,22 @@ internal object ProtectedImageCache {
 
     private fun checkEpoch(stamp: Long, core: CoreClient, account: String) {
         checkEpoch(stamp)
-        if (core.attachmentAccountKey != account) throw CancellationException("Image account changed")
+        if (core.attachmentAccountKey != account) throw CancellationException("Attachment account changed")
     }
 
-    private fun failure(error: Exception) = ProtectedImageResult.Failed(when (error) {
-        is CoreException -> error.status == 408 || error.status == 429 || error.status >= 500
-        is IllegalArgumentException -> error.message == "ATTACHMENT_DOWNLOAD_INCOMPLETE"
-        else -> true
-    })
-
-    private fun prune(root: File, replaced: File, incoming: Long) {
-        val files = root.walkTopDown().filter { it.isFile && it != replaced && !it.name.endsWith(".part") }.toList()
-        var total = files.sumOf { it.length() }
-        for (file in files.sortedBy { it.lastModified() }) {
-            if (total + incoming <= diskLimit) break
-            val length = file.length()
-            if (file.delete()) total -= length
+    private fun prune(root: File, keep: File, incoming: Long) {
+        val files = root.walkTopDown().filter { it.isFile && it != keep && !it.name.endsWith(".part") && it.name != dimsFilename }
+            .sortedBy { it.lastModified() }.toList()
+        var total = files.sumOf { it.length() } + incoming
+        for (file in files) {
+            if (total <= diskLimit) break
+            val size = file.length()
+            if (file.delete()) total -= size
         }
-        check(total + incoming <= diskLimit)
     }
+
+    private fun failure(error: Exception) = ProtectedImageResult.Failed(
+        retryable = !(error is CoreException && error.status in setOf(401, 403, 404)),
+        external = error is CoreException && error.status == 415,
+    )
 }

@@ -67,6 +67,7 @@ export function createNoteCache(onInvalidate) {
   window.addEventListener('storage', event => { if (event.key === metadataKey) remoteChange(); });
 
   return {
+    epoch: () => cacheEpoch,
     signedOut: () => metadata()?.signedOut === true,
     key: () => metadata()?.key,
     signedIn() {

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filters, timelineURL, enhancedSearch, searchBody, detailURL, safeFrom, attachmentURL, rasterImage } from '../src/routes.js';
+import { filters, timelineURL, searchBody, detailURL, safeFrom, attachmentURL, rasterImage } from '../src/routes.js';
 import { safeLink } from '../src/markdown.js';
 
 test('combines URL keyword, AND tags and date without losing encoding', () => {
   const values = filters('?query=%23%E6%83%B3%E6%B3%95&tag=a%2Fb&tag=c%26d&tag=a%2Fb&date=2026-10-29');
-  assert.deepEqual(values, { query: '#想法', tags: ['a/b', 'c&d'], date: '2026-10-29', mode: 'keyword' });
+  assert.deepEqual(values, { query: '#想法', tags: ['a/b', 'c&d'], date: '2026-10-29' });
   assert.deepEqual(filters(timelineURL('/archived', values).split('?')[1]), values);
   assert.equal(filters('?date=2026-02-31').date, '');
 });
@@ -24,19 +24,18 @@ test('detail links only return to known application pages and preserve valid fil
 
 });
 
-test('enhanced search preserves mode and filters across pagination and detail return', () => {
+test('single-box search normalizes legacy mode URLs and preserves filters across detail return', () => {
   const values = filters('?query=garden&mode=semantic&tag=C%2B%2B&tag=%F0%9F%8C%B1&date=2026-10-29');
-  assert.equal(enhancedSearch(values), true);
+  assert.deepEqual(values, { query: 'garden', tags: ['C++', '🌱'], date: '2026-10-29' });
   assert.deepEqual(searchBody('/archived', values, 'opaque+/='), {
     query: 'garden', mode: 'semantic', tags: ['C++', '🌱'], date: '2026-10-29',
     state: 'ARCHIVED', page_size: 20, page_token: 'opaque+/=',
   });
   const from = timelineURL('/archived', values);
+  assert.equal(from.includes('mode='), false);
   assert.equal(safeFrom(from), from);
   assert.equal(new URL(detailURL('memos/a', from), 'https://notes.example').searchParams.get('from'), from);
-  assert.equal(filters('?mode=unknown').mode, 'keyword');
-  assert.equal(enhancedSearch(filters('?mode=hybrid&query=%20')), false);
-  assert.equal(enhancedSearch(filters('?query=garden')), false);
+  assert.equal(safeFrom('/archived?query=garden&mode=hybrid'), '/archived?query=garden');
 });
 
 test('only protected content URLs belonging to the note are rendered as attachments', () => {
